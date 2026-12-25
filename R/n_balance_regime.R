@@ -177,15 +177,23 @@ diagnose_regime_ratio_divergence <- function(
   key,
   resolution,
   method,
-  uncovered_ratio = "area_split"
+  uncovered_ratio = "area_split",
+  residue_anchor = c("ensemble", "cbs_anchored")
 ) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   x <- .nb_inputs(n_inputs, key) |>
     .nb_outputs(data, key)
   if (method == "none" || resolution != "grid") {
     return(list(x = x, n_inputs = n_inputs, key = key))
   }
   layer <- data$.regime_layer %||%
-    .nb_regime_layer(data, key, method, uncovered_ratio = uncovered_ratio)
+    .nb_regime_layer(
+      data,
+      key,
+      method,
+      uncovered_ratio = uncovered_ratio,
+      residue_anchor = residue_anchor
+    )
   if (is.null(layer$shares)) {
     cli::cli_abort(
       c(
@@ -201,7 +209,15 @@ diagnose_regime_ratio_divergence <- function(
   if (method == "area_split") {
     shares$irrigated_yield_share <- shares$irrigated_area_share
   }
-  .nb_split_tables(x, n_inputs, shares, key, method, layer$residue)
+  .nb_split_tables(
+    x,
+    n_inputs,
+    shares,
+    key,
+    method,
+    layer$residue,
+    residue_anchor = residue_anchor
+  )
 }
 
 # The shares of every grid key, and, where the parts can be re-evaluated
@@ -214,8 +230,10 @@ diagnose_regime_ratio_divergence <- function(
   data,
   key,
   method,
-  uncovered_ratio = "area_split"
+  uncovered_ratio = "area_split",
+  residue_anchor = c("ensemble", "cbs_anchored")
 ) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   if (!is.null(data$regime_shares)) {
     return(list(shares = data$regime_shares, residue = NULL, bedding = NULL))
   }
@@ -233,7 +251,11 @@ diagnose_regime_ratio_divergence <- function(
   if (method != "yield_split" || is.null(shares)) {
     return(list(shares = shares, residue = NULL, bedding = NULL))
   }
-  parts <- .nb_item_part_factors(items, .nb_residue_item_key())
+  parts <- .nb_item_part_factors(
+    items,
+    .nb_residue_item_key(),
+    residue_anchor = residue_anchor
+  )
   list(
     shares = shares,
     residue = .nb_residue_weights(parts, data, key),
@@ -257,8 +279,10 @@ diagnose_regime_ratio_divergence <- function(
   key,
   resolution,
   method,
-  uncovered_ratio = "area_split"
+  uncovered_ratio = "area_split",
+  residue_anchor = c("ensemble", "cbs_anchored")
 ) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   re_evaluated <- resolution == "grid" &&
     method == "yield_split" &&
     is.null(data$regime_shares)
@@ -274,7 +298,8 @@ diagnose_regime_ratio_divergence <- function(
     data,
     pol_key,
     method,
-    uncovered_ratio = uncovered_ratio
+    uncovered_ratio = uncovered_ratio,
+    residue_anchor = residue_anchor
   )
   data$.regime_layer <- layer
   data$.regime_bedding_factors <- .nb_exit_polity(layer$bedding, dest_in)
@@ -286,7 +311,16 @@ diagnose_regime_ratio_divergence <- function(
 # `residue` holds the per-part weights of the residue terms
 # (.nb_residue_weights()); without it they follow the yield share, which
 # under "area_split" is the area share.
-.nb_split_tables <- function(x, n_inputs, shares, key, method, residue = NULL) {
+.nb_split_tables <- function(
+  x,
+  n_inputs,
+  shares,
+  key,
+  method,
+  residue = NULL,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   yield_cols <- intersect(.nb_regime_yield_cols(), names(x))
   area_cols <- intersect(.nb_regime_area_cols(), names(x))
   residue_cols <- intersect(.nb_regime_residue_cols(), names(x))
@@ -304,7 +338,10 @@ diagnose_regime_ratio_divergence <- function(
     )
   ) |>
     .nb_input_totals() |>
-    dplyr::mutate(method_regime = method)
+    dplyr::mutate(
+      method_regime = method,
+      method_residue_anchor = residue_anchor
+    )
   # Downstream drivers and losses read only the key, fert_type, n_input_t and
   # optional excreta species columns; wide method/metadata columns already
   # live on `wide` via .nb_inputs() and need not be duplicated across regimes
@@ -1149,7 +1186,12 @@ diagnose_regime_ratio_divergence <- function(
 # knows its yield (.rr_reevaluated_rules(), a covered row with a production
 # and an area) and the part has area; every other part keeps factor 1, the
 # crop's per-hectare residue and root on its share of the area.
-.nb_item_part_factors <- function(items, item_key) {
+.nb_item_part_factors <- function(
+  items,
+  item_key,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   area <- items$rainfed_ha + items$irrigated_ha
   share <- dplyr::if_else(area > 0, items$irrigated_ha / area, 0)
   yield_mean <- dplyr::if_else(area > 0, items$production_t / area, NA_real_)
@@ -1178,17 +1220,24 @@ diagnose_regime_ratio_divergence <- function(
       reevaluate = .env$reevaluate & .env$share > 0
     )
   )
-  .nb_evaluate_parts(parts)
+  .nb_evaluate_parts(parts, residue_anchor = residue_anchor)
 }
 
 # The residue and root factors of the parts flagged `reevaluate`, 1 on the
 # others, and the part stamps.
-.nb_evaluate_parts <- function(parts) {
+.nb_evaluate_parts <- function(
+  parts,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   residue_factor <- rep(1, nrow(parts))
   root_factor <- rep(1, nrow(parts))
   todo <- parts$reevaluate
   if (any(todo)) {
-    evaluated <- .rr_part_factors(parts[todo, ])
+    evaluated <- .rr_part_factors(
+      parts[todo, ],
+      residue_anchor = residue_anchor
+    )
     residue_factor[todo] <- evaluated$residue_factor
     root_factor[todo] <- evaluated$root_factor
   }
