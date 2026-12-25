@@ -11,7 +11,7 @@ ipcc_2019_manure_ch4_ef_other
 
 ## Format
 
-A tibble with `category`, `ef_kg_head_yr`.
+A tibble with `category`, `climate`, `ef_kg_head_yr`.
 
 ## Source
 

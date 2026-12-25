@@ -52,7 +52,7 @@ FAOSTAT/FABIO-derived WHEP data to periodized WHEP <code>polity_code</code> valu
 
     <div class="section level2">
     <h2 id="format">Format<a class="anchor" aria-label="anchor" href="#format"></a></h2>
-    <p>A tibble with one row per area-code/polity-period mapping. Key columns:</p><ul><li><p><code>area_code</code>: Numeric FAOSTAT/FABIO reporting area code.</p></li>
+    <p>A tibble with one row per area-code/polity-period mapping. Columns:</p><ul><li><p><code>area_code</code>: Numeric FAOSTAT/FABIO reporting area code.</p></li>
 <li><p><code>area_name</code>: Reporting area name.</p></li>
 <li><p><code>area_iso3c</code>: Reporting-area ISO3-like code where available.</p></li>
 <li><p><code>legacy_polity_prefix</code>, <code>legacy_polity_name</code>: The ISO3-like stem (<code>"ARM"</code>,
@@ -65,6 +65,14 @@ the pair shipped as <code>reporting_polity_code</code>/<code>reporting_polity_na
 package's own names for a real periodized polity (see
 <a href="whep_polity_columns.html">whep_polity_columns</a>), which is exactly the trap #687 removed from
 <code>regions_full</code>.</p></li>
+<li><p><code>cbs</code>: Logical flag indicating whether the area is a FAOSTAT Commodity
+Balance Sheet reporter (<code>NA</code> for non-reporting rows).</p></li>
+<li><p><code>fabio_code</code>: Integer FABIO region code (<code>area_code</code> for standalone FABIO
+reporters, <code>999</code> for Rest of World, <code>206</code> for Sudan former, <code>238</code> for
+Ethiopia PDR, or <code>NA</code>), retained strictly for Boundary-2 FABIO export
+projection.</p></li>
+<li><p><code>region</code>: General world-region label from <code>regions_full.csv</code> (e.g.,
+<code>"OECD Europe"</code>, <code>"South Asia"</code>, <code>"Former USSR"</code>), or <code>NA</code>.</p></li>
 <li><p><code>polity_area_code</code>: Numeric area code, permanently equal to <code>area_code</code>
 for every reporting area (Policies 2 &amp; 4, whep#680). <code>fabio_code</code> is
 retained strictly for Boundary-2 FABIO export projection.</p></li>
@@ -78,6 +86,9 @@ so an interval nothing succeeds covers its own terminal year.
 <code><a href="add_polity_code.html">add_polity_code()</a></code> resolves a year on that reading, widened further to the
 inclusive <code>map_year_end</code> below where the upstream map declares a reported
 year past the territorial span.</p></li>
+<li><p><code>polity_type</code>, <code>iso3_code</code>, <code>cow_code</code>, <code>continent</code>, <code>wiki_status</code>,
+<code>polygon_status</code>, <code>has_geometry</code>: Matched-polity attributes carried from
+<a href="polities.html">polities</a> (<code>NA</code> when <code>polity_code</code> is <code>NA</code>).</p></li>
 <li><p><code>mapping_source</code>: How the area-to-polity decision was reached.
 <code>"upstream_map"</code> for the published <code>whep-polities</code> FAOSTAT area map, which
 is the authority for all FAOSTAT reporting areas; and <code>"prefix_fallback"</code>

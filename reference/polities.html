@@ -53,7 +53,7 @@ repository.</p>
     <div class="section level2">
     <h2 id="format">Format<a class="anchor" aria-label="anchor" href="#format"></a></h2>
     <p>An sf data frame where each row corresponds to one territorial polity over
-a continuous time interval. Key columns include:</p><ul><li><p><code>polity_code</code>: Stable WHEP polity identifier, usually
+a continuous time interval. Columns:</p><ul><li><p><code>polity_code</code>: Stable WHEP polity identifier, usually
 <code>PREFIX-start_year-end_year</code>.</p></li>
 <li><p><code>polity_name</code>: Human-readable polity name.</p></li>
 <li><p><code>start_year</code>, <code>end_year</code>: Validity interval for the row. <code>start_year</code> is
@@ -74,13 +74,28 @@ not decoration: 256 of the 781 rows end in 2025 but only 253 are open,
 because three are succeeded there (<code>BLZ-1800-2025</code>, <code>CAN-1948-2025</code> and
 <code>IRQ-1921-2025</code>, all <code>retired</code> or <code>superseded</code>), and opening those too
 would count the terminal year twice.</p></li>
+<li><p><code>polity_type</code>: Descriptive polity classification (<code>"national"</code>,
+<code>"colonial"</code>, <code>"territory"</code>, <code>"subnational"</code>, <code>"aggregate"</code>,
+<code>"city-territory"</code>, <code>"disputed"</code>). Descriptive metadata only; nesting is
+defined in <a href="polity_containment.html">polity_containment</a>.</p></li>
 <li><p><code>iso3_code</code>, <code>iso3c</code>: ISO3 code where one exists. <code>iso3c</code> is retained as
 a compatibility alias.</p></li>
+<li><p><code>cow_code</code>: Correlates of War numeric state code (character), or <code>NA</code>
+where none applies.</p></li>
+<li><p><code>continent</code>: Continent label (<code>"Africa"</code>, <code>"Antarctica"</code>, <code>"Asia"</code>,
+<code>"Europe"</code>, <code>"North America"</code>, <code>"Oceania"</code>, <code>"South America"</code>, <code>"World"</code>),
+or <code>NA</code>.</p></li>
 <li><p><code>wiki_status</code>: Upstream review state. Rows marked <code>"retired"</code> or
 <code>"superseded"</code> upstream are excluded from this shipped table at build time
 so live consumers never accidentally match dead codes; see
 <a href="polity_code_renames.html">polity_code_renames</a> for mapping renamed historical codes to current
 codes.</p></li>
+<li><p><code>last_ingest</code>: ISO date (<code>YYYY-MM-DD</code>) when the upstream record was last
+ingested into <code>whep-polities</code>, or <code>NA</code>.</p></li>
+<li><p><code>polygon_source</code>: Upstream geometry source identifier (e.g.,
+<code>"gadm-4.1-adm0"</code>, <code>"cshapes-2.0"</code>, <code>"constructed"</code>, <code>"none"</code>).</p></li>
+<li><p><code>polygon_feature_id</code>: Feature identifier inside <code>polygon_source</code>, or <code>NA</code>
+when no polygon is assigned.</p></li>
 <li><p><code>polygon_status</code>: Polygon status in <code>whep-polities</code> (<code>"assigned"</code>,
 <code>"proxy"</code>, <code>"estimate"</code>, <code>"polygon_vintage_drift"</code>, or <code>"unassigned"</code>).</p></li>
 <li><p><code>polygon_feature_year</code>, <code>polygon_feature_date</code>: The vintage of the source
@@ -93,6 +108,9 @@ rounded to 0.01 (<code>whep-polities</code> schema v3); <code>polygon_area_km2</
 character as exported from the upstream CSV and <code>computed_polygon_area_km2</code>
 is its numeric (<code>double</code>) mirror from the GeoPackage. Both are <code>NA</code> when
 <code>has_geometry</code> is <code>FALSE</code>.</p></li>
+<li><p><code>predecessor</code>, <code>successor</code>: Semicolon-separated <code>polity_code</code> values of
+preceding and succeeding polities at territorial transitions, or <code>NA</code> when
+none is recorded.</p></li>
 <li><p><code>polygon_area_source</code>: <code>"geodesic_wgs84"</code> on every row with polygonal
 geometry (<code>has_geometry</code> is <code>TRUE</code>), and <code>NA</code> on rows without geometry
 (<code>whep-polities</code> schema v3).</p></li>

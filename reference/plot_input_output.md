@@ -38,5 +38,7 @@ A `ggplot` object.
 ## Examples
 
 ``` r
-plot_input_output(example = TRUE)
+if (requireNamespace("ggplot2", quietly = TRUE)) {
+  plot_input_output(example = TRUE)
+}
 ```

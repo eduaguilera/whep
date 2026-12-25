@@ -11,7 +11,7 @@ ipcc_2019_manure_ch4_ef_cattle
 
 ## Format
 
-A tibble with `region`, `category`, `ef_kg_head_yr`.
+A tibble with `region`, `category`, `climate`, `ef_kg_head_yr`.
 
 ## Source
 

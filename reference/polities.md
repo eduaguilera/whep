@@ -12,7 +12,7 @@ polities
 ## Format
 
 An sf data frame where each row corresponds to one territorial polity
-over a continuous time interval. Key columns include:
+over a continuous time interval. Columns:
 
 - `polity_code`: Stable WHEP polity identifier, usually
   `PREFIX-start_year-end_year`.
@@ -39,14 +39,36 @@ over a continuous time interval. Key columns include:
   `CAN-1948-2025` and `IRQ-1921-2025`, all `retired` or `superseded`),
   and opening those too would count the terminal year twice.
 
+- `polity_type`: Descriptive polity classification (`"national"`,
+  `"colonial"`, `"territory"`, `"subnational"`, `"aggregate"`,
+  `"city-territory"`, `"disputed"`). Descriptive metadata only; nesting
+  is defined in
+  [polity_containment](https://eduaguilera.github.io/whep/reference/polity_containment.md).
+
 - `iso3_code`, `iso3c`: ISO3 code where one exists. `iso3c` is retained
   as a compatibility alias.
+
+- `cow_code`: Correlates of War numeric state code (character), or `NA`
+  where none applies.
+
+- `continent`: Continent label (`"Africa"`, `"Antarctica"`, `"Asia"`,
+  `"Europe"`, `"North America"`, `"Oceania"`, `"South America"`,
+  `"World"`), or `NA`.
 
 - `wiki_status`: Upstream review state. Rows marked `"retired"` or
   `"superseded"` upstream are excluded from this shipped table at build
   time so live consumers never accidentally match dead codes; see
   [polity_code_renames](https://eduaguilera.github.io/whep/reference/polity_code_renames.md)
   for mapping renamed historical codes to current codes.
+
+- `last_ingest`: ISO date (`YYYY-MM-DD`) when the upstream record was
+  last ingested into `whep-polities`, or `NA`.
+
+- `polygon_source`: Upstream geometry source identifier (e.g.,
+  `"gadm-4.1-adm0"`, `"cshapes-2.0"`, `"constructed"`, `"none"`).
+
+- `polygon_feature_id`: Feature identifier inside `polygon_source`, or
+  `NA` when no polygon is assigned.
 
 - `polygon_status`: Polygon status in `whep-polities` (`"assigned"`,
   `"proxy"`, `"estimate"`, `"polygon_vintage_drift"`, or
@@ -63,6 +85,10 @@ over a continuous time interval. Key columns include:
   character as exported from the upstream CSV and
   `computed_polygon_area_km2` is its numeric (`double`) mirror from the
   GeoPackage. Both are `NA` when `has_geometry` is `FALSE`.
+
+- `predecessor`, `successor`: Semicolon-separated `polity_code` values
+  of preceding and succeeding polities at territorial transitions, or
+  `NA` when none is recorded.
 
 - `polygon_area_source`: `"geodesic_wgs84"` on every row with polygonal
   geometry (`has_geometry` is `TRUE`), and `NA` on rows without geometry

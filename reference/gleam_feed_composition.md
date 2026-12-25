@@ -19,7 +19,7 @@ A tibble with columns:
 
 - feed_type:
 
-  Feed type (mixed, grassland, or all).
+  Feed type (`"mixed"`, `"grassland"`, or `"all production systems"`).
 
 - gleam_region:
 

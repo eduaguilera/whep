@@ -11,7 +11,7 @@ polity_area_crosswalk
 
 ## Format
 
-A tibble with one row per area-code/polity-period mapping. Key columns:
+A tibble with one row per area-code/polity-period mapping. Columns:
 
 - `area_code`: Numeric FAOSTAT/FABIO reporting area code.
 
@@ -34,6 +34,17 @@ A tibble with one row per area-code/polity-period mapping. Key columns:
   [whep_polity_columns](https://eduaguilera.github.io/whep/reference/whep_polity_columns.md)),
   which is exactly the trap \#687 removed from `regions_full`.
 
+- `cbs`: Logical flag indicating whether the area is a FAOSTAT Commodity
+  Balance Sheet reporter (`NA` for non-reporting rows).
+
+- `fabio_code`: Integer FABIO region code (`area_code` for standalone
+  FABIO reporters, `999` for Rest of World, `206` for Sudan former,
+  `238` for Ethiopia PDR, or `NA`), retained strictly for Boundary-2
+  FABIO export projection.
+
+- `region`: General world-region label from `regions_full.csv` (e.g.,
+  `"OECD Europe"`, `"South Asia"`, `"Former USSR"`), or `NA`.
+
 - `polity_area_code`: Numeric area code, permanently equal to
   `area_code` for every reporting area (Policies 2 & 4, whep#680).
   `fabio_code` is retained strictly for Boundary-2 FABIO export
@@ -52,6 +63,12 @@ A tibble with one row per area-code/polity-period mapping. Key columns:
   resolves a year on that reading, widened further to the inclusive
   `map_year_end` below where the upstream map declares a reported year
   past the territorial span.
+
+- `polity_type`, `iso3_code`, `cow_code`, `continent`, `wiki_status`,
+  `polygon_status`, `has_geometry`: Matched-polity attributes carried
+  from
+  [polities](https://eduaguilera.github.io/whep/reference/polities.md)
+  (`NA` when `polity_code` is `NA`).
 
 - `mapping_source`: How the area-to-polity decision was reached.
   `"upstream_map"` for the published `whep-polities` FAOSTAT area map,

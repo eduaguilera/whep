@@ -33,5 +33,7 @@ A `ggplot` object.
 ## Examples
 
 ``` r
-plot_input_output_livestock(example = TRUE)
+if (requireNamespace("ggplot2", quietly = TRUE)) {
+  plot_input_output_livestock(example = TRUE)
+}
 ```

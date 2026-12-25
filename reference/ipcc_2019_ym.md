@@ -15,7 +15,8 @@ ipcc_2019_ym
 
 ## Format
 
-A tibble with `category`, `feed_situation`, `ym_percent`.
+A tibble with `category`, `feed_situation`, `ym_percent`,
+`ym_uncertainty`.
 
 ## Source
 
