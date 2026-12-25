@@ -182,18 +182,40 @@ build_loss_wedge <- function(
     c("year", "item_cbs_code", "food_t"),
     "data$cbs_food"
   )
-  .ensure_polity_key(data$cbs_food) |>
+  joined <- .ensure_polity_key(data$cbs_food) |>
     .food_join_nutrition(
       .food_nutrition_lookup(
         data$items_full %||% whep::items_full,
         data$biomass_coefs %||% whep::biomass_coefs,
         protein_basis
       )
-    ) |>
-    dplyr::summarise(
-      protein_t = sum(.data$food_t * .data$protein_frac_kgfm, na.rm = TRUE),
-      .by = c("year", "polity_code", "item_cbs_code")
     )
+  if (nrow(joined) == 0L) {
+    out <- tibble::new_tibble(
+      list(
+        year = .subset2(joined, "year")[0L],
+        polity_code = .subset2(joined, "polity_code")[0L],
+        item_cbs_code = .subset2(joined, "item_cbs_code")[0L],
+        protein_t = numeric(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, data$cbs_food, joined))
+  }
+  dt <- data.table::setDT(list(
+    year = .subset2(joined, "year"),
+    polity_code = .subset2(joined, "polity_code"),
+    item_cbs_code = .subset2(joined, "item_cbs_code"),
+    protein_t = .subset2(joined, "food_t") *
+      .subset2(joined, "protein_frac_kgfm")
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "protein_t"
+  ]
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, data$cbs_food, joined)
 }
 
 # One wedge per region and commodity group. The three region-invariant methods
@@ -237,36 +259,57 @@ build_loss_wedge <- function(
   method,
   coverage
 ) {
-  polities <- dplyr::distinct(supply, .data$year, .data$polity_code)
-  if (method != "gustavsson_regional_actual") {
-    return(dplyr::mutate(
-      polities,
-      region = "region_invariant",
-      method_region = "region_invariant"
-    ))
+  yr <- .subset2(supply, "year")
+  pol <- .subset2(supply, "polity_code")
+  if (length(yr) == 0L) {
+    out <- tibble::new_tibble(
+      list(
+        year = yr[0L],
+        polity_code = pol[0L],
+        region = character(0L),
+        method_region = character(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, supply))
   }
+  pol_dt <- unique(data.table::setDT(list(year = yr, polity_code = pol)))
+  n_p <- nrow(pol_dt)
+  if (method != "gustavsson_regional_actual") {
+    out <- tibble::new_tibble(
+      list(
+        year = pol_dt[["year"]],
+        polity_code = pol_dt[["polity_code"]],
+        region = rep.int("region_invariant", n_p),
+        method_region = rep.int("region_invariant", n_p)
+      ),
+      nrow = n_p
+    )
+    return(whep_carry_access(out, supply))
+  }
+  p_codes <- pol_dt[["polity_code"]]
   region_vals <- if (is.null(regions)) {
-    .lw_default_polity_regions(polities$polity_code)
+    .lw_default_polity_regions(p_codes)
   } else {
     lookup <- .lw_polity_regions(regions)
-    lookup$region[match(polities$polity_code, lookup$polity_code)]
+    lookup$region[data.table::chmatch(p_codes, lookup$polity_code)]
   }
-  out <- polities |>
-    dplyr::mutate(
+  na_reg <- is.na(region_vals)
+  method_vals <- ifelse(na_reg, NA_character_, "annex1")
+  if (coverage == "global_mean" && any(na_reg)) {
+    method_vals[na_reg] <- "global_mean"
+    region_vals[na_reg] <- "global_mean"
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = pol_dt[["year"]],
+      polity_code = p_codes,
       region = region_vals,
-      method_region = dplyr::if_else(
-        is.na(.data$region),
-        NA_character_,
-        "annex1"
-      )
-    )
-  if (coverage == "global_mean") {
-    out <- dplyr::mutate(
-      out,
-      method_region = dplyr::coalesce(.data$method_region, "global_mean"),
-      region = dplyr::coalesce(.data$region, "global_mean")
-    )
-  }
+      method_region = method_vals
+    ),
+    nrow = n_p
+  )
+  out <- whep_carry_access(out, supply)
   .lw_warn_unregioned(out)
   out
 }
@@ -275,7 +318,7 @@ build_loss_wedge <- function(
 # `polity_code`.
 .lw_default_polity_regions <- function(polity_codes) {
   pr <- whep::polity_regions
-  pr$food_loss_region[match(polity_codes, pr$polity_code)]
+  pr$food_loss_region[data.table::chmatch(polity_codes, pr$polity_code)]
 }
 
 # Resolve an injected `data$food_loss_regions` table onto `polity_code`.
@@ -369,6 +412,108 @@ build_loss_wedge <- function(
     c("item_cbs_code", "loss_group"),
     "data$food_loss_item_groups"
   )
+  if (nrow(supply) == 0L) {
+    out <- tibble::new_tibble(
+      list(
+        year = .subset2(supply, "year")[0L],
+        polity_code = .subset2(supply, "polity_code")[0L],
+        omega = numeric(0L),
+        protein_grouped_share = numeric(0L),
+        method_region = character(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, supply, groups, region_wedge, polities))
+  }
+
+  g_code <- .subset2(groups, "item_cbs_code")
+  g_lg <- as.character(.subset2(groups, "loss_group"))
+  u_pol_dt <- unique(data.table::setDT(list(
+    pol = as.character(.subset2(polities, "polity_code")),
+    reg = as.character(.subset2(polities, "region")),
+    mr = as.character(.subset2(polities, "method_region"))
+  )))
+  rw_reg <- as.character(.subset2(region_wedge, "region"))
+  rw_lg <- as.character(.subset2(region_wedge, "loss_group"))
+  rw_dt <- data.table::setDT(list(reg = rw_reg, lg = rw_lg))
+
+  can_fast <- !anyDuplicated(g_code) &&
+    !anyDuplicated(u_pol_dt[["pol"]]) &&
+    !anyDuplicated(rw_dt)
+
+  if (!can_fast) {
+    return(.lw_weight_fallback(supply, groups, region_wedge, polities))
+  }
+
+  rw_regs <- unique(rw_reg)
+  rw_lgs <- unique(rw_lg)
+  n_reg <- length(rw_regs)
+  rw_mat <- matrix(NA_real_, nrow = n_reg, ncol = length(rw_lgs))
+  rw_ri <- data.table::chmatch(rw_reg, rw_regs)
+  rw_li <- data.table::chmatch(rw_lg, rw_lgs)
+  rw_ok <- !is.na(rw_ri) & !is.na(rw_li)
+  if (any(rw_ok)) {
+    rw_mat[rw_ri[rw_ok] + (rw_li[rw_ok] - 1L) * n_reg] <-
+      as.numeric(.subset2(region_wedge, "omega_group"))[rw_ok]
+  }
+
+  u_pol <- u_pol_dt[["pol"]]
+  u_mr <- u_pol_dt[["mr"]]
+  u_reg_id <- data.table::chmatch(u_pol_dt[["reg"]], rw_regs)
+  g_lg_id <- data.table::chmatch(g_lg, rw_lgs)
+
+  s_yr <- .subset2(supply, "year")
+  s_pol <- as.character(.subset2(supply, "polity_code"))
+  s_prot <- as.numeric(.subset2(supply, "protein_t"))
+
+  p_idx <- data.table::chmatch(s_pol, u_pol)
+  g_idx <- match(.subset2(supply, "item_cbs_code"), g_code)
+  r_id <- u_reg_id[p_idx]
+  l_id <- g_lg_id[g_idx]
+
+  ok <- !is.na(r_id) & !is.na(l_id)
+  omega_g <- rep(NA_real_, length(s_prot))
+  if (any(ok)) {
+    omega_g[ok] <- rw_mat[r_id[ok] + (l_id[ok] - 1L) * n_reg]
+  }
+
+  grp_ok <- !is.na(omega_g)
+  grp_prot <- data.table::fifelse(grp_ok, s_prot, NA_real_)
+  wdg_prot <- data.table::fifelse(grp_ok, s_prot * omega_g, NA_real_)
+
+  dt <- data.table::setDT(list(
+    year = s_yr,
+    polity_code = s_pol,
+    total_t = s_prot,
+    grouped_t = grp_prot,
+    wedge_t = wdg_prot
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code"),
+    .SDcols = c("total_t", "grouped_t", "wedge_t")
+  ]
+
+  tot <- agg[["total_t"]]
+  grp <- agg[["grouped_t"]]
+  wdg <- agg[["wedge_t"]]
+  agg_pol <- agg[["polity_code"]]
+  out <- tibble::new_tibble(
+    list(
+      year = agg[["year"]],
+      polity_code = agg_pol,
+      omega = data.table::fifelse(grp > 0, wdg / grp, NA_real_),
+      protein_grouped_share = data.table::fifelse(tot > 0, grp / tot, NA_real_),
+      method_region = u_mr[data.table::chmatch(agg_pol, u_pol)]
+    ),
+    nrow = nrow(agg)
+  )
+  out <- whep_carry_access(out, supply, groups, region_wedge, polities)
+  .lw_warn_ungrouped(out)
+  out
+}
+
+.lw_weight_fallback <- function(supply, groups, region_wedge, polities) {
   keyed <- supply |>
     dplyr::left_join(
       dplyr::select(groups, "item_cbs_code", "loss_group"),
@@ -386,9 +531,6 @@ build_loss_wedge <- function(
     ) |>
     dplyr::left_join(region_wedge, by = c("region", "loss_group")) |>
     dplyr::mutate(grouped = !is.na(.data$omega_group))
-  # Distinct output names: reusing `protein_t` here would redefine it before
-  # the later expressions read it, and each would then see the polity-year
-  # scalar instead of the item column.
   out <- keyed |>
     dplyr::summarise(
       total_t = sum(.data$protein_t, na.rm = TRUE),

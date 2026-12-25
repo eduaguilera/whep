@@ -1778,3 +1778,56 @@ testthat::test_that("build_primary_prices and build_cbs_prices handle zero-row i
     }
   }
 })
+
+testthat::test_that("price builders preserve caller immutability, provenance, and clean tibble attrs", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+
+  # build_trade_prices accepts tibble and data.table without mutating caller
+  raw_tbl <- tibble::as_tibble(.fake_trade_totals())
+  raw_dt <- data.table::copy(.fake_trade_totals())
+  raw_dt_snap <- data.table::copy(raw_dt)
+  r_raw <- whep::whep_carry_access(raw_dt, tag)
+
+  tp_tbl <- suppressMessages(whep::build_trade_prices(raw_trade = raw_tbl))
+  tp_dt <- suppressMessages(whep::build_trade_prices(raw_trade = r_raw))
+  testthat::expect_identical(raw_dt, raw_dt_snap)
+  testthat::expect_false(data.table::is.data.table(raw_tbl))
+  testthat::expect_true(inherits(tp_dt, "whep_restricted_tbl"))
+  testthat::expect_null(attr(tp_tbl, ".internal.selfref"))
+  testthat::expect_null(attr(tp_dt, ".internal.selfref"))
+  testthat::expect_equal(tp_tbl$price, tp_dt$price)
+
+  # build_primary_prices does not convert caller's tibble to data.table
+  pp_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value,
+    2020L, "ESP-1939-2025", "15",            "tonnes", 5000
+  )
+  pp_cls <- class(pp_tbl)
+  r_pp <- whep::whep_carry_access(pp_tbl, tag)
+  res_pp <- suppressMessages(whep::build_primary_prices(
+    primary_prod = r_pp,
+    trade_prices = tp_tbl
+  ))
+  testthat::expect_identical(class(pp_tbl), pp_cls)
+  testthat::expect_false(data.table::is.data.table(pp_tbl))
+  testthat::expect_true(inherits(res_pp, "whep_restricted_tbl"))
+  testthat::expect_null(attr(res_pp, ".internal.selfref"))
+
+  # build_cbs_prices does not convert caller's tibble to data.table
+  cbs_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code,
+    2020L, "ESP-1939-2025", 2511L
+  )
+  cbs_cls <- class(cbs_tbl)
+  r_cbs <- whep::whep_carry_access(cbs_tbl, tag)
+  res_cbs <- suppressMessages(whep::build_cbs_prices(
+    cbs = r_cbs,
+    trade_prices = tp_tbl
+  ))
+  testthat::expect_identical(class(cbs_tbl), cbs_cls)
+  testthat::expect_false(data.table::is.data.table(cbs_tbl))
+  testthat::expect_true(inherits(res_cbs, "whep_restricted_tbl"))
+  testthat::expect_null(attr(res_cbs, ".internal.selfref"))
+})

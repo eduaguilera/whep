@@ -151,6 +151,42 @@ create_grafs_plot_df <- function(
     dplyr::bind_rows(nat_destiny_df)
 }
 
+.grafs_in_set <- function(x, set) {
+  data.table::chmatch(x, set, nomatch = 0L) > 0L
+}
+
+.grafs_sum_by <- function(df, by_cols, val_col, keep = NULL) {
+  if (!is.null(keep)) {
+    if (!any(keep)) {
+      cols <- lapply(by_cols, \(nm) .subset2(df, nm)[0L])
+      cols[[length(cols) + 1L]] <- numeric(0L)
+      names(cols) <- c(by_cols, val_col)
+      return(data.table::setDT(cols))
+    }
+    idx <- which(keep)
+    cols <- lapply(by_cols, \(nm) .subset2(df, nm)[idx])
+    cols[[length(cols) + 1L]] <- as.numeric(.subset2(df, val_col)[idx])
+  } else {
+    if (nrow(df) == 0L) {
+      cols <- lapply(by_cols, \(nm) .subset2(df, nm)[0L])
+      cols[[length(cols) + 1L]] <- numeric(0L)
+      names(cols) <- c(by_cols, val_col)
+      return(data.table::setDT(cols))
+    }
+    cols <- lapply(by_cols, \(nm) .subset2(df, nm))
+    cols[[length(cols) + 1L]] <- as.numeric(.subset2(df, val_col))
+  }
+  names(cols) <- c(by_cols, val_col)
+  dt <- data.table::setDT(cols)
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = by_cols,
+    .SDcols = val_col
+  ]
+  data.table::setorderv(agg, by_cols, na.last = TRUE)
+  agg
+}
+
 .create_cropland_total_df <- function(
   df_flow,
   df_processing_losses
@@ -168,34 +204,102 @@ create_grafs_plot_df <- function(
   # includes the population_food_inedible remainder
   # (.create_processing_losses_df()), so {CROPS_TO_POP}'s edible-only basis
   # does not understate this total.
-  df_totals <- dplyr::bind_rows(df_flow, df_processing_losses) |>
-    dplyr::filter(label %in% cropland_labels) |>
-    dplyr::mutate(data = suppressWarnings(as.numeric(data))) |>
-    dplyr::select(province, year, data)
+  prov <- c(
+    .subset2(df_flow, "province"),
+    .subset2(df_processing_losses, "province")
+  )
+  yr <- c(.subset2(df_flow, "year"), .subset2(df_processing_losses, "year"))
+  lbl <- c(.subset2(df_flow, "label"), .subset2(df_processing_losses, "label"))
+  dat <- c(
+    suppressWarnings(as.numeric(.subset2(df_flow, "data"))),
+    suppressWarnings(as.numeric(.subset2(df_processing_losses, "data")))
+  )
 
-  df_prov <- df_totals |>
-    dplyr::filter(province != "Spain") |>
-    dplyr::group_by(province, year) |>
-    dplyr::summarise(data = sum(data, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(label = "{CRPLNDTOTN}", align = "R")
+  in_lbl <- data.table::chmatch(lbl, cropland_labels, nomatch = 0L) > 0L
+  is_prov <- in_lbl & !is.na(prov) & prov != "Spain"
+  is_spain <- in_lbl & !is.na(prov) & prov == "Spain"
 
-  df_spain <- df_totals |>
-    dplyr::filter(province == "Spain") |>
-    dplyr::group_by(year) |>
-    dplyr::summarise(data = sum(data, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(province = "Spain", label = "{CRPLNDTOTN}", align = "R")
+  parts <- list()
+  if (any(is_prov)) {
+    p_idx <- which(is_prov)
+    dt_p <- data.table::setDT(list(
+      province = prov[p_idx],
+      year = yr[p_idx],
+      data = dat[p_idx]
+    ))
+    agg_p <- dt_p[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("province", "year"),
+      .SDcols = "data"
+    ]
+    data.table::setorderv(agg_p, c("province", "year"), na.last = TRUE)
+    parts[[length(parts) + 1L]] <- agg_p
+  }
+  if (any(is_spain)) {
+    s_idx <- which(is_spain)
+    dt_s <- data.table::setDT(list(year = yr[s_idx], data = dat[s_idx]))
+    agg_s <- dt_s[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = "year",
+      .SDcols = "data"
+    ]
+    data.table::setorderv(agg_s, "year", na.last = TRUE)
+    data.table::set(
+      agg_s,
+      j = "province",
+      value = rep.int("Spain", nrow(agg_s))
+    )
+    parts[[length(parts) + 1L]] <- agg_s
+  }
 
-  dplyr::bind_rows(df_prov, df_spain)
+  if (length(parts) == 0L) {
+    out <- tibble::new_tibble(
+      list(
+        province = prov[0L],
+        year = yr[0L],
+        data = numeric(0L),
+        label = character(0L),
+        align = character(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, df_flow, df_processing_losses))
+  }
+
+  res <- data.table::rbindlist(parts, use.names = TRUE)
+  n_r <- nrow(res)
+  out <- tibble::new_tibble(
+    list(
+      province = res[["province"]],
+      year = res[["year"]],
+      data = res[["data"]],
+      label = rep.int("{CRPLNDTOTN}", n_r),
+      align = rep.int("R", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, df_flow, df_processing_losses)
 }
 
 .assemble_grafs_df <- function(components) {
-  df_final <- components |>
-    purrr::map(\(df) dplyr::mutate(df, data = as.character(data))) |>
-    dplyr::bind_rows() |>
-    dplyr::arrange(province, year, label) |>
-    dplyr::filter(!is.na(province) & !is.na(year)) |>
-    dplyr::mutate(arrowColor = "") |>
-    dplyr::select(province, year, label, data, align, arrowColor)
+  pieces <- lapply(components, \(df) {
+    list(
+      province = .subset2(df, "province"),
+      year = .subset2(df, "year"),
+      label = .subset2(df, "label"),
+      data = as.character(.subset2(df, "data")),
+      align = .subset2(df, "align")
+    )
+  })
+  bound <- data.table::rbindlist(pieces)
+  keep <- !is.na(bound[["province"]]) & !is.na(bound[["year"]])
+  if (!all(keep)) {
+    bound <- bound[keep]
+  }
+  data.table::setorderv(bound, c("province", "year", "label"), na.last = TRUE)
+  data.table::set(bound, j = "arrowColor", value = rep.int("", nrow(bound)))
+  df_final <- tibble::new_tibble(as.list(bound), nrow = nrow(bound))
+  df_final <- do.call(whep_carry_access, c(list(df_final), components))
 
   df_final |>
     .rescale_grafs_labels() |>
@@ -268,14 +372,19 @@ create_grafs_plot_df <- function(
 
   # Coerce only the N-value labels; text tokens such as {PROVINCE_NAME} must
   # keep their original string (as.numeric() would turn them into NA).
-  df_final |>
-    dplyr::mutate(
-      data = dplyr::if_else(
-        label %in% n_labels,
-        as.character(suppressWarnings(as.numeric(data)) / 1000),
-        data
-      )
-    )
+  lbl <- .subset2(df_final, "label")
+  dat <- as.character(.subset2(df_final, "data"))
+  hit <- data.table::chmatch(lbl, n_labels, nomatch = 0L) > 0L
+  if (any(hit)) {
+    dat[hit] <- as.character(suppressWarnings(as.numeric(dat[hit])) / 1000)
+  }
+  out <- if (data.table::is.data.table(df_final)) {
+    data.table::copy(df_final)
+  } else {
+    df_final
+  }
+  out[["data"]] <- dat
+  whep_carry_access(out, df_final)
 }
 
 .add_spain_totals <- function(df_final) {
@@ -304,19 +413,39 @@ create_grafs_plot_df <- function(
     "{AN_LS_OTH}"
   )
 
-  df_missing_spain <- df_final |>
-    dplyr::filter(province != "Spain") |>
-    dplyr::filter(label %in% missing_labels) |>
-    dplyr::mutate(data = as.numeric(data)) |>
-    dplyr::group_by(year, label) |>
-    dplyr::summarise(data = sum(data, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(
-      province = "Spain",
-      align = "R",
-      data = as.character(data)
-    )
-
-  dplyr::bind_rows(df_final, df_missing_spain)
+  prov <- .subset2(df_final, "province")
+  lbl <- .subset2(df_final, "label")
+  keep <- !is.na(prov) &
+    prov != "Spain" &
+    data.table::chmatch(lbl, missing_labels, nomatch = 0L) > 0L
+  if (!any(keep)) {
+    return(df_final)
+  }
+  idx <- which(keep)
+  dt <- data.table::setDT(list(
+    year = .subset2(df_final, "year")[idx],
+    label = lbl[idx],
+    data = as.numeric(.subset2(df_final, "data")[idx])
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "label"),
+    .SDcols = "data"
+  ]
+  data.table::setorderv(agg, c("year", "label"), na.last = TRUE)
+  n_s <- nrow(agg)
+  df_missing_spain <- tibble::new_tibble(
+    list(
+      year = agg[["year"]],
+      label = agg[["label"]],
+      data = as.character(agg[["data"]]),
+      province = rep.int("Spain", n_s),
+      align = rep.int("R", n_s)
+    ),
+    nrow = n_s
+  )
+  out <- dplyr::bind_rows(df_final, df_missing_spain)
+  whep_carry_access(out, df_final)
 }
 
 .collapse_grafs_labels <- function(df_final) {
@@ -354,24 +483,120 @@ create_grafs_plot_df <- function(
     "{KM2_PROVINCE}"
   )
 
-  # `label` is a grouping key, so reduce it to a scalar with dplyr::first()
-  # before testing membership; using the bare (group-length) vector inside
-  # summarise() makes case_when() return >1 value for any multi-row group.
-  df_final |>
-    dplyr::mutate(data_num = suppressWarnings(as.numeric(data))) |>
-    dplyr::group_by(province, year, label) |>
-    dplyr::summarise(
-      data = dplyr::case_when(
-        dplyr::first(label) %in% non_additive_labels & any(!is.na(data_num)) ~
-          as.character(dplyr::first(data_num[!is.na(data_num)])),
-        dplyr::first(label) %in% non_additive_labels ~ dplyr::first(data),
-        all(is.na(data_num)) ~ dplyr::first(data),
-        TRUE ~ as.character(sum(data_num, na.rm = TRUE))
+  prov <- .subset2(df_final, "province")
+  yr <- .subset2(df_final, "year")
+  lbl <- .subset2(df_final, "label")
+  aln <- .subset2(df_final, "align")
+  if (length(prov) == 0L) {
+    out <- tibble::new_tibble(
+      list(
+        province = prov[0L],
+        year = yr[0L],
+        label = lbl[0L],
+        data = character(0L),
+        align = aln[0L],
+        arrowColor = character(0L)
       ),
-      align = dplyr::first(align),
-      arrowColor = "",
-      .groups = "drop"
+      nrow = 0L
     )
+    return(whep_carry_access(out, df_final))
+  }
+
+  dat <- as.character(.subset2(df_final, "data"))
+  data_num <- suppressWarnings(as.numeric(dat))
+  is_num <- !is.na(data_num)
+  is_non_add <- data.table::chmatch(lbl, non_additive_labels, nomatch = 0L) > 0L
+
+  parts <- list()
+  add_idx <- which(!is_non_add)
+  if (length(add_idx) > 0L) {
+    add_dt <- data.table::setDT(list(
+      province = prov[add_idx],
+      year = yr[add_idx],
+      label = lbl[add_idx],
+      data_num = data_num[add_idx],
+      has_num = as.integer(is_num[add_idx])
+    ))
+    add_sum <- add_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("province", "year", "label"),
+      .SDcols = c("data_num", "has_num")
+    ]
+    add_meta <- unique(
+      data.table::setDT(list(
+        province = prov[add_idx],
+        year = yr[add_idx],
+        label = lbl[add_idx],
+        data = dat[add_idx],
+        align = aln[add_idx]
+      )),
+      by = c("province", "year", "label")
+    )
+    out_dat <- add_meta[["data"]]
+    has_n <- add_sum[["has_num"]] > 0L
+    if (any(has_n)) {
+      out_dat[has_n] <- as.character(add_sum[["data_num"]][has_n])
+    }
+    parts[[length(parts) + 1L]] <- data.table::setDT(list(
+      province = add_sum[["province"]],
+      year = add_sum[["year"]],
+      label = add_sum[["label"]],
+      data = out_dat,
+      align = add_meta[["align"]]
+    ))
+  }
+
+  na_idx <- which(is_non_add)
+  if (length(na_idx) > 0L) {
+    na_first <- unique(
+      data.table::setDT(list(
+        province = prov[na_idx],
+        year = yr[na_idx],
+        label = lbl[na_idx],
+        data = dat[na_idx],
+        align = aln[na_idx]
+      )),
+      by = c("province", "year", "label")
+    )
+    out_dat <- na_first[["data"]]
+    num_sub <- na_idx[is_num[na_idx]]
+    if (length(num_sub) > 0L) {
+      na_num <- unique(
+        data.table::setDT(list(
+          province = prov[num_sub],
+          year = yr[num_sub],
+          label = lbl[num_sub],
+          data_num = data_num[num_sub]
+        )),
+        by = c("province", "year", "label")
+      )
+      hit <- na_first[na_num, on = c("province", "year", "label"), which = TRUE]
+      out_dat[hit] <- as.character(na_num[["data_num"]])
+    }
+    parts[[length(parts) + 1L]] <- data.table::setDT(list(
+      province = na_first[["province"]],
+      year = na_first[["year"]],
+      label = na_first[["label"]],
+      data = out_dat,
+      align = na_first[["align"]]
+    ))
+  }
+
+  res <- data.table::rbindlist(parts)
+  data.table::setorderv(res, c("province", "year", "label"), na.last = TRUE)
+  n_r <- nrow(res)
+  out <- tibble::new_tibble(
+    list(
+      province = res[["province"]],
+      year = res[["year"]],
+      label = res[["label"]],
+      data = res[["data"]],
+      align = res[["align"]],
+      arrowColor = rep.int("", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, df_final)
 }
 
 #' Create nitrogen import dataset by province.
@@ -386,27 +611,89 @@ create_grafs_plot_df <- function(
 #' A tibble with columns `province`, `year`, `label`, `data`, and `align`.
 #'
 #' @noRd
+.grafs_complete_grid <- function(
+  df,
+  provs,
+  yrs,
+  lbls,
+  fill_data,
+  fill_align = "L"
+) {
+  if (length(provs) == 0L || length(yrs) == 0L || length(lbls) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        province = provs[0L],
+        year = yrs[0L],
+        label = lbls[0L],
+        data = fill_data[0L],
+        align = fill_align[0L]
+      ),
+      nrow = 0L
+    ))
+  }
+  grid <- data.table::CJ(
+    province = vctrs::vec_sort(unique(provs)),
+    year = vctrs::vec_sort(unique(yrs)),
+    label = vctrs::vec_sort(unique(lbls)),
+    sorted = FALSE,
+    unique = FALSE
+  )
+  src <- data.table::setDT(list(
+    province = .subset2(df, "province"),
+    year = .subset2(df, "year"),
+    label = .subset2(df, "label"),
+    data = .subset2(df, "data"),
+    align = .subset2(df, "align")
+  ))
+  res <- src[grid, on = c("province", "year", "label")]
+  d_col <- res[["data"]]
+  a_col <- res[["align"]]
+  if (anyNA(d_col)) {
+    d_col[is.na(d_col)] <- fill_data
+  }
+  if (anyNA(a_col)) {
+    a_col[is.na(a_col)] <- fill_align
+  }
+  tibble::new_tibble(
+    list(
+      province = res[["province"]],
+      year = res[["year"]],
+      label = res[["label"]],
+      data = d_col,
+      align = a_col
+    ),
+    nrow = nrow(res)
+  )
+}
+
 .create_n_import_df <- function(prov_destiny_df = NULL) {
   if (is.null(prov_destiny_df)) {
     prov_destiny_df <- .combine_prov_nat_destiny()
   }
 
-  item_box_lookup <- whep_read_file("codes_coefs_items_full") |>
-    dplyr::select(item, group) |>
-    dplyr::filter(!is.na(item), !is.na(group)) |>
-    dplyr::distinct() |>
-    dplyr::group_by(item) |>
-    dplyr::summarise(group = dplyr::first(group), .groups = "drop")
+  raw_items <- whep_read_file("codes_coefs_items_full")
+  it_col <- .subset2(raw_items, "item")
+  gp_col <- .subset2(raw_items, "group")
+  ok_it <- !is.na(it_col) & !is.na(gp_col)
+  item_box_lookup <- unique(
+    data.table::setDT(list(item = it_col[ok_it], group = gp_col[ok_it])),
+    by = "item"
+  )
 
   df_n_flows <- prov_destiny_df |>
     .classify_import_flows(item_box_lookup) |>
-    .append_import_aggregates() |>
-    dplyr::mutate(
-      province = Province_name,
-      year = Year,
-      align = "L"
-    ) |>
-    dplyr::select(province, year, label, data, align)
+    .append_import_aggregates()
+  n_fl <- nrow(df_n_flows)
+  df_n_flows <- tibble::new_tibble(
+    list(
+      province = .subset2(df_n_flows, "Province_name"),
+      year = .subset2(df_n_flows, "Year"),
+      label = .subset2(df_n_flows, "label"),
+      data = .subset2(df_n_flows, "data"),
+      align = rep.int("L", n_fl)
+    ),
+    nrow = n_fl
+  )
 
   right_labels <- c(
     "{CROP_POPIMPORT}",
@@ -419,132 +706,166 @@ create_grafs_plot_df <- function(
     "{ORGOT}"
   )
 
-  dplyr::bind_rows(
+  bound <- dplyr::bind_rows(
     df_n_flows,
     .import_animal_products(prov_destiny_df),
     .import_crop_popimport(prov_destiny_df)
-  ) |>
-    tidyr::complete(
-      province,
-      year,
-      label,
-      fill = list(data = 0, align = "L")
-    ) |>
-    dplyr::mutate(
-      align = dplyr::case_when(
-        label %in% right_labels ~ "R",
-        TRUE ~ "L"
-      )
-    )
+  )
+  out <- .grafs_complete_grid(
+    bound,
+    provs = unique(.subset2(bound, "province")),
+    yrs = unique(.subset2(bound, "year")),
+    lbls = unique(.subset2(bound, "label")),
+    fill_data = 0,
+    fill_align = "L"
+  )
+  is_r <- data.table::chmatch(
+    .subset2(out, "label"),
+    right_labels,
+    nomatch = 0L
+  ) >
+    0L
+  out[["align"]] <- ifelse(is_r, "R", "L")
+  whep_carry_access(out, prov_destiny_df)
 }
 
 # Classify each raw import/soil-input flow into its GRAFS label, then aggregate
 # to one N value per province, year and label.
 .classify_import_flows <- function(prov_destiny_df, item_box_lookup) {
-  prov_destiny_df |>
-    dplyr::left_join(item_box_lookup, by = c("Item" = "item")) |>
-    dplyr::mutate(
-      Box_filled = dplyr::case_when(
-        Item %in% c("Holm oak", "Average wood") ~ "semi_natural_agroecosystems",
-        Item == "Fallow" ~ "Cropland",
-        group %in% c("Crop products", "Primary crops", "crop residue") ~
-          "Cropland",
-        group %in% c("Livestock products", "Livestock") ~ "Livestock",
-        group %in% c("Agro-industry", "Fish") ~ group,
-        !is.na(Box) ~ Box,
-        TRUE ~ NA_character_
-      )
-    ) |>
-    dplyr::mutate(
-      label = dplyr::case_when(
-        Box_filled == "Agro-industry" &
-          Origin == "Outside" &
-          Destiny == "livestock_rum" ~
-          "{IMANOTR}",
-        Box_filled == "Agro-industry" &
-          Origin == "Outside" &
-          Destiny == "livestock_mono" ~
-          "{IMANOTM}",
-        Item %in%
-          c(
-            "Milk - Excluding Butter",
-            "Milk, lactation",
-            "Whey",
-            "Butter, Ghee"
-          ) &
-          Origin == "Outside" &
-          Destiny %in% c("population_food", "population_other_uses") ~
-          "{IMPHUMMILK}",
-        Item %in%
-          c(
-            "Bovine Meat",
-            "Mutton & Goat Meat",
-            "Pigmeat",
-            "Poultry Meat",
-            "Meat, Other",
-            "Offals, Edible"
-          ) &
-          Origin == "Outside" &
-          Destiny %in% c("population_food", "population_other_uses") ~
-          "{IMPHUMANMEAT}",
-        Item == "Eggs" &
-          Origin == "Outside" &
-          Destiny %in% c("population_food", "population_other_uses") ~
-          "{IMPHUMANEGGS}",
-        Box_filled == "Fish" &
-          Origin == "Outside" &
-          Destiny %in% c("population_food", "population_other_uses") ~
-          "{IMPHUMFISH}",
-        Box_filled != "Agro-industry" &
-          Origin == "Outside" &
-          Destiny == "livestock_rum" ~
-          "{IMPORT_ANIMALCR_RUM}",
-        Box_filled != "Agro-industry" &
-          Origin == "Outside" &
-          Destiny == "livestock_mono" ~
-          "{IMPORT_ANIMALCR_MONOG}",
-        Origin == "Livestock" &
-          Destiny == "Cropland" ~
-          "{LIVESTOCK_TO_CROPS}",
-        Origin == "Livestock" &
-          Destiny == "semi_natural_agroecosystems" ~
-          "{LIVESTOCK_TO_GRASS}",
-        Origin == "Deposition" &
-          Destiny == "Cropland" ~
-          "{OXDEPCROPS}",
-        Origin == "Fixation" &
-          Destiny == "Cropland" ~
-          "{FIXCR}",
-        Origin == "Synthetic" &
-          Destiny == "Cropland" ~
-          "{SYNTHF}",
-        Origin == "Deposition" &
-          Destiny == "semi_natural_agroecosystems" ~
-          "{OXDEPGRASS}",
-        Origin == "Fixation" &
-          Destiny == "semi_natural_agroecosystems" ~
-          "{FIXGR}",
-        Origin == "Synthetic" &
-          Destiny == "semi_natural_agroecosystems" ~
-          "{SYF_GRASS}",
-        Origin == "People" & Destiny == "Cropland" ~ "{ORGOT}",
-        TRUE ~ NA_character_
-      )
-    ) |>
-    dplyr::filter(!is.na(label)) |>
-    dplyr::group_by(Province_name, Year, label) |>
-    dplyr::summarise(data = sum(MgN, na.rm = TRUE), .groups = "drop")
+  item <- as.character(.subset2(prov_destiny_df, "Item"))
+  box <- as.character(.subset2(prov_destiny_df, "Box"))
+  orig <- as.character(.subset2(prov_destiny_df, "Origin"))
+  dest <- as.character(.subset2(prov_destiny_df, "Destiny"))
+  lk_it <- as.character(.subset2(item_box_lookup, "item"))
+  lk_gp <- as.character(.subset2(item_box_lookup, "group"))
+  grp <- lk_gp[data.table::chmatch(item, lk_it)]
+
+  box_filled <- data.table::fcase(
+    .grafs_in_set(item, c("Holm oak", "Average wood"))                      ,
+    "semi_natural_agroecosystems"                                           ,
+    item == "Fallow"                                                        ,
+    "Cropland"                                                              ,
+    .grafs_in_set(grp, c("Crop products", "Primary crops", "crop residue")) ,
+    "Cropland"                                                              ,
+    .grafs_in_set(grp, c("Livestock products", "Livestock"))                ,
+    "Livestock"                                                             ,
+    .grafs_in_set(grp, c("Agro-industry", "Fish"))                          ,
+    grp                                                                     ,
+    !is.na(box)                                                             ,
+    box                                                                     ,
+    default = NA_character_
+  )
+
+  is_out <- !is.na(orig) & orig == "Outside"
+  is_pop <- !is.na(dest) &
+    (dest == "population_food" | dest == "population_other_uses")
+  is_agro <- !is.na(box_filled) & box_filled == "Agro-industry"
+  not_agro <- !is.na(box_filled) & box_filled != "Agro-industry"
+
+  milk_items <- c(
+    "Milk - Excluding Butter",
+    "Milk, lactation",
+    "Whey",
+    "Butter, Ghee"
+  )
+  meat_items <- c(
+    "Bovine Meat",
+    "Mutton & Goat Meat",
+    "Pigmeat",
+    "Poultry Meat",
+    "Meat, Other",
+    "Offals, Edible"
+  )
+
+  lbl <- data.table::fcase(
+    is_agro & is_out & dest == "livestock_rum"                   ,
+    "{IMANOTR}"                                                  ,
+    is_agro & is_out & dest == "livestock_mono"                  ,
+    "{IMANOTM}"                                                  ,
+    .grafs_in_set(item, milk_items) & is_out & is_pop            ,
+    "{IMPHUMMILK}"                                               ,
+    .grafs_in_set(item, meat_items) & is_out & is_pop            ,
+    "{IMPHUMANMEAT}"                                             ,
+    item == "Eggs" & is_out & is_pop                             ,
+    "{IMPHUMANEGGS}"                                             ,
+    box_filled == "Fish" & is_out & is_pop                       ,
+    "{IMPHUMFISH}"                                               ,
+    not_agro & is_out & dest == "livestock_rum"                  ,
+    "{IMPORT_ANIMALCR_RUM}"                                      ,
+    not_agro & is_out & dest == "livestock_mono"                 ,
+    "{IMPORT_ANIMALCR_MONOG}"                                    ,
+    orig == "Livestock" & dest == "Cropland"                     ,
+    "{LIVESTOCK_TO_CROPS}"                                       ,
+    orig == "Livestock" & dest == "semi_natural_agroecosystems"  ,
+    "{LIVESTOCK_TO_GRASS}"                                       ,
+    orig == "Deposition" & dest == "Cropland"                    ,
+    "{OXDEPCROPS}"                                               ,
+    orig == "Fixation" & dest == "Cropland"                      ,
+    "{FIXCR}"                                                    ,
+    orig == "Synthetic" & dest == "Cropland"                     ,
+    "{SYNTHF}"                                                   ,
+    orig == "Deposition" & dest == "semi_natural_agroecosystems" ,
+    "{OXDEPGRASS}"                                               ,
+    orig == "Fixation" & dest == "semi_natural_agroecosystems"   ,
+    "{FIXGR}"                                                    ,
+    orig == "Synthetic" & dest == "semi_natural_agroecosystems"  ,
+    "{SYF_GRASS}"                                                ,
+    orig == "People" & dest == "Cropland"                        ,
+    "{ORGOT}"                                                    ,
+    default = NA_character_
+  )
+
+  keep <- !is.na(lbl)
+  if (!any(keep)) {
+    out <- tibble::new_tibble(
+      list(
+        Province_name = .subset2(prov_destiny_df, "Province_name")[0L],
+        Year = .subset2(prov_destiny_df, "Year")[0L],
+        label = character(0L),
+        data = numeric(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, prov_destiny_df))
+  }
+  idx <- which(keep)
+  dt <- data.table::setDT(list(
+    Province_name = .subset2(prov_destiny_df, "Province_name")[idx],
+    Year = .subset2(prov_destiny_df, "Year")[idx],
+    label = lbl[idx],
+    data = as.numeric(.subset2(prov_destiny_df, "MgN")[idx])
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Province_name", "Year", "label"),
+    .SDcols = "data"
+  ]
+  data.table::setorderv(
+    agg,
+    c("Province_name", "Year", "label"),
+    na.last = TRUE
+  )
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, prov_destiny_df)
 }
 
 # Bind the classified flows with the derived roll-up labels (combined
 # fixation+deposition, total animal-crop imports, total synthetic, total
 # non-food agro-industry imports).
 .append_import_aggregates <- function(df_n_flows) {
-  df_synth_total <- df_n_flows |>
-    dplyr::filter(label == "{SYNTHF}") |>
-    dplyr::mutate(label = "{SYNTHF_TOTAL}")
+  lbl <- .subset2(df_n_flows, "label")
+  syn_idx <- which(!is.na(lbl) & lbl == "{SYNTHF}")
+  df_synth_total <- tibble::new_tibble(
+    list(
+      Province_name = .subset2(df_n_flows, "Province_name")[syn_idx],
+      Year = .subset2(df_n_flows, "Year")[syn_idx],
+      label = rep.int("{SYNTHF_TOTAL}", length(syn_idx)),
+      data = .subset2(df_n_flows, "data")[syn_idx]
+    ),
+    nrow = length(syn_idx)
+  )
 
-  dplyr::bind_rows(
+  out <- dplyr::bind_rows(
     df_n_flows,
     .sum_import_labels(
       df_n_flows,
@@ -564,52 +885,101 @@ create_grafs_plot_df <- function(
     df_synth_total,
     .sum_import_labels(df_n_flows, c("{IMANOTR}", "{IMANOTM}"), "{IMANOT}")
   )
+  whep_carry_access(out, df_n_flows)
 }
 
 .sum_import_labels <- function(df_n_flows, from, to) {
-  df_n_flows |>
-    dplyr::filter(label %in% from) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(data = sum(data), .groups = "drop") |>
-    dplyr::mutate(label = to)
+  keep <- data.table::chmatch(
+    .subset2(df_n_flows, "label"),
+    from,
+    nomatch = 0L
+  ) >
+    0L
+  if (!any(keep)) {
+    return(tibble::new_tibble(
+      list(
+        Province_name = .subset2(df_n_flows, "Province_name")[0L],
+        Year = .subset2(df_n_flows, "Year")[0L],
+        data = numeric(0L),
+        label = character(0L)
+      ),
+      nrow = 0L
+    ))
+  }
+  idx <- which(keep)
+  dt <- data.table::setDT(list(
+    Province_name = .subset2(df_n_flows, "Province_name")[idx],
+    Year = .subset2(df_n_flows, "Year")[idx],
+    data = .subset2(df_n_flows, "data")[idx]
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("Province_name", "Year"),
+    .SDcols = "data"
+  ]
+  data.table::setorderv(agg, c("Province_name", "Year"), na.last = TRUE)
+  n_r <- nrow(agg)
+  tibble::new_tibble(
+    list(
+      Province_name = agg[["Province_name"]],
+      Year = agg[["Year"]],
+      data = agg[["data"]],
+      label = rep.int(to, n_r)
+    ),
+    nrow = n_r
+  )
 }
 
 # Imported animal and fish products consumed by the population ({IMPHMANA}).
 .import_animal_products <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Origin == "Outside",
-      Destiny %in% c("population_food", "population_other_uses"),
-      Box %in% c("Livestock", "Fish")
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(data = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(
-      label = "{IMPHMANA}",
-      province = Province_name,
-      year = Year,
-      align = "L"
-    ) |>
-    dplyr::select(province, year, label, data, align)
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  box <- .subset2(prov_destiny_df, "Box")
+  keep <- !is.na(orig) &
+    orig == "Outside" &
+    !is.na(dest) &
+    (dest == "population_food" | dest == "population_other_uses") &
+    !is.na(box) &
+    (box == "Livestock" | box == "Fish")
+  agg <- .grafs_sum_by(prov_destiny_df, c("Province_name", "Year"), "MgN", keep)
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      label = rep.int("{IMPHMANA}", n_r),
+      data = agg[["MgN"]],
+      align = rep.int("L", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 # Imported cropland products consumed by the population ({CROP_POPIMPORT}).
 .import_crop_popimport <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Box == "Cropland",
-      Origin == "Outside",
-      Destiny %in% c("population_food", "population_other_uses")
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(data = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(
-      label = "{CROP_POPIMPORT}",
-      province = Province_name,
-      year = Year,
-      align = "R"
-    ) |>
-    dplyr::select(province, year, label, data, align)
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  box <- .subset2(prov_destiny_df, "Box")
+  keep <- !is.na(box) &
+    box == "Cropland" &
+    !is.na(orig) &
+    orig == "Outside" &
+    !is.na(dest) &
+    (dest == "population_food" | dest == "population_other_uses")
+  agg <- .grafs_sum_by(prov_destiny_df, c("Province_name", "Year"), "MgN", keep)
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      label = rep.int("{CROP_POPIMPORT}", n_r),
+      data = agg[["MgN"]],
+      align = rep.int("R", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create livestock units (LU) dataset.
@@ -703,120 +1073,13 @@ create_grafs_plot_df <- function(
   non_permanent_biomass <- .biomass_of_type(crop_lookup, "non_permanent")
 
   forest_land <- c("Forest_low", "Forest_high", "Dehesa")
-
-  df_area <- n_balance |>
-    dplyr::filter(LandUse %in% c("Cropland", forest_land)) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(
-      FORha = .sum_land_area(
-        Area_ygpit_ha,
-        LandUse %in% forest_land
-      ),
-      FORMha = FORha / 1e6,
-      FORN = .sum_land_n(
-        Prod_MgN,
-        UsedResidue_MgN,
-        GrazedWeeds_MgN,
-        LandUse %in% forest_land
-      ),
-      PERiha = .sum_land_area(
-        Area_ygpit_ha,
-        .is_crop(
-          LandUse,
-          Name_biomass,
-          permanent_biomass,
-          Irrig_cat,
-          "Irrigated"
-        )
-      ),
-      PERrha = .sum_land_area(
-        Area_ygpit_ha,
-        .is_crop(LandUse, Name_biomass, permanent_biomass, Irrig_cat, "Rainfed")
-      ),
-      PERiMha = PERiha / 1e6,
-      PERrMha = PERrha / 1e6,
-      HORiha = .sum_land_area(
-        Area_ygpit_ha,
-        .is_crop(
-          LandUse,
-          Name_biomass,
-          horticulture_biomass,
-          Irrig_cat,
-          "Irrigated"
-        )
-      ),
-      HORrha = .sum_land_area(
-        Area_ygpit_ha,
-        .is_crop(
-          LandUse,
-          Name_biomass,
-          horticulture_biomass,
-          Irrig_cat,
-          "Rainfed"
-        )
-      ),
-      HORiMha = HORiha / 1e6,
-      HORrMha = HORrha / 1e6,
-      HORiN = .sum_land_n(
-        Prod_MgN,
-        UsedResidue_MgN,
-        GrazedWeeds_MgN,
-        .is_crop(
-          LandUse,
-          Name_biomass,
-          horticulture_biomass,
-          Irrig_cat,
-          "Irrigated"
-        )
-      ),
-      HORrN = .sum_land_n(
-        Prod_MgN,
-        UsedResidue_MgN,
-        GrazedWeeds_MgN,
-        .is_crop(
-          LandUse,
-          Name_biomass,
-          horticulture_biomass,
-          Irrig_cat,
-          "Rainfed"
-        )
-      ),
-      NPEiha = .sum_land_area(
-        Area_ygpit_ha,
-        .is_crop(
-          LandUse,
-          Name_biomass,
-          non_permanent_biomass,
-          Irrig_cat,
-          "Irrigated"
-        )
-      ),
-      NPErha = .sum_land_area(
-        Area_ygpit_ha,
-        .is_crop(
-          LandUse,
-          Name_biomass,
-          non_permanent_biomass,
-          Irrig_cat,
-          "Rainfed"
-        )
-      ),
-      NPEiMha = NPEiha / 1e6,
-      NPErMha = NPErha / 1e6,
-      .groups = "drop"
-    ) |>
-    tidyr::pivot_longer(
-      -c(Province_name, Year),
-      names_to = "var",
-      values_to = "data"
-    ) |>
-    dplyr::mutate(
-      label = paste0("{", var, "}"),
-      province = Province_name,
-      year = Year,
-      align = "R"
-    ) |>
-    dplyr::select(province, year, label, data, align)
+  df_area <- .create_land_area_df(
+    n_balance,
+    forest_land,
+    permanent_biomass,
+    horticulture_biomass,
+    non_permanent_biomass
+  )
 
   df_crop_type_n <- .create_crop_type_n_df(
     prov_destiny_df,
@@ -827,6 +1090,161 @@ create_grafs_plot_df <- function(
   )
 
   dplyr::bind_rows(df_area, df_crop_type_n)
+}
+
+.grafs_wide_to_long <- function(
+  prov,
+  yr,
+  val_cols,
+  labels,
+  align_val
+) {
+  n_g <- length(prov)
+  n_v <- length(labels)
+  if (n_g == 0L || n_v == 0L) {
+    return(tibble::new_tibble(
+      list(
+        province = prov[0L],
+        year = yr[0L],
+        label = character(0L),
+        data = numeric(0L),
+        align = character(0L)
+      ),
+      nrow = 0L
+    ))
+  }
+  mat <- do.call(rbind, val_cols)
+  total_n <- n_g * n_v
+  tibble::new_tibble(
+    list(
+      province = rep(prov, each = n_v),
+      year = rep(yr, each = n_v),
+      label = rep.int(labels, n_g),
+      data = as.numeric(mat),
+      align = rep.int(align_val, total_n)
+    ),
+    nrow = total_n
+  )
+}
+
+.create_land_area_df <- function(
+  n_balance,
+  forest_land,
+  permanent_biomass,
+  horticulture_biomass,
+  non_permanent_biomass
+) {
+  lu <- as.character(.subset2(n_balance, "LandUse"))
+  keep <- data.table::chmatch(lu, c("Cropland", forest_land), nomatch = 0L) > 0L
+  if (!any(keep)) {
+    out <- tibble::new_tibble(
+      list(
+        province = .subset2(n_balance, "Province_name")[0L],
+        year = .subset2(n_balance, "Year")[0L],
+        label = character(0L),
+        data = numeric(0L),
+        align = character(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, n_balance))
+  }
+  idx <- which(keep)
+  lu_k <- lu[idx]
+  nb_k <- as.character(.subset2(n_balance, "Name_biomass")[idx])
+  ir_k <- as.character(.subset2(n_balance, "Irrig_cat")[idx])
+  area_k <- as.numeric(.subset2(n_balance, "Area_ygpit_ha")[idx])
+  tot_n <- as.numeric(.subset2(n_balance, "Prod_MgN")[idx]) +
+    as.numeric(.subset2(n_balance, "UsedResidue_MgN")[idx]) +
+    as.numeric(.subset2(n_balance, "GrazedWeeds_MgN")[idx])
+
+  is_for <- data.table::chmatch(lu_k, forest_land, nomatch = 0L) > 0L
+  is_crp <- !is.na(lu_k) & lu_k == "Cropland"
+  is_irr <- is_crp & !is.na(ir_k) & ir_k == "Irrigated"
+  is_rnf <- is_crp & !is.na(ir_k) & ir_k == "Rainfed"
+  is_per <- data.table::chmatch(nb_k, permanent_biomass, nomatch = 0L) > 0L
+  is_hor <- data.table::chmatch(nb_k, horticulture_biomass, nomatch = 0L) > 0L
+  is_npe <- data.table::chmatch(nb_k, non_permanent_biomass, nomatch = 0L) > 0L
+
+  val_names <- c(
+    "FORha",
+    "FORN",
+    "PERiha",
+    "PERrha",
+    "HORiha",
+    "HORrha",
+    "HORiN",
+    "HORrN",
+    "NPEiha",
+    "NPErha"
+  )
+  dt <- data.table::setDT(list(
+    Province_name = .subset2(n_balance, "Province_name")[idx],
+    Year = .subset2(n_balance, "Year")[idx],
+    FORha = data.table::fifelse(is_for, area_k, NA_real_),
+    FORN = data.table::fifelse(is_for, tot_n, NA_real_),
+    PERiha = data.table::fifelse(is_per & is_irr, area_k, NA_real_),
+    PERrha = data.table::fifelse(is_per & is_rnf, area_k, NA_real_),
+    HORiha = data.table::fifelse(is_hor & is_irr, area_k, NA_real_),
+    HORrha = data.table::fifelse(is_hor & is_rnf, area_k, NA_real_),
+    HORiN = data.table::fifelse(is_hor & is_irr, tot_n, NA_real_),
+    HORrN = data.table::fifelse(is_hor & is_rnf, tot_n, NA_real_),
+    NPEiha = data.table::fifelse(is_npe & is_irr, area_k, NA_real_),
+    NPErha = data.table::fifelse(is_npe & is_rnf, area_k, NA_real_)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Province_name", "Year"),
+    .SDcols = val_names
+  ]
+  data.table::setorderv(agg, c("Province_name", "Year"), na.last = TRUE)
+
+  val_cols <- list(
+    agg[["FORha"]],
+    agg[["FORha"]] / 1e6,
+    agg[["FORN"]],
+    agg[["PERiha"]],
+    agg[["PERrha"]],
+    agg[["PERiha"]] / 1e6,
+    agg[["PERrha"]] / 1e6,
+    agg[["HORiha"]],
+    agg[["HORrha"]],
+    agg[["HORiha"]] / 1e6,
+    agg[["HORrha"]] / 1e6,
+    agg[["HORiN"]],
+    agg[["HORrN"]],
+    agg[["NPEiha"]],
+    agg[["NPErha"]],
+    agg[["NPEiha"]] / 1e6,
+    agg[["NPErha"]] / 1e6
+  )
+  labels <- c(
+    "{FORha}",
+    "{FORMha}",
+    "{FORN}",
+    "{PERiha}",
+    "{PERrha}",
+    "{PERiMha}",
+    "{PERrMha}",
+    "{HORiha}",
+    "{HORrha}",
+    "{HORiMha}",
+    "{HORrMha}",
+    "{HORiN}",
+    "{HORrN}",
+    "{NPEiha}",
+    "{NPErha}",
+    "{NPEiMha}",
+    "{NPErMha}"
+  )
+  out <- .grafs_wide_to_long(
+    agg[["Province_name"]],
+    agg[["Year"]],
+    val_cols,
+    labels,
+    "R"
+  )
+  whep_carry_access(out, n_balance)
 }
 
 .biomass_of_type <- function(crop_lookup, type) {
@@ -875,12 +1293,6 @@ create_grafs_plot_df <- function(
     .biomass_of_type(crop_lookup, "non_permanent"),
     .biomass_of_type(crop_lookup, "horticulture")
   )
-
-  # n_balance_ygpit_all only has provincial rows (confirmed: no "Spain" row
-  # at all), so any share computed straight from it silently produces
-  # nothing for the national totals. Synthesize a national row by summing
-  # the provinces, so shares are available at both levels.
-  n_balance_full <- .add_national_n_balance(n_balance)
 
   # The explicit legacy method pools these residue items and allocates them
   # below via .compute_residue_shares() (borrowing n_balance's per-crop
@@ -971,33 +1383,6 @@ create_grafs_plot_df <- function(
   }
   cropland_flows_raw <- dplyr::bind_rows(primary_rows, processed_rows)
 
-  # Byproduct rows carry Irrig_cat = NA (confirmed empirically -- they don't
-  # inherit the parent crop's irrigation status), so they'd never match
-  # Irrig_cat == "Irrigated"/"Rainfed" below even after the Name_biomass
-  # remap above. Split each byproduct's N between Irrigated/Rainfed using
-  # that specific parent crop's own production split from n_balance,
-  # falling back to a 50/50 split where no matching n_balance data exists.
-  irrigation_shares <- .compute_irrigation_shares(n_balance_full)
-
-  byproduct_rows <- cropland_flows_raw |>
-    dplyr::filter(is_byproduct) |>
-    dplyr::select(-Irrig_cat) |>
-    dplyr::cross_join(tibble::tibble(Irrig_cat = c("Irrigated", "Rainfed"))) |>
-    .grafs_join_support(
-      irrigation_shares,
-      extra = c("Name_biomass", "Irrig_cat")
-    ) |>
-    dplyr::mutate(
-      share = dplyr::coalesce(share, 0.5),
-      MgN = MgN * share
-    ) |>
-    dplyr::select(-share)
-
-  cropland_flows <- dplyr::bind_rows(
-    cropland_flows_raw |> dplyr::filter(!is_byproduct),
-    byproduct_rows
-  )
-
   # Straw, other crop residues, and brans have no single parent crop (their
   # `proc`/`comm_code` are NA in codes_coefs_items_full), so their N can't be
   # remapped directly (residue_items, defined above, is also excluded from
@@ -1012,60 +1397,222 @@ create_grafs_plot_df <- function(
   # .create_n_input_df()'s broader {GREHN} sum (any Item with
   # Irrig_cat == "Greenhouse"), so including them here would double-count
   # them once reallocated across PERiN/PERrN/NPEiN/NPErN below.
-  residue_total <- prov_destiny_df |>
-    dplyr::filter(
-      Origin == "Cropland",
-      Destiny != "aquaculture",
-      Item %in% residue_items,
-      !(Irrig_cat %in% "Greenhouse")
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(residue_mgn = sum(MgN, na.rm = TRUE), .groups = "drop")
+  residue_total <- if (length(residue_items) > 0L) {
+    orig_pd <- .subset2(prov_destiny_df, "Origin")
+    dest_pd <- .subset2(prov_destiny_df, "Destiny")
+    item_pd <- as.character(.subset2(prov_destiny_df, "Item"))
+    ir_pd <- as.character(.subset2(prov_destiny_df, "Irrig_cat"))
+    res_keep <- !is.na(orig_pd) &
+      orig_pd == "Cropland" &
+      !is.na(dest_pd) &
+      dest_pd != "aquaculture" &
+      .grafs_in_set(item_pd, residue_items) &
+      (is.na(ir_pd) | ir_pd != "Greenhouse")
+    res_agg <- .grafs_sum_by(
+      prov_destiny_df,
+      c("Province_name", "Year"),
+      "MgN",
+      res_keep
+    )
+    tibble::new_tibble(
+      list(
+        Province_name = res_agg[["Province_name"]],
+        Year = res_agg[["Year"]],
+        residue_mgn = res_agg[["MgN"]]
+      ),
+      nrow = nrow(res_agg)
+    )
+  } else {
+    tibble::new_tibble(
+      list(
+        Province_name = .subset2(prov_destiny_df, "Province_name")[0L],
+        Year = .subset2(prov_destiny_df, "Year")[0L],
+        residue_mgn = numeric(0L)
+      ),
+      nrow = 0L
+    )
+  }
+
+  # Only build n_balance_full and share tables when byproducts or pooled
+  # residues actually need them (processing_origin uses neither).
+  has_byproducts <- any(cropland_flows_raw[["is_byproduct"]])
+  has_residues <- nrow(residue_total) > 0L
+  n_balance_full <- if (has_byproducts || has_residues) {
+    # n_balance_ygpit_all only has provincial rows (confirmed: no "Spain" row
+    # at all), so any share computed straight from it silently produces
+    # nothing for the national totals. Synthesize a national row by summing
+    # the provinces, so shares are available at both levels.
+    .add_national_n_balance(n_balance)
+  } else {
+    NULL
+  }
+
+  # Byproduct rows carry Irrig_cat = NA (confirmed empirically -- they don't
+  # inherit the parent crop's irrigation status), so they'd never match
+  # Irrig_cat == "Irrigated"/"Rainfed" below even after the Name_biomass
+  # remap above. Split each byproduct's N between Irrigated/Rainfed using
+  # that specific parent crop's own production split from n_balance,
+  # falling back to a 50/50 split where no matching n_balance data exists.
+  if (has_byproducts) {
+    irrigation_shares <- .compute_irrigation_shares(n_balance_full)
+    byproduct_rows <- cropland_flows_raw |>
+      dplyr::filter(is_byproduct) |>
+      dplyr::select(-Irrig_cat) |>
+      dplyr::cross_join(tibble::tibble(
+        Irrig_cat = c("Irrigated", "Rainfed")
+      )) |>
+      .grafs_join_support(
+        irrigation_shares,
+        extra = c("Name_biomass", "Irrig_cat")
+      ) |>
+      dplyr::mutate(
+        share = dplyr::coalesce(share, 0.5),
+        MgN = MgN * share
+      ) |>
+      dplyr::select(-share)
+
+    cropland_flows <- dplyr::bind_rows(
+      cropland_flows_raw |> dplyr::filter(!is_byproduct),
+      byproduct_rows
+    )
+  } else {
+    cropland_flows <- cropland_flows_raw
+  }
 
   # {GREHN} itself is computed separately in .create_n_input_df(); the
   # shares from .compute_residue_shares() already exclude greenhouse
   # entirely (not just from the output), so no further filtering is needed
   # here to avoid double-counting it.
-  residue_shares <- .compute_residue_shares(n_balance_full, crop_lookup)
-  .check_grafs_residue_support(residue_total, residue_shares)
-  residue_alloc <- residue_total |>
-    .grafs_join_support(residue_shares, relationship = "one-to-many") |>
-    dplyr::mutate(data = dplyr::coalesce(residue_mgn, 0) * share) |>
-    dplyr::select(Province_name, Year, var = crop_group, data)
+  residue_alloc <- if (has_residues) {
+    residue_shares <- .compute_residue_shares(n_balance_full, crop_lookup)
+    .check_grafs_residue_support(residue_total, residue_shares)
+    residue_total |>
+      .grafs_join_support(residue_shares, relationship = "one-to-many") |>
+      dplyr::mutate(data = dplyr::coalesce(residue_mgn, 0) * share) |>
+      dplyr::select(Province_name, Year, var = crop_group, data)
+  } else {
+    tibble::new_tibble(
+      list(
+        Province_name = .subset2(prov_destiny_df, "Province_name")[0L],
+        Year = .subset2(prov_destiny_df, "Year")[0L],
+        var = character(0L),
+        data = numeric(0L)
+      ),
+      nrow = 0L
+    )
+  }
 
-  result <- dplyr::bind_rows(
-    .sum_crop_type_n(cropland_flows, permanent_biomass, "Irrigated") |>
-      dplyr::mutate(var = "PERiN"),
-    .sum_crop_type_n(cropland_flows, permanent_biomass, "Rainfed") |>
-      dplyr::mutate(var = "PERrN"),
-    .sum_crop_type_n(cropland_flows, non_permanent_biomass, "Irrigated") |>
-      dplyr::mutate(var = "NPEiN"),
-    .sum_crop_type_n(cropland_flows, non_permanent_biomass, "Rainfed") |>
-      dplyr::mutate(var = "NPErN"),
-    # Only processed greenhouse outputs are added here; primary greenhouse
-    # flows already enter GREHN in .create_n_input_df().
-    processed_rows |>
-      dplyr::filter(Irrig_cat == "Greenhouse") |>
-      dplyr::summarise(data = sum(MgN), .by = c(Province_name, Year)) |>
-      dplyr::mutate(var = "GREHN"),
-    residue_alloc
-  ) |>
-    dplyr::group_by(Province_name, Year, var) |>
-    dplyr::summarise(data = sum(data, na.rm = TRUE), .groups = "drop")
+  cf_nb <- as.character(.subset2(cropland_flows, "Name_biomass"))
+  cf_ir <- as.character(.subset2(cropland_flows, "Irrig_cat"))
+  is_per <- .grafs_in_set(cf_nb, permanent_biomass)
+  is_npe <- .grafs_in_set(cf_nb, non_permanent_biomass)
+  cf_var <- data.table::fcase(
+    is_per & cf_ir == "Irrigated" ,
+    "PERiN"                       ,
+    is_per & cf_ir == "Rainfed"   ,
+    "PERrN"                       ,
+    is_npe & cf_ir == "Irrigated" ,
+    "NPEiN"                       ,
+    is_npe & cf_ir == "Rainfed"   ,
+    "NPErN"                       ,
+    default = NA_character_
+  )
+  cf_ok <- !is.na(cf_var)
+  cf_sum <- if (any(cf_ok)) {
+    cf_idx <- which(cf_ok)
+    cf_dt <- data.table::setDT(list(
+      Province_name = .subset2(cropland_flows, "Province_name")[cf_idx],
+      Year = .subset2(cropland_flows, "Year")[cf_idx],
+      var = cf_var[cf_idx],
+      data = as.numeric(.subset2(cropland_flows, "MgN")[cf_idx])
+    ))
+    cf_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Province_name", "Year", "var"),
+      .SDcols = "data"
+    ]
+  } else {
+    data.table::setDT(list(
+      Province_name = .subset2(cropland_flows, "Province_name")[0L],
+      Year = .subset2(cropland_flows, "Year")[0L],
+      var = character(0L),
+      data = numeric(0L)
+    ))
+  }
+
+  # Only processed greenhouse outputs are added here; primary greenhouse
+  # flows already enter GREHN in .create_n_input_df().
+  pr_ir <- as.character(.subset2(processed_rows, "Irrig_cat"))
+  gh_ok <- !is.na(pr_ir) & pr_ir == "Greenhouse"
+  gh_sum <- if (any(gh_ok)) {
+    gh_idx <- which(gh_ok)
+    gh_dt <- data.table::setDT(list(
+      Province_name = .subset2(processed_rows, "Province_name")[gh_idx],
+      Year = .subset2(processed_rows, "Year")[gh_idx],
+      data = as.numeric(.subset2(processed_rows, "MgN")[gh_idx])
+    ))
+    gh_agg <- gh_dt[,
+      lapply(.SD, sum),
+      by = c("Province_name", "Year"),
+      .SDcols = "data"
+    ]
+    data.table::set(gh_agg, j = "var", value = rep.int("GREHN", nrow(gh_agg)))
+    gh_agg
+  } else {
+    data.table::setDT(list(
+      Province_name = .subset2(processed_rows, "Province_name")[0L],
+      Year = .subset2(processed_rows, "Year")[0L],
+      var = character(0L),
+      data = numeric(0L)
+    ))
+  }
+
+  all_dt <- data.table::rbindlist(
+    list(cf_sum, gh_sum, residue_alloc),
+    use.names = TRUE
+  )
+  if (nrow(all_dt) > 0L) {
+    res_dt <- all_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Province_name", "Year", "var"),
+      .SDcols = "data"
+    ]
+    data.table::setorderv(
+      res_dt,
+      c("Province_name", "Year", "var"),
+      na.last = TRUE
+    )
+    result <- tibble::new_tibble(as.list(res_dt), nrow = nrow(res_dt))
+  } else {
+    result <- tibble::new_tibble(
+      list(
+        Province_name = .subset2(prov_destiny_df, "Province_name")[0L],
+        Year = .subset2(prov_destiny_df, "Year")[0L],
+        var = character(0L),
+        data = numeric(0L)
+      ),
+      nrow = 0L
+    )
+  }
+
   if (method_crop_allocation == "processing_origin") {
     .check_crop_type_coverage(
       cropland_raw |> dplyr::filter(!Irrig_cat %in% "Greenhouse"),
       result
     )
   }
-  result |>
-    dplyr::mutate(
-      label = paste0("{", var, "}"),
-      province = Province_name,
-      year = Year,
-      align = "R"
-    ) |>
-    dplyr::select(province, year, label, data, align)
+  n_r <- nrow(result)
+  out <- tibble::new_tibble(
+    list(
+      province = .subset2(result, "Province_name"),
+      year = .subset2(result, "Year"),
+      label = paste0("{", .subset2(result, "var"), "}"),
+      data = .subset2(result, "data"),
+      align = rep.int("R", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df, n_balance)
 }
 
 #' Add a synthesized national ("Spain") row to n_balance_ygpit_all.
@@ -1084,17 +1631,26 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .add_national_n_balance <- function(n_balance) {
-  national <- n_balance |>
-    dplyr::group_by(Year, LandUse, Name_biomass, Irrig_cat) |>
-    dplyr::summarise(
-      Prod_MgN = sum(Prod_MgN, na.rm = TRUE),
-      UsedResidue_MgN = sum(UsedResidue_MgN, na.rm = TRUE),
-      GrazedWeeds_MgN = sum(GrazedWeeds_MgN, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    dplyr::mutate(Province_name = "Spain")
-
-  dplyr::bind_rows(n_balance, national)
+  if (nrow(n_balance) == 0L) {
+    return(n_balance)
+  }
+  dt <- data.table::setDT(list(
+    Year = .subset2(n_balance, "Year"),
+    LandUse = .subset2(n_balance, "LandUse"),
+    Name_biomass = .subset2(n_balance, "Name_biomass"),
+    Irrig_cat = .subset2(n_balance, "Irrig_cat"),
+    Prod_MgN = as.numeric(.subset2(n_balance, "Prod_MgN")),
+    UsedResidue_MgN = as.numeric(.subset2(n_balance, "UsedResidue_MgN")),
+    GrazedWeeds_MgN = as.numeric(.subset2(n_balance, "GrazedWeeds_MgN"))
+  ))
+  by_cols <- c("Year", "LandUse", "Name_biomass", "Irrig_cat")
+  val_cols <- c("Prod_MgN", "UsedResidue_MgN", "GrazedWeeds_MgN")
+  nat <- dt[, lapply(.SD, sum, na.rm = TRUE), by = by_cols, .SDcols = val_cols]
+  data.table::setorderv(nat, by_cols, na.last = TRUE)
+  data.table::set(nat, j = "Province_name", value = rep.int("Spain", nrow(nat)))
+  nat_tbl <- tibble::new_tibble(as.list(nat), nrow = nrow(nat))
+  out <- dplyr::bind_rows(n_balance, nat_tbl)
+  whep_carry_access(out, n_balance)
 }
 
 #' Compute each processed item's real parent-crop shares, from processing
@@ -1171,25 +1727,62 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .compute_irrigation_shares <- function(n_balance_full) {
-  n_balance_full |>
-    dplyr::filter(
-      LandUse == "Cropland",
-      Irrig_cat %in% c("Irrigated", "Rainfed")
-    ) |>
-    dplyr::group_by(Province_name, Year, Name_biomass, Irrig_cat) |>
-    dplyr::summarise(prod = sum(Prod_MgN, na.rm = TRUE), .groups = "drop") |>
-    tidyr::complete(
-      tidyr::nesting(Province_name, Year, Name_biomass),
-      Irrig_cat = c("Irrigated", "Rainfed"),
-      fill = list(prod = 0)
-    ) |>
-    dplyr::group_by(Province_name, Year, Name_biomass) |>
-    dplyr::mutate(
-      total = sum(prod),
-      share = dplyr::if_else(total > 0, prod / total, 0.5)
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::select(Province_name, Year, Name_biomass, Irrig_cat, share)
+  lu <- as.character(.subset2(n_balance_full, "LandUse"))
+  ir <- as.character(.subset2(n_balance_full, "Irrig_cat"))
+  keep <- !is.na(lu) &
+    lu == "Cropland" &
+    !is.na(ir) &
+    (ir == "Irrigated" | ir == "Rainfed")
+  if (!any(keep)) {
+    out <- tibble::new_tibble(
+      list(
+        Province_name = .subset2(n_balance_full, "Province_name")[0L],
+        Year = .subset2(n_balance_full, "Year")[0L],
+        Name_biomass = .subset2(n_balance_full, "Name_biomass")[0L],
+        Irrig_cat = character(0L),
+        share = numeric(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, n_balance_full))
+  }
+  idx <- which(keep)
+  is_irr <- ir[idx] == "Irrigated"
+  prod <- as.numeric(.subset2(n_balance_full, "Prod_MgN")[idx])
+  dt <- data.table::setDT(list(
+    Province_name = .subset2(n_balance_full, "Province_name")[idx],
+    Year = .subset2(n_balance_full, "Year")[idx],
+    Name_biomass = .subset2(n_balance_full, "Name_biomass")[idx],
+    prod_irr = data.table::fifelse(is_irr, prod, NA_real_),
+    prod_rnf = data.table::fifelse(is_irr, NA_real_, prod)
+  ))
+  by_cols <- c("Province_name", "Year", "Name_biomass")
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = by_cols,
+    .SDcols = c("prod_irr", "prod_rnf")
+  ]
+  data.table::setorderv(agg, by_cols, na.last = TRUE)
+  n_g <- nrow(agg)
+  p_i <- agg[["prod_irr"]]
+  p_r <- agg[["prod_rnf"]]
+  tot <- p_i + p_r
+  sh_i <- ifelse(tot > 0, p_i / tot, 0.5)
+  sh_r <- ifelse(tot > 0, p_r / tot, 0.5)
+  sh <- numeric(2L * n_g)
+  sh[seq.int(1L, 2L * n_g, by = 2L)] <- sh_i
+  sh[seq.int(2L, 2L * n_g, by = 2L)] <- sh_r
+  out <- tibble::new_tibble(
+    list(
+      Province_name = rep(agg[["Province_name"]], each = 2L),
+      Year = rep(agg[["Year"]], each = 2L),
+      Name_biomass = rep(agg[["Name_biomass"]], each = 2L),
+      Irrig_cat = rep.int(c("Irrigated", "Rainfed"), n_g),
+      share = sh
+    ),
+    nrow = 2L * n_g
+  )
+  whep_carry_access(out, n_balance_full)
 }
 
 #' Compute per province/year crop-type shares of residue N from n_balance.
@@ -1223,37 +1816,80 @@ create_grafs_plot_df <- function(
     .biomass_of_type(crop_lookup, "horticulture")
   )
 
-  n_balance |>
-    dplyr::filter(
-      LandUse == "Cropland",
-      Irrig_cat %in% c("Irrigated", "Rainfed")
-    ) |>
-    dplyr::mutate(
-      crop_group = dplyr::case_when(
-        Name_biomass %in% permanent_biomass & Irrig_cat == "Irrigated" ~
-          "PERiN",
-        Name_biomass %in% permanent_biomass & Irrig_cat == "Rainfed" ~
-          "PERrN",
-        Name_biomass %in% non_permanent_biomass & Irrig_cat == "Irrigated" ~
-          "NPEiN",
-        Name_biomass %in% non_permanent_biomass & Irrig_cat == "Rainfed" ~
-          "NPErN",
-        TRUE ~ NA_character_
-      )
-    ) |>
-    dplyr::filter(!is.na(crop_group)) |>
-    dplyr::group_by(Province_name, Year, crop_group) |>
-    dplyr::summarise(
-      residue = sum(UsedResidue_MgN, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::mutate(
-      total = sum(residue),
-      share = dplyr::if_else(total > 0, residue / total, 0)
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::select(Province_name, Year, crop_group, share)
+  lu <- as.character(.subset2(n_balance, "LandUse"))
+  ir <- as.character(.subset2(n_balance, "Irrig_cat"))
+  nb <- as.character(.subset2(n_balance, "Name_biomass"))
+  is_crp <- !is.na(lu) & lu == "Cropland"
+  is_per <- is_crp & .grafs_in_set(nb, permanent_biomass)
+  is_npe <- is_crp & .grafs_in_set(nb, non_permanent_biomass)
+  cg <- data.table::fcase(
+    is_per & ir == "Irrigated" ,
+    "PERiN"                    ,
+    is_per & ir == "Rainfed"   ,
+    "PERrN"                    ,
+    is_npe & ir == "Irrigated" ,
+    "NPEiN"                    ,
+    is_npe & ir == "Rainfed"   ,
+    "NPErN"                    ,
+    default = NA_character_
+  )
+  keep <- !is.na(cg)
+  if (!any(keep)) {
+    out <- tibble::new_tibble(
+      list(
+        Province_name = .subset2(n_balance, "Province_name")[0L],
+        Year = .subset2(n_balance, "Year")[0L],
+        crop_group = character(0L),
+        share = numeric(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, n_balance, crop_lookup))
+  }
+  idx <- which(keep)
+  dt <- data.table::setDT(list(
+    Province_name = .subset2(n_balance, "Province_name")[idx],
+    Year = .subset2(n_balance, "Year")[idx],
+    crop_group = cg[idx],
+    residue = as.numeric(.subset2(n_balance, "UsedResidue_MgN")[idx])
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Province_name", "Year", "crop_group"),
+    .SDcols = "residue"
+  ]
+  data.table::setorderv(
+    agg,
+    c("Province_name", "Year", "crop_group"),
+    na.last = TRUE
+  )
+  tot_dt <- agg[,
+    lapply(.SD, sum),
+    by = c("Province_name", "Year"),
+    .SDcols = "residue"
+  ]
+  t_idx <- vctrs::vec_match(
+    tibble::new_tibble(
+      list(Province_name = agg[["Province_name"]], Year = agg[["Year"]]),
+      nrow = nrow(agg)
+    ),
+    tibble::new_tibble(
+      list(Province_name = tot_dt[["Province_name"]], Year = tot_dt[["Year"]]),
+      nrow = nrow(tot_dt)
+    )
+  )
+  tot <- tot_dt[["residue"]][t_idx]
+  res_v <- agg[["residue"]]
+  out <- tibble::new_tibble(
+    list(
+      Province_name = agg[["Province_name"]],
+      Year = agg[["Year"]],
+      crop_group = agg[["crop_group"]],
+      share = ifelse(tot > 0, res_v / tot, 0)
+    ),
+    nrow = nrow(agg)
+  )
+  whep_carry_access(out, n_balance, crop_lookup)
 }
 
 .is_crop <- function(land_use, biomass, biomass_set, irrig_cat, irrig) {
@@ -1291,38 +1927,88 @@ create_grafs_plot_df <- function(
     "Pasture_Shrubland"
   )
 
-  df_area <- n_balance |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(
-      `{GREHha}` = sum(Area_ygpit_ha[Irrig_cat == "Greenhouse"], na.rm = TRUE),
-      `{GREHMha}` = `{GREHha}` / 1e6,
-      `{HAGRASS}` = sum(Area_ygpit_ha[LandUse %in% grass_land], na.rm = TRUE),
-      `{GRASSMha}` = `{HAGRASS}` / 1e6,
-      `{HACULT}` = sum(Area_ygpit_ha[LandUse == "Cropland"], na.rm = TRUE),
-      `{KM2_PROVINCE}` = sum(Area_ygpit_ha, na.rm = TRUE) / 100,
-      .groups = "drop"
-    ) |>
-    tidyr::pivot_longer(
-      -c(Province_name, Year),
-      names_to = "label",
-      values_to = "data"
-    ) |>
-    dplyr::select(province = Province_name, year = Year, label, data) |>
-    dplyr::mutate(align = "L")
+  if (nrow(n_balance) > 0L) {
+    ir <- as.character(.subset2(n_balance, "Irrig_cat"))
+    lu <- as.character(.subset2(n_balance, "LandUse"))
+    ar <- as.numeric(.subset2(n_balance, "Area_ygpit_ha"))
+    val_cols <- c("greh", "grass", "cult", "tot")
+    dt_a <- data.table::setDT(list(
+      Province_name = .subset2(n_balance, "Province_name"),
+      Year = .subset2(n_balance, "Year"),
+      greh = data.table::fifelse(!is.na(ir) & ir == "Greenhouse", ar, NA_real_),
+      grass = data.table::fifelse(.grafs_in_set(lu, grass_land), ar, NA_real_),
+      cult = data.table::fifelse(!is.na(lu) & lu == "Cropland", ar, NA_real_),
+      tot = ar
+    ))
+    agg_a <- dt_a[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Province_name", "Year"),
+      .SDcols = val_cols
+    ]
+    data.table::setorderv(agg_a, c("Province_name", "Year"), na.last = TRUE)
+    df_area <- .grafs_wide_to_long(
+      agg_a[["Province_name"]],
+      agg_a[["Year"]],
+      list(
+        agg_a[["greh"]],
+        agg_a[["greh"]] / 1e6,
+        agg_a[["grass"]],
+        agg_a[["grass"]] / 1e6,
+        agg_a[["cult"]],
+        agg_a[["tot"]] / 100
+      ),
+      c(
+        "{GREHha}",
+        "{GREHMha}",
+        "{HAGRASS}",
+        "{GRASSMha}",
+        "{HACULT}",
+        "{KM2_PROVINCE}"
+      ),
+      "L"
+    )
+  } else {
+    df_area <- tibble::new_tibble(
+      list(
+        province = .subset2(n_balance, "Province_name")[0L],
+        year = .subset2(n_balance, "Year")[0L],
+        label = character(0L),
+        data = numeric(0L),
+        align = character(0L)
+      ),
+      nrow = 0L
+    )
+  }
 
-  df_grehn <- prov_destiny_df |>
-    dplyr::filter(
-      Origin == "Cropland",
-      Irrig_cat == "Greenhouse",
-      Destiny != "aquaculture"
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(data = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(label = "{GREHN}") |>
-    dplyr::select(province = Province_name, year = Year, label, data) |>
-    dplyr::mutate(align = "L")
+  orig <- .subset2(prov_destiny_df, "Origin")
+  ir_pd <- .subset2(prov_destiny_df, "Irrig_cat")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  gh_keep <- !is.na(orig) &
+    orig == "Cropland" &
+    !is.na(ir_pd) &
+    ir_pd == "Greenhouse" &
+    !is.na(dest) &
+    dest != "aquaculture"
+  agg_g <- .grafs_sum_by(
+    prov_destiny_df,
+    c("Province_name", "Year"),
+    "MgN",
+    gh_keep
+  )
+  n_g <- nrow(agg_g)
+  df_grehn <- tibble::new_tibble(
+    list(
+      province = agg_g[["Province_name"]],
+      year = agg_g[["Year"]],
+      label = rep.int("{GREHN}", n_g),
+      data = agg_g[["MgN"]],
+      align = rep.int("L", n_g)
+    ),
+    nrow = n_g
+  )
 
-  dplyr::bind_rows(df_area, df_grehn)
+  out <- dplyr::bind_rows(df_area, df_grehn)
+  whep_carry_access(out, n_balance, prov_destiny_df)
 }
 
 #' Create land nitrogen surplus dataset (cropland and semi-natural systems).
@@ -1343,20 +2029,15 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .create_land_surplus_df <- function(prov_destiny_df) {
-  inputs <- prov_destiny_df |>
-    dplyr::filter(
-      Origin %in%
-        c("Synthetic", "Fixation", "Deposition", "Livestock") &
-        Destiny %in% c("Cropland", "semi_natural_agroecosystems")
-    ) |>
-    dplyr::mutate(
-      system = dplyr::case_when(
-        Destiny == "Cropland" ~ "crop",
-        Destiny == "semi_natural_agroecosystems" ~ "grass"
-      )
-    ) |>
-    dplyr::group_by(Province_name, Year, system) |>
-    dplyr::summarise(input = sum(MgN, na.rm = TRUE), .groups = "drop")
+  orig <- as.character(.subset2(prov_destiny_df, "Origin"))
+  dest <- as.character(.subset2(prov_destiny_df, "Destiny"))
+  prov <- .subset2(prov_destiny_df, "Province_name")
+  yr <- .subset2(prov_destiny_df, "Year")
+  mgn <- as.numeric(.subset2(prov_destiny_df, "MgN"))
+
+  in_orig <- c("Synthetic", "Fixation", "Deposition", "Livestock")
+  land_sys <- c("Cropland", "semi_natural_agroecosystems")
+  in_keep <- .grafs_in_set(orig, in_orig) & .grafs_in_set(dest, land_sys)
 
   # population_food_inedible is the remainder .split_food_inedible_loss()
   # (n_prov_destiny.R) split out of population_food -- it left the field
@@ -1384,40 +2065,73 @@ create_grafs_plot_df <- function(
     "aquaculture",
     "export"
   )
+  out_keep <- .grafs_in_set(orig, land_sys) &
+    .grafs_in_set(dest, output_destinies)
 
-  outputs <- prov_destiny_df |>
-    dplyr::filter(
-      Origin %in%
-        c("Cropland", "semi_natural_agroecosystems") &
-        Destiny %in% output_destinies
-    ) |>
-    dplyr::mutate(
-      system = dplyr::case_when(
-        Origin == "Cropland" ~ "crop",
-        Origin == "semi_natural_agroecosystems" ~ "grass"
-      )
-    ) |>
-    dplyr::group_by(Province_name, Year, system) |>
-    dplyr::summarise(output = sum(MgN, na.rm = TRUE), .groups = "drop")
+  by_cols <- c("Province_name", "Year", "system")
+  in_dt <- if (any(in_keep)) {
+    ii <- which(in_keep)
+    dt <- data.table::setDT(list(
+      Province_name = prov[ii],
+      Year = yr[ii],
+      system = ifelse(dest[ii] == "Cropland", "crop", "grass"),
+      input = mgn[ii]
+    ))
+    dt[, lapply(.SD, sum, na.rm = TRUE), by = by_cols, .SDcols = "input"]
+  } else {
+    data.table::setDT(list(
+      Province_name = prov[0L],
+      Year = yr[0L],
+      system = character(0L),
+      input = numeric(0L)
+    ))
+  }
 
-  dplyr::full_join(
-    inputs,
-    outputs,
-    by = c("Province_name", "Year", "system")
-  ) |>
-    dplyr::mutate(
-      input = dplyr::coalesce(input, 0),
-      output = dplyr::coalesce(output, 0),
-      surplus = input - output,
-      label = dplyr::case_when(
-        system == "crop" ~ "{CROP_SURPLUS}",
-        system == "grass" ~ "{GRASS_SURPLUS}"
+  out_dt <- if (any(out_keep)) {
+    oi <- which(out_keep)
+    dt <- data.table::setDT(list(
+      Province_name = prov[oi],
+      Year = yr[oi],
+      system = ifelse(orig[oi] == "Cropland", "crop", "grass"),
+      output = mgn[oi]
+    ))
+    dt[, lapply(.SD, sum, na.rm = TRUE), by = by_cols, .SDcols = "output"]
+  } else {
+    data.table::setDT(list(
+      Province_name = prov[0L],
+      Year = yr[0L],
+      system = character(0L),
+      output = numeric(0L)
+    ))
+  }
+
+  data.table::setorderv(in_dt, by_cols, na.last = TRUE)
+  data.table::setorderv(out_dt, by_cols, na.last = TRUE)
+  merged <- merge(in_dt, out_dt, by = by_cols, all = TRUE, sort = FALSE)
+  inp_v <- merged[["input"]]
+  out_v <- merged[["output"]]
+  if (anyNA(inp_v)) {
+    inp_v[is.na(inp_v)] <- 0
+  }
+  if (anyNA(out_v)) {
+    out_v[is.na(out_v)] <- 0
+  }
+  n_r <- nrow(merged)
+  res <- tibble::new_tibble(
+    list(
+      province = merged[["Province_name"]],
+      year = merged[["Year"]],
+      label = ifelse(
+        merged[["system"]] == "crop",
+        "{CROP_SURPLUS}",
+        "{GRASS_SURPLUS}"
       ),
-      province = Province_name,
-      year = Year,
-      align = "R"
-    ) |>
-    dplyr::select(province, year, label, data = surplus, align)
+      data = inp_v - out_v,
+      align = rep.int("R", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(res, prov_destiny_df)
 }
 
 #' Create nitrogen flow dataset by province.
@@ -1447,44 +2161,71 @@ create_grafs_plot_df <- function(
     "{GRASS_TO_AQUACULTURE}"
   )
 
-  prov_destiny_df |>
-    dplyr::mutate(
-      label = dplyr::case_when(
-        Origin == "Cropland" & Destiny == "export" ~ "{CROP_EXPORT}",
-        Origin == "Cropland" &
-          Destiny %in% c("population_food", "population_other_uses") ~
-          "{CROPS_TO_POP}",
-        Origin == "Cropland" &
-          Destiny %in% c("livestock_rum", "livestock_mono") ~
-          "{CROPS_TO_LIVESTOCK}",
-        # Not drawn as its own box in the GRAFS diagram (#379: aquaculture is
-        # sea-based, not land, and the flow is small) -- but it still needs
-        # its own label so {CRPLNDTOTN} (.create_cropland_total_df()) counts
-        # it in cropland's throughput total instead of silently dropping it.
-        Origin == "Cropland" & Destiny == "aquaculture" ~
-          "{CROPS_TO_AQUACULTURE}",
-        Origin == "Livestock" &
-          Destiny %in% c("population_food", "population_other_uses") ~
-          "{LIVESTOCK_TO_HUMAN}",
-        Origin == "semi_natural_agroecosystems" &
-          Destiny %in% c("livestock_rum", "livestock_mono") ~
-          "{GRASS_TO_LIVESTOCK}",
-        Origin == "semi_natural_agroecosystems" & Destiny == "aquaculture" ~
-          "{GRASS_TO_AQUACULTURE}",
-        TRUE ~ NA_character_
-      )
-    ) |>
-    dplyr::filter(!is.na(label)) |>
-    dplyr::group_by(Province_name, Year, label) |>
-    dplyr::summarise(data = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(align = "L") |>
-    dplyr::rename(province = Province_name, year = Year) |>
-    tidyr::complete(
-      province = unique(prov_destiny_df$Province_name),
-      year = unique(prov_destiny_df$Year),
-      label = flow_labels,
-      fill = list(data = 0, align = "L")
-    )
+  orig <- as.character(.subset2(prov_destiny_df, "Origin"))
+  dest <- as.character(.subset2(prov_destiny_df, "Destiny"))
+  is_pop <- !is.na(dest) &
+    (dest == "population_food" | dest == "population_other_uses")
+  is_lv <- !is.na(dest) &
+    (dest == "livestock_rum" | dest == "livestock_mono")
+  is_crp <- !is.na(orig) & orig == "Cropland"
+  is_sna <- !is.na(orig) & orig == "semi_natural_agroecosystems"
+
+  lbl <- data.table::fcase(
+    is_crp & dest == "export"      ,
+    "{CROP_EXPORT}"                ,
+    is_crp & is_pop                ,
+    "{CROPS_TO_POP}"               ,
+    is_crp & is_lv                 ,
+    "{CROPS_TO_LIVESTOCK}"         ,
+    # Not drawn as its own box in the GRAFS diagram (#379: aquaculture is
+    # sea-based, not land, and the flow is small) -- but it still needs
+    # its own label so {CRPLNDTOTN} (.create_cropland_total_df()) counts
+    # it in cropland's throughput total instead of silently dropping it.
+    is_crp & dest == "aquaculture" ,
+    "{CROPS_TO_AQUACULTURE}"       ,
+    orig == "Livestock" & is_pop   ,
+    "{LIVESTOCK_TO_HUMAN}"         ,
+    is_sna & is_lv                 ,
+    "{GRASS_TO_LIVESTOCK}"         ,
+    is_sna & dest == "aquaculture" ,
+    "{GRASS_TO_AQUACULTURE}"       ,
+    default = NA_character_
+  )
+
+  keep <- !is.na(lbl)
+  if (any(keep)) {
+    idx <- which(keep)
+    dt <- data.table::setDT(list(
+      province = .subset2(prov_destiny_df, "Province_name")[idx],
+      year = .subset2(prov_destiny_df, "Year")[idx],
+      label = lbl[idx],
+      data = as.numeric(.subset2(prov_destiny_df, "MgN")[idx])
+    ))
+    agg <- dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("province", "year", "label"),
+      .SDcols = "data"
+    ]
+    data.table::set(agg, j = "align", value = rep.int("L", nrow(agg)))
+  } else {
+    agg <- data.table::setDT(list(
+      province = .subset2(prov_destiny_df, "Province_name")[0L],
+      year = .subset2(prov_destiny_df, "Year")[0L],
+      label = character(0L),
+      data = numeric(0L),
+      align = character(0L)
+    ))
+  }
+
+  out <- .grafs_complete_grid(
+    agg,
+    provs = unique(.subset2(prov_destiny_df, "Province_name")),
+    yrs = unique(.subset2(prov_destiny_df, "Year")),
+    lbls = flow_labels,
+    fill_data = 0,
+    fill_align = "L"
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create livestock production dataset.
@@ -1501,34 +2242,64 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .create_livestock_df <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Destiny %in% c("population_food", "population_other_uses"),
-      Origin == "Livestock"
-    ) |>
-    dplyr::mutate(
-      group_item = ifelse(
-        Item %in% c("Hides and skins", "Wool (Clean Eq.)", "Silk"),
-        "non_edible",
-        "edible"
-      )
-    ) |>
-    dplyr::group_by(Province_name, Year, group_item) |>
-    dplyr::summarise(MgN = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(
-      label = dplyr::case_when(
-        group_item == "non_edible" ~ "{LVSTCK_NOEDIBLE}",
-        group_item == "edible" ~ "{LV_EDBL}"
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  keep <- !is.na(orig) &
+    orig == "Livestock" &
+    !is.na(dest) &
+    (dest == "population_food" | dest == "population_other_uses")
+  if (!any(keep)) {
+    out <- tibble::new_tibble(
+      list(
+        province = .subset2(prov_destiny_df, "Province_name")[0L],
+        year = .subset2(prov_destiny_df, "Year")[0L],
+        label = character(0L),
+        data = numeric(0L),
+        align = character(0L)
       ),
-      align = "L"
-    ) |>
-    dplyr::select(
-      province = Province_name,
-      year = Year,
-      label,
-      data = MgN,
-      align
+      nrow = 0L
     )
+    return(whep_carry_access(out, prov_destiny_df))
+  }
+  idx <- which(keep)
+  non_ed <- c("Hides and skins", "Wool (Clean Eq.)", "Silk")
+  grp_it <- ifelse(
+    .grafs_in_set(as.character(.subset2(prov_destiny_df, "Item")[idx]), non_ed),
+    "non_edible",
+    "edible"
+  )
+  dt <- data.table::setDT(list(
+    Province_name = .subset2(prov_destiny_df, "Province_name")[idx],
+    Year = .subset2(prov_destiny_df, "Year")[idx],
+    group_item = grp_it,
+    MgN = as.numeric(.subset2(prov_destiny_df, "MgN")[idx])
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Province_name", "Year", "group_item"),
+    .SDcols = "MgN"
+  ]
+  data.table::setorderv(
+    agg,
+    c("Province_name", "Year", "group_item"),
+    na.last = TRUE
+  )
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      label = ifelse(
+        agg[["group_item"]] == "non_edible",
+        "{LVSTCK_NOEDIBLE}",
+        "{LV_EDBL}"
+      ),
+      data = agg[["MgN"]],
+      align = rep.int("L", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create milk production dataset.
@@ -1543,26 +2314,33 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .create_milk_df <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Origin == "Livestock",
-      Destiny == "population_food",
-      Item %in%
-        c("Milk - Excluding Butter", "Milk, lactation", "Whey", "Butter, Ghee")
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(MgN = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(
-      label = "{LVST_MILK}",
-      align = "L"
-    ) |>
-    dplyr::select(
-      province = Province_name,
-      year = Year,
-      label,
-      data = MgN,
-      align
-    )
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  item <- as.character(.subset2(prov_destiny_df, "Item"))
+  dairy <- c(
+    "Milk - Excluding Butter",
+    "Milk, lactation",
+    "Whey",
+    "Butter, Ghee"
+  )
+  keep <- !is.na(orig) &
+    orig == "Livestock" &
+    !is.na(dest) &
+    dest == "population_food" &
+    .grafs_in_set(item, dairy)
+  agg <- .grafs_sum_by(prov_destiny_df, c("Province_name", "Year"), "MgN", keep)
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      label = rep.int("{LVST_MILK}", n_r),
+      data = agg[["MgN"]],
+      align = rep.int("L", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create livestock export dataset.
@@ -1577,20 +2355,22 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .create_livestock_export_df <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Destiny == "export",
-      Origin == "Livestock"
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(data = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(
-      label = "{LIVESTOCK_EXPORTED}",
-      align = "L",
-      province = Province_name,
-      year = Year
-    ) |>
-    dplyr::select(province, year, label, data, align)
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  keep <- !is.na(dest) & dest == "export" & !is.na(orig) & orig == "Livestock"
+  agg <- .grafs_sum_by(prov_destiny_df, c("Province_name", "Year"), "MgN", keep)
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      label = rep.int("{LIVESTOCK_EXPORTED}", n_r),
+      data = agg[["MgN"]],
+      align = rep.int("L", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create livestock non-edible fraction dataset.
@@ -1613,24 +2393,25 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .create_livestock_inedible_df <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Origin == "Livestock",
-      Destiny == "population_food_inedible"
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(data = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(
-      label = "{LVSTCK_INEDIBLE}",
-      align = "L"
-    ) |>
-    dplyr::select(
-      province = Province_name,
-      year = Year,
-      label,
-      data,
-      align
-    )
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  keep <- !is.na(orig) &
+    orig == "Livestock" &
+    !is.na(dest) &
+    dest == "population_food_inedible"
+  agg <- .grafs_sum_by(prov_destiny_df, c("Province_name", "Year"), "MgN", keep)
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      label = rep.int("{LVSTCK_INEDIBLE}", n_r),
+      data = agg[["MgN"]],
+      align = rep.int("L", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create feed-from-cropland dataset.
@@ -1646,25 +2427,34 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .create_feed_df <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Origin == "Cropland",
-      Destiny %in% c("livestock_rum", "livestock_mono")
-    ) |>
-    dplyr::group_by(Province_name, Year, Destiny) |>
-    dplyr::summarise(
-      data = sum(MgN, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    dplyr::mutate(
-      label = dplyr::case_when(
-        Destiny == "livestock_rum" ~ "{RCRTOLVSTCK_R}",
-        Destiny == "livestock_mono" ~ "{MCRTOLVSTCK_M}"
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  keep <- !is.na(orig) &
+    orig == "Cropland" &
+    !is.na(dest) &
+    (dest == "livestock_rum" | dest == "livestock_mono")
+  agg <- .grafs_sum_by(
+    prov_destiny_df,
+    c("Province_name", "Year", "Destiny"),
+    "MgN",
+    keep
+  )
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      label = ifelse(
+        agg[["Destiny"]] == "livestock_rum",
+        "{RCRTOLVSTCK_R}",
+        "{MCRTOLVSTCK_M}"
       ),
-      align = "L"
-    ) |>
-    dplyr::rename(province = Province_name, year = Year) |>
-    dplyr::select(province, year, label, data, align)
+      data = agg[["MgN"]],
+      align = rep.int("L", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create crop losses dataset.
@@ -1679,24 +2469,25 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .create_crop_losses_df <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Origin == "Cropland",
-      Destiny == "population_other_uses"
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(
-      data = sum(MgN, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    dplyr::mutate(
-      label = "{CRP_OTHUSES}",
-      align = "L"
-    ) |>
-    dplyr::rename(
-      province = Province_name,
-      year = Year
-    )
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  keep <- !is.na(orig) &
+    orig == "Cropland" &
+    !is.na(dest) &
+    dest == "population_other_uses"
+  agg <- .grafs_sum_by(prov_destiny_df, c("Province_name", "Year"), "MgN", keep)
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      data = agg[["MgN"]],
+      label = rep.int("{CRP_OTHUSES}", n_r),
+      align = rep.int("L", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create crop processing losses dataset.
@@ -1720,24 +2511,25 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .create_processing_losses_df <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Origin == "Cropland",
-      Destiny %in% c("processing_losses", "population_food_inedible")
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(
-      data = sum(MgN, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    dplyr::mutate(
-      label = "{CRP_PROCLOSS}",
-      align = "L"
-    ) |>
-    dplyr::rename(
-      province = Province_name,
-      year = Year
-    )
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  keep <- !is.na(orig) &
+    orig == "Cropland" &
+    !is.na(dest) &
+    (dest == "processing_losses" | dest == "population_food_inedible")
+  agg <- .grafs_sum_by(prov_destiny_df, c("Province_name", "Year"), "MgN", keep)
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      data = agg[["MgN"]],
+      label = rep.int("{CRP_PROCLOSS}", n_r),
+      align = rep.int("L", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create animal losses dataset.
@@ -1818,33 +2610,35 @@ create_grafs_plot_df <- function(
 #'
 #' @noRd
 .create_livestock_total_df <- function(prov_destiny_df) {
-  prov_destiny_df |>
-    dplyr::filter(
-      Origin == "Livestock",
-      Destiny %in%
-        c(
-          "population_food",
-          # The inedible remainder .split_food_inedible_loss() split out of
-          # population_food (n_prov_destiny.R) left the livestock system too,
-          # so it counts toward total livestock output the same way.
-          "population_food_inedible",
-          "population_other_uses",
-          "export"
-        )
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(data = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(
-      label = "{LVSTCKTOTN}",
-      align = "L"
-    ) |>
-    dplyr::select(
-      province = Province_name,
-      year = Year,
-      label,
-      data,
-      align
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- as.character(.subset2(prov_destiny_df, "Destiny"))
+  keep <- !is.na(orig) &
+    orig == "Livestock" &
+    .grafs_in_set(
+      dest,
+      c(
+        "population_food",
+        # The inedible remainder .split_food_inedible_loss() split out of
+        # population_food (n_prov_destiny.R) left the livestock system too,
+        # so it counts toward total livestock output the same way.
+        "population_food_inedible",
+        "population_other_uses",
+        "export"
+      )
     )
+  agg <- .grafs_sum_by(prov_destiny_df, c("Province_name", "Year"), "MgN", keep)
+  n_r <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      province = agg[["Province_name"]],
+      year = agg[["Year"]],
+      label = rep.int("{LVSTCKTOTN}", n_r),
+      data = agg[["MgN"]],
+      align = rep.int("L", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, prov_destiny_df)
 }
 
 #' Create livestock gaseous loss dataset.
@@ -1884,31 +2678,75 @@ create_grafs_plot_df <- function(
     "{LVSTCK_INEDIBLE}"
   )
 
-  df_inputs <- df_all_flows |>
-    dplyr::filter(label %in% input_labels) |>
-    dplyr::group_by(province, year) |>
-    dplyr::summarise(
-      input = sum(as.numeric(data), na.rm = TRUE),
-      .groups = "drop"
-    )
+  lbl <- as.character(.subset2(df_all_flows, "label"))
+  prov <- .subset2(df_all_flows, "province")
+  yr <- .subset2(df_all_flows, "year")
+  dat <- .subset2(df_all_flows, "data")
+  in_keep <- .grafs_in_set(lbl, input_labels)
+  out_keep <- .grafs_in_set(lbl, output_labels)
+  by_cols <- c("province", "year")
 
-  df_outputs <- df_all_flows |>
-    dplyr::filter(label %in% output_labels) |>
-    dplyr::group_by(province, year) |>
-    dplyr::summarise(
-      output = sum(as.numeric(data), na.rm = TRUE),
-      .groups = "drop"
-    )
+  df_inputs <- if (any(in_keep)) {
+    ii <- which(in_keep)
+    dt <- data.table::setDT(list(
+      province = prov[ii],
+      year = yr[ii],
+      input = as.numeric(dat[ii])
+    ))
+    agg <- dt[, lapply(.SD, sum, na.rm = TRUE), by = by_cols, .SDcols = "input"]
+    data.table::setorderv(agg, by_cols, na.last = TRUE)
+    agg
+  } else {
+    data.table::setDT(list(
+      province = prov[0L],
+      year = yr[0L],
+      input = numeric(0L)
+    ))
+  }
 
-  dplyr::full_join(df_inputs, df_outputs, by = c("province", "year")) |>
-    dplyr::mutate(
-      input = dplyr::coalesce(input, 0),
-      output = dplyr::coalesce(output, 0),
-      data = input - output,
-      label = "{LIVGASLOSS}",
-      align = "R"
-    ) |>
-    dplyr::select(province, year, label, data, align)
+  df_outputs <- if (any(out_keep)) {
+    oi <- which(out_keep)
+    dt <- data.table::setDT(list(
+      province = prov[oi],
+      year = yr[oi],
+      output = as.numeric(dat[oi])
+    ))
+    agg <- dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = by_cols,
+      .SDcols = "output"
+    ]
+    data.table::setorderv(agg, by_cols, na.last = TRUE)
+    agg
+  } else {
+    data.table::setDT(list(
+      province = prov[0L],
+      year = yr[0L],
+      output = numeric(0L)
+    ))
+  }
+
+  merged <- merge(df_inputs, df_outputs, by = by_cols, all = TRUE, sort = FALSE)
+  inp_v <- merged[["input"]]
+  out_v <- merged[["output"]]
+  if (anyNA(inp_v)) {
+    inp_v[is.na(inp_v)] <- 0
+  }
+  if (anyNA(out_v)) {
+    out_v[is.na(out_v)] <- 0
+  }
+  n_r <- nrow(merged)
+  out <- tibble::new_tibble(
+    list(
+      province = merged[["province"]],
+      year = merged[["year"]],
+      label = rep.int("{LIVGASLOSS}", n_r),
+      data = inp_v - out_v,
+      align = rep.int("R", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, df_all_flows)
 }
 
 # {WASTEWATER} is a residual, not a destiny lookup: what the population
@@ -1934,33 +2772,73 @@ create_grafs_plot_df <- function(
     "{IMPHMANA}"
   )
 
-  df_inputs <- df_all_flows |>
-    dplyr::filter(label %in% input_labels) |>
-    dplyr::group_by(province, year) |>
-    dplyr::summarise(
-      input = sum(as.numeric(data), na.rm = TRUE),
-      .groups = "drop"
-    )
+  lbl <- as.character(.subset2(df_all_flows, "label"))
+  in_keep <- .grafs_in_set(lbl, input_labels)
+  by_cols <- c("province", "year")
 
-  df_returned <- prov_destiny_df |>
-    dplyr::filter(
-      Origin == "People",
-      Destiny %in% c("Cropland", "semi_natural_agroecosystems")
-    ) |>
-    dplyr::group_by(Province_name, Year) |>
-    dplyr::summarise(returned = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::rename(province = Province_name, year = Year)
+  df_inputs <- if (any(in_keep)) {
+    ii <- which(in_keep)
+    dt <- data.table::setDT(list(
+      province = .subset2(df_all_flows, "province")[ii],
+      year = .subset2(df_all_flows, "year")[ii],
+      input = as.numeric(.subset2(df_all_flows, "data")[ii])
+    ))
+    agg <- dt[, lapply(.SD, sum, na.rm = TRUE), by = by_cols, .SDcols = "input"]
+    data.table::setorderv(agg, by_cols, na.last = TRUE)
+    agg
+  } else {
+    data.table::setDT(list(
+      province = .subset2(df_all_flows, "province")[0L],
+      year = .subset2(df_all_flows, "year")[0L],
+      input = numeric(0L)
+    ))
+  }
 
-  df_inputs |>
-    dplyr::full_join(df_returned, by = c("province", "year")) |>
-    dplyr::mutate(
-      input = dplyr::coalesce(input, 0),
-      returned = dplyr::coalesce(returned, 0),
-      data = input - returned,
-      label = "{WASTEWATER}",
-      align = "R"
-    ) |>
-    dplyr::select(province, year, label, data, align)
+  orig <- .subset2(prov_destiny_df, "Origin")
+  dest <- .subset2(prov_destiny_df, "Destiny")
+  ret_keep <- !is.na(orig) &
+    orig == "People" &
+    !is.na(dest) &
+    (dest == "Cropland" | dest == "semi_natural_agroecosystems")
+  agg_r <- .grafs_sum_by(
+    prov_destiny_df,
+    c("Province_name", "Year"),
+    "MgN",
+    ret_keep
+  )
+  df_returned <- data.table::setDT(list(
+    province = agg_r[["Province_name"]],
+    year = agg_r[["Year"]],
+    returned = agg_r[["MgN"]]
+  ))
+
+  merged <- merge(
+    df_inputs,
+    df_returned,
+    by = by_cols,
+    all = TRUE,
+    sort = FALSE
+  )
+  inp_v <- merged[["input"]]
+  ret_v <- merged[["returned"]]
+  if (anyNA(inp_v)) {
+    inp_v[is.na(inp_v)] <- 0
+  }
+  if (anyNA(ret_v)) {
+    ret_v[is.na(ret_v)] <- 0
+  }
+  n_r <- nrow(merged)
+  out <- tibble::new_tibble(
+    list(
+      province = merged[["province"]],
+      year = merged[["year"]],
+      label = rep.int("{WASTEWATER}", n_r),
+      data = inp_v - ret_v,
+      align = rep.int("R", n_r)
+    ),
+    nrow = n_r
+  )
+  whep_carry_access(out, df_all_flows, prov_destiny_df)
 }
 
 #' Create population dataset.
@@ -2024,23 +2902,31 @@ create_grafs_plot_df <- function(
   df_land_surplus,
   df_livestock_inedible
 ) {
-  df_combi <- dplyr::bind_rows(
-    .select_flow_cols(crop_livestock_flows),
-    .select_flow_cols(df_livestock),
-    .select_flow_cols(df_lv_r_m),
-    .select_flow_cols(df_crop_losses),
-    .select_flow_cols(df_processing_losses),
-    .select_flow_cols(df_animal_losses),
-    .select_flow_cols(df_livestock_total),
-    .select_flow_cols(df_livestock_surplus),
-    .select_flow_cols(df_land_surplus),
-    .select_flow_cols(df_livestock_inedible)
-  ) |>
-    dplyr::arrange(province, year, label) |>
-    dplyr::mutate(
-      data = as.character(data),
-      align = as.character(align)
+  inputs <- list(
+    crop_livestock_flows,
+    df_livestock,
+    df_lv_r_m,
+    df_crop_losses,
+    df_processing_losses,
+    df_animal_losses,
+    df_livestock_total,
+    df_livestock_surplus,
+    df_land_surplus,
+    df_livestock_inedible
+  )
+  pieces <- lapply(inputs, \(df) {
+    list(
+      province = .subset2(df, "province"),
+      year = .subset2(df, "year"),
+      label = .subset2(df, "label"),
+      data = as.character(.subset2(df, "data")),
+      align = as.character(.subset2(df, "align"))
     )
+  })
+  bound <- data.table::rbindlist(pieces)
+  data.table::setorderv(bound, c("province", "year", "label"), na.last = TRUE)
+  df_combi <- tibble::new_tibble(as.list(bound), nrow = nrow(bound))
+  df_combi <- do.call(whep_carry_access, c(list(df_combi), inputs))
 
   .fill_finalize_labels(df_combi)
 }
@@ -2055,42 +2941,57 @@ create_grafs_plot_df <- function(
     "{WIDTH_MAX}"
   )
 
-  df_meta <- dplyr::bind_rows(
-    dplyr::distinct(df_combi, province, year) |>
-      dplyr::mutate(
-        label = "{YEAR}",
-        data = as.character(year),
-        align = "L"
-      ),
-    dplyr::distinct(df_combi, province, year) |>
-      dplyr::mutate(
-        label = "{PROVINCE_NAME}",
-        data = as.character(province),
-        align = "L"
-      )
-  ) |>
-    dplyr::select(province, year, label, data, align)
+  prov <- .subset2(df_combi, "province")
+  yr <- .subset2(df_combi, "year")
+  lbl <- .subset2(df_combi, "label")
+  py_dt <- unique(data.table::setDT(list(province = prov, year = yr)))
+  n_py <- nrow(py_dt)
 
-  df_combi |>
-    tidyr::complete(
-      province,
-      year,
-      label = c(unique(df_combi$label), missing_labels),
-      fill = list(data = "0", align = "L")
-    ) |>
-    dplyr::bind_rows(df_meta) |>
-    dplyr::mutate(
-      data = dplyr::case_when(
-        label == "{WIDTH_MAX}" ~ "1500",
-        TRUE ~ data
-      ),
-      align = dplyr::case_when(
-        label == "{WIDTH_MAX}" ~ "L",
-        label %in% c("{NCONTCROP}", "{ORGOT}") ~ "R",
-        TRUE ~ align
-      )
-    ) |>
-    dplyr::arrange(province, year, label)
+  completed <- .grafs_complete_grid(
+    df_combi,
+    provs = unique(prov),
+    yrs = unique(yr),
+    lbls = unique(c(lbl, missing_labels)),
+    fill_data = "0",
+    fill_align = "L"
+  )
+
+  if (n_py > 0L) {
+    py_p <- py_dt[["province"]]
+    py_y <- py_dt[["year"]]
+    meta_dt <- data.table::setDT(list(
+      province = c(py_p, py_p),
+      year = c(py_y, py_y),
+      label = c(rep.int("{YEAR}", n_py), rep.int("{PROVINCE_NAME}", n_py)),
+      data = c(as.character(py_y), as.character(py_p)),
+      align = rep.int("L", 2L * n_py)
+    ))
+    combined <- data.table::rbindlist(list(completed, meta_dt))
+  } else {
+    combined <- data.table::as.data.table(completed)
+  }
+
+  c_lbl <- combined[["label"]]
+  c_dat <- combined[["data"]]
+  c_aln <- combined[["align"]]
+  is_wm <- !is.na(c_lbl) & c_lbl == "{WIDTH_MAX}"
+  if (any(is_wm)) {
+    c_dat[is_wm] <- "1500"
+    c_aln[is_wm] <- "L"
+  }
+  is_r <- !is.na(c_lbl) & (c_lbl == "{NCONTCROP}" | c_lbl == "{ORGOT}")
+  if (any(is_r)) {
+    c_aln[is_r] <- "R"
+  }
+  data.table::set(combined, j = "data", value = c_dat)
+  data.table::set(combined, j = "align", value = c_aln)
+  data.table::setorderv(
+    combined,
+    c("province", "year", "label"),
+    na.last = TRUE
+  )
+  out <- tibble::new_tibble(as.list(combined), nrow = nrow(combined))
+  whep_carry_access(out, df_combi)
 }
 
 # Source labels remain a scoped compatibility adapter until the nitrogen-Spain
@@ -2123,39 +3024,80 @@ create_grafs_plot_df <- function(
 # Canonical records: whep-polities d45990a3, wiki/polities/esp-{01,03,12,26,
 # 38,46}-*.md. The shorter Araba/Rioja/Castello spellings also have explicit
 # mappings in this package's existing typology-map adapters.
-.grafs_province_keys <- function(rows) {
+.grafs_validate_prov_year <- function(rows) {
+  prov <- .subset2(rows, "Province_name")
+  yr <- .subset2(rows, "Year")
   if (
-    anyNA(rows$Province_name) ||
-      any(!nzchar(rows$Province_name)) ||
-      !is.numeric(rows$Year) ||
-      any(!is.finite(rows$Year)) ||
-      any(rows$Year != floor(rows$Year))
+    anyNA(prov) ||
+      any(!nzchar(prov)) ||
+      !is.numeric(yr) ||
+      any(!is.finite(yr)) ||
+      any(yr != floor(yr))
   ) {
     cli::cli_abort(
       "GRAFS province labels and integer years must be supplied.",
       class = "whep_grafs_geography"
     )
   }
-  labels <- dplyr::recode(
-    rows$Province_name,
-    Alicante = "Alicante/Alacant (province of Spain)",
-    Araba = "Araba/\u00c1lava (province of Spain)",
-    Castello = "Castell\u00f3n/Castell\u00f3 (province of Spain)",
-    Rioja = "La Rioja (province of Spain)",
-    Tenerife = "Santa Cruz de Tenerife (province of Spain)",
-    Valencia = "Valencia/Val\u00e8ncia (province of Spain)"
+  invisible(rows)
+}
+
+.grafs_resolve_pairs <- function(u_p, u_y) {
+  alias_from <- c(
+    "Alicante",
+    "Araba",
+    "Castello",
+    "Rioja",
+    "Tenerife",
+    "Valencia"
   )
-  rows$reporting_polity_code <- resolve_polity_label(
+  alias_to <- c(
+    "Alicante/Alacant (province of Spain)",
+    "Araba/\u00c1lava (province of Spain)",
+    "Castell\u00f3n/Castell\u00f3 (province of Spain)",
+    "La Rioja (province of Spain)",
+    "Santa Cruz de Tenerife (province of Spain)",
+    "Valencia/Val\u00e8ncia (province of Spain)"
+  )
+  labels <- as.character(u_p)
+  al_hit <- data.table::chmatch(labels, alias_from)
+  has_al <- !is.na(al_hit)
+  if (any(has_al)) {
+    labels[has_al] <- alias_to[al_hit[has_al]]
+  }
+  u_rpc <- resolve_polity_label(
     labels,
     source = "whep-nitrogen-spain",
-    year = rows$Year,
+    year = u_y,
     country = "ESP"
   )
-  rows$grafs_geography_key <- dplyr::coalesce(
-    rows$reporting_polity_code,
-    paste0("unresolved:nitrogen-spain:", rows$Province_name)
-  )
-  rows
+  u_gk <- u_rpc
+  na_rpc <- is.na(u_rpc)
+  if (any(na_rpc)) {
+    u_gk[na_rpc] <- paste0("unresolved:nitrogen-spain:", u_p[na_rpc])
+  }
+  list(rpc = u_rpc, gk = u_gk)
+}
+
+.grafs_province_keys <- function(rows) {
+  .grafs_validate_prov_year(rows)
+  out <- if (data.table::is.data.table(rows)) data.table::copy(rows) else rows
+  prov <- .subset2(rows, "Province_name")
+  yr <- .subset2(rows, "Year")
+  n_r <- length(prov)
+  if (n_r == 0L) {
+    out$reporting_polity_code <- character(0L)
+    out$grafs_geography_key <- character(0L)
+    return(out)
+  }
+
+  pair_df <- tibble::new_tibble(list(p = prov, y = yr), nrow = n_r)
+  u_df <- vctrs::vec_unique(pair_df)
+  res <- .grafs_resolve_pairs(.subset2(u_df, "p"), .subset2(u_df, "y"))
+  idx <- vctrs::vec_match(pair_df, u_df)
+  out$reporting_polity_code <- res$rpc[idx]
+  out$grafs_geography_key <- res$gk[idx]
+  out
 }
 
 # Resolve at the boundary, join on territorial codes plus year, and retain the
@@ -2168,16 +3110,47 @@ create_grafs_plot_df <- function(
   extra = character(),
   relationship = "many-to-one"
 ) {
-  x <- .grafs_province_keys(x)
-  y <- .grafs_province_keys(y) |>
-    dplyr::select(-Province_name, -reporting_polity_code)
-  x |>
+  .grafs_validate_prov_year(x)
+  .grafs_validate_prov_year(y)
+  x_out <- if (data.table::is.data.table(x)) data.table::copy(x) else x
+  y_out <- if (data.table::is.data.table(y)) data.table::copy(y) else y
+
+  nx <- nrow(x_out)
+  ny <- nrow(y_out)
+  if (nx == 0L && ny == 0L) {
+    x_out$grafs_geography_key <- character(0L)
+    y_out$grafs_geography_key <- character(0L)
+  } else {
+    all_p <- c(
+      as.character(.subset2(x_out, "Province_name")),
+      as.character(.subset2(y_out, "Province_name"))
+    )
+    all_y <- c(.subset2(x_out, "Year"), .subset2(y_out, "Year"))
+    pair_all <- tibble::new_tibble(
+      list(p = all_p, y = all_y),
+      nrow = nx + ny
+    )
+    u_df <- vctrs::vec_unique(pair_all)
+    res <- .grafs_resolve_pairs(.subset2(u_df, "p"), .subset2(u_df, "y"))
+    idx <- vctrs::vec_match(pair_all, u_df)
+    all_gk <- res$gk[idx]
+    x_out$grafs_geography_key <- all_gk[seq_len(nx)]
+    y_out$grafs_geography_key <- all_gk[seq.int(nx + 1L, length.out = ny)]
+  }
+
+  y_keep <- setdiff(names(y_out), c("Province_name", "reporting_polity_code"))
+  y_sub <- if (data.table::is.data.table(y_out)) {
+    y_out[, y_keep, with = FALSE]
+  } else {
+    y_out[, y_keep, drop = FALSE]
+  }
+  x_out |>
     dplyr::left_join(
-      y,
+      y_sub,
       by = c("grafs_geography_key", "Year", extra),
       relationship = relationship
     ) |>
-    dplyr::select(-reporting_polity_code, -grafs_geography_key)
+    dplyr::select(-grafs_geography_key)
 }
 
 
@@ -2219,20 +3192,30 @@ create_grafs_plot_df <- function(
     dplyr::filter(is.na(Irrig_cat)) |>
     dplyr::select(-Irrig_cat)
   known <- targets |> dplyr::filter(!is.na(Irrig_cat))
-  allocated <- dplyr::bind_rows(
-    .grafs_join_support(
+  parts <- list()
+  if (nrow(unknown) > 0L) {
+    parts[[length(parts) + 1L]] <- .grafs_join_support(
       unknown,
       .crop_origin_shares(support, FALSE),
       extra = "Item",
       relationship = "many-to-many"
-    ),
-    .grafs_join_support(
+    )
+  }
+  if (nrow(known) > 0L) {
+    parts[[length(parts) + 1L]] <- .grafs_join_support(
       known,
       .crop_origin_shares(support, TRUE),
       extra = c("Item", "Irrig_cat"),
       relationship = "many-to-many"
     )
-  )
+  }
+  if (length(parts) == 0L) {
+    return(
+      targets |>
+        dplyr::mutate(Name_biomass = character(0L))
+    )
+  }
+  allocated <- dplyr::bind_rows(parts)
   missing <- allocated |>
     dplyr::filter(
       MgN > 0,
@@ -2252,13 +3235,41 @@ create_grafs_plot_df <- function(
 
 .crop_origin_shares <- function(support, by_regime) {
   key <- c("grafs_geography_key", "Year", "Item", if (by_regime) "Irrig_cat")
-  support |>
-    .grafs_province_keys() |>
-    dplyr::mutate(
-      share = support_n / sum(support_n),
-      .by = dplyr::all_of(key)
-    ) |>
-    dplyr::select(-support_n, -reporting_polity_code, -grafs_geography_key)
+  keyed <- .grafs_province_keys(support)
+  if (nrow(keyed) == 0L) {
+    return(
+      keyed |>
+        dplyr::mutate(share = numeric(0L)) |>
+        dplyr::select(-support_n, -reporting_polity_code, -grafs_geography_key)
+    )
+  }
+  dt <- data.table::setDT(c(
+    stats::setNames(lapply(key, \(nm) .subset2(keyed, nm)), key),
+    list(support_n = as.numeric(.subset2(keyed, "support_n")))
+  ))
+  tot_dt <- dt[, lapply(.SD, sum), by = key, .SDcols = "support_n"]
+  idx <- vctrs::vec_match(
+    tibble::new_tibble(
+      stats::setNames(lapply(key, \(nm) .subset2(keyed, nm)), key),
+      nrow = nrow(keyed)
+    ),
+    tibble::new_tibble(
+      stats::setNames(lapply(key, \(nm) tot_dt[[nm]]), key),
+      nrow = nrow(tot_dt)
+    )
+  )
+  share <- as.numeric(.subset2(keyed, "support_n")) / tot_dt[["support_n"]][idx]
+  keep_names <- setdiff(
+    names(keyed),
+    c("support_n", "reporting_polity_code", "grafs_geography_key")
+  )
+  cols <- stats::setNames(
+    lapply(keep_names, \(nm) .subset2(keyed, nm)),
+    keep_names
+  )
+  cols[["share"]] <- share
+  out <- tibble::new_tibble(cols, nrow = nrow(keyed))
+  whep_carry_access(out, support)
 }
 
 

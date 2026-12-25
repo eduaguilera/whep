@@ -40,7 +40,12 @@ build_trade_prices <- function(raw_trade = NULL, example = FALSE) {
     return(.example_build_trade_prices())
   }
   cli::cli_h1("Building trade prices")
-  tibble::as_tibble(.compute_trade_prices(raw_trade))
+  res <- .compute_trade_prices(raw_trade)
+  out <- tibble::new_tibble(as.list(res), nrow = nrow(res))
+  if (is.null(raw_trade)) {
+    return(out)
+  }
+  whep_carry_access(out, raw_trade)
 }
 
 # -- Primary prices ------------------------------------------------------------
@@ -127,14 +132,14 @@ build_primary_prices <- function(
     trade_prices <- .compute_trade_prices()
   }
 
-  tibble::as_tibble(
-    .compute_primary_prices(
-      primary_prod,
-      value_of_production,
-      trade_prices,
-      gap_opts = gap_opts
-    )
+  res <- .compute_primary_prices(
+    primary_prod,
+    value_of_production,
+    trade_prices,
+    gap_opts = gap_opts
   )
+  out <- tibble::new_tibble(as.list(res), nrow = nrow(res))
+  whep_carry_access(out, primary_prod, value_of_production, trade_prices)
 }
 
 # -- CBS prices ----------------------------------------------------------------
@@ -229,51 +234,85 @@ build_cbs_prices <- function(
   dt <- .add_proxy_prices(dt)
   dt <- .finalise_cbs_prices(dt, cbs, gap_opts = gap_opts)
 
-  tibble::as_tibble(dt)
+  out <- tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  whep_carry_access(out, cbs, trade_prices)
 }
 
 # -- Internal: trade prices ----------------------------------------------------
+
+.empty_trade_prices <- function(dt) {
+  data.table::setDT(list(
+    year = .subset2(dt, "year")[0L],
+    item_trade = .subset2(dt, "item_trade")[0L],
+    item_code_trade = .subset2(dt, "item_code_trade")[0L],
+    element = .subset2(dt, "element")[0L],
+    kdollars = numeric(0L),
+    tonnes = numeric(0L),
+    price = numeric(0L)
+  ))
+}
 
 .compute_trade_prices <- function(raw_trade = NULL) {
   cli::cli_progress_step("Reading FAOSTAT trade data")
   dt <- raw_trade %||% .read_bilateral_for_prices()
 
-  # Keep only non-zero values
-  dt <- dt[!is.na(value) & value != 0]
+  if (!data.table::is.data.table(dt)) {
+    dt <- data.table::setDT(list(
+      year = .subset2(dt, "year"),
+      item_trade = .subset2(dt, "item_trade"),
+      item_code_trade = .subset2(dt, "item_code_trade"),
+      unit = .subset2(dt, "unit"),
+      element = .subset2(dt, "element"),
+      value = .subset2(dt, "value")
+    ))
+  }
 
-  # Aggregate globally
-  dt <- dt[,
-    .(value = sum(value, na.rm = TRUE)),
-    by = c("year", "item_trade", "item_code_trade", "unit", "element")
+  # Fuse row filtering inside dt[i, j, by] to avoid copying unused columns or
+  # non-price units from multi-million-row trade tables.
+  valid_u <- c("1000 USD", "1000 US$", "kdollars", "tonnes")
+  val_col <- dt[["value"]]
+  keep <- !is.na(val_col) &
+    val_col != 0 &
+    data.table::chmatch(as.character(dt[["unit"]]), valid_u, nomatch = 0L) > 0L
+  agg <- dt[
+    keep,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "item_trade", "item_code_trade", "unit", "element"),
+    .SDcols = "value"
   ]
 
-  # Standardise unit names
-  dt[unit == "1000 USD" | unit == "1000 US$", unit := "kdollars"]
-  dt[unit == "tonnes", unit := "tonnes"]
+  if (nrow(agg) == 0L) {
+    return(.empty_trade_prices(dt))
+  }
 
-  # Keep only value and quantity rows
-  dt <- dt[unit %in% c("kdollars", "tonnes")]
+  u_col <- as.character(agg[["unit"]])
+  u_col[u_col == "1000 USD" | u_col == "1000 US$"] <- "kdollars"
+  data.table::set(agg, j = "unit", value = u_col)
 
-  # Pivot wider: one column per unit
-  dt <- data.table::dcast(
-    dt,
+  res <- data.table::dcast(
+    agg,
     year + item_trade + item_code_trade + element ~ unit,
     value.var = "value"
   )
-
-  if (!all(c("kdollars", "tonnes") %in% names(dt))) {
-    return(dt[0])
+  if (!all(c("kdollars", "tonnes") %in% names(res))) {
+    return(.empty_trade_prices(dt))
   }
 
-  dt[, price := kdollars / tonnes]
-  dt <- dt[!is.na(price) & !is.infinite(price)]
-  dt
+  px <- res[["kdollars"]] / res[["tonnes"]]
+  data.table::set(res, j = "price", value = px)
+  ok <- !is.na(px) & !is.infinite(px)
+  if (!all(ok)) {
+    res <- res[ok]
+  }
+  res
 }
 
 .read_bilateral_for_prices <- function() {
   dt <- whep_read_file("faostat-trade-bilateral")
-  if (!data.table::is.data.table(dt)) {
-    data.table::setDT(dt)
+  if (data.table::is.data.table(dt)) {
+    dt <- data.table::copy(dt)
+  } else {
+    dt <- data.table::as.data.table(dt)
   }
   data.table::setnames(dt, tolower)
 
@@ -290,16 +329,21 @@ build_cbs_prices <- function(
   present <- fao_cols %in% names(dt)
   data.table::setnames(dt, fao_cols[present], int_cols[present])
 
-  # Standardise element names
-  dt[,
-    element := data.table::fcase(
-      grepl("Import", element) ,
-      "import"                 ,
-      grepl("Export", element) ,
-      "export"                 ,
-      default = tolower(element)
-    )
-  ]
+  # Standardise element names on unique values to avoid per-row regex scans
+  el_raw <- as.character(dt[["element"]])
+  u_el <- unique(el_raw)
+  u_std <- data.table::fcase(
+    grepl("Import", u_el) ,
+    "import"              ,
+    grepl("Export", u_el) ,
+    "export"              ,
+    default = tolower(u_el)
+  )
+  data.table::set(
+    dt,
+    j = "element",
+    value = u_std[data.table::chmatch(el_raw, u_el)]
+  )
 
   dt[, .(year, item_trade, item_code_trade, unit, element, value)]
 }
@@ -314,27 +358,44 @@ build_cbs_prices <- function(
 ) {
   cli::cli_progress_step("Computing primary prices")
   gap_opts <- gap_opts %||% .px_default_gap_opts()
-  if (!data.table::is.data.table(primary_prod)) {
-    data.table::setDT(primary_prod)
-  }
-  if (!data.table::is.data.table(trade_prices)) {
-    trade_prices <- data.table::as.data.table(trade_prices)
-  }
 
-  items_prod <- data.table::as.data.table(whep::items_prod_full)
+  items_prod <- whep::items_prod_full
 
-  # Global production totals by item
-  prod_totals <- primary_prod[
-    unit == "tonnes",
-    .(value = sum(value, na.rm = TRUE)),
-    by = c("year", "item_prod_code")
-  ]
+  # Global production totals by item without mutating caller's primary_prod
+  if (data.table::is.data.table(primary_prod)) {
+    prod_totals <- primary_prod[
+      !is.na(unit) & unit == "tonnes",
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("year", "item_prod_code"),
+      .SDcols = "value"
+    ]
+  } else {
+    pp_dt <- data.table::setDT(list(
+      year = .subset2(primary_prod, "year"),
+      item_prod_code = .subset2(primary_prod, "item_prod_code"),
+      unit = .subset2(primary_prod, "unit"),
+      value = .subset2(primary_prod, "value")
+    ))
+    prod_totals <- pp_dt[
+      !is.na(unit) & unit == "tonnes",
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("year", "item_prod_code"),
+      .SDcols = "value"
+    ]
+  }
 
   # Export trade prices
-  export_prices <- trade_prices[element == "export"]
-  export_bridge <- unique(
-    items_prod[, .(item_prod, item_prod_code)]
-  )
+  tp_el <- .subset2(trade_prices, "element")
+  tp_idx <- which(!is.na(tp_el) & tp_el == "export")
+  export_prices <- data.table::setDT(list(
+    year = .subset2(trade_prices, "year")[tp_idx],
+    item_trade = .subset2(trade_prices, "item_trade")[tp_idx],
+    price = .subset2(trade_prices, "price")[tp_idx]
+  ))
+  export_bridge <- unique(data.table::setDT(list(
+    item_prod = .subset2(items_prod, "item_prod"),
+    item_prod_code = .subset2(items_prod, "item_prod_code")
+  )))
   export_prices <- merge(
     export_prices,
     export_bridge,
@@ -413,10 +474,26 @@ build_cbs_prices <- function(
 }
 
 .clean_value_of_production <- function(vop) {
-  vop <- data.table::copy(data.table::as.data.table(vop))
+  low_names <- tolower(names(vop))
+  el_pos <- match("element", low_names)
+  el_raw <- as.character(.subset2(vop, el_pos))
+  u_el <- unique(el_raw)
+  ok_el <- u_el[grepl(
+    "Gross Production Value.*constant.*US\\$",
+    u_el,
+    ignore.case = TRUE
+  )]
+  keep_idx <- if (length(ok_el) == 0L) {
+    integer(0L)
+  } else {
+    which(data.table::chmatch(el_raw, ok_el, nomatch = 0L) > 0L)
+  }
+
+  cols <- lapply(seq_along(vop), \(j) .subset2(vop, j)[keep_idx])
+  names(cols) <- low_names
+  vop <- data.table::setDT(cols)
 
   # Handle raw FAOSTAT columns (spaced or dotted) and pre-cleaned names
-  data.table::setnames(vop, tolower)
   fao_cols <- c(
     "item code",
     "item.code",
@@ -445,26 +522,25 @@ build_cbs_prices <- function(
   )
 
   # Ensure item_prod_code is character (matches items_prod_full)
-  vop[, item_prod_code := as.character(item_prod_code)]
-
-  vop <- vop[
-    grepl(
-      "Gross Production Value.*constant.*US\\$",
-      element,
-      ignore.case = TRUE
-    )
-  ]
-  vop[, `:=`(unit = "kdollars", element = "production")]
+  data.table::set(
+    vop,
+    j = "item_prod_code",
+    value = as.character(vop[["item_prod_code"]])
+  )
+  n_r <- nrow(vop)
+  data.table::set(vop, j = "unit", value = rep.int("kdollars", n_r))
+  data.table::set(vop, j = "element", value = rep.int("production", n_r))
 
   if (
     .has_populated_polity_key(vop, "polity_code") ||
       .has_populated_polity_key(vop, "reporting_polity_code")
   ) {
     pol_vop <- data.table::as.data.table(.ensure_polity_key(vop))
-    pol_vop <- pol_vop[!is.na(polity_code)]
+    pol_vop <- pol_vop[!is.na(pol_vop[["polity_code"]])]
     return(pol_vop[,
-      .(value = sum(value, na.rm = TRUE)),
-      by = c("year", "polity_code", "unit", "element", "item_prod_code")
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("year", "polity_code", "unit", "element", "item_prod_code"),
+      .SDcols = "value"
     ])
   }
 
@@ -480,32 +556,62 @@ build_cbs_prices <- function(
 
 .compute_cbs_prices_raw <- function(trade_prices) {
   cli::cli_progress_step("Computing raw CBS item prices")
-  if (!data.table::is.data.table(trade_prices)) {
-    trade_prices <- data.table::as.data.table(trade_prices)
+  cbs_trade <- whep::cbs_trade_codes
+  items <- whep::items_full
+
+  tp_code <- .subset2(trade_prices, "item_code_trade")
+  ct_code <- .subset2(cbs_trade, "item_code_trade")
+  ct_cbs <- as.character(.subset2(cbs_trade, "item_cbs"))
+  mapped_cbs <- ct_cbs[match(tp_code, ct_code)]
+  keep <- !is.na(mapped_cbs)
+  if (!any(keep)) {
+    return(data.table::setDT(list(
+      item_cbs = character(0L),
+      year = .subset2(trade_prices, "year")[0L],
+      element = character(0L),
+      tonnes = numeric(0L),
+      kdollars = numeric(0L),
+      price = numeric(0L),
+      item_cbs_code = .subset2(items, "item_cbs_code")[0L]
+    )))
   }
-  cbs_trade <- data.table::as.data.table(whep::cbs_trade_codes)
-  items <- data.table::as.data.table(whep::items_full)
-  items_bridge <- unique(items[, .(item_cbs, item_cbs_code)])
 
-  dt <- merge(
-    trade_prices,
-    cbs_trade[, .(item_code_trade, item_cbs)],
-    by = "item_code_trade",
-    all.x = TRUE
-  )
-  dt <- dt[!is.na(item_cbs)]
-
-  dt <- dt[,
-    .(
-      tonnes = sum(tonnes, na.rm = TRUE),
-      kdollars = sum(kdollars, na.rm = TRUE)
-    ),
-    by = c("year", "item_cbs", "element")
+  idx <- which(keep)
+  work <- data.table::setDT(list(
+    year = .subset2(trade_prices, "year")[idx],
+    item_cbs = mapped_cbs[idx],
+    element = .subset2(trade_prices, "element")[idx],
+    tonnes = as.numeric(.subset2(trade_prices, "tonnes")[idx]),
+    kdollars = as.numeric(.subset2(trade_prices, "kdollars")[idx])
+  ))
+  dt <- work[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "item_cbs", "element"),
+    .SDcols = c("tonnes", "kdollars")
   ]
-  dt[, price := kdollars / tonnes]
+  data.table::set(dt, j = "price", value = dt[["kdollars"]] / dt[["tonnes"]])
 
-  dt <- merge(dt, items_bridge, by = "item_cbs", all.x = TRUE)
-  dt <- dt[!is.na(item_cbs_code)]
+  it_cbs <- as.character(.subset2(items, "item_cbs"))
+  it_code <- .subset2(items, "item_cbs_code")
+  codes <- it_code[data.table::chmatch(dt[["item_cbs"]], it_cbs)]
+  data.table::set(dt, j = "item_cbs_code", value = codes)
+  ok <- !is.na(codes)
+  if (!all(ok)) {
+    dt <- dt[ok]
+  }
+  data.table::setorderv(dt, c("item_cbs", "year", "element"), na.last = TRUE)
+  data.table::setcolorder(
+    dt,
+    c(
+      "item_cbs",
+      "year",
+      "element",
+      "tonnes",
+      "kdollars",
+      "price",
+      "item_cbs_code"
+    )
+  )
   dt
 }
 
@@ -576,6 +682,7 @@ build_cbs_prices <- function(
   items <- data.table::as.data.table(whep::items_full)
   items_bridge <- unique(items[, .(item_cbs, item_cbs_code)])
 
+  added <- list()
   for (pm in proxy_map) {
     source_rows <- dt[item_cbs == pm$from]
     if (nrow(source_rows) > 0) {
@@ -589,46 +696,62 @@ build_cbs_prices <- function(
           match(pm$to, items_bridge$item_cbs)
         ]
       ]
-      dt <- data.table::rbindlist(
-        list(dt, new_rows),
-        use.names = TRUE,
-        fill = TRUE
-      )
+      added[[length(added) + 1L]] <- new_rows
     }
+  }
+  if (length(added) > 0L) {
+    dt <- data.table::rbindlist(
+      c(list(dt), added),
+      use.names = TRUE,
+      fill = TRUE
+    )
   }
   dt
 }
 
 .add_residue_prices <- function(dt, residue_price_factor) {
   cli::cli_progress_step("Adding residue prices")
-  items <- data.table::as.data.table(whep::items_full)
+  items <- whep::items_full
   dt <- .add_residue_item_traits(dt)
 
   # Ensure tonnes and kdollars are filled for proxy items
-  dt[is.na(tonnes), tonnes := 1000]
-  dt[is.na(kdollars), kdollars := tonnes * price]
+  tn <- dt[["tonnes"]]
+  kd <- dt[["kdollars"]]
+  na_tn <- is.na(tn)
+  if (any(na_tn)) {
+    tn[na_tn] <- 1000
+    data.table::set(dt, j = "tonnes", value = tn)
+  }
+  na_kd <- is.na(kd)
+  if (any(na_kd)) {
+    kd[na_kd] <- tn[na_kd] * dt[["price"]][na_kd]
+    data.table::set(dt, j = "kdollars", value = kd)
+  }
 
   # Reaggregate products and their residues onto CBS items
   combined <- .bind_product_and_residue(dt, residue_price_factor)
   combined <- combined[,
-    .(
-      tonnes = sum(tonnes, na.rm = TRUE),
-      kdollars = sum(kdollars, na.rm = TRUE)
-    ),
-    by = c("year", "element", "item_cbs")
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "element", "item_cbs"),
+    .SDcols = c("tonnes", "kdollars")
   ]
-  combined[, price := kdollars / tonnes]
+  data.table::set(
+    combined,
+    j = "price",
+    value = combined[["kdollars"]] / combined[["tonnes"]]
+  )
 
   # Re-add item codes
-  items_bridge <- unique(items[, .(item_cbs, item_cbs_code)])
-  combined <- merge(
-    combined,
-    items_bridge,
-    by = "item_cbs",
-    all.x = TRUE
-  )
+  it_cbs <- as.character(.subset2(items, "item_cbs"))
+  it_code <- .subset2(items, "item_cbs_code")
+  codes <- it_code[data.table::chmatch(combined[["item_cbs"]], it_cbs)]
+  data.table::set(combined, j = "item_cbs_code", value = codes)
   .warn_unmapped_price_items(combined)
-  combined[, source := "original"]
+  data.table::set(
+    combined,
+    j = "source",
+    value = rep.int("original", nrow(combined))
+  )
   combined
 }
 
@@ -638,27 +761,42 @@ build_cbs_prices <- function(
 # crop, so it is only read through .residue_item_cbs(), which defaults a
 # missing habit instead of returning NA (#228).
 .add_residue_item_traits <- function(dt) {
-  items <- data.table::as.data.table(whep::items_full)
-  items_prod <- data.table::as.data.table(whep::items_prod_full)
+  items <- whep::items_full
+  items_prod <- whep::items_prod_full
 
-  herb_woody <- unique(
-    items_prod[
-      !is.na(Herb_Woody) & !is.na(item_cbs_code),
-      .(item_cbs_code, Herb_Woody)
-    ]
-  )
-  herb_woody <- herb_woody[
-    !duplicated(item_cbs_code),
-  ]
+  hw_raw <- .subset2(items_prod, "Herb_Woody")
+  hw_code_raw <- .subset2(items_prod, "item_cbs_code")
+  hw_ok <- !is.na(hw_raw) & !is.na(hw_code_raw)
+  hw_code <- hw_code_raw[hw_ok]
+  hw_val <- hw_raw[hw_ok]
+  keep_hw <- !duplicated(hw_code)
+  hw_code <- hw_code[keep_hw]
+  hw_val <- hw_val[keep_hw]
 
-  items_cats <- unique(items[, .(item_cbs, item_cbs_code, Cat_1, group)])
-  dt <- merge(
-    dt,
-    items_cats,
-    by = c("item_cbs", "item_cbs_code"),
-    all.x = TRUE
+  ic_cbs <- as.character(.subset2(items, "item_cbs"))
+  ic_code <- .subset2(items, "item_cbs_code")
+  ic_cat1 <- .subset2(items, "Cat_1")
+  ic_grp <- .subset2(items, "group")
+  dt_cbs <- as.character(dt[["item_cbs"]])
+  dt_code <- dt[["item_cbs_code"]]
+
+  c_idx <- vctrs::vec_match(
+    tibble::new_tibble(
+      list(item_cbs = dt_cbs, item_cbs_code = dt_code),
+      nrow = nrow(dt)
+    ),
+    tibble::new_tibble(
+      list(item_cbs = ic_cbs, item_cbs_code = ic_code),
+      nrow = length(ic_cbs)
+    )
   )
-  merge(dt, herb_woody, by = "item_cbs_code", all.x = TRUE)
+  h_idx <- match(dt_code, hw_code)
+
+  out <- data.table::copy(dt)
+  data.table::set(out, j = "Cat_1", value = ic_cat1[c_idx])
+  data.table::set(out, j = "group", value = ic_grp[c_idx])
+  data.table::set(out, j = "Herb_Woody", value = hw_val[h_idx])
+  out
 }
 
 .bind_product_and_residue <- function(dt, residue_price_factor) {
@@ -777,44 +915,55 @@ build_cbs_prices <- function(
   }
 
   # Where both original and estimated exist, prefer original
-  dt <- dt[!is.na(item_cbs_code)]
-  dt_wide <- data.table::dcast(
-    dt[, .(year, element, item_cbs, item_cbs_code, price, source)],
-    year + element + item_cbs + item_cbs_code ~ source,
-    value.var = "price",
-    fun.aggregate = function(x) x[1]
-  )
-
-  if ("original" %in% names(dt_wide) && "estimated" %in% names(dt_wide)) {
-    dt_wide[,
-      price := data.table::fifelse(
-        is.na(original),
-        estimated,
-        original
-      )
-    ]
-    dt_wide[, c("original", "estimated") := NULL]
-  } else if ("original" %in% names(dt_wide)) {
-    data.table::setnames(dt_wide, "original", "price")
-  } else if ("estimated" %in% names(dt_wide)) {
-    data.table::setnames(dt_wide, "estimated", "price")
-  } else {
-    dt_wide[, price := numeric(0)]
+  dt <- dt[!is.na(dt[["item_cbs_code"]])]
+  if (nrow(dt) == 0L) {
+    return(data.table::setDT(list(
+      year = dt[["year"]][0L],
+      element = dt[["element"]][0L],
+      item_cbs = dt[["item_cbs"]][0L],
+      item_cbs_code = dt[["item_cbs_code"]][0L],
+      price = numeric(0L)
+    )))
   }
 
-  dt_wide
+  px_vals <- dt[["price"]]
+  src_vals <- dt[["source"]]
+  prio <- data.table::fifelse(
+    is.na(px_vals),
+    3L,
+    data.table::fifelse(src_vals == "original", 1L, 2L)
+  )
+  work <- data.table::setDT(list(
+    year = dt[["year"]],
+    element = dt[["element"]],
+    item_cbs = dt[["item_cbs"]],
+    item_cbs_code = dt[["item_cbs_code"]],
+    price = px_vals,
+    prio = prio
+  ))
+  data.table::setorderv(
+    work,
+    c("year", "element", "item_cbs", "item_cbs_code", "prio")
+  )
+  out <- unique(
+    work,
+    by = c("year", "element", "item_cbs", "item_cbs_code")
+  )
+  data.table::set(out, j = "prio", value = NULL)
+  out
 }
 
 .finalise_cbs_prices <- function(dt, cbs, gap_opts = NULL) {
   cli::cli_progress_step("Finalising CBS prices")
   gap_opts <- gap_opts %||% .px_default_gap_opts()
-  if (!data.table::is.data.table(cbs)) {
-    data.table::setDT(cbs)
-  }
 
   # Every year x item combination actually present in CBS, i.e. each
   # item's own CBS year span (not a global min/max across all items).
-  cbs_items <- unique(cbs[, .(year, item_cbs_code)])
+  # Extract only key columns so caller's `cbs` is never mutated.
+  cbs_items <- unique(data.table::setDT(list(
+    year = .subset2(cbs, "year"),
+    item_cbs_code = .subset2(cbs, "item_cbs_code")
+  )))
 
   # Item/element combinations known from the price table, restricted to
   # items that actually appear in the CBS (drops price-only items that

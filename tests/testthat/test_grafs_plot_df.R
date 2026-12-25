@@ -1703,3 +1703,103 @@ testthat::test_that("historical chicory root residue has a crop category", {
     12
   )
 })
+
+testthat::test_that("GRAFS fast helpers preserve empty schemas, dt immutability, NA handling, and provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+
+  # Empty .collapse_grafs_labels and all-NA additive group
+  empty_df <- whep::whep_carry_access(
+    tibble::tibble(
+      province = character(),
+      year = integer(),
+      label = character(),
+      data = character(),
+      align = character(),
+      arrowColor = character()
+    ),
+    tag
+  )
+  col_empty <- whep:::.collapse_grafs_labels(empty_df)
+  testthat::expect_identical(nrow(col_empty), 0L)
+  testthat::expect_identical(
+    names(col_empty),
+    c("province", "year", "label", "data", "align", "arrowColor")
+  )
+  testthat::expect_true(inherits(col_empty, "whep_restricted_tbl"))
+  testthat::expect_null(attr(col_empty, ".internal.selfref"))
+
+  mixed_dt <- data.table::data.table(
+    province = c("Huesca", "Huesca", "Huesca", "Huesca"),
+    year = c(2000L, 2000L, 2000L, 2000L),
+    label = c("{FORN}", "{FORN}", "{PROVINCE_NAME}", "{CROP_EXPORT}"),
+    data = c("10", "5", "Huesca", NA_character_),
+    align = c("R", "R", "L", "L"),
+    arrowColor = rep("", 4L)
+  )
+  snap_dt <- data.table::copy(mixed_dt)
+  r_dt <- whep::whep_carry_access(mixed_dt, tag)
+
+  rescaled <- whep:::.rescale_grafs_labels(r_dt)
+  testthat::expect_identical(mixed_dt, snap_dt)
+  testthat::expect_identical(whep::whep_data_access(rescaled), "restricted")
+
+  collapsed <- whep:::.collapse_grafs_labels(r_dt)
+  testthat::expect_identical(mixed_dt, snap_dt)
+  testthat::expect_true(inherits(collapsed, "whep_restricted_tbl"))
+  testthat::expect_null(attr(collapsed, ".internal.selfref"))
+  testthat::expect_identical(
+    collapsed$data[collapsed$label == "{FORN}"],
+    "15"
+  )
+  testthat::expect_identical(
+    collapsed$data[collapsed$label == "{PROVINCE_NAME}"],
+    "Huesca"
+  )
+  testthat::expect_true(
+    is.na(collapsed$data[collapsed$label == "{CROP_EXPORT}"])
+  )
+
+  # .grafs_province_keys and .grafs_join_support keep caller dt immutable
+  x_dt <- data.table::data.table(
+    Province_name = "Araba",
+    Year = 2000L,
+    value = 2
+  )
+  y_dt <- data.table::data.table(
+    Province_name = "Araba/\u00c1lava (province of Spain)",
+    Year = 2000L,
+    share = 1
+  )
+  x_snap <- data.table::copy(x_dt)
+  y_snap <- data.table::copy(y_dt)
+  joined <- whep:::.grafs_join_support(x_dt, y_dt)
+  testthat::expect_identical(x_dt, x_snap)
+  testthat::expect_identical(y_dt, y_snap)
+  testthat::expect_equal(joined$share, 1)
+
+  # .compute_irrigation_shares and .compute_residue_shares empty + provenance
+  empty_nb <- whep::whep_carry_access(
+    tibble::tibble(
+      Province_name = character(),
+      Year = integer(),
+      LandUse = character(),
+      Name_biomass = character(),
+      Irrig_cat = character(),
+      Prod_MgN = numeric(),
+      UsedResidue_MgN = numeric(),
+      GrazedWeeds_MgN = numeric()
+    ),
+    tag
+  )
+  irr_empty <- whep:::.compute_irrigation_shares(empty_nb)
+  res_empty <- whep:::.compute_residue_shares(
+    empty_nb,
+    tibble::tibble(crop_type = "non_permanent", Name_biomass = "Wheat")
+  )
+  testthat::expect_identical(nrow(irr_empty), 0L)
+  testthat::expect_identical(nrow(res_empty), 0L)
+  testthat::expect_true(inherits(irr_empty, "whep_restricted_tbl"))
+  testthat::expect_true(inherits(res_empty, "whep_restricted_tbl"))
+})

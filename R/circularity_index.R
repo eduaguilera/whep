@@ -25,11 +25,7 @@ create_finn_indicator <- function(n_prov_destiny = NULL, example = FALSE) {
   }
 
   mapping <- .finn_mapping()
-
-  n_prov_destiny |>
-    dplyr::group_by(year, province_name) |>
-    dplyr::group_map(~ .finn_for_group(.x, .y, mapping)) |>
-    purrr::list_rbind()
+  .finn_compute_all(n_prov_destiny, mapping)
 }
 
 
@@ -139,6 +135,126 @@ plot_finn_circularity <- function(
       "population_food_inedible",     "People",
       "population_other_uses",        "People"
     )
+  )
+}
+
+.finn_compute_all <- function(n_prov_destiny, mapping) {
+  yr <- .subset2(n_prov_destiny, "year")
+  pr <- .subset2(n_prov_destiny, "province_name")
+  if (length(yr) == 0L) {
+    out <- tibble::new_tibble(
+      list(
+        year = yr[0L],
+        province_name = pr[0L],
+        finn_index = numeric(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, n_prov_destiny))
+  }
+
+  key_dt <- data.table::setDT(list(year = yr, province_name = pr))
+  grp_keys <- unique(key_dt)
+  data.table::setorderv(grp_keys, c("year", "province_name"), na.last = TRUE)
+  n_g <- nrow(grp_keys)
+  gid <- grp_keys[key_dt, on = c("year", "province_name"), which = TRUE]
+
+  comps <- mapping$compartments
+  n_c <- length(comps)
+  n_c2 <- n_c * n_c
+  dest_tbl <- mapping$destiny_to_comp
+  dest_to_id <- data.table::chmatch(dest_tbl$to_comp, comps)
+
+  orig <- as.character(.subset2(n_prov_destiny, "origin"))
+  dest <- as.character(.subset2(n_prov_destiny, "destiny"))
+  mgn <- as.numeric(.subset2(n_prov_destiny, "mg_n"))
+
+  to_id <- dest_to_id[data.table::chmatch(dest, dest_tbl$destiny)]
+  from_id <- data.table::chmatch(orig, comps)
+  is_ext <- data.table::chmatch(orig, mapping$external_inputs, nomatch = 0L) >
+    0L
+
+  f_mat <- matrix(0, nrow = n_c2, ncol = n_g)
+  z_mat <- matrix(0, nrow = n_c, ncol = n_g)
+
+  int_ok <- !is.na(from_id) & !is.na(to_id)
+  if (any(int_ok)) {
+    int_dt <- data.table::setDT(list(
+      gid = gid[int_ok],
+      slot = from_id[int_ok] + (to_id[int_ok] - 1L) * n_c,
+      mg_n = mgn[int_ok]
+    ))
+    int_agg <- int_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("gid", "slot"),
+      .SDcols = "mg_n"
+    ]
+    f_mat[int_agg[["slot"]] + (int_agg[["gid"]] - 1L) * n_c2] <-
+      int_agg[["mg_n"]]
+  }
+
+  ext_ok <- is_ext & !is.na(to_id)
+  if (any(ext_ok)) {
+    ext_dt <- data.table::setDT(list(
+      gid = gid[ext_ok],
+      slot = to_id[ext_ok],
+      mg_n = mgn[ext_ok]
+    ))
+    ext_agg <- ext_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("gid", "slot"),
+      .SDcols = "mg_n"
+    ]
+    z_mat[ext_agg[["slot"]] + (ext_agg[["gid"]] - 1L) * n_c] <-
+      ext_agg[["mg_n"]]
+  }
+
+  inflow <- matrix(0, nrow = n_c, ncol = n_g)
+  for (j in seq_len(n_c)) {
+    rows_j <- seq.int((j - 1L) * n_c + 1L, j * n_c)
+    inflow[j, ] <- colSums(f_mat[rows_j, , drop = FALSE])
+  }
+  th_mat <- z_mat + inflow
+
+  fci <- rep(NA_real_, n_g)
+  valid <- which(colSums(!is.na(th_mat) & th_mat > 0) == n_c)
+  if (length(valid) > 0L) {
+    has_int <- colSums(f_mat[, valid, drop = FALSE] != 0) > 0L
+    if (any(!has_int)) {
+      fci[valid[!has_int]] <- 0
+    }
+    cyc_g <- valid[has_int]
+    if (length(cyc_g) > 0L) {
+      eye <- diag(n_c)
+      for (g in cyc_g) {
+        th_g <- th_mat[, g]
+        m_g <- matrix(f_mat[, g], nrow = n_c, ncol = n_c)
+        fci[[g]] <- .finn_from_struct(m_g / rep(th_g, each = n_c), th_g, eye)
+      }
+    }
+  }
+
+  out <- tibble::new_tibble(
+    list(
+      year = grp_keys[["year"]],
+      province_name = grp_keys[["province_name"]],
+      finn_index = fci
+    ),
+    nrow = n_g
+  )
+  whep_carry_access(out, n_prov_destiny)
+}
+
+.finn_from_struct <- function(struct_matrix, throughflow, eye) {
+  tryCatch(
+    {
+      d <- diag(solve(eye - struct_matrix))
+      if (any(d <= 0)) {
+        return(NA_real_)
+      }
+      sum(throughflow * (1 - 1 / d)) / sum(throughflow)
+    },
+    error = function(e) NA_real_
   )
 }
 

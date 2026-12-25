@@ -466,3 +466,55 @@ testthat::test_that("build_loss_wedge runs natively on pure polity_code", {
   testthat::expect_equal(out_cbs$omega, 1 - 0.98 * 0.75)
   testthat::expect_equal(out_cbs$method_region, "annex1")
 })
+
+testthat::test_that("build_loss_wedge handles empty input, NA values, dt immutability, and provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+
+  empty_ps <- whep::whep_carry_access(
+    tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      protein_t = numeric()
+    ),
+    tag
+  )
+  out_empty <- whep::build_loss_wedge(data = list(protein_supply = empty_ps))
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_true(inherits(out_empty, "whep_restricted_tbl"))
+  testthat::expect_null(attr(out_empty, ".internal.selfref"))
+
+  ps_dt <- data.table::data.table(
+    year = c(2010L, 2010L, 2010L),
+    polity_code = c("AUS-1901-2025", "AUS-1901-2025", "AUS-1901-2025"),
+    item_cbs_code = c(2511L, 2605L, NA_integer_),
+    protein_t = c(100, NA_real_, 50)
+  )
+  ps_snap <- data.table::copy(ps_dt)
+  r_ps <- whep::whep_carry_access(ps_dt, tag)
+
+  out_dt <- whep::build_loss_wedge(
+    data = list(protein_supply = r_ps),
+    method = "gustavsson_regional_actual"
+  )
+  testthat::expect_identical(ps_dt, ps_snap)
+  testthat::expect_true(inherits(out_dt, "whep_restricted_tbl"))
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  testthat::expect_equal(out_dt$protein_grouped_share, 100 / 150)
+
+  # Empty cbs_food preserves typed schema and restricted provenance
+  empty_cbs <- whep::whep_carry_access(
+    tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      food_t = numeric()
+    ),
+    tag
+  )
+  out_ecbs <- whep::build_loss_wedge(data = list(cbs_food = empty_cbs))
+  testthat::expect_identical(nrow(out_ecbs), 0L)
+  testthat::expect_true(inherits(out_ecbs, "whep_restricted_tbl"))
+})

@@ -398,3 +398,84 @@ testthat::test_that("polity-native balance, trade melt, and comparison conserve 
   )
   testthat::expect_equal(sum(fp_orphan$value), 50, tolerance = 1e-6)
 })
+
+testthat::test_that("footprint_balance preserves caller dt immutability, provenance, NA keys, and empty melts", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  prod_dt <- data.table::data.table(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025", "FRA-1919-2025"),
+    item_cbs_code = c(10L, 10L, 10L),
+    value = c(60, 40, 0)
+  )
+  trade_dt <- data.table::data.table(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    partner_polity_code = c("FRA-1919-2025", "FRA-1919-2025"),
+    item_cbs_code = c(10L, 10L),
+    value = c(25, 15)
+  )
+  ext_dt <- data.table::data.table(
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
+    item_cbs_code = c(10L, 10L),
+    value = c(50, 0)
+  )
+  prod_snap <- data.table::copy(prod_dt)
+  trade_snap <- data.table::copy(trade_dt)
+  ext_snap <- data.table::copy(ext_dt)
+
+  r_prod <- whep::whep_carry_access(prod_dt, tag)
+  fp <- whep::compute_footprint_balance(r_prod, trade_dt, ext_dt)
+
+  testthat::expect_identical(prod_dt, prod_snap)
+  testthat::expect_identical(trade_dt, trade_snap)
+  testthat::expect_identical(ext_dt, ext_snap)
+  testthat::expect_true(inherits(fp, "whep_restricted_tbl"))
+  testthat::expect_null(attr(fp, ".internal.selfref"))
+  testthat::expect_equal(sort(fp$value), c(20, 30))
+
+  # compare_footprint_methods propagates provenance & handles empty/NA keys
+  cmp <- whep::compare_footprint_methods(fp, fp)
+  testthat::expect_true(inherits(cmp, "whep_restricted_tbl"))
+  testthat::expect_null(attr(cmp, ".internal.selfref"))
+  testthat::expect_equal(cmp$abs_diff, c(0, 0))
+
+  empty_cmp <- whep::compare_footprint_methods(fp[0L, ], fp[0L, ])
+  testthat::expect_identical(nrow(empty_cmp), 0L)
+  testthat::expect_true(inherits(empty_cmp, "whep_restricted_tbl"))
+
+  # melt_bilateral_trade handles all-zero matrices and propagates provenance
+  m0 <- matrix(0, 2, 2, dimnames = list(c("A", "B"), c("A", "B")))
+  bt_zero <- whep::whep_carry_access(
+    tibble::tibble(
+      year = 2010L,
+      item_cbs_code = 10L,
+      bilateral_trade = list(m0)
+    ),
+    tag
+  )
+  melted_zero <- whep::melt_bilateral_trade(bt_zero)
+  testthat::expect_identical(nrow(melted_zero), 0L)
+  testthat::expect_identical(
+    names(melted_zero),
+    c("year", "polity_code", "partner_polity_code", "item_cbs_code", "value")
+  )
+  testthat::expect_true(inherits(melted_zero, "whep_restricted_tbl"))
+  testthat::expect_null(attr(melted_zero, ".internal.selfref"))
+
+  # .land_balance_trade filters target year before melting
+  pols <- c("ESP-1800-2025", "FRA-1919-2025")
+  m_ok <- matrix(c(0, 0, 12, 0), nrow = 2, dimnames = list(pols, pols))
+  m_other <- matrix(c(0, 0, 99, 0), nrow = 2, dimnames = list(pols, pols))
+  bt_multi <- tibble::tibble(
+    year = c(2010L, 2015L),
+    item_cbs_code = c(10L, 10L),
+    bilateral_trade = list(m_other, m_ok)
+  )
+  tr_2015 <- testthat::with_mocked_bindings(
+    get_bilateral_trade = function() bt_multi,
+    .package = "whep",
+    whep:::.land_balance_trade(2015L)
+  )
+  testthat::expect_identical(nrow(tr_2015), 1L)
+  testthat::expect_equal(tr_2015$value, 12)
+})
