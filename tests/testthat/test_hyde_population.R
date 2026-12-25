@@ -306,3 +306,209 @@ testthat::test_that("aggregate = FALSE returns the native 5-arcmin cells", {
   blocks <- whep::read_hyde_population(hyde_dir = fixture$dir, years = 1900L)
   testthat::expect_equal(sum(native$total_pop), sum(blocks$total_pop))
 })
+
+# ---- Mechanical invariants & edge-case guards ------------------------------
+
+.hyde_write_custom_zip <- function(
+  year,
+  asc_name,
+  lines,
+  .local_envir = parent.frame()
+) {
+  testthat::skip_if_not_installed("zip")
+  dir <- withr::local_tempdir(.local_envir = .local_envir)
+  writeLines(lines, file.path(dir, asc_name))
+  zip_path <- file.path(dir, paste0(year, "AD_pop.zip"))
+  withr::with_dir(dir, zip::zip(basename(zip_path), asc_name))
+  dir
+}
+
+testthat::test_that("read_hyde_population strips .internal.selfref and carries restricted access", {
+  fixture <- .hyde_three_counts()
+  res <- whep::read_hyde_population(hyde_dir = fixture$dir, years = 1900L)
+  testthat::expect_s3_class(res, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(res))
+  testthat::expect_null(attr(res, ".internal.selfref", exact = TRUE))
+
+  yr_raw <- whep:::.read_hyde_year(1900L, fixture$dir, variable = "popc")
+  testthat::expect_null(attr(yr_raw, ".internal.selfref", exact = TRUE))
+
+  restricted_dir <- fixture$dir
+  attr(restricted_dir, "data_access") <- "restricted"
+  res_r <- whep::read_hyde_population(hyde_dir = restricted_dir, years = 1900L)
+  testthat::expect_identical(whep::whep_data_access(res_r), "restricted")
+})
+
+testthat::test_that("read_hyde_population validates years, deduplicates, and emits integer years", {
+  fixture <- .hyde_three_counts()
+
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = fixture$dir, years = integer(0)),
+    class = "whep_hyde_invalid_years"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(
+      hyde_dir = fixture$dir,
+      years = c(1900L, NA_integer_)
+    ),
+    class = "whep_hyde_invalid_years"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = fixture$dir, years = NaN),
+    class = "whep_hyde_invalid_years"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = fixture$dir, years = Inf),
+    class = "whep_hyde_invalid_years"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = fixture$dir, years = 1900.5),
+    class = "whep_hyde_invalid_years"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = fixture$dir, years = 1e12),
+    class = "whep_hyde_invalid_years"
+  )
+
+  dup <- whep::read_hyde_population(
+    hyde_dir = fixture$dir,
+    years = c(1900, 1900)
+  )
+  single <- whep::read_hyde_population(hyde_dir = fixture$dir, years = 1900L)
+  testthat::expect_identical(dup, single)
+  testthat::expect_type(dup$year, "integer")
+})
+
+testthat::test_that("read_hyde_population and .read_hyde_year validate bool flags and dir paths", {
+  fixture <- .hyde_three_counts()
+
+  testthat::expect_error(
+    whep::read_hyde_population(
+      hyde_dir = fixture$dir,
+      years = 1900L,
+      aggregate = NA
+    ),
+    class = "whep_hyde_invalid_flag"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(
+      hyde_dir = fixture$dir,
+      years = 1900L,
+      aggregate = "no"
+    ),
+    class = "whep_hyde_invalid_flag"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(example = NA),
+    class = "whep_hyde_invalid_flag"
+  )
+  testthat::expect_error(
+    whep:::.read_hyde_year(1900L, fixture$dir, "popc", aggregate = NA),
+    class = "whep_hyde_invalid_flag"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = c("a", "b"), years = 1900L),
+    class = "whep_hyde_invalid_dir"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = character(0), years = 1900L),
+    class = "whep_hyde_invalid_dir"
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = NA_character_, years = 1900L),
+    class = "whep_hyde_invalid_dir"
+  )
+
+  # A directory masquerading as the archive path must be rejected cleanly.
+  fake_dir <- withr::local_tempdir()
+  dir.create(file.path(fake_dir, "1900AD_pop.zip"))
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = fake_dir, years = 1900L),
+    "archive not found"
+  )
+})
+
+testthat::test_that("HYDE ASC parser normalizes headers and rejects corrupt grids", {
+  # Leading spaces and case-insensitive header keys parse cleanly.
+  row_str <- paste(rep("10", 6L), collapse = " ")
+  dir_ws <- .hyde_write_custom_zip(
+    1900L,
+    "popc_1900AD.asc",
+    c(
+      "  NCOLS 6",
+      "  NROWS 6",
+      "  XLLCORNER -180.0",
+      "  YLLCORNER -90.0",
+      "  CELLSIZE 0.0833333",
+      "  nodata_value -9999.0",
+      rep(row_str, 6L)
+    )
+  )
+  out_ws <- whep::read_hyde_population(hyde_dir = dir_ws, years = 1900L)
+  testthat::expect_equal(out_ws$total_pop, 360)
+
+  # Truncated header aborts cleanly.
+  testthat::expect_error(
+    whep:::.parse_asc_header(c("ncols 6", "nrows 6")),
+    class = "whep_hyde_invalid_header"
+  )
+
+  # Dimension mismatch between header and matrix aborts instead of recycling.
+  dir_dim <- .hyde_write_custom_zip(
+    1900L,
+    "popc_1900AD.asc",
+    c(
+      "ncols 6",
+      "nrows 6",
+      "xllcorner -180.0",
+      "yllcorner -90.0",
+      "cellsize 0.0833333",
+      "NODATA_value -9999.0",
+      rep(row_str, 3L)
+    )
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = dir_dim, years = 1900L),
+    class = "whep_hyde_dim_mismatch"
+  )
+
+  # Non-finite cell values abort instead of poisoning sums.
+  dir_inf <- .hyde_write_custom_zip(
+    1900L,
+    "popc_1900AD.asc",
+    c(
+      "ncols 6",
+      "nrows 6",
+      "xllcorner -180.0",
+      "yllcorner -90.0",
+      "cellsize 0.0833333",
+      "NODATA_value -9999.0",
+      "Inf 10 10 10 10 10",
+      rep(row_str, 5L)
+    )
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = dir_inf, years = 1900L),
+    class = "whep_hyde_nonfinite_grid"
+  )
+
+  # Negative non-NODATA population counts abort cleanly.
+  dir_neg <- .hyde_write_custom_zip(
+    1900L,
+    "popc_1900AD.asc",
+    c(
+      "ncols 6",
+      "nrows 6",
+      "xllcorner -180.0",
+      "yllcorner -90.0",
+      "cellsize 0.0833333",
+      "NODATA_value -9999.0",
+      "-5 10 10 10 10 10",
+      rep(row_str, 5L)
+    )
+  )
+  testthat::expect_error(
+    whep::read_hyde_population(hyde_dir = dir_neg, years = 1900L),
+    class = "whep_hyde_negative_pop"
+  )
+})
