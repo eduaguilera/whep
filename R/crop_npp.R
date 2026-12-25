@@ -144,9 +144,9 @@ calculate_crop_residues <- function(
 #'   paddy rice, which is flooded whether irrigated or not; `"all_crops"`
 #'   applies it to every crop, as afsetools does; `"none"` applies no
 #'   irrigation factor. Water stress raises root:shoot across crops (Eziz et
-#'   al. 2017, doi:10.1002/ece3.3630; Kou et al. 2022,
-#'   doi:10.3389/fpls.2022.1085409; Seidel et al. 2024,
-#'   doi:10.1016/j.scitotenv.2024.176738), implying an irrigated factor of
+#'   al. 2017, \doi{10.1002/ece3.3630}; Kou et al. 2022,
+#'   \doi{10.3389/fpls.2022.1085409}; Seidel et al. 2024,
+#'   \doi{10.1016/j.scitotenv.2024.176738}), implying an irrigated factor of
 #'   about 0.70 to 0.88 (whep#1536).
 #' @param unmapped_root_n How crops absent from `ipcc_crop_mapping` (or whose
 #'   `crop_group` is absent from `crop_rs_n_response`) are treated when `x`

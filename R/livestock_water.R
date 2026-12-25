@@ -144,8 +144,8 @@ calculate_livestock_water <- function(exposure, rates, consumption = NULL) {
 #'
 #' @description
 #' Apply the empirical lactating-cow model of Cardot, Le Roux and Jurjanz
-#' (2008), doi:10.3168/jds.2007-0204. `"cardot_table5"` uses the body equation
-#' and Table 5 coefficients (DMI 1.54; minimum temperature 0.58).
+#' (2008), \doi{10.3168/jds.2007-0204}. `"cardot_table5"` uses the body
+#' equation and Table 5 coefficients (DMI 1.54; minimum temperature 0.58).
 #' `"cardot_abstract"` explicitly selects the differing abstract coefficients
 #' (1.53 and 0.57). Other coefficients are identical. The fit used 1,837
 #' cow-days from 41 mid-lactation Holstein cows during three winters in a

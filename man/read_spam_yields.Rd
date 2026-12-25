@@ -49,7 +49,7 @@ into one row per (pixel, crop, technology). This is the per-crop,
 per-country "Level" input to the irrigated:rainfed regime yield ratio
 of \code{\link[=build_regime_yield_ratio]{build_regime_yield_ratio()}}; it does not itself compute the ratio.
 
-\code{vintage = "2010"} (SPAM2010 v2.0, doi:10.7910/DVN/PRFF8V) is fetched
+\code{vintage = "2010"} (SPAM2010 v2.0, \doi{10.7910/DVN/PRFF8V}) is fetched
 automatically: the three needed Global_CSV zips (harvested area,
 production, yield) are downloaded from Harvard Dataverse on first use,
 verified against their published MD5s, and cached under
@@ -57,7 +57,7 @@ verified against their published MD5s, and cached under
 environment variable overrides the cache with a directory of your own
 (holding the zip files, or their already-extracted \verb{_TI}/\verb{_TR} members).
 
-\code{vintage = "2020"} (SPAM2020 v2.0, doi:10.7910/DVN/SWPENT) is \strong{never}
+\code{vintage = "2020"} (SPAM2020 v2.0, \doi{10.7910/DVN/SWPENT}) is \strong{never}
 downloaded: Harvard Dataverse gates every file of that dataset behind a
 mandatory guestbook requiring an email and institution, and the API's
 documented way past it needs a logged-in Dataverse account submitting

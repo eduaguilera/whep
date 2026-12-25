@@ -601,7 +601,7 @@ FAOSTAT's \code{residuals} are statistical, not a use. The rest of the gap is
 \code{balance_discrepancy}, so on every key
 \code{production + import - export - stock_variation = domestic_supply +   residuals + balance_discrepancy}, an \code{NA} stock counting as none.
 FABIO's balance formula also leaves \code{residuals} out of \code{domestic_use}
-(fineprint-global/fabio commit 66a9298, \verb{R/03_1a_build_cbs.R}), but
+(\code{fineprint-global/fabio} commit 66a9298, \verb{R/03_1a_build_cbs.R}), but
 its later rebalancing (\verb{R/03_1b_balance_cbs.R}) folds residuals into its
 \code{balancing} term and reallocates a negative one into stock, other uses,
 processing and food. That shifts a statistical quantity into the uses,

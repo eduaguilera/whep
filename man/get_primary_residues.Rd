@@ -330,7 +330,7 @@ country's whole solid oil palm biomass, mill residues included.
 The anchor is Malaysia's field residue: fronds (46 Mt) and trunks (14 Mt)
 of dry matter on 4.85 Mha planted in 2010, Exhibit 1 and p. 10 of Agensi
 Inovasi Malaysia (2013), \emph{National Biomass Strategy 2020}, version 2.0
-(FAOLEX mal228571). Mill residues (empty fruit bunches, fibre, shells) are
+(FAOLEX \code{mal228571}). Mill residues (empty fruit bunches, fibre, shells) are
 part of the fruit bunch and are not field residue, so they are left out.
 The anchor is a gross residue, so it replaces the pin's figure after the
 recovery rate has been undone and the ratio re-keyed; neither touches it.
@@ -379,7 +379,7 @@ validates a global coefficient or supplies a defensible conditional model
 when cultivar and harvest-age inputs are absent from this pin.
 
 SUCRE (2020), \emph{SUCRE Project Final Report}, p. 95, gives 0.12 for
-Center-South Brazil, citing Menandro et al. (2017), doi:10.1002/bbb.1760;
+Center-South Brazil, citing Menandro et al. (2017), \doi{10.1002/bbb.1760};
 those are one evidence lineage. Leite et al. (2016),
 \doi{10.3389/fpls.2016.00466}, Table 2, gives mean dry leaves 9 and tops
 11 Mg/ha, and fresh stalk yield 125 Mg/ha in 102 first-ratoon plots at

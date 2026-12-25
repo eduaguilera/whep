@@ -8,7 +8,7 @@
 #'
 #' Values are ported verbatim from the two spatialization scripts and kept
 #' unchanged pending expert review under `whep#1917`. Literature sources cited
-#' by those scripts: Siebert & D\enc{ö}{o}ll (2010), Mueller et al. (2012),
+#' by those scripts: Siebert & \enc{Döll}{Doll} (2010), Mueller et al. (2012),
 #' Lassaletta et al. (2014), AQUASTAT yield tables, and Zhang et al. (2015).
 #'
 #' @return A 15-row [tibble::tibble()] with columns `cft_name` (character),
