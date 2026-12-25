@@ -19,7 +19,10 @@ build_nitrogen_balance(
 \code{\link[=calculate_nh3]{calculate_nh3()}}, default \code{"manner"}), \code{n2o} (forwarded to
 \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, default \code{"ipcc2019"}, the IPCC 2019 Tier 1
 wet/dry factors of Table 11.1 (Updated) p. 11.13; \code{"ipcc2019_atl_med"},
-\code{"aguilera"} and \code{"ipcc2006"} are selectable), \code{n2o_indirect}
+\code{"aguilera"} and \code{"ipcc2006"} are selectable), \code{rice_ef_regime}
+(forwarded to \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, default \code{"all_flooded"};
+\code{"irrigated_flooded"} keeps \code{EF1FR} on irrigated rice and prices rainfed
+rice with \code{EF1}, requiring \code{water_regime} on rice rows), \code{n2o_indirect}
 (forwarded to \code{\link[=calculate_indirect_n2o_nh3]{calculate_indirect_n2o_nh3()}}, default \code{"ipcc2019"}, the
 wet/dry EF4 of Table 11.3 (Updated) p. 11.26, or \code{"ipcc2019_atl_med"}),
 \code{leaching} (forwarded to \code{\link[=calculate_n_leaching]{calculate_n_leaching()}}, default

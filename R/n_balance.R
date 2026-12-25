@@ -64,7 +64,10 @@
 #'   [calculate_nh3()], default `"manner"`), `n2o` (forwarded to
 #'   [calculate_soil_n2o()], default `"ipcc2019"`, the IPCC 2019 Tier 1
 #'   wet/dry factors of Table 11.1 (Updated) p. 11.13; `"ipcc2019_atl_med"`,
-#'   `"aguilera"` and `"ipcc2006"` are selectable), `n2o_indirect`
+#'   `"aguilera"` and `"ipcc2006"` are selectable), `rice_ef_regime`
+#'   (forwarded to [calculate_soil_n2o()], default `"all_flooded"`;
+#'   `"irrigated_flooded"` keeps `EF1FR` on irrigated rice and prices rainfed
+#'   rice with `EF1`, requiring `water_regime` on rice rows), `n2o_indirect`
 #'   (forwarded to [calculate_indirect_n2o_nh3()], default `"ipcc2019"`, the
 #'   wet/dry EF4 of Table 11.3 (Updated) p. 11.26, or `"ipcc2019_atl_med"`),
 #'   `leaching` (forwarded to [calculate_n_leaching()], default
@@ -638,6 +641,7 @@ build_nitrogen_balance <- function(
   valid_names <- c(
     "nh3",
     "n2o",
+    "rice_ef_regime",
     "n2o_indirect",
     "leaching",
     "leaching_transport",
@@ -660,6 +664,7 @@ build_nitrogen_balance <- function(
   # n2o_indirect's value whenever n2o itself was not given.
   nh3 <- methods[["nh3"]] %||% "manner"
   n2o <- methods[["n2o"]] %||% "ipcc2019"
+  rice_ef_regime <- methods[["rice_ef_regime"]] %||% "all_flooded"
   n2o_indirect <- methods[["n2o_indirect"]] %||% "ipcc2019"
   leaching <- methods[["leaching"]] %||% "meisinger_drainage"
   transport <- methods[["leaching_transport"]] %||% "swat_mixing"
@@ -671,6 +676,10 @@ build_nitrogen_balance <- function(
     n2o = rlang::arg_match(
       n2o,
       c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")
+    ),
+    rice_ef_regime = rlang::arg_match(
+      rice_ef_regime,
+      c("all_flooded", "irrigated_flooded")
     ),
     n2o_indirect = rlang::arg_match(
       n2o_indirect,
@@ -1348,7 +1357,10 @@ build_nitrogen_balance <- function(
   # The soil-N2O and indirect stamps name the factor each loss row took, so
   # a balance row pooling several of them lists every one ("|"-joined).
   losses <- with_nh3 |>
-    calculate_soil_n2o(method = m$n2o) |>
+    calculate_soil_n2o(
+      method = m$n2o,
+      rice_ef_regime = m$rice_ef_regime
+    ) |>
     calculate_indirect_n2o_nh3(method = m$n2o_indirect) |>
     .nb_summarise_losses(key, m$nh3)
   # A balance row with no loss row (no N2O-relevant input) emits nothing;

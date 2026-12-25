@@ -299,8 +299,162 @@ testthat::test_that("ipcc2019 prices every rice row with EF1FR in both regimes",
   ) |>
     dplyr::mutate(n_input_t = 10, item_cbs_code = 2807L)
   out <- whep::calculate_soil_n2o(x, method = "ipcc2019")
+  out_explicit <- whep::calculate_soil_n2o(
+    x,
+    method = "ipcc2019",
+    rice_ef_regime = "all_flooded"
+  )
+  testthat::expect_identical(out, out_explicit)
   testthat::expect_equal(out$n2o_direct_n_t, rep(10 * 0.004, nrow(x)))
   testthat::expect_true(all(out$method_soil_n2o == "ipcc2019_ef1fr"))
+})
+
+testthat::test_that("ipcc2019 rice_ef_regime = 'irrigated_flooded' prices rainfed rice at EF1", {
+  # IPCC 2019 Table 11.1 (Updated) p. 11.13 footnote 7: EF1 for upland rice.
+  # Opt-in upper-bound sensitivity (whep#1534): irrigated rice keeps EF1FR
+  # (0.004); rainfed rice takes wet/dry EF1 (0.016 wet synthetic, 0.006 wet
+  # other N, 0.005 dry all N); grazing excreta keeps EF3PRP; non-rice is
+  # untouched.
+  x <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime, ~water_regime,
+    ~excreta_cpp_share, ~method_excreta_species,
+    10, "Synthetic", 2807L, "wet", "irrigated", NA, NA,
+    10, "Solid",     2807L, "wet", "irrigated", NA, NA,
+    10, "Synthetic", 2807L, "dry", "irrigated", NA, NA,
+    10, "Synthetic", 2807L, "wet", "rainfed",   NA, NA,
+    10, "Solid",     2807L, "wet", "rainfed",   NA, NA,
+    10, "Recycling", 2807L, "wet", "rainfed",   NA, NA,
+    10, "Synthetic", 2807L, "dry", "rainfed",   NA, NA,
+    10, "Solid",     2807L, "dry", "rainfed",   NA, NA,
+    10, "Excreta",   2807L, "wet", "rainfed",   1.0, "engine_livestock_category",
+    10, "Excreta",   2807L, "dry", "irrigated", 0.5, "engine_livestock_category",
+    10, "Excreta",   2807L, "wet", "irrigated", NA, "fallback_label_no_species",
+    10, "Excreta",   2807L, "wet", "rainfed",   NA, "fallback_label_no_species",
+    10, "Excreta",   2807L, "dry", "rainfed",   NA, "fallback_label_no_species",
+    10, "Synthetic", 2511L, "wet", "rainfed",   NA, NA
+  )
+  out <- whep::calculate_soil_n2o(
+    x,
+    method = "ipcc2019",
+    rice_ef_regime = "irrigated_flooded"
+  )
+  expected_ef <- c(
+    0.004,
+    0.004,
+    0.004,
+    0.016,
+    0.006,
+    0.006,
+    0.005,
+    0.005,
+    0.006,
+    0.5 * 0.002 + 0.5 * 0.003,
+    0.004,
+    0.006,
+    0.005,
+    0.016
+  )
+  expected_stamp <- c(
+    "ipcc2019_ef1fr",
+    "ipcc2019_ef1fr",
+    "ipcc2019_ef1fr",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef3prp_blend",
+    "ipcc2019_ef3prp_blend",
+    "ipcc2019_fallback_applied_manure",
+    "ipcc2019_fallback_applied_manure",
+    "ipcc2019_fallback_applied_manure",
+    "ipcc2019_wet_dry"
+  )
+  testthat::expect_equal(
+    out$n2o_direct_n_t,
+    10 * expected_ef,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(out$method_soil_n2o, expected_stamp)
+
+  # Non-rice rows are bit-for-bit identical across rice_ef_regime choices.
+  base <- whep::calculate_soil_n2o(x, method = "ipcc2019")
+  testthat::expect_identical(out[14L, ], base[14L, ])
+})
+
+testthat::test_that("rice_ef_regime = 'irrigated_flooded' aborts on absent or invalid water_regime", {
+  no_col <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime,
+    10, "Synthetic", 2807L, "wet"
+  )
+  err <- testthat::expect_error(
+    whep::calculate_soil_n2o(
+      no_col,
+      method = "ipcc2019",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    class = "whep_missing_water_regime"
+  )
+  testthat::expect_s3_class(err, "whep_absent_input")
+
+  na_regime <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime, ~water_regime,
+    10, "Synthetic", 2807L, "wet", NA_character_,
+    10, "Solid",     2807L, "dry", "upland",
+    10, "Synthetic", 2807L, "wet", "irrigated"
+  )
+  err_val <- testthat::expect_error(
+    whep::calculate_soil_n2o(
+      na_regime,
+      method = "ipcc2019",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    class = "whep_water_regime_value"
+  )
+  testthat::expect_match(
+    cli::ansi_strip(conditionMessage(err_val)),
+    "2 rice rows"
+  )
+
+  testthat::expect_error(
+    whep::calculate_soil_n2o(
+      no_col,
+      method = "ipcc2019",
+      rice_ef_regime = "upland_only"
+    ),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("rice_ef_regime = 'irrigated_flooded' passes through empty and non-rice inputs", {
+  empty <- tibble::tibble(
+    n_input_t = double(),
+    fert_type = character(),
+    item_cbs_code = integer(),
+    moisture_regime = character()
+  )
+  out_empty <- whep::calculate_soil_n2o(
+    empty,
+    method = "ipcc2019",
+    rice_ef_regime = "irrigated_flooded"
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_type(out_empty$n2o_direct_n_t, "double")
+  testthat::expect_type(out_empty$method_soil_n2o, "character")
+
+  non_rice <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime,
+    10, "Synthetic", 2511L, "wet",
+    10, "Solid",     2511L, "dry"
+  )
+  testthat::expect_identical(
+    whep::calculate_soil_n2o(
+      non_rice,
+      method = "ipcc2019",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    whep::calculate_soil_n2o(non_rice, method = "ipcc2019")
+  )
 })
 
 testthat::test_that("ipcc2019 blends EF3PRP by the CPP share, worked by hand", {
@@ -682,10 +836,83 @@ testthat::test_that("calculate_soil_n2o(method = \"ipcc2006\") distinguishes flo
     10, "MED", "Rainfed"
   )
   out <- whep::calculate_soil_n2o(x, method = "ipcc2006")
+  out_explicit <- whep::calculate_soil_n2o(
+    x,
+    method = "ipcc2006",
+    rice_ef_regime = "all_flooded"
+  )
 
+  testthat::expect_identical(out, out_explicit)
   testthat::expect_equal(out$n2o_direct_n_t[1], 10 * 0.003)
   testthat::expect_equal(out$n2o_direct_n_t[2], 10 * 0.010)
   testthat::expect_true(all(out$method_soil_n2o == "ipcc2006"))
+})
+
+testthat::test_that("ipcc2006 rice_ef_regime = 'irrigated_flooded' prices rainfed flooded rows at 0.010", {
+  x <- tibble::tribble(
+    ~n_input_t, ~climate, ~irrig_type, ~water_regime,
+    10, "ATL", "Flooded", "irrigated",
+    10, "MED", "Flooded", "irrigated",
+    10, "ATL", "Flooded", "rainfed",
+    10, "MED", "Flooded", "rainfed",
+    10, "ATL", "Tier_1",  "rainfed",
+    10, "MED", "Rainfed", "rainfed"
+  )
+  out <- whep::calculate_soil_n2o(
+    x,
+    method = "ipcc2006",
+    rice_ef_regime = "irrigated_flooded"
+  )
+  testthat::expect_equal(
+    out$n2o_direct_n_t,
+    10 * c(0.003, 0.003, 0.010, 0.010, 0.010, 0.010),
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    out$method_soil_n2o,
+    c(
+      "ipcc2006",
+      "ipcc2006",
+      "ipcc2006_ef1_rainfed_rice",
+      "ipcc2006_ef1_rainfed_rice",
+      "ipcc2006",
+      "ipcc2006"
+    )
+  )
+
+  # Missing or NA water_regime on a Flooded row aborts loudly.
+  testthat::expect_error(
+    whep::calculate_soil_n2o(
+      dplyr::select(x[1:2, ], -"water_regime"),
+      method = "ipcc2006",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    class = "whep_missing_water_regime"
+  )
+  bad <- dplyr::mutate(x[1L, ], water_regime = NA_character_)
+  testthat::expect_error(
+    whep::calculate_soil_n2o(
+      bad,
+      method = "ipcc2006",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    class = "whep_water_regime_value"
+  )
+
+  # Zero-row and non-flooded pass-through need no water_regime.
+  empty <- tibble::tibble(
+    n_input_t = double(),
+    climate = character(),
+    irrig_type = character()
+  )
+  out_empty <- whep::calculate_soil_n2o(
+    empty,
+    method = "ipcc2006",
+    rice_ef_regime = "irrigated_flooded"
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_type(out_empty$n2o_direct_n_t, "double")
+  testthat::expect_type(out_empty$method_soil_n2o, "character")
 })
 
 testthat::test_that("calculate_soil_n2o(method = \"ipcc2006\") aborts on an unsupported lookup", {

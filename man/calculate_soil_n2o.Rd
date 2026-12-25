@@ -6,12 +6,14 @@
 \source{
 IPCC (2019) 2019 Refinement to the 2006 IPCC Guidelines for
 National Greenhouse Gas Inventories, Vol 4, Ch 11, Table 11.1
-(Updated), p. 11.13.
+(Updated), p. 11.13 (including footnote 7: "The EF1 should be used for
+upland rice.").
 }
 \usage{
 calculate_soil_n2o(
   x,
   method = c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006"),
+  rice_ef_regime = c("all_flooded", "irrigated_flooded"),
   example = FALSE
 )
 }
@@ -20,14 +22,24 @@ calculate_soil_n2o(
 \code{fert_type} (\code{"Synthetic"}, \code{"Solid"}, \code{"Liquid"}, \code{"Human"},
 \code{"Recycling"}, \code{"SOM"} or an excreta label: \code{"Excreta"},
 \code{"Excreta_cattle_monog"}, \code{"Excreta_other"}), \code{item_cbs_code} and
-\code{moisture_regime}, plus \code{excreta_cpp_share} on \code{"Excreta"} rows.
+\code{moisture_regime}, plus \code{excreta_cpp_share} on \code{"Excreta"} rows and
+\code{water_regime} (\code{"rainfed"} or \code{"irrigated"}) on rice rows when
+\code{rice_ef_regime = "irrigated_flooded"}.
 \code{"ipcc2019_atl_med"} requires \code{climate}. \code{"aguilera"} and \code{"ipcc2006"}
-require \code{climate} and \code{irrig_type}, and aguilera \code{fert_type} (and
-\code{excreta_cpp_share} on \code{"Excreta"} rows).}
+require \code{climate} and \code{irrig_type}, aguilera requires \code{fert_type} (and
+\code{excreta_cpp_share} on \code{"Excreta"} rows), and \code{"ipcc2006"} requires
+\code{water_regime} on \code{"Flooded"} rows when
+\code{rice_ef_regime = "irrigated_flooded"}.}
 
 \item{method}{\code{"ipcc2019"} (default, IPCC 2019 Tier 1 wet/dry),
 \code{"ipcc2019_atl_med"} (IPCC 2019 Tier 1 on ATL/MED), \code{"aguilera"}
 (Mediterranean-calibrated) or \code{"ipcc2006"} (IPCC 2006 Tier 1).}
+
+\item{rice_ef_regime}{Which rice rows take the flooded-rice factor \code{EF1FR}
+under \code{"ipcc2019"} and \code{"ipcc2006"}: \code{"all_flooded"} (default, every
+non-excreta rice row) or \code{"irrigated_flooded"} (irrigated rice keeps
+\code{EF1FR} while rainfed rice takes \code{EF1}, an upper-bound sensitivity for
+IPCC 2019 Table 11.1 footnote 7; requires \code{water_regime} on rice rows).}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of computing
 from \code{x}. Defaults to \code{FALSE}.}
@@ -36,8 +48,10 @@ from \code{x}. Defaults to \code{FALSE}.}
 \code{x} with \code{n2o_direct_n_t} and \code{method_soil_n2o} appended.
 \code{method_soil_n2o} names the factor each row took: the method name, or
 for \code{"ipcc2019"} one of \code{"ipcc2019_wet_dry"}, \code{"ipcc2019_ef1fr"},
-\code{"ipcc2019_ef3prp_blend"}, \code{"ipcc2019_fallback_applied_manure"}, and for
-\code{"aguilera"} \code{"aguilera_excreta_blend"} on blended excreta rows and
+\code{"ipcc2019_ef1_rainfed_rice"}, \code{"ipcc2019_ef3prp_blend"},
+\code{"ipcc2019_fallback_applied_manure"}, for \code{"ipcc2006"} \code{"ipcc2006"} or
+\code{"ipcc2006_ef1_rainfed_rice"}, and for \code{"aguilera"}
+\code{"aguilera_excreta_blend"} on blended excreta rows and
 \code{"aguilera_fallback_applied_manure"} on fallback-labelled ones.
 }
 \description{
@@ -52,13 +66,23 @@ disaggregation, keyed on each row's \code{moisture_regime} (\code{"wet"} or
 0.016 for synthetic fertiliser and 0.006 for every other N input in wet
 climates, 0.005 for all N inputs in dry climates. Stamped
 \code{"ipcc2019_wet_dry"}.
-\item \code{EF1FR} (same table): 0.004, the aggregated flooded-rice factor, on
-every rice row in both moisture and both water regimes. No drainage
-layer exists for its continuous-flooding (0.003) versus drained (0.005)
-split, and upland rice, which the table prices with \code{EF1}, has no layer
-of its own either. Rice rows are those whose \code{item_cbs_code} is the CBS
-item of a production item classed \code{Crop_irrig == "Rice"} in
-\link{items_prod_full} (2807, rice and products). Stamped \code{"ipcc2019_ef1fr"}.
+\item \code{EF1FR} (same table): 0.004, the aggregated flooded-rice factor. Under the
+default \code{rice_ef_regime = "all_flooded"}, every non-excreta rice row takes
+\code{EF1FR} in both moisture and both water regimes, stamped
+\code{"ipcc2019_ef1fr"}. No drainage layer exists for its continuous-flooding
+(0.003) versus drained (0.005) split, and no WHEP layer separates flooded
+rainfed lowland rice from non-flooded upland rice (nor does LPJmL's
+rainfed rice stand, which applies paddy water to every rainfed rice cell).
+Footnote 7 of Table 11.1 (Updated), p. 11.13 states: "The EF1 should be
+used for upland rice." Opting into \code{rice_ef_regime = "irrigated_flooded"}
+keeps \code{EF1FR} on irrigated rice (\code{water_regime == "irrigated"}, stamped
+\code{"ipcc2019_ef1fr"}) and prices rainfed rice (\code{water_regime == "rainfed"})
+with \code{EF1} (0.016 wet synthetic, 0.006 wet other N, 0.005 dry), stamped
+\code{"ipcc2019_ef1_rainfed_rice"}. Because rainfed lowland rice is flooded
+too, \code{"irrigated_flooded"} is an upper-bound sensitivity for the upland
+rice rule rather than an exact upland split (whep#1534). Rice rows are
+those whose \code{item_cbs_code} is the CBS item of a production item classed
+\code{Crop_irrig == "Rice"} in \link{items_prod_full} (2807, rice and products).
 \item \code{EF3PRP} (same table) on excreta deposited by grazing animals, as the
 N-weighted blend \verb{excreta_cpp_share * EF3PRP,CPP + (1 - excreta_cpp_share) * EF3PRP,SO}, with \verb{EF3PRP,CPP} 0.006 wet and 0.002
 dry for cattle, poultry and pigs and \verb{EF3PRP,SO} 0.003 for sheep and
@@ -92,14 +116,24 @@ collected manure applied to the land and not grazing deposition, takes
 \code{"aguilera_fallback_applied_manure"}.
 \code{"ipcc2006"} uses the \link{n2o_efs_ipcc2006}
 table (IPCC 2006 Tier 1 defaults, flat 0.010 except flooded rice 0.003),
-keyed like \code{"aguilera"} on \verb{(irrig_type, climate)} with no \code{mf}.
+keyed like \code{"aguilera"} on \verb{(irrig_type, climate)} with no \code{mf}. Under
+\code{rice_ef_regime = "irrigated_flooded"}, rainfed \code{"Flooded"} rows take
+\code{EF1} (0.010) instead of \code{EF1FR} (0.003) and are stamped
+\code{"ipcc2006_ef1_rainfed_rice"}.
 }
 \details{
 \code{method = "ipcc2019"} aborts when \code{moisture_regime} is absent
 (\code{whep_missing_moisture_regime}), missing on any row
 (\code{whep_moisture_regime_na}, naming the count) or neither \code{"wet"} nor
 \code{"dry"} (\code{whep_moisture_regime_value}): which class a row belongs to is
-decided where the drivers are built, not here. An excreta row carrying N
+decided where the drivers are built, not here. Under
+\code{rice_ef_regime = "irrigated_flooded"}, non-excreta rice rows (under
+\code{"ipcc2019"}) or \code{"Flooded"} rows (under \code{"ipcc2006"}) require
+\code{water_regime} (\code{"rainfed"} or \code{"irrigated"}): an absent column aborts
+(\code{whep_missing_water_regime}, also \code{whep_absent_input}), as does a missing
+or unknown value on any such row (\code{whep_water_regime_value}).
+\code{rice_ef_regime} does not apply to \code{"ipcc2019_atl_med"} or \code{"aguilera"}.
+An excreta row carrying N
 without an \code{excreta_cpp_share} aborts (\code{whep_excreta_share_missing}), as
 does a share outside 0 to 1 (\code{whep_excreta_share_invalid}) and a share on
 a species-labelled row that contradicts its label

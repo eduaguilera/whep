@@ -2425,6 +2425,169 @@ testthat::test_that("the leaching transport and None class are validated methods
   )
 })
 
+testthat::test_that("rice_ef_regime is validated and wired through build_nitrogen_balance", {
+  defaults <- whep:::.nb_methods(list())
+  testthat::expect_identical(defaults$rice_ef_regime, "all_flooded")
+
+  only_rice <- whep:::.nb_methods(list(rice_ef_regime = "irrigated_flooded"))
+  testthat::expect_identical(only_rice$rice_ef_regime, "irrigated_flooded")
+  testthat::expect_identical(only_rice$n2o, "ipcc2019")
+  testthat::expect_identical(only_rice$regime, "yield_split")
+
+  testthat::expect_error(
+    whep:::.nb_methods(list(rice_ef_regime = "upland_only")),
+    class = "rlang_error"
+  )
+
+  # Minimal split-regime balance carrying rice (2807) and wheat (2511).
+  n_inputs <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~fert_type, ~n_input_t,
+    0.25, 50.25, "ESP-1975-2025", 2807L, 2010L, "synthetic", 10,
+    0.25, 50.25, "ESP-1975-2025", 2807L, 2010L, "manure_solid", 10,
+    0.25, 50.25, "ESP-1975-2025", 2511L, 2010L, "synthetic", 10
+  )
+  npp <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~year, ~item_prod_code, ~item_cbs_code,
+    ~area_ha, ~product_dm_t, ~residue_dm_t, ~root_dm_t, ~residue_soil_dm_t,
+    0.25, 50.25, "ESP-1975-2025", 2010L, "27", 2807L, 10, 40, 20, 10, 10,
+    0.25, 50.25, "ESP-1975-2025", 2010L, "15", 2511L, 10, 40, 20, 10, 10
+  )
+  res_dest <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    year = integer(),
+    item_prod_code = character(),
+    residue_dm_t = double(),
+    region_krausmann = character(),
+    region_un_sub = character()
+  )
+  shares <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year,
+    ~irrigated_area_share, ~irrigated_yield_share,
+    0.25, 50.25, "ESP-1975-2025", 2807L, 2010L, 0.4, 0.4,
+    0.25, 50.25, "ESP-1975-2025", 2511L, 2010L, 0.4, 0.4
+  )
+  drivers <- tidyr::expand_grid(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = c(2807L, 2511L),
+    year = 2010L,
+    water_regime = c("rainfed", "irrigated"),
+    fert_type = c("Synthetic", "Solid")
+  ) |>
+    dplyr::mutate(moisture_regime = "wet")
+  leaching_drivers <- tidyr::expand_grid(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = c(2807L, 2511L),
+    year = 2010L,
+    water_regime = c("rainfed", "irrigated")
+  ) |>
+    dplyr::mutate(moisture_regime = "wet")
+  data <- list(
+    n_inputs = n_inputs,
+    npp_n_input = npp,
+    ag_land_support = tibble::tribble(
+      ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~land_use, ~area_ha,
+      0.25, 50.25, "ESP-1975-2025", 2807L, 2010L, "cropland", 10,
+      0.25, 50.25, "ESP-1975-2025", 2511L, 2010L, "cropland", 10
+    ),
+    residue_destiny_input = res_dest,
+    regime_shares = shares,
+    n_balance_drivers = drivers,
+    n_balance_leaching_drivers = leaching_drivers
+  )
+  base_methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "area_split"
+  )
+  all_flooded <- suppressMessages(whep::build_nitrogen_balance(
+    methods = base_methods,
+    data = data
+  ))
+  irrig_only <- suppressMessages(whep::build_nitrogen_balance(
+    methods = c(base_methods, list(rice_ef_regime = "irrigated_flooded")),
+    data = data
+  ))
+
+  rf_rice_base <- dplyr::filter(
+    all_flooded,
+    .data$item_cbs_code == 2807L,
+    .data$water_regime == "rainfed"
+  )
+  rf_rice_opt <- dplyr::filter(
+    irrig_only,
+    .data$item_cbs_code == 2807L,
+    .data$water_regime == "rainfed"
+  )
+  ir_rice_opt <- dplyr::filter(
+    irrig_only,
+    .data$item_cbs_code == 2807L,
+    .data$water_regime == "irrigated"
+  )
+  # Rainfed share is 0.6 -> 6 t synthetic + 6 t solid.
+  # all_flooded: (6 + 6) * 0.004 = 0.048.
+  # irrigated_flooded: 6 * 0.016 + 6 * 0.006 = 0.132.
+  testthat::expect_equal(
+    rf_rice_base$n2o_direct_n_t,
+    12 * 0.004,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(rf_rice_base$method_soil_n2o, "ipcc2019_ef1fr")
+  testthat::expect_equal(
+    rf_rice_opt$n2o_direct_n_t,
+    6 * 0.016 + 6 * 0.006,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    rf_rice_opt$method_soil_n2o,
+    "ipcc2019_ef1_rainfed_rice"
+  )
+  # Irrigated rice (4 t synthetic + 4 t solid) keeps EF1FR = 0.004.
+  testthat::expect_equal(
+    ir_rice_opt$n2o_direct_n_t,
+    8 * 0.004,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(ir_rice_opt$method_soil_n2o, "ipcc2019_ef1fr")
+  # Non-rice rows are unchanged.
+  testthat::expect_identical(
+    dplyr::filter(irrig_only, .data$item_cbs_code == 2511L),
+    dplyr::filter(all_flooded, .data$item_cbs_code == 2511L)
+  )
+
+  # Unsplit balance without water_regime aborts loudly under irrigated_flooded.
+  unsplit_data <- data
+  unsplit_data$regime_shares <- NULL
+  unsplit_data$n_balance_drivers <- dplyr::distinct(
+    dplyr::select(drivers, -"water_regime")
+  )
+  unsplit_data$n_balance_leaching_drivers <- dplyr::distinct(
+    dplyr::select(leaching_drivers, -"water_regime")
+  )
+  testthat::expect_error(
+    suppressMessages(whep::build_nitrogen_balance(
+      methods = list(
+        nh3 = "ipcc",
+        n2o = "ipcc2019",
+        n2o_indirect = "ipcc2019",
+        leaching = "ipcc_fracleach",
+        regime = "none",
+        rice_ef_regime = "irrigated_flooded"
+      ),
+      data = unsplit_data
+    )),
+    class = "whep_missing_water_regime"
+  )
+})
+
 testthat::test_that("image_gnm leaching runs through the balance and closes", {
   data <- .nb_three_year_data()
   # Total runoff of 750, 0 and 375 mm: eq. 5 leaves (1 - 1 x 0.2) of it,
