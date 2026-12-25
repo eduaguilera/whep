@@ -666,3 +666,91 @@ testthat::test_that("all 12 herbaceous CFTs map cleanly and NA crop_group surviv
   testthat::expect_equal(oth$airrig_stand_mm, 80)
   testthat::expect_equal(oth$airrig_cell_mm, 20)
 })
+
+testthat::test_that("build_crop_water_use carries restricted provenance from every input across resolutions", {
+  r_tag <- tibble::tibble(data_access = "restricted")
+  for (field in c("airrig_month", "stand_frac", "country_grid")) {
+    d <- .cwu_data()
+    d[[field]] <- whep::whep_carry_access(d[[field]], r_tag)
+    for (res in c("grid", "polity")) {
+      out <- whep::build_crop_water_use(resolution = res, data = d)
+      testthat::expect_s3_class(out, "whep_restricted_tbl")
+      testthat::expect_identical(whep::whep_data_access(out), "restricted")
+    }
+  }
+
+  # 0-row outputs also retain restricted provenance at both resolutions.
+  d_zero <- .cwu_data()
+  d_zero$airrig_month <- whep::whep_carry_access(
+    dplyr::mutate(d_zero$airrig_month, value = NA_real_),
+    r_tag
+  )
+  for (res in c("grid", "polity")) {
+    out0 <- whep::build_crop_water_use(resolution = res, data = d_zero)
+    testthat::expect_identical(nrow(out0), 0L)
+    testthat::expect_s3_class(out0, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(out0), "restricted")
+  }
+})
+
+testthat::test_that("0-row airrig_month returns valid 0-row schema at both resolutions without crashing", {
+  r_tag <- tibble::tibble(data_access = "restricted")
+  air0 <- .cwu_airrig_fixture()[0L, ]
+  air0_r <- whep::whep_carry_access(air0, r_tag)
+  air0_dt <- data.table::as.data.table(air0)
+
+  for (case in list(
+    list(air = air0, sf = .cwu_stand_frac_fixture(), restricted = FALSE),
+    list(air = air0, sf = .cwu_stand_frac_fixture()[0L, ], restricted = FALSE),
+    list(air = air0_r, sf = .cwu_stand_frac_fixture(), restricted = TRUE),
+    list(air = air0_dt, sf = .cwu_stand_frac_fixture(), restricted = FALSE)
+  )) {
+    d <- list(
+      airrig_month = case$air,
+      stand_frac = case$sf,
+      country_grid = .cwu_grid_fixture()
+    )
+    g0 <- whep::build_crop_water_use(resolution = "grid", data = d)
+    p0 <- whep::build_crop_water_use(resolution = "polity", data = d)
+    testthat::expect_identical(nrow(g0), 0L)
+    testthat::expect_identical(nrow(p0), 0L)
+    testthat::expect_identical(
+      names(g0),
+      c(
+        "lon",
+        "lat",
+        "polity_code",
+        "cell_area_frac",
+        "year",
+        "month",
+        "band",
+        "band_name",
+        "crop_group",
+        "stand_frac",
+        "airrig_stand_mm",
+        "airrig_cell_mm"
+      )
+    )
+    testthat::expect_identical(
+      names(p0),
+      c(
+        "polity_code",
+        "year",
+        "month",
+        "band",
+        "band_name",
+        "crop_group",
+        "airrig_stand_mm",
+        "airrig_cell_mm"
+      )
+    )
+    testthat::expect_null(attr(g0, ".internal.selfref", exact = TRUE))
+    testthat::expect_null(attr(p0, ".internal.selfref", exact = TRUE))
+    if (case$restricted) {
+      testthat::expect_s3_class(g0, "whep_restricted_tbl")
+      testthat::expect_s3_class(p0, "whep_restricted_tbl")
+      testthat::expect_identical(whep::whep_data_access(g0), "restricted")
+      testthat::expect_identical(whep::whep_data_access(p0), "restricted")
+    }
+  }
+})

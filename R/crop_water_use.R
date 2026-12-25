@@ -102,7 +102,7 @@ build_crop_water_use <- function(
     .cwu_attach_polity(country_grid) |>
     .cwu_finalise(resolution) |>
     .balance_polity_tail()
-  out
+  whep_carry_access(out, airrig, stand_frac, country_grid)
 }
 
 # The years to weight by, taken from the cube being weighted rather than from
@@ -231,6 +231,11 @@ build_crop_water_use <- function(
     c("lon", "lat", "year", "band_name", "value"),
     "data$stand_frac"
   )
+  a_names <- names(airrig)
+  a_names[a_names == "value"] <- "airrig_stand_mm"
+  if (nrow(airrig) == 0L) {
+    return(.cwu_empty_assembled(airrig, a_names))
+  }
   # The inner join below drops every irrigation row whose year has no stand
   # fraction, with no NA and no warning. Years are few, so this is a plain
   # key-set assertion (whep#1073): the stand fractions must cover every year
@@ -246,15 +251,9 @@ build_crop_water_use <- function(
   )
   keep_a <- is.finite(airrig[["value"]])
   keep_s <- is.finite(stand_frac[["value"]]) & stand_frac[["value"]] > 0
-  a_names <- names(airrig)
-  a_names[a_names == "value"] <- "airrig_stand_mm"
   out_cols <- c(a_names, "stand_frac", "airrig_cell_mm")
   if (!any(keep_a) || !any(keep_s)) {
-    empty <- tibble::as_tibble(airrig[0L, , drop = FALSE])
-    names(empty) <- a_names
-    empty$stand_frac <- numeric()
-    empty$airrig_cell_mm <- numeric()
-    return(empty)
+    return(.cwu_empty_assembled(airrig, a_names))
   }
   a_list <- as.list(if (all(keep_a)) airrig else airrig[keep_a, , drop = FALSE])
   names(a_list) <- a_names
@@ -300,6 +299,14 @@ build_crop_water_use <- function(
   data.table::setcolorder(joined, out_cols)
   data.table::setDF(joined)
   tibble::as_tibble(joined)
+}
+
+.cwu_empty_assembled <- function(airrig, a_names) {
+  cols <- lapply(.subset(airrig, seq_along(airrig)), `[`, 0L)
+  names(cols) <- a_names
+  cols$stand_frac <- numeric()
+  cols$airrig_cell_mm <- numeric()
+  tibble::new_tibble(cols, nrow = 0L)
 }
 
 # Polity aggregation: the intensity is weighted by the stand area it applies

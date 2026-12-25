@@ -180,7 +180,8 @@ backcast_synthetic_n_smil <- function(
     length(years) > 0L &&
     !anyNA(years) &&
     all(is.finite(years)) &&
-    all(years == trunc(years))
+    all(years == trunc(years)) &&
+    all(abs(years) <= .Machine$integer.max)
   if (!ok) {
     cli::cli_abort(
       "{.arg years} must be a non-empty vector of whole calendar years.",
@@ -195,7 +196,8 @@ backcast_synthetic_n_smil <- function(
     length(anchor_years) > 0L &&
     !anyNA(anchor_years) &&
     all(is.finite(anchor_years)) &&
-    all(anchor_years == trunc(anchor_years))
+    all(anchor_years == trunc(anchor_years)) &&
+    all(abs(anchor_years) <= .Machine$integer.max)
   if (!ok) {
     cli::cli_abort(
       "{.arg anchor_years} must be a non-empty vector of whole calendar years.",
@@ -227,22 +229,38 @@ backcast_synthetic_n_smil <- function(
       class = "whep_synthetic_n_backcast_smil"
     )
   }
+  raw_yr <- smil_global$year
+  raw_val <- if (has_t) {
+    smil_global$global_t
+  } else {
+    smil_global$global_kt_n
+  }
+  yr_ok <- is.numeric(raw_yr) &&
+    !anyNA(raw_yr) &&
+    all(is.finite(raw_yr)) &&
+    all(raw_yr == trunc(raw_yr)) &&
+    all(abs(raw_yr) <= .Machine$integer.max)
+  val_ok <- is.numeric(raw_val) &&
+    !anyNA(raw_val) &&
+    all(is.finite(raw_val)) &&
+    all(raw_val >= 0)
+  if (!yr_ok || !val_ok) {
+    cli::cli_abort(
+      "{.arg smil_global} must have unique whole years and finite non-negative
+       values.",
+      class = "whep_synthetic_n_backcast_smil"
+    )
+  }
   out <- tibble::tibble(
-    year = as.integer(smil_global$year),
+    year = as.integer(raw_yr),
     global_t = if (has_t) {
-      as.numeric(smil_global$global_t)
+      as.numeric(raw_val)
     } else {
-      as.numeric(smil_global$global_kt_n) * 1000
+      as.numeric(raw_val) * 1000
     }
   ) |>
     dplyr::arrange(.data$year)
-  if (
-    anyNA(out$year) ||
-      anyNA(out$global_t) ||
-      any(!is.finite(out$global_t)) ||
-      any(out$global_t < 0) ||
-      anyDuplicated(out$year) > 0L
-  ) {
+  if (anyDuplicated(out$year) > 0L) {
     cli::cli_abort(
       "{.arg smil_global} must have unique whole years and finite non-negative
        values.",
@@ -265,7 +283,11 @@ backcast_synthetic_n_smil <- function(
     (rlang::has_name(faostat_synth, "Element") &&
       rlang::has_name(faostat_synth, "Item"))
   if (is_raw_pin) {
-    return(.synthetic_n_polity(faostat_synth))
+    res <- .synthetic_n_polity(.snb_sanitize_raw_pin(faostat_synth))
+    if (nrow(res) > 0L && any(!is.finite(res[["synthetic_n_t"]]))) {
+      res <- res[is.finite(res[["synthetic_n_t"]]), , drop = FALSE]
+    }
+    return(whep_carry_access(res, faostat_synth))
   }
   yr_col <- if (rlang::has_name(faostat_synth, "year")) {
     "year"
@@ -329,6 +351,36 @@ backcast_synthetic_n_smil <- function(
   ]
   out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
   whep_carry_access(out, faostat_synth)
+}
+
+.snb_sanitize_raw_pin <- function(df) {
+  val_cols <- intersect(c("Value", "synthetic_n_t"), names(df))
+  needs_fix <- vapply(
+    val_cols,
+    function(col) {
+      v <- df[[col]]
+      is.numeric(v) && any(is.infinite(v))
+    },
+    logical(1L)
+  )
+  if (!any(needs_fix)) {
+    return(df)
+  }
+  out <- if (data.table::is.data.table(df)) {
+    data.table::copy(df)
+  } else {
+    df
+  }
+  for (col in val_cols[needs_fix]) {
+    v <- as.double(out[[col]])
+    v[!is.finite(v)] <- NA_real_
+    if (data.table::is.data.table(out)) {
+      data.table::set(out, j = col, value = v)
+    } else {
+      out[[col]] <- v
+    }
+  }
+  out
 }
 
 # Linearly interpolate Smil global anchors across the full Smil year span so
