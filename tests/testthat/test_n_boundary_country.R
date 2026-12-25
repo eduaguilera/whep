@@ -1168,3 +1168,828 @@ testthat::test_that("build_n_boundary_country collapses regimes accurately and r
     class = "whep_nbc_duplicate_surplus"
   )
 })
+
+# ---- Deep invariant & mechanical bug regression suite -----------------------
+
+.nbc_pol_fixture <- function(
+  negative_critical = "clamp",
+  land_use = "all"
+) {
+  surplus <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~surplus_n_t, ~n_input_std_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2015L, 60,       12,           20,
+    0.25, 0.25, "AFG-1919-2025", 2511L,          2015L, 40,       8,            10,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2015L, 100,      -4,           6
+  )
+  critical <- tibble::tribble(
+    ~lon, ~lat, ~value, ~source_area_ha, ~image_region,
+    0.25, 0.25, 100,    100,             11L,
+    0.75, 0.25, 100,    100,             11L
+  ) |>
+    dplyr::mutate(
+      critical_var = "critical_n_surplus",
+      critical_land_use = land_use,
+      critical_threshold = "mi",
+      critical_year = 2010L
+    )
+  grid <- whep::build_n_boundary_exceedance(
+    surplus = surplus,
+    critical = critical,
+    land_use = land_use,
+    resolution = "grid",
+    metric = "surplus",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland_split = "none",
+    negative_critical = negative_critical
+  )
+  ag_land <- tibble::tibble(
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
+    year = 2015L,
+    area_ha = c(160, 40)
+  )
+  nourishment <- tibble::tibble(
+    year = 2015L,
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
+    nourish = c("Adequate", "Over")
+  )
+  list(
+    grid = grid,
+    surplus = surplus,
+    ag_land = ag_land,
+    nourishment = nourishment
+  )
+}
+
+testthat::test_that("restricted provenance is carried onto country and diagnostics from every input", {
+  f <- .nbc_pol_fixture()
+  pub <- whep::build_n_boundary_country(
+    f$grid,
+    f$surplus,
+    f$ag_land,
+    f$nourishment
+  )
+  testthat::expect_equal(whep::whep_data_access(pub$country), "unknown")
+  testthat::expect_equal(whep::whep_data_access(pub$diagnostics), "unknown")
+
+  mark_tbl <- \(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  mark_col <- \(df) dplyr::mutate(df, data_access = "restricted")
+
+  cases <- list(
+    ex_tbl = whep::build_n_boundary_country(
+      mark_tbl(f$grid),
+      f$surplus,
+      f$ag_land,
+      f$nourishment
+    ),
+    su_tbl = whep::build_n_boundary_country(
+      f$grid,
+      mark_tbl(f$surplus),
+      f$ag_land
+    ),
+    ag_tbl = whep::build_n_boundary_country(
+      f$grid,
+      f$surplus,
+      mark_tbl(f$ag_land)
+    ),
+    no_tbl = whep::build_n_boundary_country(
+      f$grid,
+      f$surplus,
+      f$ag_land,
+      mark_tbl(f$nourishment)
+    ),
+    su_col = whep::build_n_boundary_country(
+      f$grid,
+      mark_col(f$surplus),
+      f$ag_land
+    ),
+    ex_dt = whep::build_n_boundary_country(
+      whep::whep_carry_access(data.table::as.data.table(mark_col(f$grid))),
+      f$surplus,
+      f$ag_land
+    )
+  )
+  for (nm in names(cases)) {
+    res <- cases[[nm]]
+    testthat::expect_equal(
+      whep::whep_data_access(res$country),
+      "restricted",
+      info = nm
+    )
+    testthat::expect_equal(
+      whep::whep_data_access(res$diagnostics),
+      "restricted",
+      info = nm
+    )
+    testthat::expect_s3_class(res$country, "whep_restricted_tbl")
+    testthat::expect_s3_class(res$diagnostics, "whep_restricted_tbl")
+  }
+
+  # Legacy area_code path also carries restricted provenance across exit.
+  rows_leg <- tibble::tribble(
+    ~cell, ~area_code, ~item_cbs_code, ~surplus_n_t, ~n_input_std_t,
+    "A",   1L,         2511L,          12,           20
+  )
+  su_leg <- .nbc_surplus(rows_leg)
+  gr_leg <- .nbc_grid(
+    su_leg,
+    .nbc_critical(tibble::tribble(~cell, ~rate, "A", 100))
+  )
+  leg_res <- whep::build_n_boundary_country(
+    mark_tbl(gr_leg),
+    su_leg,
+    .nbc_ag_land(1L)
+  )
+  testthat::expect_equal(whep::whep_data_access(leg_res$country), "restricted")
+  testthat::expect_equal(
+    whep::whep_data_access(leg_res$diagnostics),
+    "restricted"
+  )
+})
+
+testthat::test_that("data.table inputs run with parity, never mutate callers, and leak no selfref", {
+  f <- .nbc_pol_fixture()
+  ref <- whep::build_n_boundary_country(
+    f$grid,
+    f$surplus,
+    f$ag_land,
+    f$nourishment
+  )
+
+  ex_dt <- data.table::as.data.table(f$grid)
+  su_dt <- data.table::as.data.table(f$surplus)
+  ag_dt <- data.table::as.data.table(f$ag_land)
+  no_dt <- data.table::as.data.table(f$nourishment)
+  ex_orig <- data.table::copy(ex_dt)
+  su_orig <- data.table::copy(su_dt)
+  ag_orig <- data.table::copy(ag_dt)
+  no_orig <- data.table::copy(no_dt)
+
+  out <- whep::build_n_boundary_country(ex_dt, su_dt, ag_dt, no_dt)
+  testthat::expect_identical(out$country, ref$country)
+  testthat::expect_identical(out$diagnostics, ref$diagnostics)
+  testthat::expect_identical(ex_dt, ex_orig)
+  testthat::expect_identical(su_dt, su_orig)
+  testthat::expect_identical(ag_dt, ag_orig)
+  testthat::expect_identical(no_dt, no_orig)
+  testthat::expect_false(data.table::is.data.table(out$country))
+  testthat::expect_false(data.table::is.data.table(out$diagnostics))
+  testthat::expect_null(attr(out$country, ".internal.selfref"))
+  testthat::expect_null(attr(out$diagnostics, ".internal.selfref"))
+
+  # Also test regime-split surplus passed as data.table.
+  su_sp <- .nbc_split_regimes(f$surplus)
+  su_sp_dt <- data.table::as.data.table(su_sp)
+  su_sp_orig <- data.table::copy(su_sp_dt)
+  out_sp <- whep::build_n_boundary_country(ex_dt, su_sp_dt, ag_dt, no_dt)
+  testthat::expect_equal(out_sp$country, ref$country)
+  testthat::expect_equal(out_sp$diagnostics, ref$diagnostics)
+  testthat::expect_identical(su_sp_dt, su_sp_orig)
+  testthat::expect_null(attr(out_sp$country, ".internal.selfref"))
+  testthat::expect_null(attr(out_sp$diagnostics, ".internal.selfref"))
+})
+
+testthat::test_that("non-data.frame inputs abort cleanly without base-R crashes", {
+  f <- .nbc_pol_fixture()
+  su_reg <- dplyr::mutate(f$surplus, water_regime = "rainfed")
+
+  testthat::expect_error(
+    whep::build_n_boundary_country(1:3, su_reg, f$ag_land),
+    class = "whep_nbc_invalid_input"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_country(NULL, f$surplus, f$ag_land),
+    class = "whep_nbc_invalid_input"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_country(f$grid, 1:3, f$ag_land),
+    class = "whep_nbc_invalid_input"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_country(f$grid, f$surplus, 1:3),
+    class = "whep_nbc_invalid_input"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_country(
+      f$grid,
+      f$surplus,
+      f$ag_land,
+      nourishment = list(
+        year = 2015L,
+        polity_code = "ARM-1991-2025",
+        nourish = "Over"
+      )
+    ),
+    class = "whep_nbc_invalid_input"
+  )
+})
+
+testthat::test_that("0-row exceedance aborts as no-crop-rows and mixed runs emit direct class", {
+  f <- .nbc_pol_fixture()
+
+  testthat::expect_error(
+    whep::build_n_boundary_country(f$grid[0L, ], f$surplus, f$ag_land),
+    class = "whep_nbc_no_crop_rows"
+  )
+
+  mixed <- dplyr::bind_rows(
+    f$grid,
+    dplyr::mutate(f$grid, negative_critical = "keep")
+  )
+  caught <- tryCatch(
+    {
+      whep::build_n_boundary_country(mixed, f$surplus, f$ag_land)
+      "none"
+    },
+    whep_nbc_mixed_runs = function(e) "direct",
+    error = function(e) paste(class(e), collapse = ",")
+  )
+  testthat::expect_identical(caught, "direct")
+})
+
+testthat::test_that("NA or invalid metric and run stamps abort cleanly", {
+  f <- .nbc_pol_fixture()
+
+  g_na_metric <- f$grid
+  g_na_metric$metric[[1L]] <- NA_character_
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_na_metric, f$surplus, f$ag_land),
+    class = "whep_nbc_metric"
+  )
+
+  for (col in c(
+    "negative_critical",
+    "land_use",
+    "grassland_split",
+    "regime_comparison"
+  )) {
+    g_bad <- f$grid
+    g_bad[[col]] <- NA_character_
+    testthat::expect_error(
+      whep::build_n_boundary_country(g_bad, f$surplus, f$ag_land),
+      class = "whep_nbc_invalid_stamp"
+    )
+  }
+
+  g_bogus_lu <- dplyr::mutate(f$grid, land_use = "bogus")
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_bogus_lu, f$surplus, f$ag_land),
+    class = "whep_nbc_invalid_stamp"
+  )
+})
+
+testthat::test_that("reconciliation rejects NA/NaN gaps and Inf cell exceedance", {
+  f <- .nbc_pol_fixture()
+
+  # All rows of one country carry NA exceedance -> NA gap must abort cleanly.
+  g_na <- f$grid
+  g_na$exceedance_n_t[g_na$polity_code == "AFG-1919-2025"] <- NA_real_
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_na, f$surplus, f$ag_land),
+    class = "whep_nbc_unreconciled"
+  )
+
+  # Inf cell_positive_overshoot_n_t on a valid residual cell must not bypass
+  # Inf > Inf == FALSE inside .nbc_assert_reconciled().
+  g_inf_res <- dplyr::bind_rows(
+    f$grid,
+    dplyr::mutate(
+      f$grid[1L, ],
+      cell_id = 999999L,
+      polity_code = NA_character_,
+      item_cbs_code = NA_integer_,
+      cell_positive_overshoot_n_t = Inf,
+      unallocated_positive_overshoot_n_t = 0,
+      attribution_record_type = "cell_residual"
+    )
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_inf_res, f$surplus, f$ag_land),
+    class = "whep_nbc_unreconciled"
+  )
+
+  # Inf exceedance_n_t against finite cell overshoot gives -Inf gap.
+  g_inf_exc <- f$grid
+  g_inf_exc$exceedance_n_t[[1L]] <- Inf
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_inf_exc, f$surplus, f$ag_land),
+    class = "whep_nbc_unreconciled"
+  )
+
+  # Direct guard check on NA, NaN, and Inf gaps in .nbc_assert_reconciled().
+  for (bad_tbl in list(
+    tibble::tibble(
+      year = 2015L,
+      cell_exceedance_n_t = 10,
+      exceedance_gap_n_t = NA_real_
+    ),
+    tibble::tibble(
+      year = 2015L,
+      cell_exceedance_n_t = Inf,
+      exceedance_gap_n_t = NaN
+    ),
+    tibble::tibble(
+      year = 2015L,
+      cell_exceedance_n_t = Inf,
+      exceedance_gap_n_t = Inf
+    )
+  )) {
+    testthat::expect_error(
+      whep:::.nbc_assert_reconciled(bad_tbl),
+      class = "whep_nbc_unreconciled"
+    )
+  }
+
+  # Inf cell_positive_overshoot_n_t on crop rows is rejected at crop boundary.
+  g_inf_crop <- f$grid
+  g_inf_crop$cell_positive_overshoot_n_t[1:2] <- Inf
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_inf_crop, f$surplus, f$ag_land),
+    class = "whep_nbc_nonfinite_input"
+  )
+})
+
+testthat::test_that("non-finite inputs and areas abort instead of producing bogus shares", {
+  f <- .nbc_pol_fixture()
+
+  su_inf <- f$surplus
+  su_inf$n_input_std_t[[1L]] <- Inf
+  testthat::expect_error(
+    whep::build_n_boundary_country(f$grid, su_inf, f$ag_land),
+    class = "whep_nbc_nonfinite_input"
+  )
+
+  su_ninf <- f$surplus
+  su_ninf$n_input_std_t[[1L]] <- -Inf
+  testthat::expect_error(
+    whep::build_n_boundary_country(f$grid, su_ninf, f$ag_land),
+    class = "whep_nbc_nonfinite_input"
+  )
+
+  # Non-finite input in an unmatched cell in the run's year still corrupts
+  # all_input_n_t and valid_input_fraction.
+  su_extra_inf <- dplyr::bind_rows(
+    f$surplus,
+    tibble::tibble(
+      lon = 5.25,
+      lat = 0.25,
+      polity_code = "ARM-1991-2025",
+      item_cbs_code = 2511L,
+      year = 2015L,
+      area_ha = 10,
+      surplus_n_t = 5,
+      n_input_std_t = Inf
+    )
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_country(f$grid, su_extra_inf, f$ag_land),
+    class = "whep_nbc_nonfinite_input"
+  )
+
+  ag_inf <- f$ag_land
+  ag_inf$area_ha[[1L]] <- Inf
+  testthat::expect_error(
+    whep::build_n_boundary_country(f$grid, f$surplus, ag_inf),
+    class = "whep_nbc_nonfinite_input"
+  )
+
+  g_inf_act <- f$grid
+  g_inf_act$actual_n_t[[3L]] <- Inf
+  g_inf_act$cell_actual_n_t[[3L]] <- Inf
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_inf_act, f$surplus, f$ag_land),
+    class = "whep_nbc_nonfinite_input"
+  )
+})
+
+testthat::test_that("NA flag columns do not poison diagnostic counts to NA", {
+  f <- .nbc_pol_fixture()
+
+  g_stat <- f$grid
+  g_stat$attribution_status[[1L]] <- NA_character_
+  out_stat <- whep::build_n_boundary_country(g_stat, f$surplus, f$ag_land)
+  testthat::expect_identical(
+    out_stat$diagnostics$n_undefined_attribution_rows,
+    1L
+  )
+
+  g_rec <- f$grid
+  g_rec$cell_positive_overshoot_n_t[1:2] <- 11
+  g_rec <- dplyr::bind_rows(
+    g_rec,
+    dplyr::mutate(
+      g_rec[1L, ],
+      attribution_record_type = NA_character_,
+      unallocated_positive_overshoot_n_t = 1
+    )
+  )
+  out_rec <- whep::build_n_boundary_country(g_rec, f$surplus, f$ag_land)
+  testthat::expect_identical(out_rec$diagnostics$n_unallocated_units, 0L)
+
+  g_act <- f$grid
+  g_act$actual_n_t[[1L]] <- NA_real_
+  out_act <- whep::build_n_boundary_country(g_act, f$surplus, f$ag_land)
+  testthat::expect_false(anyNA(out_act$country$signed_denominator_nonpositive))
+  testthat::expect_identical(
+    out_act$diagnostics$n_signed_denominator_nonpositive,
+    0L
+  )
+})
+
+testthat::test_that("duplicate crop rows in exceedance are refused even on within-boundary cells", {
+  surplus <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~surplus_n_t, ~n_input_std_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2015L, 100,      5,            10
+  )
+  critical <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 100,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "all",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+  grid <- whep::build_n_boundary_exceedance(
+    surplus = surplus,
+    critical = critical,
+    land_use = "all",
+    resolution = "grid",
+    metric = "surplus",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland_split = "none"
+  )
+  ag <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    year = 2015L,
+    area_ha = 100
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_country(dplyr::bind_rows(grid, grid), surplus, ag),
+    class = "whep_nbc_duplicate_exceedance"
+  )
+
+  # Same guard under regime_comparison = "separate".
+  su_sep <- .nbc_split_regimes(surplus)
+  grid_sep <- whep::build_n_boundary_exceedance(
+    surplus = su_sep,
+    critical = critical,
+    land_use = "all",
+    resolution = "grid",
+    metric = "surplus",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland_split = "none",
+    regime_comparison = "separate"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_country(
+      dplyr::bind_rows(grid_sep, grid_sep[1L, ]),
+      su_sep,
+      ag
+    ),
+    class = "whep_nbc_duplicate_exceedance"
+  )
+})
+
+testthat::test_that("NA keys never match NA keys in surplus or regime joins", {
+  f <- .nbc_pol_fixture()
+
+  g_yr <- f$grid
+  g_yr$year[[3L]] <- NA_integer_
+  su_yr <- f$surplus
+  su_yr$year[[3L]] <- NA_integer_
+  ag_yr <- dplyr::bind_rows(
+    f$ag_land,
+    tibble::tibble(
+      polity_code = "ARM-1991-2025",
+      year = NA_integer_,
+      area_ha = 50
+    )
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_yr, su_yr, ag_yr),
+    class = "whep_nbc_missing_input"
+  )
+
+  g_lon <- f$grid
+  g_lon$lon[[3L]] <- NA_real_
+  su_lon <- f$surplus
+  su_lon$lon[[3L]] <- NA_real_
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_lon, su_lon, f$ag_land),
+    class = "whep_nbc_missing_input"
+  )
+
+  # Separate regime mode: NA water_regime must never match NA water_regime.
+  su_sep <- .nbc_split_regimes(f$surplus[1L, ])
+  cr_sep <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 100,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+  g_sep <- whep::build_n_boundary_exceedance(
+    su_sep,
+    cr_sep,
+    land_use = "ara",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland_split = "none",
+    regime_comparison = "separate"
+  )
+  g_sep$water_regime[[1L]] <- NA_character_
+  su_sep$water_regime[[1L]] <- NA_character_
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_sep, su_sep, f$ag_land),
+    class = "whep_nbc_missing_input"
+  )
+})
+
+testthat::test_that("regime collapse ignores duplicate NA-crop rows and unrelated years", {
+  f <- .nbc_pol_fixture()
+  ref <- whep::build_n_boundary_country(f$grid, f$surplus, f$ag_land)
+  su_sp <- .nbc_split_regimes(f$surplus)
+
+  su_na_crops <- dplyr::bind_rows(
+    su_sp,
+    tibble::tribble(
+      ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~surplus_n_t, ~n_input_std_t, ~water_regime,
+      0.25, 0.25, "ARM-1991-2025", NA_integer_,    2015L, 1,        1,            1,              "rainfed",
+      0.25, 0.25, "ARM-1991-2025", NA_integer_,    2015L, 2,        2,            2,              "rainfed"
+    )
+  )
+  out_na <- whep::build_n_boundary_country(f$grid, su_na_crops, f$ag_land)
+  testthat::expect_equal(out_na$country, ref$country)
+  testthat::expect_equal(out_na$diagnostics, ref$diagnostics)
+
+  su_other_yr <- dplyr::bind_rows(
+    su_sp,
+    dplyr::mutate(su_sp[1L, ], year = 2010L),
+    dplyr::mutate(su_sp[1L, ], year = 2010L)
+  )
+  out_yr <- whep::build_n_boundary_country(f$grid, su_other_yr, f$ag_land)
+  testthat::expect_equal(out_yr$country, ref$country)
+  testthat::expect_equal(out_yr$diagnostics, ref$diagnostics)
+})
+
+testthat::test_that("32-bit integer columns do not overflow or crash grouped sums", {
+  f <- .nbc_pol_fixture()
+
+  # Overflowing group (ARM: 2e9 + 2e9) beside non-overflowing group (AFG: 10L).
+  su_big <- f$surplus
+  su_big$n_input_std_t <- c(2000000000L, 10L, 2000000000L)
+  out_big <- testthat::expect_no_warning(
+    whep::build_n_boundary_country(f$grid, su_big, f$ag_land)
+  )
+  testthat::expect_equal(
+    out_big$country$input_std_n_t,
+    c(10, 4000000000)
+  )
+  testthat::expect_equal(out_big$diagnostics$all_input_n_t, 4000000010)
+
+  # Same overflow across rainfed + irrigated regime collapse without warning.
+  su_reg_big <- dplyr::bind_rows(
+    dplyr::mutate(
+      f$surplus,
+      water_regime = "rainfed",
+      n_input_std_t = c(2000000000L, 5L, 3L)
+    ),
+    dplyr::mutate(
+      f$surplus,
+      water_regime = "irrigated",
+      n_input_std_t = c(2000000000L, 5L, 3L)
+    )
+  )
+  out_reg <- testthat::expect_no_warning(
+    whep::build_n_boundary_country(f$grid, su_reg_big, f$ag_land)
+  )
+  testthat::expect_equal(
+    out_reg$country$input_std_n_t,
+    c(10, 4000000006)
+  )
+
+  # Multi-year integer cell_positive_overshoot_n_t overflow in one year only.
+  su2 <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~surplus_n_t, ~n_input_std_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2015L, 100,      12,           20,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2015L, 100,      12,           20
+  )
+  cr2 <- tibble::tribble(
+    ~lon, ~lat, ~value, ~source_area_ha, ~image_region,
+    0.25, 0.25, 100,    100,             11L,
+    0.75, 0.25, 100,    100,             11L
+  ) |>
+    dplyr::mutate(
+      critical_var = "critical_n_surplus",
+      critical_land_use = "all",
+      critical_threshold = "mi",
+      critical_year = 2010L
+    )
+  g15 <- whep::build_n_boundary_exceedance(
+    su2,
+    cr2,
+    land_use = "all",
+    resolution = "grid",
+    metric = "surplus",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland_split = "none"
+  )
+  g2 <- dplyr::bind_rows(g15, dplyr::mutate(g15[1L, ], year = 2016L))
+  g2$cell_positive_overshoot_n_t <- c(2000000000L, 2000000000L, 2L)
+  g2$exceedance_n_t <- c(2000000000L, 2000000000L, 2L)
+  su_2yr <- dplyr::bind_rows(su2, dplyr::mutate(su2[1L, ], year = 2016L))
+  ag_2yr <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    year = c(2015L, 2016L),
+    area_ha = c(2000000000L, 100L)
+  )
+  out_2yr <- testthat::expect_no_warning(
+    whep::build_n_boundary_country(g2, su_2yr, ag_2yr)
+  )
+  testthat::expect_equal(
+    out_2yr$diagnostics$cell_exceedance_n_t,
+    c(4000000000, 2)
+  )
+  testthat::expect_equal(out_2yr$diagnostics$exceedance_gap_n_t, c(0, 0))
+})
+
+testthat::test_that("unit resolution handles logical-NA branches and rejects unknown components", {
+  f <- .nbc_pol_fixture()
+
+  g_log <- f$grid
+  g_log$boundary_component <- c("managed", "managed", "extensive")
+  g_log$managed_actual_n_t <- g_log$cell_actual_n_t
+  g_log$extensive_actual_n_t <- g_log$cell_actual_n_t
+  g_log$managed_positive_overshoot_n_t <- g_log$cell_positive_overshoot_n_t
+  g_log$extensive_positive_overshoot_n_t <- g_log$cell_positive_overshoot_n_t
+  g_log$regime_actual_n_t <- NA
+  g_log$regime_positive_overshoot_n_t <- NA
+  out_log <- whep::build_n_boundary_country(g_log, f$surplus, f$ag_land)
+  testthat::expect_equal(out_log$diagnostics$exceedance_gap_n_t, 0)
+
+  g_unk <- g_log
+  g_unk$boundary_component[[3L]] <- "igl_unrated"
+  testthat::expect_error(
+    whep::build_n_boundary_country(g_unk, f$surplus, f$ag_land),
+    class = "whep_nbc_invalid_component"
+  )
+})
+
+testthat::test_that("row-order permutation invariance, schema, and combined split/separate invariants hold", {
+  testthat::skip_if_not_installed("pointblank")
+
+  f <- .nbc_pol_fixture()
+  ref <- whep::build_n_boundary_country(
+    f$grid,
+    f$surplus,
+    f$ag_land,
+    f$nourishment
+  )
+
+  # Permuting input rows in all four tables yields bit-exact identical results.
+  rev_idx <- \(df) df[rev(seq_len(nrow(df))), , drop = FALSE]
+  perm <- whep::build_n_boundary_country(
+    rev_idx(f$grid),
+    rev_idx(f$surplus),
+    rev_idx(f$ag_land),
+    rev_idx(f$nourishment)
+  )
+  testthat::expect_identical(perm$country, ref$country)
+  testthat::expect_identical(perm$diagnostics, ref$diagnostics)
+
+  # Pointblank schema and domain invariants on country & diagnostics.
+  pointblank::expect_col_exists(
+    ref$country,
+    c(
+      "year",
+      "polity_code",
+      "exceedance_n_t",
+      "input_std_n_t",
+      "excess_share_of_inputs",
+      "positive_surplus_n_t",
+      "exceeding_surplus_n_t",
+      "beyond_share",
+      "exceedance_share_of_positive_surplus",
+      "boundary_side",
+      "ag_area_ha",
+      "signed_denominator_nonpositive",
+      "ratio_outside_unit",
+      "nourish",
+      "sjos_class"
+    )
+  )
+  pointblank::expect_col_vals_not_null(
+    ref$country,
+    c(
+      "year",
+      "polity_code",
+      "signed_denominator_nonpositive",
+      "ratio_outside_unit"
+    )
+  )
+  pointblank::expect_col_vals_in_set(
+    ref$country,
+    "boundary_side",
+    c("Exceedance", "Within_boundary", NA_character_)
+  )
+  pointblank::expect_col_vals_between(
+    ref$diagnostics,
+    "valid_input_fraction",
+    left = 0,
+    right = 1
+  )
+  pointblank::expect_col_vals_equal(
+    ref$diagnostics,
+    "exceedance_gap_n_t",
+    0
+  )
+
+  # Boundary beyond_share_cut values: 0 is valid; non-finite/out-of-range abort.
+  cut0 <- whep::build_n_boundary_country(
+    f$grid,
+    f$surplus,
+    f$ag_land,
+    beyond_share_cut = 0
+  )
+  testthat::expect_equal(cut0$country$beyond_share_cut, c(0, 0))
+  for (bad_cut in list(
+    -0.01,
+    1,
+    NA_real_,
+    NaN,
+    Inf,
+    -Inf,
+    "0.5",
+    c(0.2, 0.5)
+  )) {
+    testthat::expect_error(
+      whep::build_n_boundary_country(
+        f$grid,
+        f$surplus,
+        f$ag_land,
+        beyond_share_cut = bad_cut
+      ),
+      "beyond_share_cut"
+    )
+  }
+
+  # 0-row nourishment keeps all rows unclassified cleanly.
+  no0 <- whep::build_n_boundary_country(
+    f$grid,
+    f$surplus,
+    f$ag_land,
+    f$nourishment[0L, ]
+  )
+  testthat::expect_true(all(is.na(no0$country$nourish)))
+  testthat::expect_true(all(is.na(no0$country$sjos_class)))
+  testthat::expect_identical(no0$diagnostics$n_unclassified, 2L)
+
+  # Combined grassland_split = "image_density" + regime_comparison = "separate"
+  # conserves cell exceedance exactly.
+  gs_su <- .nbc_split_regimes(.gs_surplus(), irrigated_share = 0.4)
+  gs_grid <- suppressMessages(whep::build_n_boundary_exceedance(
+    surplus = gs_su,
+    critical = .gs_critical(),
+    land_use = "all",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland = .gs_grassland(),
+    regime_comparison = "separate"
+  ))
+  gs_ag <- tibble::tibble(area_code = 1:2, year = 2015L, area_ha = 1000)
+  gs_out <- whep::build_n_boundary_country(gs_grid, gs_su, gs_ag)
+  testthat::expect_equal(
+    gs_out$diagnostics$exceedance_gap_n_t,
+    0,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    unique(gs_out$country$grassland_split),
+    "image_density"
+  )
+  testthat::expect_identical(
+    unique(gs_out$country$regime_comparison),
+    "separate"
+  )
+  testthat::expect_equal(
+    sum(gs_out$country$exceedance_n_t) +
+      gs_out$diagnostics$unallocated_exceedance_n_t,
+    gs_out$diagnostics$cell_exceedance_n_t,
+    tolerance = 1e-12
+  )
+})
