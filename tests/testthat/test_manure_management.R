@@ -847,3 +847,35 @@ test_that("apply_management_losses matches pasture_n2o = 'exclude' on Ch. 10", {
     tolerance = 1e-10
   )
 })
+
+test_that("split_manure_management and apply_management_losses preserve restricted provenance", {
+  ex <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~n_excretion, ~c_excretion, ~vs_excretion,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       100,          1200,         2500,
+    2020L, "UNKNOWN-POL",   NA_character_,  "Pigs",              30,           300,          600
+  )
+  ex_r <- whep::whep_carry_access(
+    dplyr::mutate(ex, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  sp_reg <- whep::split_manure_management(
+    ex_r,
+    options = list(mms_source = "region_specific")
+  )
+  expect_identical(whep::whep_data_access(sp_reg), "restricted")
+  expect_null(attr(sp_reg, ".internal.selfref"))
+  expect_equal(sum(sp_reg$n_stream), sum(ex$n_excretion), tolerance = 1e-12)
+
+  sp_empty <- whep::split_manure_management(ex_r[0L, ])
+  expect_identical(whep::whep_data_access(sp_empty), "restricted")
+  expect_equal(nrow(sp_empty), 0L)
+
+  ls_out <- whep::apply_management_losses(sp_reg)
+  expect_identical(whep::whep_data_access(ls_out), "restricted")
+  expect_null(attr(ls_out, ".internal.selfref"))
+
+  ls_empty <- whep::apply_management_losses(sp_empty)
+  expect_identical(whep::whep_data_access(ls_empty), "restricted")
+  expect_equal(nrow(ls_empty), 0L)
+})

@@ -501,3 +501,37 @@ test_that("prepare_livestock_emissions runs purely on polity_code with yields", 
     tolerance = 1e-12
   )
 })
+
+test_that("prepare_livestock_emissions preserves restricted provenance and matches polity ISO3", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value, ~live_anim_code, ~item_prod_code,
+    2020L, "DEU-1990-2025", 961L,           "heads",  1000,   NA_integer_,     NA_integer_,
+    2020L, "DEU-1990-2025", 961L,           "t_head", 0.30,   961L,            867L,
+    2020L, "ESP-1800-2025", 1049L,          "heads",  2000,   NA_integer_,     NA_integer_,
+    2020L, "ESP-1800-2025", 1049L,          "t_head", 0.09,   1049L,           1035L
+  )
+  prod_r <- whep::whep_carry_access(
+    dplyr::mutate(prod, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  out_leg <- prepare_livestock_emissions(prod_r, dressing_source = "legacy")
+  out_gf <- prepare_livestock_emissions(prod_r, dressing_source = "gleam_fao")
+  expect_identical(whep::whep_data_access(out_leg), "restricted")
+  expect_identical(whep::whep_data_access(out_gf), "restricted")
+  expect_null(attr(out_leg, ".internal.selfref"))
+  expect_null(attr(out_gf, ".internal.selfref"))
+  expect_equal(out_leg$iso3, c("DEU", "ESP"))
+
+  # Verify .bridge_polity_iso3 parity against polity_regions and polities.
+  test_codes <- c(
+    "DEU-1990-2025",
+    "ESP-1800-2025",
+    "F228-1922-1991",
+    "NOPE",
+    NA
+  )
+  iso <- whep:::.bridge_polity_iso3(test_codes)
+  expect_equal(iso[1:2], c("DEU", "ESP"))
+  expect_true(all(is.na(iso[4:5])))
+})

@@ -97,27 +97,50 @@ build_animal_mass_index <- function(
   tbl <- .validate_slaughter_input(slaughter_data)
 
   if (nrow(tbl) == 0L) {
-    return(.empty_mass_index())
+    return(whep_carry_access(.empty_mass_index(), slaughter_data))
   }
 
   species_vec <- .resolve_slaughter_species(tbl)
   cw_vec <- .compute_carcass_weight(tbl)
   work <- .ensure_polity_key(tbl)
-  work$year <- as.integer(work$year)
-  work$species <- species_vec
-  work$carcass_weight_kg <- cw_vec
+  pol <- as.character(work$polity_code)
+  sp <- as.character(species_vec)
+  yr <- as.integer(work$year)
+  ord <- order(pol, sp, yr, na.last = TRUE, method = "radix")
+  pol <- pol[ord]
+  sp <- sp[ord]
+  yr <- yr[ord]
+  cw <- cw_vec[ord]
+  reg_col <- if (rlang::has_name(work, "region")) {
+    as.character(work$region)[ord]
+  } else {
+    NULL
+  }
 
-  .check_unique_mass_keys(
-    work,
-    c("polity_code", "species", "year"),
-    "slaughter_data"
+  .check_sorted_mass_keys(pol, sp, yr, "slaughter_data")
+
+  cw_smooth <- .smooth_mass_vec(pol, sp, yr, cw, args$smooth_window)
+  anc <- .compute_mass_anchors_vec(
+    pol = pol,
+    sp = sp,
+    yr = yr,
+    cw_smooth = cw_smooth,
+    reg_col = reg_col,
+    ref_years = args$ref_years,
+    min_obs = args$min_obs,
+    anchor_fallback = anchor_fallback
   )
-
-  work |>
-    dplyr::arrange(.data$polity_code, .data$species, .data$year) |>
-    .smooth_mass_series(args$smooth_window) |>
-    .compute_mass_anchors(args$ref_years, args$min_obs, anchor_fallback) |>
-    .finalize_mass_index(args$bounds)
+  out <- .finalize_mass_index_vec(
+    pol = pol,
+    sp = sp,
+    yr = yr,
+    cw = cw,
+    cw_smooth = cw_smooth,
+    ref_cw = anc$ref_cw,
+    anchor_scope = anc$scope,
+    bounds = args$bounds
+  )
+  whep_carry_access(out, slaughter_data)
 }
 
 #' Scale constant animal mass by a time-varying live-weight index
@@ -207,18 +230,19 @@ scale_animal_mass_by_year <- function(
   if (method == "constant") {
     tbl$mass_index <- rep(1, nrow(tbl))
     tbl$method_animal_mass <- rep("constant", nrow(tbl))
-    return(tbl)
+    return(whep_carry_access(tbl, base_mass))
   }
 
   idx <- .validate_mass_index_tbl(mass_index)
   panel <- .prepare_mass_scale_panel(tbl, idx, spec$species_col)
-  .apply_mass_index_panel(
+  out <- .apply_mass_index_panel(
     panel = panel,
     idx = idx,
     mass_col = spec$mass_col,
     species_col = spec$species_col,
     pre_index_policy = pre_index_policy
   )
+  whep_carry_access(out, base_mass, mass_index)
 }
 
 # Private helpers ----
@@ -500,15 +524,45 @@ scale_animal_mass_by_year <- function(
 }
 
 .check_unique_mass_keys <- function(tbl, keys, arg_name) {
-  sub <- tbl[stats::complete.cases(tbl[keys]), keys, drop = FALSE]
-  if (nrow(sub) == 0L) {
+  cols <- tbl[keys]
+  ok <- !is.na(cols[[1L]])
+  for (col in cols[-1L]) {
+    ok <- ok & !is.na(col)
+  }
+  if (!any(ok)) {
     return(invisible(NULL))
   }
-  if (anyDuplicated(sub) > 0L) {
+  dt <- data.table::setDT(lapply(cols, `[`, ok))
+  if (anyDuplicated(dt) > 0L) {
     cli::cli_abort(
       "{.arg {arg_name}} contains duplicate {.field {keys}} key{?s}.",
       class = "whep_error_duplicate_keys"
     )
+  }
+  invisible(NULL)
+}
+
+.check_sorted_mass_keys <- function(pol, sp, yr, arg_name) {
+  n <- length(pol)
+  if (n <= 1L) {
+    return(invisible(NULL))
+  }
+  same_yr <- which(yr[-1L] == yr[-n])
+  if (length(same_yr) > 0L) {
+    i1 <- same_yr
+    i2 <- same_yr + 1L
+    ok <- !is.na(pol[i1]) &
+      !is.na(pol[i2]) &
+      !is.na(sp[i1]) &
+      !is.na(sp[i2]) &
+      !is.na(yr[i1])
+    if (any(ok & pol[i1] == pol[i2] & sp[i1] == sp[i2])) {
+      keys <- c("polity_code", "species", "year")
+      cli::cli_abort(
+        "{.arg {arg_name}} contains duplicate {.field {keys}} key{?s}.",
+        class = "whep_error_duplicate_keys"
+      )
+    }
   }
   invisible(NULL)
 }
@@ -520,219 +574,292 @@ scale_animal_mass_by_year <- function(
   out
 }
 
-.smooth_mass_series <- function(work, smooth_window) {
-  has_key <- !is.na(work$polity_code) & !is.na(work$species)
-  if (smooth_window == 1L) {
-    work$.cw_smooth <- dplyr::if_else(has_key, work$carcass_weight_kg, NA_real_)
-    return(work)
-  }
-  cw_smooth <- rep(NA_real_, nrow(work))
-  valid_pos <- which(has_key)
-  if (length(valid_pos) > 0L) {
-    keys <- .series_key_vec(
-      work$polity_code[valid_pos],
-      work$species[valid_pos]
-    )
-    groups <- split(valid_pos, keys)
-    smoothed <- lapply(
-      groups,
-      .smooth_indexed_series,
-      years = work$year,
-      cw = work$carcass_weight_kg,
-      smooth_window = smooth_window
-    )
-    cw_smooth[unlist(groups, use.names = FALSE)] <- unlist(
-      smoothed,
-      use.names = FALSE
-    )
-  }
-  work$.cw_smooth <- cw_smooth
-  work
+.median3_vec <- function(a, b, c_val) {
+  lo1 <- pmin.int(a, b)
+  hi1 <- pmax.int(a, b)
+  pmax.int(lo1, pmin.int(hi1, c_val))
 }
 
-.smooth_indexed_series <- function(pos, years, cw, smooth_window) {
-  .smooth_one_carcass_series(years[pos], cw[pos], smooth_window)
+.median4_vec <- function(v1, v2, v3, v4) {
+  a1 <- pmin.int(v1, v2)
+  b1 <- pmax.int(v1, v2)
+  a2 <- pmin.int(v3, v4)
+  b2 <- pmax.int(v3, v4)
+  0.5 * (pmax.int(a1, a2) + pmin.int(b1, b2))
 }
 
-.smooth_one_carcass_series <- function(years, cw, smooth_window) {
+.median_windows <- function(vals, lo, hi) {
+  vapply(
+    seq_along(lo),
+    function(k) {
+      x <- vals[lo[k]:hi[k]]
+      m <- length(x)
+      half <- (m + 1L) %/% 2L
+      if ((m %% 2L) == 1L) {
+        sort.int(x, partial = half)[half]
+      } else {
+        s <- sort.int(x, partial = c(half, half + 1L))
+        0.5 * (s[half] + s[half + 1L])
+      }
+    },
+    double(1L)
+  )
+}
+
+.smooth_mass_vec <- function(pol, sp, yr, cw, smooth_window) {
   n <- length(cw)
-  if (n == 0L || smooth_window == 1L) {
-    return(cw)
-  }
-  out <- rep(NA_real_, n)
-  valid <- !is.na(cw)
-  if (!any(valid)) {
+  has_key <- !is.na(pol) & !is.na(sp)
+  if (smooth_window == 1L) {
+    out <- cw
+    out[!has_key] <- NA_real_
     return(out)
   }
-  v_idx <- which(valid)
-  v_yr <- years[v_idx]
+  out <- rep(NA_real_, n)
+  v_idx <- which(has_key & !is.na(cw))
+  nv <- length(v_idx)
+  if (nv == 0L) {
+    return(out)
+  }
+  if (nv == 1L) {
+    out[v_idx] <- cw[v_idx]
+    return(out)
+  }
+  v_pol <- pol[v_idx]
+  v_sp <- sp[v_idx]
+  v_yr <- yr[v_idx]
   v_cw <- cw[v_idx]
-  run_id <- cumsum(c(TRUE, diff(v_yr) > 1L))
+  run_start <- c(
+    TRUE,
+    v_pol[-1L] != v_pol[-nv] |
+      v_sp[-1L] != v_sp[-nv] |
+      (v_yr[-1L] - v_yr[-nv]) != 1L
+  )
+  starts <- which(run_start)
+  ends <- c(starts[-1L] - 1L, nv)
+  res <- v_cw
+
+  if (smooth_window == 3L) {
+    ge2 <- which((ends - starts) >= 1L)
+    if (length(ge2) > 0L) {
+      s <- starts[ge2]
+      e <- ends[ge2]
+      res[s] <- 0.5 * (v_cw[s] + v_cw[s + 1L])
+      res[e] <- 0.5 * (v_cw[e - 1L] + v_cw[e])
+      run_end <- logical(nv)
+      run_end[ends] <- TRUE
+      mid <- which(!run_start & !run_end)
+      if (length(mid) > 0L) {
+        res[mid] <- .median3_vec(v_cw[mid - 1L], v_cw[mid], v_cw[mid + 1L])
+      }
+    }
+    out[v_idx] <- res
+    return(out)
+  }
+
   half_w <- (smooth_window - 1L) %/% 2L
-  runs <- split(v_cw, run_id)
-  smoothed <- lapply(runs, .smooth_contiguous_run, half_w = half_w)
-  out[v_idx] <- unlist(smoothed, use.names = FALSE)
+  run_id <- cumsum(run_start)
+  r_start <- starts[run_id]
+  r_end <- ends[run_id]
+  pos <- seq_len(nv)
+  is_int <- (pos - r_start) >= half_w & (r_end - pos) >= half_w
+  if (nv >= smooth_window && any(is_int)) {
+    rm_all <- as.double(
+      stats::runmed(v_cw, k = smooth_window, endrule = "keep")
+    )
+    res[is_int] <- rm_all[is_int]
+  }
+  bnd <- which(!is_int & (r_end > r_start))
+  if (length(bnd) > 0L) {
+    lo <- pmax(r_start[bnd], bnd - half_w)
+    hi <- pmin(r_end[bnd], bnd + half_w)
+    wlen <- hi - lo + 1L
+    i2 <- which(wlen == 2L)
+    if (length(i2) > 0L) {
+      res[bnd[i2]] <- 0.5 * (v_cw[lo[i2]] + v_cw[hi[i2]])
+    }
+    i3 <- which(wlen == 3L)
+    if (length(i3) > 0L) {
+      l3 <- lo[i3]
+      res[bnd[i3]] <- .median3_vec(v_cw[l3], v_cw[l3 + 1L], v_cw[l3 + 2L])
+    }
+    i4 <- which(wlen == 4L)
+    if (length(i4) > 0L) {
+      l4 <- lo[i4]
+      res[bnd[i4]] <- .median4_vec(
+        v_cw[l4],
+        v_cw[l4 + 1L],
+        v_cw[l4 + 2L],
+        v_cw[l4 + 3L]
+      )
+    }
+    i5 <- which(wlen >= 5L)
+    if (length(i5) > 0L) {
+      res[bnd[i5]] <- .median_windows(v_cw, lo[i5], hi[i5])
+    }
+  }
+  out[v_idx] <- res
   out
 }
 
-.smooth_contiguous_run <- function(vals, half_w) {
-  m <- length(vals)
-  if (m <= 1L || half_w <= 0L) {
-    return(vals)
+.compute_mass_anchors_vec <- function(
+  pol,
+  sp,
+  yr,
+  cw_smooth,
+  reg_col,
+  ref_years,
+  min_obs,
+  anchor_fallback
+) {
+  n <- length(pol)
+  vp <- which(!is.na(pol) & !is.na(sp))
+  m <- length(vp)
+  if (m == 0L) {
+    return(list(
+      ref_cw = rep(NA_real_, n),
+      scope = rep("missing_ref", n)
+    ))
   }
-  vapply(
-    seq_len(m),
-    .window_median_at,
-    double(1L),
-    vals = vals,
-    half_w = half_w,
-    m = m
-  )
-}
-
-.window_median_at <- function(k, vals, half_w, m) {
-  lo <- max(1L, k - half_w)
-  hi <- min(m, k + half_w)
-  stats::median(vals[lo:hi])
-}
-
-.ref_mean_or_na <- function(vals, in_ref, min_obs) {
-  if (sum(in_ref) < min_obs) {
-    return(NA_real_)
+  vp_pol <- pol[vp]
+  vp_sp <- sp[vp]
+  g_start <- if (m == 1L) {
+    TRUE
+  } else {
+    c(TRUE, vp_pol[-1L] != vp_pol[-m] | vp_sp[-1L] != vp_sp[-m])
   }
-  mean(vals[in_ref])
-}
+  g_id <- cumsum(g_start)
+  first_pos <- vp[which(g_start)]
+  n_grp <- length(first_pos)
 
-.group_ref_mean <- function(pos, vals, in_ref, min_obs) {
-  .ref_mean_or_na(vals[pos], in_ref[pos], min_obs)
-}
-
-.compute_mass_anchors <- function(work, ref_years, min_obs, anchor_fallback) {
-  has_key <- !is.na(work$polity_code) & !is.na(work$species)
-  in_ref <- has_key & work$year %in% ref_years & !is.na(work$.cw_smooth)
-  work_keys <- .series_key_vec(work$polity_code, work$species)
-  valid_pos <- which(has_key)
-
-  if (length(valid_pos) == 0L) {
-    work$ref_carcass_weight_kg <- rep(NA_real_, nrow(work))
-    work$anchor_scope <- rep("missing_ref", nrow(work))
-    return(work)
+  in_ref_v <- yr[vp] %in% ref_years & !is.na(cw_smooth[vp])
+  ref_vals <- rep(NA_real_, n_grp)
+  if (any(in_ref_v)) {
+    g_ref <- g_id[in_ref_v]
+    x_ref <- cw_smooth[vp[in_ref_v]]
+    cnt <- tabulate(g_ref, nbins = n_grp)
+    sums <- rowsum(x_ref, g_ref, reorder = FALSE)
+    g_pres <- as.integer(rownames(sums))
+    keep <- cnt[g_pres] >= min_obs
+    if (any(keep)) {
+      g_ok <- g_pres[keep]
+      ref_vals[g_ok] <- sums[keep, 1L] / cnt[g_ok]
+    }
   }
 
-  groups <- split(valid_pos, work_keys[valid_pos])
-  first_pos <- vapply(groups, `[[`, integer(1L), 1L)
-  ref_vals <- vapply(
-    groups,
-    .group_ref_mean,
-    double(1L),
-    vals = work$.cw_smooth,
-    in_ref = in_ref,
-    min_obs = min_obs
-  )
-
-  anchors <- tibble::tibble(
-    .series_key = names(groups),
-    polity_code = work$polity_code[first_pos],
-    species = work$species[first_pos],
-    ref_carcass_weight_kg = unname(ref_vals),
-    anchor_scope = dplyr::if_else(!is.na(ref_vals), "polity", "missing_ref")
-  )
-
+  scope_g <- rep("missing_ref", n_grp)
+  scope_g[!is.na(ref_vals)] <- "polity"
   if (
     anchor_fallback == "region_median" &&
-      any(anchors$anchor_scope == "missing_ref")
+      any(scope_g == "missing_ref")
   ) {
-    anchors <- .apply_regional_anchors(anchors, work)
+    anc <- .apply_regional_anchors_vec(
+      a_pol = pol[first_pos],
+      a_sp = sp[first_pos],
+      ref_vals = ref_vals,
+      scope_g = scope_g,
+      pol = pol,
+      reg_col = reg_col
+    )
+    ref_vals <- anc$ref_vals
+    scope_g <- anc$scope_g
   }
 
-  hit <- match(work_keys, anchors$.series_key, incomparables = NA_character_)
-  work$ref_carcass_weight_kg <- anchors$ref_carcass_weight_kg[hit]
-  work$anchor_scope <- dplyr::coalesce(
-    anchors$anchor_scope[hit],
-    "missing_ref"
-  )
-  work
+  ref_out <- rep(NA_real_, n)
+  scope_out <- rep("missing_ref", n)
+  ref_out[vp] <- ref_vals[g_id]
+  scope_out[vp] <- scope_g[g_id]
+  list(ref_cw = ref_out, scope = scope_out)
 }
 
-.apply_regional_anchors <- function(anchors, work) {
-  pol_reg <- .polity_anchor_region(anchors$polity_code, work)
-  anchors$.reg <- pol_reg
+.apply_regional_anchors_vec <- function(
+  a_pol,
+  a_sp,
+  ref_vals,
+  scope_g,
+  pol,
+  reg_col
+) {
+  pol_reg <- .polity_anchor_region_vec(a_pol, pol, reg_col)
+  src <- scope_g == "polity" & !is.na(pol_reg)
+  if (!any(src)) {
+    return(list(ref_vals = ref_vals, scope_g = scope_g))
+  }
+  src_key <- paste(pol_reg[src], a_sp[src], sep = "\037")
+  src_groups <- split(ref_vals[src], src_key)
+  reg_meds <- vapply(src_groups, stats::median, double(1L))
 
-  reg_med <- anchors |>
-    dplyr::filter(.data$anchor_scope == "polity", !is.na(.data$.reg)) |>
-    dplyr::summarise(
-      .reg_ref = stats::median(.data$ref_carcass_weight_kg),
-      .by = c(".reg", "species")
-    )
-
-  anchors |>
-    dplyr::left_join(reg_med, by = c(".reg", "species")) |>
-    dplyr::mutate(
-      .use_reg = .data$anchor_scope == "missing_ref" &
-        !is.na(.data$.reg_ref) &
-        !is.na(.data$polity_code) &
-        !is.na(.data$species),
-      ref_carcass_weight_kg = dplyr::if_else(
-        .data$.use_reg,
-        .data$.reg_ref,
-        .data$ref_carcass_weight_kg
-      ),
-      anchor_scope = dplyr::if_else(
-        .data$.use_reg,
-        "region_median",
-        .data$anchor_scope
-      )
-    ) |>
-    dplyr::select(
-      ".series_key",
-      "polity_code",
-      "species",
-      "ref_carcass_weight_kg",
-      "anchor_scope"
-    )
+  miss <- scope_g == "missing_ref" &
+    !is.na(pol_reg) &
+    !is.na(a_pol) &
+    !is.na(a_sp)
+  if (any(miss)) {
+    m_idx <- which(miss)
+    m_key <- paste(pol_reg[m_idx], a_sp[m_idx], sep = "\037")
+    hit <- match(m_key, names(reg_meds))
+    ok <- !is.na(hit)
+    if (any(ok)) {
+      upd <- m_idx[ok]
+      ref_vals[upd] <- unname(reg_meds[hit[ok]])
+      scope_g[upd] <- "region_median"
+    }
+  }
+  list(ref_vals = ref_vals, scope_g = scope_g)
 }
 
-.polity_anchor_region <- function(polity_codes, work) {
-  if (rlang::has_name(work, "region")) {
-    ok <- !is.na(work$polity_code) & !is.na(work$region)
-    from_col <- as.character(work$region[ok])[
-      match(polity_codes, work$polity_code[ok], incomparables = NA_character_)
+.polity_anchor_region_vec <- function(polity_codes, work_pol, reg_col) {
+  u_pol <- unique(polity_codes)
+  if (!is.null(reg_col)) {
+    ok <- !is.na(work_pol) & !is.na(reg_col)
+    from_col <- reg_col[ok][
+      match(u_pol, work_pol[ok], incomparables = NA_character_)
     ]
   } else {
-    from_col <- rep(NA_character_, length(polity_codes))
+    from_col <- rep(NA_character_, length(u_pol))
   }
-  lookup_df <- tibble::tibble(polity_code = polity_codes)
-  ipcc_reg <- .add_ipcc_region(lookup_df)$region
+  lookup_df <- tibble::tibble(polity_code = u_pol)
   gleam_reg <- .gleam_region_of(lookup_df)
-  dplyr::coalesce(from_col, ipcc_reg, gleam_reg)
+  ipcc_reg <- .lve_gleam_to_ipcc_region(gleam_reg)
+  reg_u <- data.table::fcoalesce(from_col, ipcc_reg, gleam_reg)
+  reg_u[match(polity_codes, u_pol)]
 }
 
-.finalize_mass_index <- function(work, bounds) {
-  raw_idx <- dplyr::if_else(
-    !is.na(work$.cw_smooth) & !is.na(work$ref_carcass_weight_kg),
-    work$.cw_smooth / work$ref_carcass_weight_kg,
-    NA_real_
-  )
+.finalize_mass_index_vec <- function(
+  pol,
+  sp,
+  yr,
+  cw,
+  cw_smooth,
+  ref_cw,
+  anchor_scope,
+  bounds
+) {
+  raw_idx <- cw_smooth / ref_cw
   low <- !is.na(raw_idx) & raw_idx < bounds[1L]
   high <- !is.na(raw_idx) & raw_idx > bounds[2L]
   clamped <- low | high
-  idx <- dplyr::case_when(
-    low ~ bounds[1L],
-    high ~ bounds[2L],
-    .default = raw_idx
-  )
-  method_col <- dplyr::if_else(!is.na(idx), "carcass_index", "constant_tam")
+  idx <- raw_idx
+  if (any(low)) {
+    idx[low] <- bounds[1L]
+  }
+  if (any(high)) {
+    idx[high] <- bounds[2L]
+  }
+  method_col <- rep("constant_tam", length(pol))
+  method_col[!is.na(idx)] <- "carcass_index"
 
-  tibble::tibble(
-    polity_code = as.character(work$polity_code),
-    species = as.character(work$species),
-    year = as.integer(work$year),
-    carcass_weight_kg = as.double(work$carcass_weight_kg),
-    ref_carcass_weight_kg = as.double(work$ref_carcass_weight_kg),
-    mass_index = as.double(idx),
-    mass_index_clamped = as.logical(clamped),
-    anchor_scope = as.character(work$anchor_scope),
-    method_animal_mass = as.character(method_col)
+  tibble::new_tibble(
+    list(
+      polity_code = pol,
+      species = sp,
+      year = yr,
+      carcass_weight_kg = as.double(cw),
+      ref_carcass_weight_kg = as.double(ref_cw),
+      mass_index = as.double(idx),
+      mass_index_clamped = clamped,
+      anchor_scope = anchor_scope,
+      method_animal_mass = method_col
+    ),
+    nrow = length(pol)
   )
 }
 
@@ -938,13 +1065,18 @@ scale_animal_mass_by_year <- function(
     return(character())
   }
   lookup_df <- tibble::tibble(polity_code = polities)
-  ipcc_reg <- .add_ipcc_region(lookup_df)$region
   gleam_reg <- .gleam_region_of(lookup_df)
-  dplyr::if_else(
-    ipcc_reg %in% base_regions,
-    ipcc_reg,
-    dplyr::if_else(gleam_reg %in% base_regions, gleam_reg, NA_character_)
-  )
+  ipcc_reg <- .lve_gleam_to_ipcc_region(gleam_reg)
+  out <- rep(NA_character_, length(polities))
+  in_gl <- gleam_reg %in% base_regions
+  if (any(in_gl)) {
+    out[in_gl] <- gleam_reg[in_gl]
+  }
+  in_ip <- ipcc_reg %in% base_regions
+  if (any(in_ip)) {
+    out[in_ip] <- ipcc_reg[in_ip]
+  }
+  out
 }
 
 .apply_mass_index_panel <- function(
@@ -954,49 +1086,102 @@ scale_animal_mass_by_year <- function(
   species_col,
   pre_index_policy
 ) {
-  if (nrow(panel) == 0L) {
+  np <- nrow(panel)
+  if (np == 0L) {
     panel$mass_index <- double()
     panel$method_animal_mass <- character()
     return(panel)
   }
 
-  valid_idx <- idx |>
-    dplyr::filter(
-      !is.na(.data$mass_index),
-      !is.na(.data$polity_code),
-      !is.na(.data$species)
-    ) |>
-    dplyr::select("polity_code", "species", "year", .obs_idx = "mass_index")
+  ok <- !is.na(idx$mass_index) & !is.na(idx$polity_code) & !is.na(idx$species)
+  obs_idx <- rep(NA_real_, np)
+  first_year <- rep(NA_integer_, np)
+  first_idx <- rep(NA_real_, np)
 
-  ord <- order(valid_idx$polity_code, valid_idx$species, valid_idx$year)
-  valid_ord <- valid_idx[ord, , drop = FALSE]
-  v_keys <- .series_key_vec(valid_ord$polity_code, valid_ord$species)
-  first_pos <- which(!duplicated(v_keys))
-  first_keys <- v_keys[first_pos]
-  first_years <- valid_ord$year[first_pos]
-  first_idxs <- valid_ord$.obs_idx[first_pos]
+  if (any(ok)) {
+    v_pol <- idx$polity_code[ok]
+    v_sp <- idx$species[ok]
+    v_yr <- idx$year[ok]
+    v_val <- idx$mass_index[ok]
+    p_pol <- as.character(panel$polity_code)
+    p_sp <- as.character(panel[[species_col]])
+    p_yr <- panel$year
 
-  work <- panel |>
-    dplyr::mutate(.join_species = as.character(.data[[species_col]])) |>
-    dplyr::left_join(
-      valid_idx,
-      by = c("polity_code", ".join_species" = "species", "year"),
-      na_matches = "never"
-    )
+    pol_u <- unique(v_pol)
+    sp_u <- unique(v_sp)
+    n_pol <- length(pol_u)
+    n_sp <- length(sp_u)
+    yr_min <- min(v_yr)
+    yr_span <- max(v_yr) - yr_min + 1L
+    box_size <- as.double(n_pol) * as.double(n_sp)
 
-  p_keys <- .series_key_vec(work$polity_code, work$.join_species)
-  m_first <- match(p_keys, first_keys, incomparables = NA_character_)
-  work$.first_year <- first_years[m_first]
-  work$.first_idx <- first_idxs[m_first]
+    if (box_size <= 1e7 && box_size * as.double(yr_span) <= 5e6) {
+      v_pi <- match(v_pol, pol_u)
+      v_si <- match(v_sp, sp_u)
+      v_pair <- (v_pi - 1L) * n_sp + v_si
+      ord_desc <- order(v_yr, decreasing = TRUE, method = "radix")
+      n_box <- as.integer(box_size)
+      first_yr_tbl <- rep(NA_integer_, n_box)
+      first_val_tbl <- rep(NA_real_, n_box)
+      first_yr_tbl[v_pair[ord_desc]] <- v_yr[ord_desc]
+      first_val_tbl[v_pair[ord_desc]] <- v_val[ord_desc]
 
-  has_obs <- !is.na(work$.obs_idx)
-  is_pre <- !has_obs & !is.na(work$.first_year) & work$year < work$.first_year
+      obs_tbl <- rep(NA_real_, n_box * yr_span)
+      obs_tbl[(v_pair - 1L) * yr_span + (v_yr - yr_min + 1L)] <- v_val
+
+      p_pi <- match(p_pol, pol_u)
+      p_si <- match(p_sp, sp_u)
+      in_box <- !is.na(p_pi) & !is.na(p_si)
+      if (any(in_box)) {
+        bi <- which(in_box)
+        p_pair <- (p_pi[bi] - 1L) * n_sp + p_si[bi]
+        first_year[bi] <- first_yr_tbl[p_pair]
+        first_idx[bi] <- first_val_tbl[p_pair]
+        y_off <- p_yr[bi] - yr_min + 1L
+        in_yr <- !is.na(y_off) & y_off >= 1L & y_off <= yr_span
+        if (any(in_yr)) {
+          yi <- which(in_yr)
+          obs_idx[bi[yi]] <- obs_tbl[(p_pair[yi] - 1L) * yr_span + y_off[yi]]
+        }
+      }
+    } else {
+      ord <- order(v_pol, v_sp, v_yr, method = "radix")
+      v_keys <- .series_key_vec(v_pol[ord], v_sp[ord])
+      first_pos <- which(!duplicated(v_keys))
+      m_first <- match(
+        .series_key_vec(p_pol, p_sp),
+        v_keys[first_pos],
+        incomparables = NA_character_
+      )
+      first_year <- v_yr[ord][first_pos][m_first]
+      first_idx <- v_val[ord][first_pos][m_first]
+
+      v_dt <- data.table::setDT(list(
+        polity_code = v_pol,
+        species = v_sp,
+        year = v_yr,
+        .obs_idx = v_val
+      ))
+      p_dt <- data.table::setDT(list(
+        polity_code = p_pol,
+        species = p_sp,
+        year = p_yr
+      ))
+      obs_idx <- v_dt[
+        p_dt,
+        on = c("polity_code", "species", "year")
+      ][[".obs_idx"]]
+    }
+  }
+
+  has_obs <- !is.na(obs_idx)
+  is_pre <- !has_obs & !is.na(first_year) & panel$year < first_year
   is_other <- !has_obs & !is_pre
 
-  applied <- rep(NA_real_, nrow(work))
-  provenance <- rep(NA_character_, nrow(work))
+  applied <- rep(NA_real_, np)
+  provenance <- rep(NA_character_, np)
 
-  applied[has_obs] <- work$.obs_idx[has_obs]
+  applied[has_obs] <- obs_idx[has_obs]
   provenance[has_obs] <- "carcass_index"
 
   if (pre_index_policy == "constant_flagged") {
@@ -1005,7 +1190,7 @@ scale_animal_mass_by_year <- function(
     applied[is_other] <- 1
     provenance[is_other] <- "constant_no_index"
   } else if (pre_index_policy == "carry_first") {
-    applied[is_pre] <- work$.first_idx[is_pre]
+    applied[is_pre] <- first_idx[is_pre]
     provenance[is_pre] <- "carried_earliest_index"
     applied[is_other] <- NA_real_
     provenance[is_other] <- "missing_index"
@@ -1017,22 +1202,22 @@ scale_animal_mass_by_year <- function(
   }
 
   base_vals <- as.double(panel[[mass_col]])
-  keep_const <- provenance %in% c("constant_pre_index", "constant_no_index")
-  scaled <- dplyr::if_else(
-    keep_const,
-    base_vals,
-    dplyr::if_else(is.na(applied), NA_real_, base_vals * applied)
-  )
+  keep_const <- provenance == "constant_pre_index" |
+    provenance == "constant_no_index"
+  scaled <- base_vals * applied
+  if (any(keep_const)) {
+    scaled[keep_const] <- base_vals[keep_const]
+  }
 
   out <- panel
   out[[mass_col]] <- scaled
   if (mass_col == "tam_kg" && rlang::has_name(out, "nex_kg_n_head_yr")) {
     base_nex <- as.double(out$nex_kg_n_head_yr)
-    out$nex_kg_n_head_yr <- dplyr::if_else(
-      keep_const,
-      base_nex,
-      dplyr::if_else(is.na(applied), NA_real_, base_nex * applied)
-    )
+    scaled_nex <- base_nex * applied
+    if (any(keep_const)) {
+      scaled_nex[keep_const] <- base_nex[keep_const]
+    }
+    out$nex_kg_n_head_yr <- scaled_nex
   }
   out$mass_index <- applied
   out$method_animal_mass <- provenance

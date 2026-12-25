@@ -537,3 +537,42 @@ test_that("intake_minus_product_n refuses product_n that joins nothing", {
   res_empty <- whep::estimate_n_excretion(empty_intake, options = opts)
   expect_equal(nrow(res_empty), 0L)
 })
+
+test_that("estimate_n_excretion preserves restricted provenance without selfref leak", {
+  intake <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       2513L,          "high_quality", 100,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       NA_integer_,    "grass",        400
+  )
+  intake_r <- whep::whep_carry_access(
+    dplyr::mutate(intake, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  res_nat <- whep::estimate_n_excretion(intake_r)
+  expect_identical(whep::whep_data_access(res_nat), "restricted")
+  expect_null(attr(res_nat, ".internal.selfref"))
+
+  intake_sub <- dplyr::mutate(intake_r, sub_territory = "0.25_40.25") |>
+    whep::whep_carry_access(intake_r)
+  res_sub <- whep::estimate_n_excretion(intake_sub)
+  expect_identical(whep::whep_data_access(res_sub), "restricted")
+  expect_null(attr(res_sub, ".internal.selfref"))
+
+  prod_r <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP-1800-2025",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_milk",
+    product_n = 1.5,
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access")
+  res_pn <- whep::estimate_n_excretion(
+    intake,
+    options = list(method = "intake_minus_product_n", product_n = prod_r)
+  )
+  expect_identical(whep::whep_data_access(res_pn), "restricted")
+  expect_null(attr(res_pn, ".internal.selfref"))
+})
