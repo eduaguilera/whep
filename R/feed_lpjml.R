@@ -91,9 +91,7 @@ build_grass_availability_lpjml <- function(
   if (!.has_path(run_dir)) {
     return(.read_pin_grass_avail(years, shares))
   }
-  if (!rlang::is_installed("ncdf4")) {
-    cli::cli_abort("Package {.pkg ncdf4} is required to read the LPJmL run.")
-  }
+  rlang::check_installed("ncdf4", "to read the LPJmL run.")
   # Force the default-argument promise here, not lazily inside dplyr's
   # data-masked mutate (forcing it there is unstable).
   force(shares)
@@ -424,9 +422,7 @@ read_lpjml_grass_productivity <- function(
   if (!.has_path(run_dir)) {
     return(.read_pin_grass_prod(years))
   }
-  if (!rlang::is_installed("ncdf4")) {
-    cli::cli_abort("Package {.pkg ncdf4} is required to read the LPJmL run.")
-  }
+  rlang::check_installed("ncdf4", "to read the LPJmL run.")
   .read_lpjml_grass_prod_nc(
     file.path(run_dir, "pft_npp.nc"),
     c("Tropical C4 grass", "Temperate C3 grass", "Polar C3 grass"),
@@ -724,6 +720,7 @@ read_lpjml_grass_productivity <- function(
 # returning per-cell production in gC/m2/yr. Accumulates slabs directly per
 # year to avoid materialising ocean NAs or running a full-grid merge.
 .read_lpjml_grass_npp <- function(run_dir, years, first_year) {
+  rlang::check_installed("ncdf4", "to read the LPJmL run.")
   bands <- c("rainfed grassland", "irrigated grassland")
   npp_path <- file.path(run_dir, "pft_npp.nc")
   frac_path <- file.path(run_dir, "cftfrac.nc")
@@ -838,6 +835,7 @@ read_lpjml_grass_productivity <- function(
 # Sum named natural-grass NPP bands directly per year in array arithmetic,
 # extracting only cells with positive total productivity.
 .read_lpjml_grass_prod_nc <- function(path, band_names, years, first_year) {
+  rlang::check_installed("ncdf4", "to read the LPJmL run.")
   nc <- ncdf4::nc_open(path)
   on.exit(ncdf4::nc_close(nc))
   .check_lpjml_band_dims(nc, "NPP")
@@ -906,6 +904,7 @@ read_lpjml_grass_productivity <- function(
 # Read named PFT bands of one LPJmL output variable for the requested years,
 # returning a long data.table (lon, lat, year, band, value).
 .read_lpjml_bands <- function(path, var_name, band_names, years, first_year) {
+  rlang::check_installed("ncdf4", "to read the LPJmL run.")
   nc <- ncdf4::nc_open(path)
   on.exit(ncdf4::nc_close(nc))
   .check_lpjml_band_dims(nc, var_name)

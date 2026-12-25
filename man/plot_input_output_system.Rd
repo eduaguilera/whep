@@ -23,5 +23,7 @@ and imports, as negative values) against uses (feed, food, other uses,
 exports) and surplus over time.
 }
 \examples{
-plot_input_output_system(example = TRUE)
+if (requireNamespace("ggplot2", quietly = TRUE)) {
+  plot_input_output_system(example = TRUE)
+}
 }

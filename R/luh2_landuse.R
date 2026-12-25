@@ -141,17 +141,20 @@ read_luh2_landuse <- function(
   data <- data %||% list()
   if (!is.null(data$states)) {
     states <- .luh2_resolve_states_years(data$states, years, beyond_horizon)
-  } else if (beyond_horizon == "error") {
-    states <- .luh2_read_states_source(
-      years = years,
-      states_source = states_source
-    )
   } else {
-    states <- .luh2_read_states_source(
-      years = years,
-      states_source = states_source,
-      beyond_horizon = beyond_horizon
-    )
+    rlang::check_installed("ncdf4", "to read the LUH2 states NetCDF.")
+    states <- if (beyond_horizon == "error") {
+      .luh2_read_states_source(
+        years = years,
+        states_source = states_source
+      )
+    } else {
+      .luh2_read_states_source(
+        years = years,
+        states_source = states_source,
+        beyond_horizon = beyond_horizon
+      )
+    }
   }
   prov <- get_provenance(states)
   held_years <- as.integer(attr(states, "held_years") %||% integer(0L))
@@ -486,6 +489,7 @@ read_luh2_landuse <- function(
   origin = "local",
   beyond_horizon = c("error", "hold_last")
 ) {
+  rlang::check_installed("ncdf4", "to read the LUH2 states NetCDF.")
   beyond_horizon <- rlang::arg_match(beyond_horizon)
   provenance <- .luh2_states_provenance(nc_path, origin)
   vintage <- provenance$input_source_id
@@ -574,6 +578,7 @@ read_luh2_landuse <- function(
 # CMIP6-style releases carry "source_id" ("UofMD-landState-LUH2-GCB2022"); older
 # trees only set "dataset_version_number" or "source".
 .luh2_nc_source_id <- function(nc_path) {
+  rlang::check_installed("ncdf4", "to read LUH2 NetCDF metadata.")
   nc <- ncdf4::nc_open(nc_path)
   on.exit(ncdf4::nc_close(nc))
   named <- ncdf4::ncatt_get(nc, 0)[
@@ -597,6 +602,7 @@ read_luh2_landuse <- function(
   year,
   beyond_horizon = c("error", "hold_last")
 ) {
+  rlang::check_installed("ncdf4", "to read the LUH2 states NetCDF.")
   beyond_horizon <- rlang::arg_match(beyond_horizon)
   vars <- .luh2_class_lookup()$state
   nc <- ncdf4::nc_open(nc_path)
@@ -697,6 +703,7 @@ read_luh2_landuse <- function(
 }
 
 .luh2_time_len_nc <- function(nc_path) {
+  rlang::check_installed("ncdf4", "to inspect LUH2 NetCDF time length.")
   nc <- ncdf4::nc_open(nc_path)
   on.exit(ncdf4::nc_close(nc))
   nc$dim$time$len

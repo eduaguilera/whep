@@ -629,3 +629,407 @@ testthat::test_that("every Suggests call in tests/testthat/ is guarded per test 
     )
   )
 })
+
+# R/ and Rd examples Suggests guard regressions (#190) -------------------
+
+.sg_read_rd <- function(topic) {
+  src <- file.path("..", "..", "man", paste0(topic, ".Rd"))
+  if (file.exists(src)) {
+    return(tools::parse_Rd(src))
+  }
+  db <- tools::Rd_db("whep")
+  key <- paste0(topic, ".Rd")
+  if (key %in% names(db)) {
+    return(db[[key]])
+  }
+  testthat::skip(paste("Rd topic", topic, "is not available"))
+}
+
+.sg_rd_example_exprs <- function(topic) {
+  rd <- .sg_read_rd(topic)
+  tmp <- withr::local_tempfile(fileext = ".R")
+  tools::Rd2ex(
+    rd,
+    out = tmp,
+    commentDontrun = FALSE,
+    commentDonttest = FALSE
+  )
+  parse(tmp, keep.source = FALSE)
+}
+
+.sg_expect_guard <- function(
+  expr,
+  expected_pkgs,
+  forbidden_pkgs = character()
+) {
+  seen <- new.env(parent = emptyenv())
+  seen$pkg <- character()
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      seen$pkg <- c(seen$pkg, pkg)
+      cli::cli_abort("Stubbed missing Suggests.", class = "whep_sg_stub")
+    },
+    .package = "rlang"
+  )
+  testthat::expect_error(expr, class = "whep_sg_stub")
+  testthat::expect_true(
+    all(expected_pkgs %in% seen$pkg),
+    info = sprintf(
+      "Expected check_installed(%s); saw (%s)",
+      paste(expected_pkgs, collapse = ", "),
+      paste(seen$pkg, collapse = ", ")
+    )
+  )
+  if (length(forbidden_pkgs) > 0L) {
+    testthat::expect_false(
+      any(forbidden_pkgs %in% seen$pkg),
+      info = sprintf(
+        "Unexpected check_installed(%s)",
+        paste(intersect(forbidden_pkgs, seen$pkg), collapse = ", ")
+      )
+    )
+  }
+}
+
+testthat::test_that("plot_input_output Rd examples guard ggplot2 and patchwork", {
+  reqs <- list(
+    plot_input_output = "ggplot2",
+    plot_input_output_livestock = "ggplot2",
+    plot_input_output_system = "ggplot2",
+    plot_input_output_land_panel = c("ggplot2", "patchwork"),
+    plot_input_output_total_panel = c("ggplot2", "patchwork"),
+    plot_input_output_four_panel = c("ggplot2", "patchwork")
+  )
+  suggests <- c("ggplot2", "patchwork")
+
+  for (topic in names(reqs)) {
+    exprs <- .sg_rd_example_exprs(topic)
+    missed <- .sg_unguarded_in_block(
+      as.list(exprs),
+      suggests = suggests,
+      guarded = character(),
+      helper_reqs = reqs
+    )
+    testthat::expect_identical(
+      missed,
+      character(0L),
+      info = sprintf(
+        "%s.Rd \\examples{} has unguarded Suggests: %s",
+        topic,
+        paste(missed, collapse = ", ")
+      )
+    )
+  }
+})
+
+testthat::test_that("input_output_plots functions guard ggplot2 and patchwork", {
+  .sg_expect_guard(whep::plot_input_output(example = TRUE), "ggplot2")
+  .sg_expect_guard(
+    whep::plot_input_output_livestock(example = TRUE),
+    "ggplot2"
+  )
+  .sg_expect_guard(whep::plot_input_output_system(example = TRUE), "ggplot2")
+
+  plot_df <- tibble::tibble(Year = c(2000, 2001), MgN = c(1, 2), Type = "A")
+  .sg_expect_guard(
+    whep:::.stacked_area_plot(plot_df, fill_values = c(A = "red")),
+    "ggplot2"
+  )
+  .sg_expect_guard(whep:::.input_output_divider(), "ggplot2")
+  .sg_expect_guard(
+    whep:::.input_output_two_panel(
+      list(labels = list(y = "Gg N")),
+      list(labels = list(y = "Gg N")),
+      c("a", "b"),
+      "cap"
+    ),
+    "patchwork"
+  )
+  .sg_expect_guard(
+    whep:::.input_output_four_panel_cross(NULL, NULL, NULL, NULL),
+    "patchwork"
+  )
+})
+
+testthat::test_that("luh2_landuse NetCDF paths guard ncdf4 while example stays light", {
+  testthat::local_mocked_bindings(
+    .luh2_zenodo_states = function(...) {
+      cli::cli_abort("Must not download before check_installed.")
+    },
+    .luh2_local_states_nc = function() NULL,
+    .package = "whep"
+  )
+  .sg_expect_guard(whep::read_luh2_landuse(years = 2000L), "ncdf4")
+  .sg_expect_guard(
+    whep:::.luh2_read_states_nc("nonexistent.nc", years = 2000L),
+    "ncdf4"
+  )
+  .sg_expect_guard(
+    whep:::.luh2_read_states_nc_year("nonexistent.nc", 2000L),
+    "ncdf4"
+  )
+  .sg_expect_guard(whep:::.luh2_nc_source_id("nonexistent.nc"), "ncdf4")
+  .sg_expect_guard(whep:::.luh2_time_len_nc("nonexistent.nc"), "ncdf4")
+
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      cli::cli_abort("Unexpected check_installed.", class = "whep_sg_stub")
+    },
+    .package = "rlang"
+  )
+  testthat::expect_s3_class(whep::read_luh2_landuse(example = TRUE), "tbl_df")
+})
+
+testthat::test_that("feed_lpjml NetCDF paths guard ncdf4 while examples stay light", {
+  .sg_expect_guard(
+    whep::build_grass_availability_lpjml(
+      run_dir = "/nonexistent",
+      years = 2000L
+    ),
+    "ncdf4"
+  )
+  .sg_expect_guard(
+    whep::read_lpjml_grass_productivity(
+      run_dir = "/nonexistent",
+      years = 2000L
+    ),
+    "ncdf4"
+  )
+  .sg_expect_guard(
+    whep:::.read_lpjml_grass_npp("/nonexistent", 2000L, 1901L),
+    "ncdf4"
+  )
+  .sg_expect_guard(
+    whep:::.read_lpjml_grass_prod_nc(
+      "/nonexistent.nc",
+      "Tropical C4 grass",
+      2000L,
+      1901L
+    ),
+    "ncdf4"
+  )
+  .sg_expect_guard(
+    whep:::.read_lpjml_bands(
+      "/nonexistent.nc",
+      "NPP",
+      "rainfed grassland",
+      2000L,
+      1901L
+    ),
+    "ncdf4"
+  )
+
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      cli::cli_abort("Unexpected check_installed.", class = "whep_sg_stub")
+    },
+    .package = "rlang"
+  )
+  testthat::expect_s3_class(
+    whep::build_grass_availability_lpjml(example = TRUE),
+    "tbl_df"
+  )
+  testthat::expect_s3_class(
+    whep::read_lpjml_grass_productivity(example = TRUE),
+    "tbl_df"
+  )
+})
+
+testthat::test_that("polity_containment_diag geometry paths guard sf and s2", {
+  fake_sf <- structure(
+    tibble::tibble(polity_code = c("CHN-1950-2025", "HKG-1898-2025")),
+    class = c("sf", "tbl_df", "tbl", "data.frame")
+  )
+  testthat::local_mocked_bindings(
+    .sf_namespace_available = function() TRUE,
+    .package = "whep"
+  )
+  .sg_expect_guard(
+    whep::diagnose_containment_overlap(
+      c("CHN-1950-2025", "HKG-1898-2025"),
+      years = 1997L,
+      polities = fake_sf
+    ),
+    "sf"
+  )
+  .sg_expect_guard(
+    whep:::.pcd_pair_geodesic("CHN-1950-2025", "HKG-1898-2025", fake_sf),
+    "sf"
+  )
+  .sg_expect_guard(whep:::.pcd_pair_sf(NULL, NULL, FALSE, FALSE), "sf")
+  .sg_expect_guard(whep:::.pcd_area_km2(list()), "sf")
+  .sg_expect_guard(whep:::.pcd_pair_s2(NULL, NULL, FALSE, FALSE), "s2")
+  .sg_expect_guard(whep:::.pcd_to_s2(list()), c("sf", "s2"))
+
+  # Graph-only mode (polities = NULL) must not require sf or s2.
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      cli::cli_abort("Unexpected check_installed.", class = "whep_sg_stub")
+    },
+    .package = "rlang"
+  )
+  res <- whep::diagnose_containment_overlap(
+    c("CHN-1950-2025", "HKG-1898-2025"),
+    years = 1997L
+  )
+  testthat::expect_identical(nrow(res), 1L)
+})
+
+testthat::test_that("Spanish typology modules guard plotting packages on map/plot branches", {
+  testthat::local_mocked_bindings(
+    .provinces_shapefile = function(...) {
+      cli::cli_abort("Must not download shapefile before check_installed.")
+    },
+    .package = "whep"
+  )
+
+  # Typologies_Julia.R
+  .sg_expect_guard(
+    whep::create_typologies_grafs_spain(make_map = TRUE, example = FALSE),
+    c("sf", "ggplot2")
+  )
+  .sg_expect_guard(whep:::.read_spain_provinces("fake.shp"), "sf")
+
+  ind_j <- tibble::tibble(
+    Year = 1980,
+    Province_name = "Lugo",
+    Livestock_density = 0.1,
+    Productivity_kgN_ha = 90,
+    Semi_nat_share = 0.2,
+    Imported_feed_share = 0.1
+  )
+  .sg_expect_guard(
+    whep:::.assign_decision_tree(
+      ind_j[, c("Year", "Province_name", "Livestock_density")],
+      ind_j[, c("Year", "Province_name", "Productivity_kgN_ha")],
+      ind_j[, c("Year", "Province_name", "Semi_nat_share")],
+      ind_j[, c("Year", "Province_name", "Imported_feed_share")],
+      sf_provinces = tibble::tibble(name = "Lugo"),
+      year = 1980
+    ),
+    c("ggplot2", "sf")
+  )
+
+  # Typologies_Josette.R
+  .sg_expect_guard(
+    whep::create_typologies_of_josette(make_map = TRUE, example = FALSE),
+    c("sf", "ggplot2")
+  )
+  .sg_expect_guard(
+    whep::create_typologies_of_josette(make_map = FALSE, example = FALSE),
+    expected_pkgs = "ggplot2",
+    forbidden_pkgs = "sf"
+  )
+  .sg_expect_guard(
+    whep:::.create_typologies_map_josette(tibble::tibble(), "fake.shp", 1980),
+    c("sf", "ggplot2")
+  )
+  .sg_expect_guard(
+    whep:::.create_bar_plots_inputs(
+      tibble::tibble(),
+      tibble::tibble(),
+      tibble::tibble()
+    ),
+    "ggplot2"
+  )
+
+  # typologies_spain.R
+  .sg_expect_guard(
+    whep:::create_typologies_spain(
+      n_prov_destiny = tibble::tibble(),
+      make_map = TRUE
+    ),
+    c("sf", "ggplot2", "ggpattern")
+  )
+
+  # typologies_spain_plot.R (both NULL and existing shapefile paths)
+  .sg_expect_guard(
+    whep:::create_typo_ts_plot(
+      n_prov_destiny = tibble::tibble(),
+      shapefile_path = NULL,
+      benchmark_years = 2000
+    ),
+    c("sf", "ggplot2", "ggpattern", "patchwork")
+  )
+
+  # Lightweight example / make_map = FALSE paths need no Suggests guards.
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      cli::cli_abort("Unexpected check_installed.", class = "whep_sg_stub")
+    },
+    .package = "rlang"
+  )
+  testthat::expect_s3_class(
+    whep::create_typologies_grafs_spain(example = TRUE),
+    "tbl_df"
+  )
+  testthat::expect_type(
+    whep::create_typologies_of_josette(example = TRUE),
+    "list"
+  )
+  no_map <- whep:::.assign_decision_tree(
+    ind_j[, c("Year", "Province_name", "Livestock_density")],
+    ind_j[, c("Year", "Province_name", "Productivity_kgN_ha")],
+    ind_j[, c("Year", "Province_name", "Semi_nat_share")],
+    ind_j[, c("Year", "Province_name", "Imported_feed_share")],
+    sf_provinces = NULL,
+    year = 1980
+  )
+  testthat::expect_null(no_map$Typologies_map)
+  testthat::expect_identical(
+    no_map$Typologies$Typologie,
+    "Specialized cropping system"
+  )
+
+  flows <- tibble::tibble(
+    year = 2000,
+    province_name = "Lugo",
+    origin = "Cropland",
+    destiny = "population_food",
+    box = "Cropland",
+    mg_n = 50
+  )
+  stock_df <- tibble::tibble(
+    Year = 2000,
+    Province_name = "Lugo",
+    Livestock_cat = "Pigs",
+    Stock_Number = 100
+  )
+  npp_df <- tibble::tibble(
+    Year = 2000,
+    Province_name = "Lugo",
+    LandUse = "Cropland",
+    Prod_MgN = 10,
+    Area_ygpit_ha = 100
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      if (identical(alias, "stock_prod_ygps")) stock_df else npp_df
+    },
+    .package = "whep"
+  )
+  res_nomap <- whep:::create_typologies_spain(
+    n_prov_destiny = flows,
+    make_map = FALSE
+  )
+  testthat::expect_identical(nrow(res_nomap), 1L)
+})
+
+testthat::test_that("create_typo_ts_plot guards Suggests for existing shapefile path", {
+  tmp_shp <- withr::local_tempfile(fileext = ".shp")
+  file.create(tmp_shp)
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) {
+      cli::cli_abort("Must not read pins before check_installed.")
+    },
+    .package = "whep"
+  )
+  .sg_expect_guard(
+    whep:::create_typo_ts_plot(
+      n_prov_destiny = tibble::tibble(),
+      shapefile_path = tmp_shp,
+      benchmark_years = 2000
+    ),
+    c("sf", "ggplot2", "ggpattern", "patchwork")
+  )
+})

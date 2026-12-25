@@ -18,12 +18,15 @@
 #' @export
 #'
 #' @examples
-#' plot_input_output(example = TRUE)
+#' if (requireNamespace("ggplot2", quietly = TRUE)) {
+#'   plot_input_output(example = TRUE)
+#' }
 plot_input_output <- function(
   system = c("Cropland", "semi_natural_agroecosystems"),
   per_ha = FALSE,
   example = FALSE
 ) {
+  rlang::check_installed("ggplot2", "to draw the input-output plot.")
   system <- match.arg(system)
   df_system <- .load_nat_destiny_no_sea(example)
   n_balance <- .load_n_balance(example, needed = per_ha)
@@ -51,8 +54,14 @@ plot_input_output <- function(
 #' @export
 #'
 #' @examples
-#' plot_input_output_livestock(example = TRUE)
+#' if (requireNamespace("ggplot2", quietly = TRUE)) {
+#'   plot_input_output_livestock(example = TRUE)
+#' }
 plot_input_output_livestock <- function(per_ha = FALSE, example = FALSE) {
+  rlang::check_installed(
+    "ggplot2",
+    "to draw the livestock input-output plot."
+  )
   df <- .load_nat_destiny_no_sea(example)
   if (example) {
     return(.plot_livestock_example(df))
@@ -78,8 +87,14 @@ plot_input_output_livestock <- function(per_ha = FALSE, example = FALSE) {
 #' @export
 #'
 #' @examples
-#' plot_input_output_system(example = TRUE)
+#' if (requireNamespace("ggplot2", quietly = TRUE)) {
+#'   plot_input_output_system(example = TRUE)
+#' }
 plot_input_output_system <- function(per_ha = FALSE, example = FALSE) {
+  rlang::check_installed(
+    "ggplot2",
+    "to draw the agro-food system input-output plot."
+  )
   df <- .load_nat_destiny_no_sea(example)
   n_balance <- .load_n_balance(example, needed = per_ha)
   .build_plot_system(df, per_ha, n_balance)
@@ -1186,6 +1201,7 @@ plot_input_output_four_panel <- function(example = FALSE) {
   y_lab = "Gg N",
   year_break_by = 20
 ) {
+  rlang::check_installed("ggplot2", "to draw the stacked-area plot.")
   year_breaks <- seq(
     floor(min(plot_df$Year) / year_break_by) * year_break_by,
     ceiling(max(plot_df$Year) / year_break_by) * year_break_by,
@@ -1242,6 +1258,7 @@ plot_input_output_four_panel <- function(example = FALSE) {
   applied <- identical(p1$labels$y, "kg N/ha") &&
     identical(p2$labels$y, "kg N/ha")
   if (applied) {
+    rlang::check_installed("ggplot2", "to label input-output panels.")
     p1 <- p1 + ggplot2::labs(y = paste("kg N / ha", area_labels[1]))
     p2 <- p2 + ggplot2::labs(y = paste("kg N / ha", area_labels[2]))
   }
@@ -1254,6 +1271,7 @@ plot_input_output_four_panel <- function(example = FALSE) {
 # that per-hectare normalization actually applied to both -- so the
 # caption never claims a unit the panels do not use.
 .input_output_two_panel <- function(p1, p2, area_labels, caption) {
+  rlang::check_installed("patchwork", "to compose input-output panels.")
   labeled <- .label_input_output_panels(p1, p2, area_labels)
   patchwork::wrap_plots(labeled$p1, labeled$p2, nrow = 1) +
     patchwork::plot_annotation(
@@ -1264,6 +1282,7 @@ plot_input_output_four_panel <- function(example = FALSE) {
 # A thin grey rectangle used as the cross-shaped divider between the four
 # panels in .input_output_four_panel_cross().
 .input_output_divider <- function() {
+  rlang::check_installed("ggplot2", "to draw the input-output panel divider.")
   ggplot2::ggplot() +
     ggplot2::theme_void() +
     ggplot2::theme(
@@ -1275,6 +1294,7 @@ plot_input_output_four_panel <- function(example = FALSE) {
 # bottom-right) into a 2x2 grid divided by a thin grey cross, matching
 # plot_typology_periods_panel()'s .panel_periods_cross() layout.
 .input_output_four_panel_cross <- function(p_tl, p_tr, p_bl, p_br) {
+  rlang::check_installed("patchwork", "to compose the four-panel figure.")
   divider <- .input_output_divider()
   design <- "
     AAAVBBB

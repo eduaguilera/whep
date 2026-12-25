@@ -46,14 +46,22 @@ create_typologies_grafs_spain <- function(
   if (example) {
     return(.ex_typologies_grafs_spain())
   }
-  shapefile_path <- .provinces_shapefile(shapefile_path)
+  if (make_map) {
+    rlang::check_installed(
+      c("sf", "ggplot2"),
+      "to draw the Spanish GRAFS typologies map."
+    )
+    shapefile_path <- .provinces_shapefile(shapefile_path)
+  }
 
   # Load datasets
-  data <- .load_inputs_typologies_julia(shapefile_path)
-  data$sf_provinces <- .clean_spain_provinces(
-    data$sf_provinces_spain,
-    out_col = "name"
-  )
+  data <- .load_inputs_typologies_julia(if (make_map) shapefile_path else NULL)
+  data$sf_provinces <- if (!is.null(data$sf_provinces_spain)) {
+    .clean_spain_provinces(
+      data$sf_provinces_spain,
+      out_col = "name"
+    )
+  }
   data$Livestock_Prod_ygps$Province_name <- stringi::stri_trans_general(
     data$Livestock_Prod_ygps$Province_name,
     "Latin-ASCII"
@@ -130,14 +138,16 @@ create_typologies_grafs_spain <- function(
 #'
 #' @keywords internal
 #' @noRd
-.load_inputs_typologies_julia <- function(shapefile_path) {
+.load_inputs_typologies_julia <- function(shapefile_path = NULL) {
   list(
     Livestock_Prod_ygps = whep_read_file("livestock_prod_ygps"),
     livestock_units = whep_read_file("livestock_units"),
     NPP_ygpit = whep_read_file("npp_ygpit"),
     GRAFS_Prod_Destiny_git = .grafs_prod_destiny_legacy(),
     PIE_FullDestinies_FM = whep_read_file("pie_full_destinies_fm"),
-    sf_provinces_spain = .read_spain_provinces(shapefile_path)
+    sf_provinces_spain = if (!is.null(shapefile_path)) {
+      .read_spain_provinces(shapefile_path)
+    }
   )
 }
 
@@ -148,6 +158,7 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .read_spain_provinces <- function(shapefile_path) {
+  rlang::check_installed("sf", "to read the Spanish provinces shapefile.")
   layer_name <- tools::file_path_sans_ext(basename(shapefile_path))
 
   sf::st_read(
@@ -759,7 +770,7 @@ create_typologies_grafs_spain <- function(
   productivity,
   semi_nat_share,
   imported_feed_share,
-  sf_provinces,
+  sf_provinces = NULL,
   year
 ) {
   joined_all <- livestock_density |>
@@ -799,27 +810,33 @@ create_typologies_grafs_spain <- function(
     joined_all
   )
 
-  sf_provinces_filtered <- sf_provinces |>
-    dplyr::rename(Province_name = name) |>
-    dplyr::inner_join(typologies, by = "Province_name")
+  map <- if (!is.null(sf_provinces)) {
+    rlang::check_installed(
+      c("ggplot2", "sf"),
+      "to draw the Spanish typologies map."
+    )
+    sf_provinces_filtered <- sf_provinces |>
+      dplyr::rename(Province_name = name) |>
+      dplyr::inner_join(typologies, by = "Province_name")
 
-  map <- ggplot2::ggplot(sf_provinces_filtered) +
-    ggplot2::geom_sf(ggplot2::aes(fill = Typologie), color = "white") +
-    ggplot2::scale_fill_manual(
-      values = c(
-        "Specialized cropping system" = "#FFD700",
-        "Extensive cropping system" = "#FFFF99",
-        "Extensive mixed crop-livestock system" = "#66a61e",
-        "Intensive mixed crop-livestock system" = "#d95f02",
-        "Specialized livestock-farming system" = "#7570b3"
-      ),
-      na.value = "grey80"
-    ) +
-    ggplot2::labs(
-      title = paste("Typologies by Province -", year),
-      fill = "Typologie"
-    ) +
-    ggplot2::theme_minimal()
+    ggplot2::ggplot(sf_provinces_filtered) +
+      ggplot2::geom_sf(ggplot2::aes(fill = Typologie), color = "white") +
+      ggplot2::scale_fill_manual(
+        values = c(
+          "Specialized cropping system" = "#FFD700",
+          "Extensive cropping system" = "#FFFF99",
+          "Extensive mixed crop-livestock system" = "#66a61e",
+          "Intensive mixed crop-livestock system" = "#d95f02",
+          "Specialized livestock-farming system" = "#7570b3"
+        ),
+        na.value = "grey80"
+      ) +
+      ggplot2::labs(
+        title = paste("Typologies by Province -", year),
+        fill = "Typologie"
+      ) +
+      ggplot2::theme_minimal()
+  }
 
   all_dt <- data.table::setDT(list(
     Year = data.table::copy(yr_col),
