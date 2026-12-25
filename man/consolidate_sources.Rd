@@ -20,7 +20,8 @@ consolidate_sources(
   mode = c("priority", "precision"),
   reliability = NULL,
   conflict_z = 3,
-  include_uncertainty = FALSE
+  include_uncertainty = FALSE,
+  source_correlation = NULL
 )
 }
 \arguments{
@@ -146,6 +147,14 @@ reporting. Default: \code{3}.}
 (log-scale pooled or winning observation SD) and \code{conflict_flag} (logical
 indicator of inter-source disagreement exceeding \code{conflict_z}). Default:
 \code{FALSE}.}
+
+\item{source_correlation}{Optional pairwise error correlation specification
+passed to \code{\link[=pool_sources_precision]{pool_sources_precision()}} when \code{mode = "precision"} (and for
+conflict evaluation when \code{include_uncertainty = TRUE}): \code{NULL} (default,
+independent \code{rho = 0}), a data frame or tibble with columns \code{source_a},
+\code{source_b}, and \code{rho} (such as \code{\link[=default_source_correlations]{default_source_correlations()}}), or a list
+of \verb{(source_a, source_b, rho)} entries. Every \code{rho} must lie in
+\verb{[0, 0.99]} and imply a positive-definite correlation matrix.}
 }
 \value{
 A tibble with one consolidated row per (\code{.by}, \code{time_col}) cell, the
@@ -186,7 +195,12 @@ the log scale using inverse-variance weights (\code{1 / obs_sd_log^2}) from
 \code{reliability} (default \code{\link[=default_flag_reliability]{default_flag_reliability()}}), flagging
 inter-source conflicts whenever the maximum standardized pairwise
 discrepancy exceeds \code{conflict_z}, and recording
-\code{method_consolidation = "precision"}. Single-source cells pass through
+\code{method_consolidation = "precision"}. Passing opt-in
+\code{source_correlation} (for example \code{\link[=default_source_correlations]{default_source_correlations()}})
+switches per-cell pooling to correlated generalized least squares so
+derived vintages do not double-count shared information; the default
+\code{NULL} assumes \code{rho = 0} and stays bit-for-bit identical to independent
+pooling. Single-source cells pass through
 their exact value unchanged. When \code{priority} is supplied, hard drop
 (\code{rank >= drop_at}) still removes excluded sources before pooling; when
 \code{measure$basis} is supplied, measure-demoted rows are excluded from a
