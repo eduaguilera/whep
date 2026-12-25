@@ -718,4 +718,28 @@ testthat::test_that("pool_sources_precision vectorized buckets and restricted pr
   testthat::expect_s3_class(r_est, "whep_restricted_tbl")
   testthat::expect_identical(whep::whep_data_access(r_est), "restricted")
   testthat::expect_null(attr(r_est, ".internal.selfref"))
+
+  # data.table caller immutability & output isolation after setorderv()
+  dt_in <- data.table::data.table(
+    polity = c("P2", "P2", "P1", "P1"),
+    year = c(2001L, 2001L, 2000L, 2000L),
+    source = c("s1", "s2", "s1", "s2"),
+    flag = c("A", "E", "A", "E"),
+    value = c(100, 110, 50, 55)
+  )
+  snap_dt <- serialize(dt_in, NULL)
+  tbl_conv <- whep:::.panel_as_tibble(dt_in)
+  pooled_dt <- pool_sources_precision(
+    dt_in,
+    value,
+    source,
+    .by = "polity",
+    options = list(flag_col = "flag")
+  )
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  snap_conv <- serialize(tbl_conv, NULL)
+  snap_pool <- serialize(pooled_dt, NULL)
+  data.table::setorderv(dt_in, "year")
+  testthat::expect_identical(serialize(tbl_conv, NULL), snap_conv)
+  testthat::expect_identical(serialize(pooled_dt, NULL), snap_pool)
 })

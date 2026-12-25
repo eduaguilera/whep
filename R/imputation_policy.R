@@ -373,7 +373,7 @@ diagnose_headline_policy <- function(
 
 .imp_as_tibble <- function(x) {
   if (data.table::is.data.table(x)) {
-    out <- tibble::new_tibble(as.list(x), nrow = nrow(x))
+    out <- tibble::new_tibble(as.list(data.table::copy(x)), nrow = nrow(x))
     return(whep_carry_access(out, x))
   }
   whep_carry_access(tibble::as_tibble(x), x)

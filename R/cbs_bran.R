@@ -297,7 +297,7 @@ carve_cereal_bran <- function(
 
   .guard_not_carved(cbs)
   if (nrow(cbs) == 0L) {
-    out <- tibble::as_tibble(cbs)
+    out <- .bran_as_tibble(cbs)
     out[["method_cereal_bran"]] <- character(0L)
     return(whep_carry_access(out, cbs, bran_rates))
   }
@@ -309,7 +309,11 @@ carve_cereal_bran <- function(
   aff_idx <- which(ic_int %in% rel_codes)
 
   if (length(aff_idx) == 0L) {
-    out_list <- as.list(cbs)
+    out_list <- if (data.table::is.data.table(cbs)) {
+      as.list(data.table::copy(cbs))
+    } else {
+      as.list(cbs)
+    }
     out_list[["value"]] <- as.double(out_list[["value"]])
     out_list[["method_cereal_bran"]] <- rep("milling_rates", nrow(cbs))
     out <- tibble::new_tibble(out_list, nrow = nrow(cbs))
@@ -340,8 +344,15 @@ carve_cereal_bran <- function(
 
 # -- Validation and input preparation -----------------------------------------
 
+.bran_as_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    return(tibble::new_tibble(as.list(data.table::copy(x)), nrow = nrow(x)))
+  }
+  tibble::as_tibble(x)
+}
+
 .bran_stamp_none <- function(cbs) {
-  out <- tibble::as_tibble(cbs)
+  out <- .bran_as_tibble(cbs)
   if (!rlang::has_name(out, "method_cereal_bran")) {
     out[["method_cereal_bran"]] <- rep("none", nrow(out))
     return(out)
@@ -1293,15 +1304,24 @@ carve_cereal_bran <- function(
     }
   }
 
+  if (length(new_blocks) == 0L) {
+    out_list <- if (data.table::is.data.table(cbs)) {
+      as.list(data.table::copy(cbs))
+    } else {
+      as.list(cbs)
+    }
+    out_list[["value"]] <- val_vec
+    if (has_flag) {
+      out_list[["fao_flag"]] <- flag_vec
+    }
+    out_list[["method_cereal_bran"]] <- rep("milling_rates", nrow(cbs))
+    return(tibble::new_tibble(out_list, nrow = nrow(cbs)))
+  }
+
   out_list <- as.list(cbs)
   out_list[["value"]] <- val_vec
   if (has_flag) {
     out_list[["fao_flag"]] <- flag_vec
-  }
-
-  if (length(new_blocks) == 0L) {
-    out_list[["method_cereal_bran"]] <- rep("milling_rates", nrow(cbs))
-    return(tibble::new_tibble(out_list, nrow = nrow(cbs)))
   }
 
   new_dt <- if (length(new_blocks) == 1L) {

@@ -705,4 +705,16 @@ testthat::test_that("diagnose_zero_fills preserves restricted provenance without
       testthat::expect_null(attr(tbl, ".internal.selfref"))
     }
   }
+
+  # data.table caller immutability & output isolation after setorderv()
+  dt_in <- data.table::as.data.table(panel[c(3L, 2L, 1L), ])
+  snap_dt <- serialize(dt_in, NULL)
+  conv <- whep:::.iza_as_tibble(dt_in)
+  aud <- diagnose_zero_fills(dt_in, value_col = value, flag_col = "fao_flag")
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  snap_conv <- serialize(conv, NULL)
+  snap_aud <- serialize(aud, NULL)
+  data.table::setorderv(dt_in, "year")
+  testthat::expect_identical(serialize(conv, NULL), snap_conv)
+  testthat::expect_identical(serialize(aud, NULL), snap_aud)
 })
