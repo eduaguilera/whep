@@ -202,24 +202,299 @@ read_lpjml_regime_yield <- function(
 # band position), keep the stands that have area, and spread the two regimes
 # of each crop side by side.
 .lrg_band_yield <- function(harvestc, stand_frac, include_others = FALSE) {
+  hc_in <- harvestc
+  sf_in <- stand_frac
   bands <- .lrg_crop_bands(include_others)
-  .lrg_check_bands(harvestc$name_pft, stand_frac$band_name, bands)
-  harvest <- harvestc |>
-    dplyr::filter(.data$name_pft %in% bands$band_name) |>
-    dplyr::select("lon", "lat", "year", band_name = "name_pft", "value") |>
-    dplyr::rename(harvest = "value")
-  stands <- stand_frac |>
-    dplyr::filter(
-      .data$band_name %in% bands$band_name,
-      is.finite(.data$value),
-      .data$value > 0
-    ) |>
-    dplyr::select("lon", "lat", "year", "band_name", stand_frac = "value") |>
-    dplyr::left_join(harvest, by = c("lon", "lat", "year", "band_name"))
-  .lrg_check_harvest_present(stands)
-  stands |>
-    dplyr::inner_join(bands, by = "band_name") |>
-    .lrg_spread_regimes()
+  band_names <- bands$band_name
+  n_bands <- length(band_names)
+  m_h <- match(harvestc$name_pft, band_names)
+  m_s <- match(stand_frac$band_name, band_names)
+  miss_h <- tabulate(m_h, nbins = n_bands) == 0L
+  miss_s <- tabulate(m_s, nbins = n_bands) == 0L
+  if (any(miss_h) || any(miss_s)) {
+    missing_h <- band_names[miss_h]
+    missing_s <- band_names[miss_s]
+    cli::cli_abort(
+      c(
+        "The LPJmL run does not carry every crop band this layer needs.",
+        x = "Absent from {.file pft_harvestc.nc}: {.val {missing_h}}.",
+        x = "Absent from {.file cftfrac.nc}: {.val {missing_s}}.",
+        i = "Bands are matched by name against
+             {.file inst/extdata/lpjml_cft_bands.csv}."
+      ),
+      class = "whep_lpjml_regime_yield_bands"
+    )
+  }
+
+  sf_val <- stand_frac$value
+  keep_s <- which(!is.na(m_s) & is.finite(sf_val) & sf_val > 0)
+  if (length(keep_s) == 0L) {
+    return(whep_carry_access(.lrg_crop_prototype(), hc_in, sf_in))
+  }
+
+  s_lon <- stand_frac$lon[keep_s]
+  s_lat <- stand_frac$lat[keep_s]
+  s_yr <- stand_frac$year[keep_s]
+  s_b <- m_s[keep_s]
+  s_sf <- sf_val[keep_s]
+  if (!identical(typeof(s_lon), typeof(harvestc$lon))) {
+    s_lon <- vctrs::vec_cast_common(s_lon, harvestc$lon[0L])[[1L]]
+  }
+  if (!identical(typeof(s_lat), typeof(harvestc$lat))) {
+    s_lat <- vctrs::vec_cast_common(s_lat, harvestc$lat[0L])[[1L]]
+  }
+  if (!identical(typeof(s_yr), typeof(harvestc$year))) {
+    s_yr <- vctrs::vec_cast_common(s_yr, harvestc$year[0L])[[1L]]
+  }
+
+  fast_out <- .lrg_band_yield_lut(
+    s_lon,
+    s_lat,
+    s_yr,
+    s_b,
+    s_sf,
+    harvestc,
+    m_h,
+    bands
+  )
+  if (!is.null(fast_out)) {
+    return(whep_carry_access(fast_out, hc_in, sf_in))
+  }
+
+  keep_h <- which(!is.na(m_h))
+  h_lon <- harvestc$lon[keep_h]
+  h_lat <- harvestc$lat[keep_h]
+  h_yr <- harvestc$year[keep_h]
+  if (!identical(typeof(s_lon), typeof(h_lon))) {
+    h_lon <- vctrs::vec_cast(h_lon, s_lon[0L])
+  }
+  if (!identical(typeof(s_lat), typeof(h_lat))) {
+    h_lat <- vctrs::vec_cast(h_lat, s_lat[0L])
+  }
+  if (!identical(typeof(s_yr), typeof(h_yr))) {
+    h_yr <- vctrs::vec_cast(h_yr, s_yr[0L])
+  }
+
+  s_dt <- data.table::setDT(list(
+    lon = s_lon,
+    lat = s_lat,
+    year = s_yr,
+    .lrg_b = s_b,
+    stand_frac = s_sf
+  ))
+  h_dt <- data.table::setDT(list(
+    lon = h_lon,
+    lat = h_lat,
+    year = h_yr,
+    .lrg_b = m_h[keep_h],
+    harvest = harvestc$value[keep_h]
+  ))
+  joined <- h_dt[
+    s_dt,
+    on = c("lon", "lat", "year", ".lrg_b"),
+    allow.cartesian = TRUE
+  ]
+  .lrg_check_harvest_present(joined)
+
+  b_idx <- joined[[".lrg_b"]]
+  crop_vec <- bands$lpjml_crop[b_idx]
+  is_irrig <- bands$regime[b_idx] == "irrigated"
+  key_tbl <- tibble::new_tibble(
+    list(
+      lon = joined$lon,
+      lat = joined$lat,
+      year = joined$year,
+      lpjml_crop = crop_vec
+    ),
+    nrow = nrow(joined)
+  )
+  grp <- vctrs::vec_group_id(key_tbl)
+  n_g <- attr(grp, "n")
+  if (is.null(n_g)) {
+    n_g <- max(grp)
+  }
+  rf_pos <- which(!is_irrig)
+  ir_pos <- which(is_irrig)
+  rf_g <- grp[rf_pos]
+  ir_g <- grp[ir_pos]
+
+  if (anyDuplicated(rf_g) == 0L && anyDuplicated(ir_g) == 0L) {
+    out <- .lrg_scatter_regimes(
+      joined$lon,
+      joined$lat,
+      joined$year,
+      crop_vec,
+      joined$harvest,
+      joined$stand_frac,
+      grp,
+      n_g,
+      rf_pos,
+      ir_pos
+    )
+    return(whep_carry_access(out, hc_in, sf_in))
+  }
+
+  stands_tbl <- tibble::new_tibble(
+    list(
+      lon = joined$lon,
+      lat = joined$lat,
+      year = joined$year,
+      lpjml_crop = crop_vec,
+      regime = bands$regime[b_idx],
+      harvest = joined$harvest,
+      stand_frac = joined$stand_frac
+    ),
+    nrow = nrow(joined)
+  )
+  whep_carry_access(.lrg_spread_regimes(stands_tbl), hc_in, sf_in)
+}
+
+.lrg_band_yield_lut <- function(
+  s_lon,
+  s_lat,
+  s_yr,
+  s_b,
+  s_sf,
+  harvestc,
+  m_h,
+  bands
+) {
+  u_lon <- unique(s_lon)
+  u_lat <- unique(s_lat)
+  u_yr <- unique(s_yr)
+  if (anyNA(u_lon) || anyNA(u_lat) || anyNA(u_yr)) {
+    return(NULL)
+  }
+  n_lon <- length(u_lon)
+  n_lat <- length(u_lat)
+  n_yr <- length(u_yr)
+  n_bands <- nrow(bands)
+  max_key <- as.double(n_lon) *
+    as.double(n_lat) *
+    as.double(n_yr) *
+    as.double(n_bands)
+  if (!is.finite(max_key) || max_key > 10000000) {
+    return(NULL)
+  }
+  hl <- match(harvestc$lon, u_lon)
+  ha <- match(harvestc$lat, u_lat)
+  hy_raw <- harvestc$year
+  if (n_yr == 1L) {
+    all_yr <- !anyNA(hy_raw) && all(hy_raw == u_yr[[1L]])
+    if (all_yr && !anyNA(hl) && !anyNA(ha)) {
+      h_keep <- which(!is.na(m_h))
+    } else {
+      h_keep <- which(
+        !is.na(m_h) &
+          !is.na(hl) &
+          !is.na(ha) &
+          !is.na(hy_raw) &
+          hy_raw == u_yr[[1L]]
+      )
+    }
+    h_key <- ((hl[h_keep] - 1L) * n_lat + (ha[h_keep] - 1L)) *
+      n_bands +
+      m_h[h_keep]
+    rm(hl, ha, hy_raw)
+    s_ci <- (match(s_lon, u_lon) - 1L) * n_lat + (match(s_lat, u_lat) - 1L)
+  } else {
+    hy <- match(hy_raw, u_yr)
+    h_keep <- which(!is.na(m_h) & !is.na(hl) & !is.na(ha) & !is.na(hy))
+    n_cells <- n_lon * n_lat
+    h_key <- ((hy[h_keep] - 1L) *
+      n_cells +
+      (hl[h_keep] - 1L) * n_lat +
+      (ha[h_keep] - 1L)) *
+      n_bands +
+      m_h[h_keep]
+    rm(hl, ha, hy, hy_raw)
+    s_ci <- (match(s_yr, u_yr) - 1L) *
+      n_cells +
+      (match(s_lon, u_lon) - 1L) * n_lat +
+      (match(s_lat, u_lat) - 1L)
+  }
+  lut <- integer(as.integer(max_key))
+  lut[h_key] <- h_keep
+  n_hk <- length(h_key)
+  rm(h_key, h_keep)
+  if (sum(lut > 0L) != n_hk) {
+    return(NULL)
+  }
+  h_idx <- lut[s_ci * n_bands + s_b]
+  rm(lut)
+  harvest <- rep(NA_real_, length(s_ci))
+  ok <- h_idx > 0L
+  harvest[ok] <- harvestc$value[h_idx[ok]]
+  .lrg_check_harvest_present(list(harvest = harvest))
+
+  u_crops <- unique(bands$lpjml_crop)
+  n_crops <- length(u_crops)
+  crop_id <- match(bands$lpjml_crop, u_crops)[s_b]
+  is_irrig <- (bands$regime == "irrigated")[s_b]
+  cg_key <- s_ci * n_crops + crop_id
+  u_cg <- unique(cg_key)
+  grp <- match(cg_key, u_cg)
+  rf_pos <- which(!is_irrig)
+  ir_pos <- which(is_irrig)
+  if (anyDuplicated(grp[rf_pos]) > 0L || anyDuplicated(grp[ir_pos]) > 0L) {
+    return(NULL)
+  }
+  .lrg_scatter_regimes(
+    s_lon,
+    s_lat,
+    s_yr,
+    bands$lpjml_crop[s_b],
+    harvest,
+    s_sf,
+    grp,
+    length(u_cg),
+    rf_pos,
+    ir_pos
+  )
+}
+
+.lrg_scatter_regimes <- function(
+  lon,
+  lat,
+  year,
+  crop_vec,
+  harvest,
+  stand_frac,
+  grp,
+  n_g,
+  rf_pos,
+  ir_pos
+) {
+  first_idx <- which(!duplicated(grp))
+  y_rf <- rep(NA_real_, n_g)
+  y_ir <- rep(NA_real_, n_g)
+  sf_rf <- rep(NA_real_, n_g)
+  sf_ir <- rep(NA_real_, n_g)
+  if (length(rf_pos) > 0L) {
+    rf_g <- grp[rf_pos]
+    y_rf[rf_g] <- as.double(harvest[rf_pos])
+    sf_rf[rf_g] <- as.double(stand_frac[rf_pos])
+  }
+  if (length(ir_pos) > 0L) {
+    ir_g <- grp[ir_pos]
+    y_ir[ir_g] <- as.double(harvest[ir_pos])
+    sf_ir[ir_g] <- as.double(stand_frac[ir_pos])
+  }
+  yr_out <- year[first_idx]
+  tibble::new_tibble(
+    list(
+      lon = lon[first_idx],
+      lat = lat[first_idx],
+      year = yr_out,
+      lpjml_crop = crop_vec[first_idx],
+      yield_rainfed = y_rf,
+      yield_irrigated = y_ir,
+      stand_frac_rainfed = sf_rf,
+      stand_frac_irrigated = sf_ir,
+      method_regime_yield = .lrg_method(yr_out)
+    ),
+    nrow = n_g
+  )
 }
 
 # One row per cell, crop and year with the two regimes' yields side by side.
@@ -260,23 +535,61 @@ read_lpjml_regime_yield <- function(
 
 # Attach every production item that maps to each LPJmL crop.
 .lrg_expand_items <- function(crop_yield, include_others = FALSE) {
-  crop_yield |>
-    dplyr::inner_join(
-      .lrg_item_bands(include_others),
-      by = "lpjml_crop",
-      relationship = "many-to-many"
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "year",
-      "item_prod_code",
-      "item_cbs_code",
-      "lpjml_crop",
-      "yield_rainfed",
-      "yield_irrigated",
-      "method_regime_yield"
-    )
+  items <- .lrg_item_bands(include_others)
+  if (nrow(crop_yield) == 0L || nrow(items) == 0L) {
+    return(.lrg_empty_items(crop_yield))
+  }
+  u_crops <- unique(items$lpjml_crop)
+  ic <- match(items$lpjml_crop, u_crops)
+  ord <- order(ic)
+  item_prod <- items$item_prod_code[ord]
+  item_cbs <- items$item_cbs_code[ord]
+  lens <- tabulate(ic, nbins = length(u_crops))
+  starts <- cumsum(c(1L, lens[-length(lens)]))
+
+  c_idx <- match(crop_yield$lpjml_crop, u_crops)
+  keep <- which(!is.na(c_idx))
+  if (length(keep) == 0L) {
+    return(.lrg_empty_items(crop_yield))
+  }
+  c_matched <- c_idx[keep]
+  counts <- lens[c_matched]
+  row_idx <- rep.int(keep, counts)
+  item_idx <- sequence(counts, from = starts[c_matched])
+  rm(c_idx, keep, c_matched, counts)
+  n_out <- length(row_idx)
+  out_cols <- list(
+    lon = crop_yield$lon[row_idx],
+    lat = crop_yield$lat[row_idx],
+    year = crop_yield$year[row_idx],
+    item_prod_code = item_prod[item_idx],
+    item_cbs_code = item_cbs[item_idx],
+    lpjml_crop = crop_yield$lpjml_crop[row_idx],
+    yield_rainfed = crop_yield$yield_rainfed[row_idx],
+    yield_irrigated = crop_yield$yield_irrigated[row_idx],
+    method_regime_yield = crop_yield$method_regime_yield[row_idx]
+  )
+  rm(row_idx, item_idx)
+  out <- tibble::new_tibble(out_cols, nrow = n_out)
+  whep_carry_access(out, crop_yield)
+}
+
+.lrg_empty_items <- function(crop_yield) {
+  out <- tibble::new_tibble(
+    list(
+      lon = crop_yield$lon[0L],
+      lat = crop_yield$lat[0L],
+      year = crop_yield$year[0L],
+      item_prod_code = integer(0L),
+      item_cbs_code = integer(0L),
+      lpjml_crop = character(0L),
+      yield_rainfed = double(0L),
+      yield_irrigated = double(0L),
+      method_regime_yield = character(0L)
+    ),
+    nrow = 0L
+  )
+  whep_carry_access(out, crop_yield)
 }
 
 # The rainfed and irrigated band of each crop-specific LPJmL CFT, read from
@@ -375,11 +688,14 @@ read_lpjml_regime_yield <- function(
 }
 
 .lrg_method <- function(year) {
-  dplyr::if_else(
-    year < .lrg_climate_first_year(),
-    "lpjml_band_harvest_recycled_climate",
-    "lpjml_band_harvest"
-  )
+  out <- rep("lpjml_band_harvest", length(year))
+  na_m <- is.na(year)
+  if (any(na_m)) {
+    out[na_m] <- NA_character_
+  }
+  out[!na_m & year < .lrg_climate_first_year()] <-
+    "lpjml_band_harvest_recycled_climate"
+  out
 }
 
 # The run directory, or an abort naming what to set. There is deliberately no

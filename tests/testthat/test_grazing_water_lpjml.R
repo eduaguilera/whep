@@ -481,3 +481,46 @@ testthat::test_that("rainfed blue guard passes clean runs and handles edges", {
   zero_et$blue$value[rf] <- 0
   testthat::expect_no_error(whep::build_grazing_water_lpjml(data = zero_et))
 })
+
+testthat::test_that("grazing water preserves dt immutability, access, factor bands, and extra years", {
+  inp <- .gwlp_test_inputs()
+  expected <- whep::build_grazing_water_lpjml(data = inp)
+
+  # Caller data.table inputs remain unmutated and output has no selfref
+  dt_inp <- inp
+  dt_inp$green <- data.table::as.data.table(inp$green[c(4L, 2L, 1L, 3L), ])
+  dt_inp$blue <- data.table::as.data.table(inp$blue)
+  dt_inp$blue[, year := as.numeric(year)]
+  dt_inp$stand_frac <- data.table::as.data.table(inp$stand_frac)
+  dt_inp$stand_frac[, band_name := factor(band_name)]
+  g_snap <- data.table::copy(dt_inp$green)
+  b_snap <- data.table::copy(dt_inp$blue)
+  s_snap <- data.table::copy(dt_inp$stand_frac)
+
+  out_dt <- whep::build_grazing_water_lpjml(data = dt_inp, years = 2010L)
+  testthat::expect_identical(dt_inp$green, g_snap)
+  testthat::expect_identical(dt_inp$blue, b_snap)
+  testthat::expect_identical(dt_inp$stand_frac, s_snap)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  testthat::expect_equal(out_dt$grass_water_m3, expected$grass_water_m3)
+
+  # Extra non-grassland bands and unrequested years are filtered out cleanly
+  extra_inp <- inp
+  for (nm in c("green", "blue", "stand_frac")) {
+    extra_yr <- dplyr::mutate(inp[[nm]], year = 2011L)
+    extra_band <- dplyr::mutate(inp[[nm]][1L, ], band_name = "rainfed maize")
+    extra_inp[[nm]] <- dplyr::bind_rows(extra_yr, extra_band, inp[[nm]])
+  }
+  out_extra <- whep::build_grazing_water_lpjml(data = extra_inp, years = 2010L)
+  testthat::expect_identical(out_extra, expected)
+
+  # Restricted provenance propagates from input cubes
+  res_inp <- inp
+  res_inp$green <- inp$green |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  out_res <- whep::build_grazing_water_lpjml(data = res_inp)
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+  testthat::expect_s3_class(out_res, "whep_restricted_tbl")
+  testthat::expect_null(attr(out_res, ".internal.selfref"))
+})

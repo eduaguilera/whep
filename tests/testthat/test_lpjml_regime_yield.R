@@ -448,3 +448,59 @@ testthat::test_that("the example returns the documented schema", {
   testthat::expect_type(out$yield_irrigated, "double")
   testthat::expect_type(out$item_prod_code, "integer")
 })
+
+testthat::test_that("lpjml regime yield preserves dt immutability, access, multi-year LUT, and fallback", {
+  # Multi-year scrambled inputs exercise n_yr > 1 LUT path and dt immutability
+  inp <- .lrg_inputs(
+    harvest = c("rainfed maize" = 110, "irrigated maize" = 175),
+    frac = c("rainfed maize" = 0.25, "irrigated maize" = 0.10),
+    year = c(1900L, 2010L)
+  )
+  dt_inp <- list(
+    harvestc = data.table::as.data.table(inp$harvestc[
+      rev(seq_len(nrow(inp$harvestc))),
+    ]),
+    stand_frac = data.table::as.data.table(inp$stand_frac)
+  )
+  dt_inp$harvestc[, year := as.numeric(year)]
+  hc_snap <- data.table::copy(dt_inp$harvestc)
+  sf_snap <- data.table::copy(dt_inp$stand_frac)
+
+  out <- whep::read_lpjml_regime_yield(data = dt_inp)
+  testthat::expect_identical(dt_inp$harvestc, hc_snap)
+  testthat::expect_identical(dt_inp$stand_frac, sf_snap)
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_setequal(out$year, c(1900, 2010))
+  testthat::expect_true(all(out$yield_rainfed == 110))
+  testthat::expect_true(all(out$yield_irrigated == 175))
+
+  # All-zero stand_frac returns 0-row schema from read_lpjml_regime_yield
+  zero_inp <- .lrg_inputs()
+  zero_out <- whep::read_lpjml_regime_yield(data = zero_inp)
+  testthat::expect_identical(nrow(zero_out), 0L)
+  testthat::expect_identical(names(zero_out), names(out))
+
+  # Duplicate harvestc key triggers data.table fallback path without error
+  dup_inp <- .lrg_inputs(
+    harvest = c("rainfed maize" = 90),
+    frac = c("rainfed maize" = 0.3)
+  )
+  extra_row <- dup_inp$harvestc[dup_inp$harvestc$name_pft == "rainfed rice", ]
+  dup_inp$harvestc <- dplyr::bind_rows(dup_inp$harvestc, extra_row)
+  dup_out <- whep:::.lrg_crop_yield(data = dup_inp)
+  testthat::expect_identical(nrow(dup_out), 1L)
+  testthat::expect_identical(dup_out$yield_rainfed, 90)
+
+  # Restricted provenance propagates through crop_yield and expand_items
+  res_inp <- .lrg_inputs(
+    harvest = c("rainfed maize" = 90),
+    frac = c("rainfed maize" = 0.3)
+  )
+  res_inp$harvestc <- res_inp$harvestc |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  res_out <- whep::read_lpjml_regime_yield(data = res_inp)
+  testthat::expect_identical(whep::whep_data_access(res_out), "restricted")
+  testthat::expect_s3_class(res_out, "whep_restricted_tbl")
+  testthat::expect_null(attr(res_out, ".internal.selfref"))
+})

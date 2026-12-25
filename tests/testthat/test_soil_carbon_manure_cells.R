@@ -394,3 +394,81 @@ testthat::test_that("polity_room turnkey manure spillover runs natively on polit
   testthat::expect_lt(max(dens$c_ha), 50)
   testthat::expect_gt(dens$c_ha[dens$lon == 10.25], 0)
 })
+
+testthat::test_that("cell manure helpers preserve dt immutability, access, and edge cases", {
+  w_dt <- data.table::data.table(
+    lon = c(0.25, 0.75),
+    lat = c(0.25, 0.25),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_prod_code = c("15", "15"),
+    area_weight = c(0.75, 0.25),
+    crop_area_ha = c(30, 10)
+  )
+  ha_dt <- data.table::data.table(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_prod_code = c("15", "15"),
+    year = c(2019L, 2020L),
+    faostat_area_ha = c(50, 80)
+  )
+  w_snap <- data.table::copy(w_dt)
+  ha_snap <- data.table::copy(ha_dt)
+
+  ca <- whep:::.sci_manure_cell_area(w_dt, 2020L, ha_dt)
+  testthat::expect_identical(w_dt, w_snap)
+  testthat::expect_identical(ha_dt, ha_snap)
+  testthat::expect_null(attr(ca, ".internal.selfref"))
+  testthat::expect_equal(ca$crop_area_ha, c(60, 20))
+
+  # Absent requested year in non-empty harvested_area returns 0 rows
+  ca_absent <- whep:::.sci_manure_cell_area(w_dt, 2021L, ha_dt)
+  testthat::expect_identical(nrow(ca_absent), 0L)
+
+  # Multi-year applied + caller data.table immutability + restricted provenance
+  app_dt <- data.table::data.table(
+    year = c(2019L, 2020L, 2020L),
+    territory = c("203", "ESP-1800-2025", "ESP-1800-2025"),
+    sub_territory = c("0.25_0.25", "0.25_0.25", "5.25_0.25"),
+    land_use = c("Cropland", "Cropland", "Cropland"),
+    crop = c("15", "15", NA_character_),
+    applied_n = c(1, 2, 1),
+    applied_c = c(10, 20, 8),
+    over_cap = c(FALSE, FALSE, TRUE)
+  )
+  app_snap <- data.table::copy(app_dt)
+  ca_dt <- data.table::as.data.table(ca)
+  ca_snap <- data.table::copy(ca_dt)
+
+  placed <- whep:::.sci_place_cell_manure(app_dt, ca_dt)
+  testthat::expect_identical(app_dt, app_snap)
+  testthat::expect_identical(ca_dt, ca_snap)
+  testthat::expect_null(attr(placed$rows, ".internal.selfref"))
+  testthat::expect_equal(sum(placed$rows$c_mass_mg), 28)
+  testthat::expect_equal(sum(placed$dropped$c_mass_mg), 10)
+
+  # Grassland-only applied returns empty kept/rows safely
+  grass_only <- app_dt[1L]
+  grass_only[, land_use := "Grassland"]
+  empty_pl <- whep:::.sci_place_cell_manure(grass_only, ca_dt)
+  testthat::expect_identical(nrow(empty_pl$rows), 0L)
+
+  # Restricted provenance propagates through cell_area and place_cell_manure
+  w_res <- tibble::as_tibble(w_dt) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  ca_res <- whep:::.sci_manure_cell_area(w_res, 2020L, tibble::as_tibble(ha_dt))
+  testthat::expect_identical(whep::whep_data_access(ca_res), "restricted")
+  pl_res <- whep:::.sci_place_cell_manure(tibble::as_tibble(app_dt), ca_res)
+  testthat::expect_identical(whep::whep_data_access(pl_res$rows), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(pl_res$over_cap),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(pl_res$reallocated),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(pl_res$dropped),
+    "restricted"
+  )
+})
