@@ -54,8 +54,17 @@ calculate_potential_npp <- function(
 #'   `"ipcc"` (IPCC linear only) or `"ratio"` (`bio_coefs` ratio only).
 #' @param weights Named list; `w_ipcc` is the IPCC weight in the ensemble (0-1,
 #'   default 0.5), used only when `method = "ensemble"`.
+#' @param residue_anchor How sugar cane (`156`) and oil palm fruit (`254`)
+#'   residues are priced: `"ensemble"` (default, keeps `method` unchanged for
+#'   all crops) or `"cbs_anchored"` (replaces those two crops with the
+#'   commodity-balance field-measurement anchors from [get_primary_residues()]:
+#'   0.14 t DM per t fresh sugar cane stalk, Hassuani, da Silva & Neves 2005,
+#'   Proc. ISSCT 25, p. 394; and 60 Mt DM / 83.09 Mt fresh oil palm fruit
+#'   bunches, Agensi Inovasi Malaysia 2013, National Biomass Strategy 2020,
+#'   Exhibit 1; whep#1653). Recorded in `method_residue_anchor`.
 #' @return The input tibble with `product_dm_t`, `yield_dm_t_ha`, `residue_dm_t`,
-#'   `method_residue` and `method_residue_group`. The latter is `"ipcc_group"`
+#'   `method_residue`, `method_residue_anchor` and `method_residue_group`. The
+#'   latter is `"ipcc_group"`
 #'   for an item with an IPCC crop group, and `"unmapped_uncorrected"` for one
 #'   without: that item gets no irrigation or modern-variety residue correction
 #'   (both are keyed on the crop group), which is not the same as a correction
@@ -68,9 +77,11 @@ calculate_potential_npp <- function(
 calculate_crop_residues <- function(
   x,
   method = c("ensemble", "ipcc", "ratio"),
-  weights = list(w_ipcc = 0.5)
+  weights = list(w_ipcc = 0.5),
+  residue_anchor = c("ensemble", "cbs_anchored")
 ) {
   method <- rlang::arg_match(method)
+  residue_anchor <- rlang::arg_match(residue_anchor)
   .crop_npp_validate(
     x,
     c("item_prod_code", "production_t", "area_ha"),
@@ -85,7 +96,11 @@ calculate_crop_residues <- function(
     .residue_irrigation_factor() |>
     .residue_variety_factor() |>
     .residue_combine(method, w_ipcc) |>
-    dplyr::mutate(method_residue = method) |>
+    dplyr::mutate(
+      method_residue = method,
+      method_residue_anchor = residue_anchor
+    ) |>
+    .residue_apply_cbs_anchors(residue_anchor) |>
     .residue_cleanup()
 }
 
@@ -171,8 +186,11 @@ calculate_crop_roots <- function(
 #'   `w_ref` for roots (each 0-1, default 0.5).
 #' @param root_irrigation Irrigated root:shoot scope passed to
 #'   [calculate_crop_roots()] as `irrigation`.
+#' @param residue_anchor Residue anchor option passed to
+#'   [calculate_crop_residues()]: `"ensemble"` (default) or `"cbs_anchored"`.
 #' @return The input tibble with `product_dm_t`, `yield_dm_t_ha`, `residue_dm_t`,
-#'   `root_dm_t`, `crop_npp_dm_t`, `method_residue` and `method_root`.
+#'   `root_dm_t`, `crop_npp_dm_t`, `method_residue`, `method_residue_anchor` and
+#'   `method_root`.
 #' @export
 #' @examples
 #' calculate_crop_npp(
@@ -183,10 +201,16 @@ calculate_crop_npp <- function(
   residue_method = "ensemble",
   root_method = "ensemble",
   weights = list(w_ipcc = 0.5, w_ref = 0.5),
-  root_irrigation = "except_paddy"
+  root_irrigation = "except_paddy",
+  residue_anchor = c("ensemble", "cbs_anchored")
 ) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   x |>
-    calculate_crop_residues(method = residue_method, weights = weights) |>
+    calculate_crop_residues(
+      method = residue_method,
+      weights = weights,
+      residue_anchor = residue_anchor
+    ) |>
     calculate_crop_roots(
       method = root_method,
       weights = weights,
@@ -647,6 +671,93 @@ calculate_npp_carbon_nitrogen <- function(x) {
       ratio
     )
   )
+}
+
+# Opt-in CBS field-measurement anchors for oil palm fruit (254) and sugar cane
+# (156), reusing the exact live-CBS helpers in R/residue_base.R and reading
+# get_primary_residues()'s default method per crop so the two chains cannot
+# drift apart (whep#1653).
+.residue_apply_cbs_anchors <- function(x, residue_anchor) {
+  if (identical(residue_anchor, "ensemble") || nrow(x) == 0L) {
+    return(x)
+  }
+  is_palm <- x$item_prod_code == "254"
+  if (any(is_palm)) {
+    palm_method <- .sci_palm_residue_method(.cbs_palm_residue_method())
+    palm <- x[is_palm, , drop = FALSE]
+    if (
+      identical(palm_method, "per_hectare") &&
+        any(palm$production_t > 0 & (is.na(palm$area_ha) | palm$area_ha <= 0))
+    ) {
+      cli::cli_abort(
+        c(
+          "Oil palm rows with production need positive {.field area_ha} for
+           {.code oil_palm_residue = \"per_hectare\"}.",
+          i = "Supply positive {.field area_ha} or use
+               {.code oil_palm_residue = \"per_product\"}."
+        ),
+        class = c("whep_oil_palm_no_product", "whep_residue_anchor_no_product")
+      )
+    }
+    anchored <- .live_oil_palm_residues(palm, method = palm_method)
+    x$residue_dm_t[is_palm] <- pmax(
+      tidyr::replace_na(anchored$residue_dm_t, 0),
+      0
+    )
+    x$method_residue[is_palm] <- anchored$method_residue
+  }
+  is_cane <- x$item_prod_code == "156"
+  if (any(is_cane)) {
+    cane_method <- .sci_cane_residue_method(.cbs_cane_residue_method())
+    anchored <- .live_sugar_cane_residues(
+      x[is_cane, , drop = FALSE],
+      method = cane_method
+    )
+    x$residue_dm_t[is_cane] <- pmax(
+      tidyr::replace_na(anchored$residue_dm_t, 0),
+      0
+    )
+    x$method_residue[is_cane] <- anchored$method_residue
+  }
+  x
+}
+
+.cbs_palm_residue_method <- function() {
+  eval(formals(get_primary_residues)$oil_palm_residue)[[1]]
+}
+
+.cbs_cane_residue_method <- function() {
+  eval(formals(get_primary_residues)$sugar_cane_residue)[[1]]
+}
+
+.sci_palm_residue_method <- function(method) {
+  available <- c("per_product", "per_hectare")
+  if (!method %in% available) {
+    cli::cli_abort(
+      c(
+        "The commodity balance prices oil palm residue with {.val {method}},
+         which the soil chain cannot evaluate.",
+        i = "The soil chain evaluates {.or {.val {available}}}."
+      ),
+      class = "whep_soil_residue_method"
+    )
+  }
+  method
+}
+
+.sci_cane_residue_method <- function(method) {
+  available <- "per_product"
+  if (!method %in% available) {
+    cli::cli_abort(
+      c(
+        "The commodity balance prices sugar cane residue with {.val {method}},
+         which the soil chain cannot evaluate.",
+        i = "The soil chain evaluates {.val {available}}."
+      ),
+      class = "whep_soil_residue_method"
+    )
+  }
+  method
 }
 
 .residue_cleanup <- function(x) {
