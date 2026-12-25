@@ -113,3 +113,91 @@ test_that("fonio is a cereal, like the other minor cereals (issue #1521)", {
     dplyr::filter(item_prod_code == "94")
   testthat::expect_equal(map$residue_item_cbs_code, 2105)
 })
+
+test_that("ipcc_2006_n_excretion_tier1 satisfies Eq. 10.30, vocabulary and NA truthfulness", {
+  x <- whep::whep_coef_table("ipcc_2006_n_excretion_tier1")
+  req_cols <- c(
+    "edition",
+    "region",
+    "category",
+    "nex_kg_n_head_yr",
+    "nrate_kg_n_1000kg_day",
+    "tam_kg",
+    "ipcc_category",
+    "nrate_region",
+    "nrate_source",
+    "tam_source"
+  )
+  testthat::expect_true(all(req_cols %in% names(x)))
+  testthat::expect_true(all(x$edition == "ipcc_2006"))
+  testthat::expect_equal(nrow(x), 15L * 9L)
+  testthat::expect_equal(
+    nrow(dplyr::distinct(x, edition, region, category)),
+    nrow(x)
+  )
+
+  # Exact region and category vocabularies shared with ipcc_n_excretion_tier1.
+  ref <- whep::ipcc_n_excretion_tier1
+  testthat::expect_setequal(unique(x$region), unique(ref$region))
+  testthat::expect_setequal(unique(x$category), unique(ref$category))
+
+  # Table 10.19 has 8 region columns; Indian Subcontinent maps to Asia.
+  testthat::expect_true(all(
+    x$nrate_region[x$region == "Indian Subcontinent"] == "Asia"
+  ))
+  testthat::expect_true(all(
+    x$nrate_region[x$region != "Indian Subcontinent"] ==
+      x$region[x$region != "Indian Subcontinent"]
+  ))
+
+  # Every Table 10.19 Nrate is positive and finite.
+  testthat::expect_true(is.numeric(x$nrate_kg_n_1000kg_day))
+  testthat::expect_false(anyNA(x$nrate_kg_n_1000kg_day))
+  testthat::expect_true(all(
+    is.finite(x$nrate_kg_n_1000kg_day) & x$nrate_kg_n_1000kg_day > 0
+  ))
+
+  # TAM and Nex are numeric; non-NA cells satisfy Eq. 10.30 exactly.
+  testthat::expect_true(is.numeric(x$tam_kg))
+  testthat::expect_true(is.numeric(x$nex_kg_n_head_yr))
+  testthat::expect_identical(is.na(x$tam_kg), is.na(x$nex_kg_n_head_yr))
+
+  complete <- dplyr::filter(x, !is.na(tam_kg))
+  testthat::expect_equal(nrow(complete), 103L)
+  testthat::expect_true(all(is.finite(complete$tam_kg) & complete$tam_kg > 0))
+  testthat::expect_equal(
+    complete$nex_kg_n_head_yr,
+    complete$nrate_kg_n_1000kg_day * complete$tam_kg / 1000 * 365,
+    tolerance = 1e-12
+  )
+
+  # Truthful NAs: 3 Buffalo (NAm/Oce/Afr), 20 Developing Poultry (NR), 9 Chickens.
+  missing <- dplyr::filter(x, is.na(tam_kg))
+  testthat::expect_equal(nrow(missing), 32L)
+  dev_regions <- c(
+    "Latin America",
+    "Africa",
+    "Middle East",
+    "Asia",
+    "Indian Subcontinent"
+  )
+  is_expected_na <- (missing$category == "Buffalo" &
+    missing$region %in% c("North America", "Oceania", "Africa")) |
+    (missing$category %in%
+      c("Poultry - Layers", "Poultry - Broilers", "Turkeys", "Ducks") &
+      missing$region %in% dev_regions) |
+    (missing$category == "Chickens")
+  testthat::expect_true(all(is_expected_na))
+
+  # Provenance columns cite IPCC (2006) Vol. 4 Ch. 10 on every row.
+  testthat::expect_false(any(is.na(x$nrate_source) | x$nrate_source == ""))
+  testthat::expect_false(any(is.na(x$tam_source) | x$tam_source == ""))
+  testthat::expect_true(all(grepl(
+    "IPCC \\(2006\\) Vol\\. 4 Ch\\. 10",
+    x$nrate_source
+  )))
+  testthat::expect_true(all(grepl(
+    "IPCC \\(2006\\) Vol\\. 4 Ch\\. 10",
+    x$tam_source
+  )))
+})

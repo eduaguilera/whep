@@ -140,24 +140,34 @@ manure N2O terms scale with:
 Refinement's Equation 10.30 (Updated) over the Table 10.19 (Updated)
 rate and the Table 10A.5 (New) typical animal mass, by IPCC region. A
 missing coefficient aborts by default; see \code{nex_missing} below.
+\item \code{"ipcc_2006"}: \code{whep_coef_table("ipcc_2006_n_excretion_tier1")}, the
+2006 Guidelines' Equation 10.30 (Vol. 4, Ch. 10, p. 10.57) over Table
+10.19 rates (p. 10.59; 8 regions, with Indian Subcontinent taking the
+Asia column) and Annex 10A.2 typical animal masses (Tables 10A-4 to
+10A-9, pp. 10.77-10.82), kept selectable for FAOSTAT comparability
+(whep#1589). Cells printed as \verb{(not applicable)} (Buffalo in North
+America, Oceania and Africa) or \code{NR} (Developing Poultry in Table 10A-9)
+and omitted categories (aggregate Chickens, Geese) remain \code{NA} and
+follow \code{nex_missing}.
 \item \code{"as_shipped"}: \link{ipcc_2019_n_excretion}, per-head values no IPCC table
 publishes, read before whep#601. Kept so earlier figures stay
 reproducible.
 }
 
-\code{nex_missing} selects what happens when the 2019 table has no
-coefficient for a species and region:
+\code{nex_missing} selects what happens when the selected IPCC table
+(\code{"ipcc_2019"} or \code{"ipcc_2006"}) has no coefficient for a species and
+region:
 \itemize{
 \item \code{"error"} (default): abort with class \code{whep_missing_nex}; the condition's
 \code{missing_coefficients} tibble identifies input rows, species, region,
 category and available population context. No partial result is returned.
 \item \code{"as_shipped"}: explicitly request the legacy coefficient for missing
-2019 rows, stamped \code{nex_as_shipped_fallback}. This is a hybrid estimate,
-not a fully 2019-derived result. Rows absent from both tables still abort.
+rows, stamped \code{nex_as_shipped_fallback}. This is a hybrid estimate,
+not a pure IPCC-edition result. Rows absent from both tables still abort.
 }
 
-\code{method_manure_n2o} records which (\code{nex_ipcc_2019} or
-\code{nex_as_shipped}). On FAOSTAT 2020 heads the hybrid lowers Tier 1 N
+\code{method_manure_n2o} records which (\code{nex_ipcc_2019}, \code{nex_ipcc_2006} or
+\code{nex_as_shipped}). On FAOSTAT 2020 heads the 2019 hybrid lowers Tier 1 N
 excretion from 144.9 to 126.3 Tg N and Tier 1 manure N2O from 2.151 to
 1.962 Tg when \code{nex_missing = "as_shipped"} explicitly permits the
 missing geese and regional buffalo coefficients in that population.
