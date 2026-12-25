@@ -168,21 +168,15 @@ build_nourishment_band <- function(
   inputs <- .nb_prepare_inputs(data)
   .nb_warn_safe_anchor(data[["requirement"]])
 
-  inputs |>
+  out <- inputs |>
     .nb_join_terms() |>
     .nb_compose(shortfall, ceiling, requirement_sd) |>
     .nb_apply_quality(inputs$quality) |>
     .nb_add_prevalence(inputs$supply, inputs$population, ceiling) |>
-    dplyr::mutate(
-      method_shortfall = shortfall,
-      method_ceiling = sprintf(
-        "%gx_safe_level_at_%gpct",
-        ceiling$multiple,
-        100 * ceiling$share
-      )
-    ) |>
+    .nb_stamp_methods(shortfall, ceiling) |>
     .nb_restore_legacy_area(inputs$legacy_map, inputs$had_polity) |>
     .add_reporting_polity_columns()
+  do.call(whep_carry_access, c(list(out), inputs$raw_tables))
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -260,19 +254,40 @@ build_nourishment_band <- function(
   safe <- .nb_resolve_input(
     data$requirement_safe,
     "requirement_g_cap_day",
-    "data$requirement_safe"
+    "data$requirement_safe",
+    ref_unique = req
   )
-  disp <- .nb_resolve_input(data$dispersion, "sigma", "data$dispersion")
-  wedge <- .nb_resolve_input(data$loss_wedge, "omega", "data$loss_wedge")
+  disp <- .nb_resolve_input(
+    data$dispersion,
+    "sigma",
+    "data$dispersion",
+    ref_unique = req
+  )
+  wedge <- .nb_resolve_input(
+    data$loss_wedge,
+    "omega",
+    "data$loss_wedge",
+    ref_unique = req
+  )
   quality <- if (is.null(data$quality)) {
     NULL
   } else {
-    .nb_resolve_input(data$quality, "quality", "data$quality")
+    .nb_resolve_input(
+      data$quality,
+      "quality",
+      "data$quality",
+      ref_unique = req
+    )
   }
   supply <- if (is.null(data$supply)) {
     NULL
   } else {
-    .nb_resolve_input(data$supply, "protein_g_cap_day", "data$supply")
+    .nb_resolve_input(
+      data$supply,
+      "protein_g_cap_day",
+      "data$supply",
+      ref_unique = req
+    )
   }
 
   resolved_all <- purrr::compact(list(
@@ -292,17 +307,23 @@ build_nourishment_band <- function(
     supply = supply,
     population = .nb_population(supply, req),
     legacy_map = .nb_legacy_area_map(resolved_all),
-    had_polity = had_polity
+    had_polity = had_polity,
+    raw_tables = present
   )
 }
 
-.nb_resolve_input <- function(table, value, arg) {
+.nb_resolve_input <- function(table, value, arg, ref_unique = NULL) {
   if (is.null(table)) {
     cli::cli_abort("{.field {arg}} is required.")
   }
   .check_columns(table, c("year", value), arg)
   out <- .ensure_polity_key(table)
-  .nb_check_unique(out, arg)
+  same_as_ref <- !is.null(ref_unique) &&
+    identical(.subset2(out, "year"), .subset2(ref_unique, "year")) &&
+    identical(.subset2(out, "polity_code"), .subset2(ref_unique, "polity_code"))
+  if (!same_as_ref) {
+    .nb_check_unique(out, arg)
+  }
   out
 }
 
@@ -311,37 +332,125 @@ build_nourishment_band <- function(
   if (length(with_area) == 0L) {
     return(NULL)
   }
-  with_area |>
-    purrr::map(\(x) dplyr::select(x, "year", "polity_code", "area_code")) |>
-    dplyr::bind_rows() |>
-    dplyr::distinct(.data$year, .data$polity_code, .keep_all = TRUE)
+  pieces <- lapply(with_area, \(x) {
+    list(
+      year = .subset2(x, "year"),
+      polity_code = .subset2(x, "polity_code"),
+      area_code = .subset2(x, "area_code")
+    )
+  })
+  dt <- unique(
+    data.table::rbindlist(pieces),
+    by = c("year", "polity_code")
+  )
+  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+}
+
+.nb_key_match <- function(target_yr, target_pol, src_tbl) {
+  s_yr <- .subset2(src_tbl, "year")
+  s_pol <- .subset2(src_tbl, "polity_code")
+  if (identical(target_yr, s_yr) && identical(target_pol, s_pol)) {
+    return(seq_along(target_yr))
+  }
+  if (length(target_yr) == 0L) {
+    return(integer(0L))
+  }
+  if (length(s_yr) == 0L) {
+    return(rep(NA_integer_, length(target_yr)))
+  }
+  tgt_df <- tibble::new_tibble(
+    list(year = target_yr, polity_code = target_pol),
+    nrow = length(target_yr)
+  )
+  src_df <- tibble::new_tibble(
+    list(year = s_yr, polity_code = s_pol),
+    nrow = length(s_yr)
+  )
+  vctrs::vec_match(tgt_df, src_df)
 }
 
 .nb_restore_legacy_area <- function(band, legacy_map, had_polity) {
   if (is.null(legacy_map)) {
     return(band)
   }
-  out <- band |>
-    dplyr::left_join(legacy_map, by = c("year", "polity_code"))
+  idx <- .nb_key_match(
+    .subset2(band, "year"),
+    .subset2(band, "polity_code"),
+    legacy_map
+  )
+  cols <- as.list(band)
+  cols[["area_code"]] <- .subset2(legacy_map, "area_code")[idx]
   if (!had_polity) {
-    out <- dplyr::select(out, -"polity_code")
+    cols[["polity_code"]] <- NULL
   }
-  out
+  tibble::new_tibble(cols, nrow = nrow(band))
 }
 
 # Full-outer over the four terms, so a polity-year missing one of them keeps a
 # row with an NA band instead of disappearing. A gap that is absent from the
 # table cannot be counted.
 .nb_join_terms <- function(inputs) {
-  average <- .nb_take(inputs[["requirement"]], "requirement_g_cap_day")
-  safe <- .nb_take(inputs$requirement_safe, "requirement_g_cap_day") |>
-    dplyr::rename(safe_g_cap_day = "requirement_g_cap_day")
-  dispersion <- .nb_take(inputs$dispersion, "sigma")
-  loss_wedge <- .nb_take(inputs$loss_wedge, "omega")
-  average |>
-    dplyr::full_join(safe, by = c("year", "polity_code")) |>
-    dplyr::full_join(dispersion, by = c("year", "polity_code")) |>
-    dplyr::full_join(loss_wedge, by = c("year", "polity_code"))
+  req <- inputs[["requirement"]]
+  safe <- inputs$requirement_safe
+  disp <- inputs$dispersion
+  wdg <- inputs$loss_wedge
+
+  r_yr <- .subset2(req, "year")
+  r_pol <- .subset2(req, "polity_code")
+  s_yr <- .subset2(safe, "year")
+  s_pol <- .subset2(safe, "polity_code")
+  d_yr <- .subset2(disp, "year")
+  d_pol <- .subset2(disp, "polity_code")
+  w_yr <- .subset2(wdg, "year")
+  w_pol <- .subset2(wdg, "polity_code")
+
+  same_keys <- identical(r_yr, s_yr) &&
+    identical(r_pol, s_pol) &&
+    identical(r_yr, d_yr) &&
+    identical(r_pol, d_pol) &&
+    identical(r_yr, w_yr) &&
+    identical(r_pol, w_pol)
+
+  if (same_keys) {
+    return(tibble::new_tibble(
+      list(
+        year = r_yr,
+        polity_code = r_pol,
+        requirement_g_cap_day = .subset2(req, "requirement_g_cap_day"),
+        safe_g_cap_day = .subset2(safe, "requirement_g_cap_day"),
+        sigma = .subset2(disp, "sigma"),
+        omega = .subset2(wdg, "omega")
+      ),
+      nrow = length(r_yr)
+    ))
+  }
+
+  all_yr <- c(r_yr, s_yr, d_yr, w_yr)
+  all_pol <- c(r_pol, s_pol, d_pol, w_pol)
+  union_df <- vctrs::vec_unique(
+    tibble::new_tibble(
+      list(year = all_yr, polity_code = all_pol),
+      nrow = length(all_yr)
+    )
+  )
+  u_yr <- .subset2(union_df, "year")
+  u_pol <- .subset2(union_df, "polity_code")
+
+  tibble::new_tibble(
+    list(
+      year = u_yr,
+      polity_code = u_pol,
+      requirement_g_cap_day = .subset2(req, "requirement_g_cap_day")[
+        .nb_key_match(u_yr, u_pol, req)
+      ],
+      safe_g_cap_day = .subset2(safe, "requirement_g_cap_day")[
+        .nb_key_match(u_yr, u_pol, safe)
+      ],
+      sigma = .subset2(disp, "sigma")[.nb_key_match(u_yr, u_pol, disp)],
+      omega = .subset2(wdg, "omega")[.nb_key_match(u_yr, u_pol, wdg)]
+    ),
+    nrow = length(u_yr)
+  )
 }
 
 .nb_take <- function(table, value) {
@@ -354,14 +463,24 @@ build_nourishment_band <- function(
 # would think to look for. Found doing exactly that with FAOSTAT element 674,
 # which is published per item.
 .nb_check_unique <- function(table, arg) {
-  keys <- dplyr::select(table, "year", "polity_code")
-  extra <- nrow(keys) - nrow(dplyr::distinct(keys))
-  if (extra == 0L) {
+  n_rows <- nrow(table)
+  if (n_rows <= 1L) {
     return(invisible())
   }
+  keys <- tibble::new_tibble(
+    list(
+      year = .subset2(table, "year"),
+      polity_code = .subset2(table, "polity_code")
+    ),
+    nrow = n_rows
+  )
+  if (!vctrs::vec_duplicate_any(keys)) {
+    return(invisible())
+  }
+  extra <- n_rows - vctrs::vec_unique_count(keys)
   cli::cli_abort(c(
     "{.field {arg}} must be one row per {.field year} and {.field polity_code}.",
-    "x" = "Found {extra} duplicate key{?s} in {nrow(keys)} row{?s}.",
+    "x" = "Found {extra} duplicate key{?s} in {n_rows} row{?s}.",
     "i" = "An item or element dimension left in the table multiplies every
            per-capita figure it joins to."
   ))
@@ -371,30 +490,52 @@ build_nourishment_band <- function(
 # qnorm(1 - share): the share is of the population ABOVE the limit, so a larger
 # tolerated share admits a higher supply.
 .nb_compose <- function(terms, shortfall, ceiling, requirement_sd) {
-  dplyr::transmute(
-    terms,
-    year = .data$year,
-    polity_code = .data$polity_code,
-    requirement_g_cap_day = .data$requirement_g_cap_day,
-    safe_g_cap_day = .data$safe_g_cap_day,
-    sigma_intake = .data$sigma,
-    sigma_deficit = .nb_deficit_sd(.data$sigma, requirement_sd),
-    omega = .data$omega,
-    floor_g_cap_day = .nb_bound(
-      .data$requirement_g_cap_day,
-      stats::qnorm(1 - shortfall),
-      .data$sigma,
-      .data$sigma_deficit,
-      .data$omega
+  req <- .subset2(terms, "requirement_g_cap_day")
+  safe <- .subset2(terms, "safe_g_cap_day")
+  sig <- .subset2(terms, "sigma")
+  omg <- .subset2(terms, "omega")
+  sig_def <- .nb_deficit_sd(sig, requirement_sd)
+  tibble::new_tibble(
+    list(
+      year = .subset2(terms, "year"),
+      polity_code = .subset2(terms, "polity_code"),
+      requirement_g_cap_day = req,
+      safe_g_cap_day = safe,
+      sigma_intake = sig,
+      sigma_deficit = sig_def,
+      omega = omg,
+      floor_g_cap_day = .nb_bound(
+        req,
+        stats::qnorm(1 - shortfall),
+        sig,
+        sig_def,
+        omg
+      ),
+      ceiling_g_cap_day = .nb_bound(
+        ceiling$multiple * safe,
+        stats::qnorm(ceiling$share),
+        sig,
+        sig_def,
+        omg
+      )
     ),
-    ceiling_g_cap_day = .nb_bound(
-      ceiling$multiple * .data$safe_g_cap_day,
-      stats::qnorm(ceiling$share),
-      .data$sigma,
-      .data$sigma_deficit,
-      .data$omega
-    )
+    nrow = nrow(terms)
   )
+}
+
+.nb_stamp_methods <- function(band, shortfall, ceiling) {
+  n_rows <- nrow(band)
+  cols <- as.list(band)
+  cols[["method_shortfall"]] <- rep(shortfall, n_rows)
+  cols[["method_ceiling"]] <- rep(
+    sprintf(
+      "%gx_safe_level_at_%gpct",
+      ceiling$multiple,
+      100 * ceiling$share
+    ),
+    n_rows
+  )
+  tibble::new_tibble(cols, nrow = n_rows)
 }
 
 .nb_bound <- function(anchor, z, sigma_intake, sigma_deficit, omega) {
@@ -408,24 +549,30 @@ build_nourishment_band <- function(
 # floor and ceiling move together. Correcting only the floor would leave the
 # ceiling on crude protein.
 .nb_apply_quality <- function(band, quality) {
+  n_rows <- nrow(band)
+  cols <- as.list(band)
   if (is.null(quality)) {
-    return(dplyr::mutate(band, quality = 1, method_quality = "none"))
+    cols[["quality"]] <- rep(1, n_rows)
+    cols[["method_quality"]] <- rep("none", n_rows)
+    return(tibble::new_tibble(cols, nrow = n_rows))
   }
-  stamp <- if (rlang::has_name(quality, "method_quality")) {
-    dplyr::select(quality, "year", "polity_code", "quality", "method_quality")
+  idx <- .nb_key_match(
+    .subset2(band, "year"),
+    .subset2(band, "polity_code"),
+    quality
+  )
+  q_val <- .subset2(quality, "quality")[idx]
+  if (rlang::has_name(quality, "method_quality")) {
+    m_val <- .subset2(quality, "method_quality")[idx]
   } else {
-    dplyr::mutate(
-      dplyr::select(quality, "year", "polity_code", "quality"),
-      method_quality = "supplied"
-    )
+    m_val <- ifelse(is.na(idx), NA_character_, "supplied")
   }
-  band |>
-    dplyr::left_join(stamp, by = c("year", "polity_code")) |>
-    dplyr::mutate(
-      floor_g_cap_day = .data$floor_g_cap_day / .data$quality,
-      ceiling_g_cap_day = .data$ceiling_g_cap_day / .data$quality,
-      method_quality = dplyr::coalesce(.data$method_quality, "none")
-    )
+  m_val[is.na(m_val)] <- "none"
+  cols[["floor_g_cap_day"]] <- cols[["floor_g_cap_day"]] / q_val
+  cols[["ceiling_g_cap_day"]] <- cols[["ceiling_g_cap_day"]] / q_val
+  cols[["quality"]] <- q_val
+  cols[["method_quality"]] <- m_val
+  tibble::new_tibble(cols, nrow = n_rows)
 }
 
 # The prevalences the bounds invert, and the headcounts they imply. Kept
@@ -435,34 +582,37 @@ build_nourishment_band <- function(
   if (is.null(supply)) {
     return(band)
   }
-  band |>
-    dplyr::left_join(
-      dplyr::select(supply, "year", "polity_code", "protein_g_cap_day"),
-      by = c("year", "polity_code")
-    ) |>
-    dplyr::left_join(population, by = c("year", "polity_code")) |>
-    dplyr::mutate(
-      # Quality multiplies the supply here for the same reason it divides the
-      # bounds above: one inequality, written from the other side. Leaving it
-      # out would break the round trip -- prevalence at supply = floor would no
-      # longer return `shortfall`.
-      intake_log = log(
-        .data$protein_g_cap_day * .data$quality * (1 - .data$omega)
-      ) -
-        .data$sigma_intake^2 / 2,
-      prevalence_protein_deficit = .nb_prevalence(
-        .data$intake_log - log(.data$requirement_g_cap_day),
-        .data$sigma_deficit
-      ),
-      prevalence_protein_excess = stats::pnorm(
-        (.data$intake_log -
-          log(ceiling$multiple * .data$safe_g_cap_day)) /
-          .data$sigma_deficit
-      ),
-      people_under = .data$prevalence_protein_deficit * .data$population,
-      people_over = .data$prevalence_protein_excess * .data$population
-    ) |>
-    dplyr::select(-"protein_g_cap_day", -"intake_log", -"population")
+  yr <- .subset2(band, "year")
+  pol <- .subset2(band, "polity_code")
+  s_idx <- .nb_key_match(yr, pol, supply)
+  p_idx <- .nb_key_match(yr, pol, population)
+  prot <- .subset2(supply, "protein_g_cap_day")[s_idx]
+  pop <- .subset2(population, "population")[p_idx]
+
+  # Quality multiplies the supply here for the same reason it divides the
+  # bounds above: one inequality, written from the other side. Leaving it
+  # out would break the round trip -- prevalence at supply = floor would no
+  # longer return `shortfall`.
+  sig_in <- .subset2(band, "sigma_intake")
+  sig_def <- .subset2(band, "sigma_deficit")
+  intake_log <- log(
+    prot * .subset2(band, "quality") * (1 - .subset2(band, "omega"))
+  ) -
+    sig_in^2 / 2
+  prev_def <- .nb_prevalence(
+    intake_log - log(.subset2(band, "requirement_g_cap_day")),
+    sig_def
+  )
+  prev_exc <- stats::pnorm(
+    (intake_log - log(ceiling$multiple * .subset2(band, "safe_g_cap_day"))) /
+      sig_def
+  )
+  cols <- as.list(band)
+  cols[["prevalence_protein_deficit"]] <- prev_def
+  cols[["prevalence_protein_excess"]] <- prev_exc
+  cols[["people_under"]] <- prev_def * pop
+  cols[["people_over"]] <- prev_exc * pop
+  tibble::new_tibble(cols, nrow = nrow(band))
 }
 
 # Population rides in on whichever input carries it: build_food_supply() and
@@ -472,13 +622,23 @@ build_nourishment_band <- function(
 .nb_population <- function(supply, requirement) {
   for (table in list(supply, requirement)) {
     if (!is.null(table) && rlang::has_name(table, "population")) {
-      return(dplyr::select(table, "year", "polity_code", "population"))
+      return(tibble::new_tibble(
+        list(
+          year = .subset2(table, "year"),
+          polity_code = .subset2(table, "polity_code"),
+          population = .subset2(table, "population")
+        ),
+        nrow = nrow(table)
+      ))
     }
   }
-  tibble::tibble(
-    year = integer(0),
-    polity_code = character(0),
-    population = numeric(0)
+  tibble::new_tibble(
+    list(
+      year = integer(0L),
+      polity_code = character(0L),
+      population = numeric(0L)
+    ),
+    nrow = 0L
   )
 }
 

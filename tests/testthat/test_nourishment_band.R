@@ -408,3 +408,35 @@ testthat::test_that("build_nourishment_band runs natively on pure polity_code wi
     "one row per.*polity_code"
   )
 })
+
+testthat::test_that("build_nourishment_band handles empty inputs, mixed year types, dt immutability, and provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  base_in <- .nb_inputs()
+  empty_in <- purrr::map(base_in, \(df) df[0L, ])
+  empty_in$requirement <- whep::whep_carry_access(empty_in$requirement, tag)
+
+  out_empty <- whep::build_nourishment_band(data = empty_in)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_true(inherits(out_empty, "whep_restricted_tbl"))
+  testthat::expect_null(attr(out_empty, ".internal.selfref"))
+
+  # Mixed integer/double years and caller data.table immutability
+  dt_req <- data.table::as.data.table(base_in$requirement)
+  dt_snap <- data.table::copy(dt_req)
+  mix_in <- base_in
+  mix_in$requirement <- whep::whep_carry_access(dt_req, tag)
+  mix_in$dispersion <- dplyr::mutate(
+    mix_in$dispersion,
+    year = as.double(.data$year)
+  )
+  mix_in$supply <- .nb_supply(60)
+
+  out_mix <- whep::build_nourishment_band(data = mix_in)
+  testthat::expect_identical(dt_req, dt_snap)
+  testthat::expect_true(inherits(out_mix, "whep_restricted_tbl"))
+  testthat::expect_null(attr(out_mix, ".internal.selfref"))
+  testthat::expect_identical(nrow(out_mix), 1L)
+  testthat::expect_true(is.finite(out_mix$floor_g_cap_day))
+})

@@ -290,3 +290,61 @@ test_that("circularity plots check ggplot2 up front", {
       expect_equal(record$pkg, "ggplot2")
     })
 })
+
+
+# create_finn_indicator edge cases, immutability, and provenance ---------------
+
+test_that("create_finn_indicator handles empty input, NA keys, dt immutability, and provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+
+  empty_in <- whep::whep_carry_access(
+    tibble::tibble(
+      year = integer(),
+      province_name = character(),
+      origin = character(),
+      destiny = character(),
+      mg_n = numeric()
+    ),
+    tag
+  )
+  empty_out <- whep::create_finn_indicator(empty_in)
+  expect_identical(nrow(empty_out), 0L)
+  expect_identical(names(empty_out), c("year", "province_name", "finn_index"))
+  expect_true(inherits(empty_out, "whep_restricted_tbl"))
+  expect_null(attr(empty_out, ".internal.selfref"))
+
+  dt_in <- data.table::data.table(
+    year = c(2000L, 2000L, 2000L, 2000L, 2000L, NA_integer_),
+    province_name = c("A", "A", "A", "A", "A", "B"),
+    origin = c(
+      "Synthetic",
+      "Cropland",
+      "Livestock",
+      "Cropland",
+      "Deposition",
+      "Synthetic"
+    ),
+    destiny = c(
+      "Cropland",
+      "livestock_rum",
+      "Cropland",
+      "population_food",
+      "semi_natural_agroecosystems",
+      "Cropland"
+    ),
+    mg_n = c(100, 40, 10, 20, 5, 10)
+  )
+  dt_snap <- data.table::copy(dt_in)
+  r_dt <- whep::whep_carry_access(dt_in, tag)
+
+  out <- whep::create_finn_indicator(r_dt)
+  expect_identical(dt_in, dt_snap)
+  expect_true(inherits(out, "whep_restricted_tbl"))
+  expect_null(attr(out, ".internal.selfref"))
+  expect_identical(nrow(out), 2L)
+  expect_equal(out$finn_index[1L], (110 + 40) * (1 - 10 / 11) / 175)
+  expect_true(is.na(out$year[2L]))
+  expect_true(is.na(out$finn_index[2L]))
+})
