@@ -879,3 +879,461 @@ test_that("split_manure_management and apply_management_losses preserve restrict
   expect_identical(whep::whep_data_access(ls_empty), "restricted")
   expect_equal(nrow(ls_empty), 0L)
 })
+
+# ---- Offline mathematical invariants, edge cases & provenance ---------------
+
+testthat::test_that("all taxonomy categories conserve MMS fractions, N, C, and VS across options and regions", {
+  bridge <- whep:::.species_taxonomy_bridge()
+  polities <- c(
+    "USA-1959-2025",
+    "BRA-1909-2025",
+    "DEU-1990-2025",
+    "KEN-1963-2025",
+    "IND-1947-2025",
+    "CHN-1950-2025",
+    "AUS-1901-2025",
+    "RUS-1992-2025",
+    "UNKNOWN-POL"
+  )
+  ex_all <- tidyr::expand_grid(
+    year = c(2015L, 2020L),
+    territory = polities,
+    livestock_category = bridge$livestock_category
+  ) |>
+    dplyr::mutate(
+      sub_territory = dplyr::if_else(
+        .data$year == 2015L,
+        "sub_a",
+        NA_character_
+      ),
+      n_excretion = 120,
+      c_excretion = 1800,
+      vs_excretion = 90
+    )
+
+  for (ms in c("gleam_2_0", "placeholder")) {
+    for (src in c("regional_default", "region_specific")) {
+      sp <- whep::split_manure_management(
+        ex_all,
+        options = list(mms_shares = ms, mms_source = src)
+      )
+      lo <- whep::apply_management_losses(sp)
+
+      # Per-input-row MMS fractions are strictly in (0, 1] and sum to 1.
+      sp_fracs <- sp$n_stream / 120
+      testthat::expect_true(all(sp_fracs > 0 & sp_fracs <= 1 + 1e-12))
+      sp_sums <- sp |>
+        dplyr::summarise(
+          n_tot = sum(.data$n_stream),
+          c_tot = sum(.data$c_stream),
+          vs_tot = sum(.data$vs_stream),
+          .by = c("year", "territory", "sub_territory", "livestock_category")
+        )
+      testthat::expect_equal(nrow(sp_sums), nrow(ex_all))
+      testthat::expect_true(all(abs(sp_sums$n_tot - 120) < 1e-10))
+      testthat::expect_true(all(abs(sp_sums$c_tot - 1800) < 1e-9))
+      testthat::expect_true(all(abs(sp_sums$vs_tot - 90) < 1e-10))
+
+      # Row-wise N, C, VS conservation and non-negativity in loss stage.
+      n_out <- lo$applied_n +
+        lo$n_volatilized +
+        lo$n_leached +
+        lo$n2o_direct_n +
+        lo$n2_n
+      testthat::expect_equal(n_out, sp$n_stream, tolerance = 1e-10)
+      testthat::expect_equal(
+        lo$applied_c + lo$c_lost,
+        sp$c_stream,
+        tolerance = 1e-9
+      )
+      testthat::expect_equal(
+        lo$applied_vs + lo$vs_destroyed,
+        sp$vs_stream,
+        tolerance = 1e-10
+      )
+      testthat::expect_true(all(
+        lo$applied_n >= 0 & lo$applied_c >= 0 & lo$applied_vs >= 0
+      ))
+      testthat::expect_true(all(
+        lo$n_volatilized >= 0 &
+          lo$n_leached >= 0 &
+          lo$n2o_direct_n >= 0 &
+          lo$n2_n >= 0 &
+          lo$n2o_indirect_n >= 0 &
+          lo$c_lost >= -1e-12 &
+          lo$vs_destroyed >= -1e-12
+      ))
+
+      # Grazing stream always maps to Excreta and incurs zero storage losses.
+      graz <- lo[lo$stream == "grazing", ]
+      testthat::expect_true(all(graz$manure_type == "Excreta"))
+      testthat::expect_true(all(graz$n_volatilized == 0 & graz$n_leached == 0))
+      testthat::expect_true(all(graz$n2o_direct_n == 0 & graz$n2_n == 0))
+      testthat::expect_true(all(
+        graz$c_lost == 0 & abs(graz$vs_destroyed) < 1e-12
+      ))
+    }
+  }
+})
+
+testthat::test_that("split and losses are linear, row-order invariant, and idempotent", {
+  ex <- dplyr::bind_rows(
+    .cattle_in("USA-1959-2025"),
+    dplyr::mutate(.cattle_in("BRA-1909-2025"), livestock_category = "Sheep"),
+    dplyr::mutate(.cattle_in("ES"), livestock_category = "Pigs")
+  )
+  opt <- list(mms_source = "region_specific")
+  ord_cols <- c("year", "territory", "livestock_category", "mms_type")
+  sort_tbl <- function(d) {
+    dplyr::arrange(d, dplyr::across(dplyr::all_of(ord_cols)))
+  }
+
+  sp1 <- whep::split_manure_management(ex, options = opt)
+  lo1 <- whep::apply_management_losses(sp1)
+
+  # Homogeneity of degree 1 under positive scaling k = 3.7.
+  k <- 3.7
+  ex_k <- dplyr::mutate(
+    ex,
+    n_excretion = .data$n_excretion * k,
+    c_excretion = .data$c_excretion * k,
+    vs_excretion = .data$vs_excretion * k
+  )
+  sp_k <- whep::split_manure_management(ex_k, options = opt)
+  lo_k <- whep::apply_management_losses(sp_k)
+  testthat::expect_equal(sp_k$n_stream, sp1$n_stream * k, tolerance = 1e-10)
+  testthat::expect_equal(lo_k$applied_n, lo1$applied_n * k, tolerance = 1e-10)
+  testthat::expect_equal(lo_k$applied_c, lo1$applied_c * k, tolerance = 1e-10)
+  testthat::expect_equal(lo_k$applied_vs, lo1$applied_vs * k, tolerance = 1e-10)
+
+  # Row-order invariance and deterministic idempotency.
+  ex_rev <- ex[rev(seq_len(nrow(ex))), ]
+  sp_rev <- whep::split_manure_management(ex_rev, options = opt)
+  lo_rev <- whep::apply_management_losses(sp_rev)
+  testthat::expect_equal(sort_tbl(sp_rev), sort_tbl(sp1))
+  testthat::expect_equal(sort_tbl(lo_rev), sort_tbl(lo1))
+  testthat::expect_identical(
+    whep::split_manure_management(ex, options = opt),
+    sp1
+  )
+  testthat::expect_identical(whep::apply_management_losses(sp1), lo1)
+})
+
+testthat::test_that("apply_management_losses obeys IPCC Eq. 10.34 bedding N and bedding_c_loss options", {
+  sp <- whep::split_manure_management(.cattle_in("ESP-1800-2025"))
+  sp_bed <- sp |>
+    dplyr::mutate(
+      n_bedding = dplyr::if_else(
+        .data$mms_type == "Solid Storage",
+        12,
+        NA_real_
+      ),
+      c_bedding = dplyr::if_else(
+        .data$mms_type == "Solid Storage",
+        500,
+        NA_real_
+      )
+    )
+
+  lo_base <- whep::apply_management_losses(sp)
+  lo_same <- whep::apply_management_losses(
+    sp_bed,
+    options = list(bedding_c_loss = "same_as_excreta")
+  )
+  lo_none <- whep::apply_management_losses(
+    sp_bed,
+    options = list(bedding_c_loss = "none")
+  )
+
+  sol_b <- lo_base[lo_base$mms_type == "Solid Storage", ]
+  sol_s <- lo_same[lo_same$mms_type == "Solid Storage", ]
+  sol_n <- lo_none[lo_none$mms_type == "Solid Storage", ]
+
+  # IPCC 2019 Eq. 10.34: bedding N adds 1:1 to applied_n with zero effect on
+  # storage volatilization, leaching, direct N2O, N2, or indirect N2O.
+  testthat::expect_equal(sol_s$applied_n - sol_b$applied_n, 12)
+  testthat::expect_equal(sol_n$applied_n - sol_b$applied_n, 12)
+  testthat::expect_equal(sol_s$n_volatilized, sol_b$n_volatilized)
+  testthat::expect_equal(sol_s$n_leached, sol_b$n_leached)
+  testthat::expect_equal(sol_s$n2o_direct_n, sol_b$n2o_direct_n)
+  testthat::expect_equal(sol_s$n2_n, sol_b$n2_n)
+  testthat::expect_equal(sol_s$n2o_indirect_n, sol_b$n2o_indirect_n)
+
+  # Bedding C: 42% lost under same_as_excreta, 0% lost under none; C conserved
+  # under both; VS stays strictly excreta-only.
+  testthat::expect_equal(sol_s$applied_c - sol_b$applied_c, 500 * (1 - 0.420))
+  testthat::expect_equal(sol_s$c_lost - sol_b$c_lost, 500 * 0.420)
+  testthat::expect_equal(sol_n$applied_c - sol_b$applied_c, 500)
+  testthat::expect_equal(sol_n$c_lost, sol_b$c_lost)
+  testthat::expect_equal(lo_same$applied_vs, lo_base$applied_vs)
+  testthat::expect_equal(lo_none$applied_vs, lo_base$applied_vs)
+  testthat::expect_equal(
+    lo_same$applied_c + lo_same$c_lost,
+    sp_bed$c_stream + dplyr::coalesce(sp_bed$c_bedding, 0),
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    lo_none$applied_c + lo_none$c_lost,
+    sp_bed$c_stream + dplyr::coalesce(sp_bed$c_bedding, 0),
+    tolerance = 1e-10
+  )
+
+  # NA bedding values coerce to 0 on non-bedded streams and method tag records option.
+  testthat::expect_equal(
+    lo_same$n_bedding[lo_same$mms_type != "Solid Storage"],
+    rep(0, nrow(lo_same) - 1L)
+  )
+  testthat::expect_true(all(lo_same$method_bedding_c == "same_as_excreta"))
+  testthat::expect_true(all(lo_none$method_bedding_c == "none"))
+
+  testthat::expect_error(
+    whep::apply_management_losses(
+      sp_bed,
+      options = list(bedding_c_loss = "half")
+    ),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("ipcc_2019_refinement EF3 source and slurry_crust variants match and conserve N", {
+  sp <- whep::split_manure_management(.cattle_in("ESP-1800-2025"))
+  liquid_n <- sp$n_stream[sp$mms_type == "Liquid/Slurry"]
+
+  expected_ef <- c(half = 0.0025, none = 0, all = 0.005)
+  for (crust in names(expected_ef)) {
+    lo_ref <- whep::apply_management_losses(
+      sp,
+      options = list(ef3_source = "ipcc_2019_refinement", slurry_crust = crust)
+    )
+    lo_std <- whep::apply_management_losses(
+      sp,
+      options = list(ef3_source = "ipcc_2019", slurry_crust = crust)
+    )
+    testthat::expect_equal(
+      unique(lo_ref$method_direct_n2o),
+      paste0("ipcc_2019_refinement; slurry_crust_", crust)
+    )
+    testthat::expect_equal(
+      lo_ref$n2o_direct_n[lo_ref$mms_type == "Liquid/Slurry"],
+      liquid_n * unname(expected_ef[[crust]]),
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      lo_ref$n2o_direct_n,
+      lo_std$n2o_direct_n,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      sum(
+        lo_ref$applied_n +
+          lo_ref$n_volatilized +
+          lo_ref$n_leached +
+          lo_ref$n2o_direct_n +
+          lo_ref$n2_n
+      ),
+      sum(sp$n_stream),
+      tolerance = 1e-10
+    )
+  }
+
+  testthat::expect_error(
+    whep::apply_management_losses(sp, options = list(slurry_crust = "quarter")),
+    class = "rlang_error"
+  )
+  testthat::expect_identical(
+    whep:::.ef3_animal_class(c(
+      "Cattle",
+      "Buffalo",
+      "Poultry",
+      "Swine",
+      "Sheep",
+      "Goats",
+      "Horses"
+    )),
+    c(
+      "cattle_poultry_pigs",
+      "cattle_poultry_pigs",
+      "cattle_poultry_pigs",
+      "cattle_poultry_pigs",
+      "sheep_other",
+      "sheep_other",
+      "sheep_other"
+    )
+  )
+  testthat::expect_identical(
+    whep:::.ef3_method_tag("as_shipped", "all"),
+    "as_shipped"
+  )
+  testthat::expect_identical(
+    whep:::.ef3_method_tag("ipcc_2019", "none"),
+    "ipcc_2019; slurry_crust_none"
+  )
+})
+
+testthat::test_that("manure management handles zero/NA excretion, bad columns/labels, data.table, and block helpers", {
+  # Zero excretion yields exact zero outputs with no NaN.
+  ex_zero <- dplyr::mutate(
+    .cattle_in("ESP-1800-2025"),
+    n_excretion = 0,
+    c_excretion = 0,
+    vs_excretion = 0
+  )
+  lo_zero <- whep::apply_management_losses(whep::split_manure_management(
+    ex_zero
+  ))
+  testthat::expect_true(all(
+    lo_zero$applied_n == 0 & !is.nan(lo_zero$applied_n)
+  ))
+  testthat::expect_true(all(
+    lo_zero$applied_c == 0 & !is.nan(lo_zero$applied_c)
+  ))
+  testthat::expect_true(all(
+    lo_zero$applied_vs == 0 & !is.nan(lo_zero$applied_vs)
+  ))
+
+  # NA excretion stays isolated to the NA row and does not taint sibling rows.
+  ex_na <- dplyr::bind_rows(
+    .cattle_in("ESP-1800-2025"),
+    dplyr::mutate(
+      .cattle_in("USA-1959-2025"),
+      n_excretion = NA_real_,
+      c_excretion = NA_real_,
+      vs_excretion = NA_real_
+    )
+  )
+  lo_na <- whep::apply_management_losses(whep::split_manure_management(ex_na))
+  es_rows <- lo_na[lo_na$territory == "ESP-1800-2025", ]
+  us_rows <- lo_na[lo_na$territory == "USA-1959-2025", ]
+  testthat::expect_false(anyNA(es_rows$applied_n))
+  testthat::expect_true(all(is.na(us_rows$applied_n)))
+
+  # Unknown and NA livestock_category abort cleanly.
+  for (bad_cat in c("Unicorns", NA_character_)) {
+    ex_bad <- dplyr::mutate(
+      .cattle_in("ESP-1800-2025"),
+      livestock_category = bad_cat
+    )
+    testthat::expect_error(
+      whep::split_manure_management(ex_bad),
+      "No MMS distribution"
+    )
+  }
+
+  # Unknown mms_type or loss_category abort cleanly in apply_management_losses().
+  sp_ok <- whep::split_manure_management(.cattle_in("ESP-1800-2025"))
+  testthat::expect_error(
+    whep::apply_management_losses(
+      dplyr::mutate(sp_ok, mms_type = "Unknown_MMS")
+    ),
+    "Missing loss fraction or EF3"
+  )
+  testthat::expect_error(
+    whep::apply_management_losses(
+      dplyr::mutate(sp_ok, loss_category = "Unknown_Cat")
+    ),
+    "Missing loss fraction or EF3"
+  )
+
+  # Every checked required column triggers a clear missing-column abort.
+  for (col in c(
+    "year",
+    "territory",
+    "sub_territory",
+    "livestock_category",
+    "n_excretion",
+    "c_excretion",
+    "vs_excretion"
+  )) {
+    bad_ex <- .cattle_in("ESP-1800-2025")
+    bad_ex[[col]] <- NULL
+    testthat::expect_error(whep::split_manure_management(bad_ex), col)
+  }
+  for (col in c(
+    "species_gen",
+    "mms_type",
+    "loss_category",
+    "cn_species",
+    "stream",
+    "n_stream",
+    "c_stream",
+    "vs_stream"
+  )) {
+    bad_sp <- sp_ok
+    bad_sp[[col]] <- NULL
+    testthat::expect_error(whep::apply_management_losses(bad_sp), col)
+  }
+
+  # 0-row excretion with polity_code / reporting_polity_code works cleanly.
+  ex0_pol <- .cattle_in("ESP-1800-2025")[0L, ] |>
+    dplyr::rename(polity_code = "territory")
+  sp0_pol <- whep::split_manure_management(ex0_pol)
+  testthat::expect_identical(nrow(sp0_pol), 0L)
+  testthat::expect_true("territory" %in% names(sp0_pol))
+  testthat::expect_identical(nrow(whep::apply_management_losses(sp0_pol)), 0L)
+
+  # data.table inputs: immutable, tibble output, no selfref, provenance kept.
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  ex_dt <- whep::whep_carry_access(
+    data.table::as.data.table(.cattle_in("ESP-1800-2025")),
+    tag
+  )
+  snap_ex <- serialize(ex_dt, NULL)
+  sp_dt <- whep::split_manure_management(
+    ex_dt,
+    options = list(mms_source = "region_specific")
+  )
+  testthat::expect_identical(serialize(ex_dt, NULL), snap_ex)
+  testthat::expect_s3_class(sp_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(sp_dt))
+  testthat::expect_null(attr(sp_dt, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(sp_dt), "restricted")
+
+  sp_dt_in <- whep::whep_carry_access(data.table::as.data.table(sp_dt), tag)
+  snap_sp <- serialize(sp_dt_in, NULL)
+  lo_dt <- whep::apply_management_losses(sp_dt_in)
+  testthat::expect_identical(serialize(sp_dt_in, NULL), snap_sp)
+  testthat::expect_s3_class(lo_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(lo_dt))
+  testthat::expect_null(attr(lo_dt, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(lo_dt), "restricted")
+
+  # Private block-expansion, region-resolution, and 0-row share-resolver branches.
+  testthat::expect_identical(whep:::.mms_region_of(character()), character())
+  testthat::expect_identical(
+    whep:::.mms_region_of(c("esp", "")),
+    c("Western Europe", NA_character_)
+  )
+
+  eb0 <- whep:::.expand_share_blocks(character(), "a", "M1", 1)
+  testthat::expect_length(eb0$row_idx, 0L)
+  eb_empty_s <- whep:::.expand_share_blocks(
+    c("a", "b"),
+    character(),
+    character(),
+    numeric()
+  )
+  testthat::expect_identical(eb_empty_s$row_idx, c(1L, 2L))
+  testthat::expect_true(all(is.na(eb_empty_s$mms_type)))
+  eb_na_s <- whep:::.expand_share_blocks("a", NA_character_, "M1", 1)
+  testthat::expect_true(is.na(eb_na_s$mms_type))
+  eb_one <- whep:::.expand_share_blocks(
+    "a",
+    c("a", "a"),
+    c("M1", "M2"),
+    c(0.4, 0.6)
+  )
+  testthat::expect_identical(eb_one$row_idx, c(1L, 1L))
+  testthat::expect_equal(eb_one$fraction, c(0.4, 0.6))
+
+  # .resolve_mms_shares 0-row tibble + restricted provenance + placeholder mode.
+  r0 <- whep::whep_carry_access(
+    tibble::tibble(species_gen = character(), region = character()),
+    tag
+  )
+  res_r0 <- whep:::.resolve_mms_shares(r0, "region", shares = "placeholder")
+  testthat::expect_identical(nrow(res_r0), 0L)
+  testthat::expect_identical(whep::whep_data_access(res_r0), "restricted")
+  testthat::expect_true(all(c("mms_type", "fraction") %in% names(res_r0)))
+})

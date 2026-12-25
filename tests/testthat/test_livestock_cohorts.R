@@ -437,3 +437,384 @@ testthat::test_that("calculate_cohorts_systems runs natively on polity_code with
     herds_pol$heads * herds_pol$milk_yield_kg_day
   )
 })
+
+# ---- Offline mathematical invariants, edge cases & provenance ---------------
+
+testthat::test_that("all GLEAM and FAOSTAT species conserve headcount and partition fractions to 1", {
+  sp_all <- c(
+    "Cattle",
+    "Cattle, dairy",
+    "Cattle, non-dairy",
+    "Buffalo",
+    "Sheep",
+    "Goats",
+    "Pigs",
+    "Hogs",
+    "Swine, market",
+    "Swine, breeding",
+    "Poultry",
+    "Chickens",
+    "Chickens, layers",
+    "Chickens, broilers",
+    "Ducks",
+    "Turkeys",
+    "Geese",
+    "Horses",
+    "Asses",
+    "Mules",
+    "Camels",
+    "Camelids, other"
+  )
+  herds <- tibble::tibble(
+    row_id = seq_along(sp_all),
+    species = sp_all,
+    heads = seq_along(sp_all) * 150
+  )
+  internal_cols <- c(
+    ".u_id",
+    ".milked_species",
+    ".milked",
+    ".milked_fraction",
+    ".has_cohorts",
+    "system_share",
+    "cohort_share",
+    "routed_system",
+    "subcategory"
+  )
+
+  for (mc in c("milk_animals", "uniform")) {
+    out <- whep::calculate_cohorts_systems(herds, method_cohorts = mc)
+
+    testthat::expect_false(any(internal_cols %in% names(out)))
+    testthat::expect_false(anyNA(out$cohort_fraction))
+    testthat::expect_false(anyNA(out$cohort_heads))
+    testthat::expect_true(all(
+      out$cohort_fraction > 0 & out$cohort_fraction <= 1 + 1e-12
+    ))
+
+    # Every input row's cohort fractions sum to 1 and cohort_heads sum to heads.
+    sums <- out |>
+      dplyr::summarise(
+        sum_frac = sum(.data$cohort_fraction),
+        sum_heads = sum(.data$cohort_heads),
+        .by = c("row_id", "species", "heads")
+      ) |>
+      dplyr::arrange(.data$row_id)
+    testthat::expect_equal(nrow(sums), nrow(herds))
+    testthat::expect_equal(
+      sums$sum_frac,
+      rep(1, nrow(herds)),
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(sums$sum_heads, herds$heads, tolerance = 1e-10)
+
+    # method_cohort_share reflects exact routing rule.
+    no_coh <- out$species %in%
+      c("Horses", "Asses", "Mules", "Camels", "Camelids, other")
+    testthat::expect_true(all(is.na(out$method_cohort_share[no_coh])))
+    if (mc == "milk_animals") {
+      dairy_c <- out$species == "Cattle, dairy"
+      testthat::expect_true(all(
+        out$method_cohort_share[dairy_c] == "milk_animals"
+      ))
+      testthat::expect_true(all(
+        out$method_cohort_share[!no_coh & !dairy_c] == "uniform"
+      ))
+    } else {
+      testthat::expect_true(all(out$method_cohort_share[!no_coh] == "uniform"))
+    }
+  }
+})
+
+testthat::test_that("cohort expansion is linear in heads, row-order invariant, and idempotent", {
+  herds <- tibble::tribble(
+    ~year, ~polity_code,    ~species,            ~heads, ~milk_yield_kg_day,
+    2000L, "DEU-1990-2025", "Cattle, dairy",     1200,   20,
+    2000L, "DEU-1990-2025", "Cattle, non-dairy", 3000,   0,
+    2001L, "ESP-1800-2025", "Sheep",             4000,   0.4,
+    2001L, "ESP-1800-2025", "Sheep",             2000,   NA_real_,
+    2002L, "ESP-1800-2025", "Sheep",             1500,   0,
+    2002L, "IND-1947-2025", "Buffalo",            800,   4.5,
+    2002L, "KEN-1963-2025", "Camels",             600,   2.0
+  )
+
+  ord_cols <- c("year", "polity_code", "species", "heads", "system", "cohort")
+  sort_tbl <- function(d) {
+    dplyr::arrange(d, dplyr::across(dplyr::all_of(ord_cols)))
+  }
+
+  out1 <- whep::calculate_cohorts_systems(herds)
+
+  # Homogeneity of degree 1 in heads; cohort_fraction & milk_yield_kg_day invariant.
+  k <- 4.25
+  herds_k <- dplyr::mutate(herds, heads = .data$heads * k)
+  out_k <- whep::calculate_cohorts_systems(herds_k)
+  testthat::expect_equal(
+    out_k$cohort_heads,
+    out1$cohort_heads * k,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    out_k$cohort_fraction,
+    out1$cohort_fraction,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_k$milk_yield_kg_day,
+    out1$milk_yield_kg_day,
+    tolerance = 1e-12
+  )
+
+  # Duplicate-species rows with mixed milk yields (positive, NA, 0) stay isolated.
+  sheep_chk <- out1 |>
+    dplyr::filter(.data$species == "Sheep") |>
+    dplyr::summarise(
+      tot_heads = sum(.data$cohort_heads),
+      tot_milk = sum(.data$cohort_heads * .data$milk_yield_kg_day),
+      .by = c("year", "heads")
+    ) |>
+    dplyr::arrange(.data$year, dplyr::desc(.data$heads))
+  testthat::expect_equal(sheep_chk$tot_heads, c(4000, 2000, 1500))
+  testthat::expect_equal(sheep_chk$tot_milk[1L], 4000 * 0.4)
+  testthat::expect_true(is.na(sheep_chk$tot_milk[2L]))
+  testthat::expect_equal(sheep_chk$tot_milk[3L], 0)
+
+  # Cohortless milked species (Camels) keeps whole_herd yield & conserves milk.
+  camels <- out1[out1$species == "Camels", ]
+  testthat::expect_identical(nrow(camels), 1L)
+  testthat::expect_identical(camels$method_milk_yield, "whole_herd")
+  testthat::expect_equal(camels$milk_yield_kg_day, 2.0)
+
+  # Row-order invariance and idempotency.
+  rev_herds <- herds[rev(seq_len(nrow(herds))), ]
+  out_rev <- whep::calculate_cohorts_systems(rev_herds)
+  testthat::expect_equal(sort_tbl(out_rev), sort_tbl(out1))
+  testthat::expect_identical(whep::calculate_cohorts_systems(herds), out1)
+})
+
+testthat::test_that("milk routing conserves total milk across milk_animals and uniform methods and guards stranded milk", {
+  dairy <- tibble::tibble(
+    species = "Cattle, dairy",
+    heads = 1200,
+    milk_yield_kg_day = 20
+  )
+  out_ma <- whep::calculate_cohorts_systems(
+    dairy,
+    method_cohorts = "milk_animals"
+  )
+  out_un <- whep::calculate_cohorts_systems(dairy, method_cohorts = "uniform")
+
+  testthat::expect_identical(nrow(out_ma), 1L)
+  testthat::expect_equal(out_ma$milk_yield_kg_day, 20)
+  testthat::expect_identical(nrow(out_un), 6L)
+  af_un <- out_un$cohort == "Adult Female"
+  testthat::expect_equal(
+    out_un$milk_yield_kg_day[af_un],
+    20 * 6,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(out_un$milk_yield_kg_day[!af_un] == 0))
+  testthat::expect_equal(
+    sum(out_ma$cohort_heads * out_ma$milk_yield_kg_day),
+    1200 * 20,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    sum(out_un$cohort_heads * out_un$milk_yield_kg_day),
+    1200 * 20,
+    tolerance = 1e-10
+  )
+
+  # Non-dairy cattle: positive milk aborts; zero or NA milk succeeds cleanly.
+  testthat::expect_error(
+    whep::calculate_cohorts_systems(
+      tibble::tibble(
+        species = "Cattle, non-dairy",
+        heads = 500,
+        milk_yield_kg_day = 5
+      )
+    ),
+    class = "whep_milk_without_milked_cohort"
+  )
+  nd_zero <- whep::calculate_cohorts_systems(
+    tibble::tibble(
+      species = "Cattle, non-dairy",
+      heads = 500,
+      milk_yield_kg_day = 0
+    )
+  )
+  testthat::expect_true(all(nd_zero$milk_yield_kg_day == 0))
+  testthat::expect_true(all(nd_zero$method_milk_yield == "not_milked_cohort"))
+
+  nd_na <- whep::calculate_cohorts_systems(
+    tibble::tibble(
+      species = "Cattle, non-dairy",
+      heads = 500,
+      milk_yield_kg_day = NA_real_
+    )
+  )
+  testthat::expect_true(all(is.na(nd_na$milk_yield_kg_day)))
+  testthat::expect_true(all(is.na(nd_na$method_milk_yield)))
+})
+
+testthat::test_that("cohorts handle 0-row schemas, 0-row shares, NA/0/Inf/negative heads, NA species, and provenance", {
+  # 0-row inputs without and with milk_yield_kg_day match non-empty schema.
+  empty_plain <- tibble::tibble(species = character(), heads = numeric())
+  empty_milk <- tibble::tibble(
+    species = character(),
+    heads = numeric(),
+    milk_yield_kg_day = numeric()
+  )
+  one_plain <- whep::calculate_cohorts_systems(
+    tibble::tibble(species = "Cattle", heads = 100)
+  )
+  one_milk <- whep::calculate_cohorts_systems(
+    tibble::tibble(species = "Cattle", heads = 100, milk_yield_kg_day = 5)
+  )
+
+  for (mc in c("milk_animals", "uniform")) {
+    e_p <- whep::calculate_cohorts_systems(empty_plain, method_cohorts = mc)
+    e_m <- whep::calculate_cohorts_systems(empty_milk, method_cohorts = mc)
+    testthat::expect_identical(nrow(e_p), 0L)
+    testthat::expect_identical(nrow(e_m), 0L)
+    testthat::expect_named(e_p, names(one_plain))
+    testthat::expect_named(e_m, names(one_milk))
+    testthat::expect_no_error(dplyr::bind_rows(e_p, one_plain))
+    testthat::expect_no_error(dplyr::bind_rows(e_m, one_milk))
+  }
+
+  # 0-row supplied system_shares falls back to unsplit herd conservation.
+  empty_shares <- tibble::tibble(
+    species_gen = character(),
+    system = character(),
+    system_share = numeric()
+  )
+  out_es <- whep::calculate_cohorts_systems(
+    tibble::tibble(species = "Cattle", heads = 500),
+    system_shares = empty_shares
+  )
+  testthat::expect_identical(nrow(out_es), 1L)
+  testthat::expect_equal(out_es$cohort_fraction, 1)
+  testthat::expect_equal(out_es$cohort_heads, 500)
+
+  # Zero, NA, negative, Inf heads and NA species behave predictably.
+  edge_herds <- tibble::tribble(
+    ~id, ~species,      ~heads,
+    1L,  "Sheep",       0,
+    2L,  "Sheep",       NA_real_,
+    3L,  "Sheep",       Inf,
+    4L,  "Sheep",       -40,
+    5L,  NA_character_, 250
+  )
+  out_e <- whep::calculate_cohorts_systems(edge_herds)
+  testthat::expect_true(all(out_e$cohort_heads[out_e$id == 1L] == 0))
+  testthat::expect_true(all(is.na(out_e$cohort_heads[out_e$id == 2L])))
+  testthat::expect_true(all(is.infinite(out_e$cohort_heads[out_e$id == 3L])))
+  testthat::expect_equal(sum(out_e$cohort_heads[out_e$id == 4L]), -40)
+  testthat::expect_equal(out_e$cohort_heads[out_e$id == 5L], 250)
+  testthat::expect_equal(out_e$cohort_fraction[out_e$id == 5L], 1)
+
+  # Restricted provenance on data is preserved across non-empty, 0-row, and
+  # supplied system_shares builds.
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  herd_r <- whep::whep_carry_access(
+    tibble::tibble(species = "Sheep", heads = 100, milk_yield_kg_day = 0.5),
+    tag
+  )
+  out_r <- whep::calculate_cohorts_systems(herd_r)
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+  testthat::expect_s3_class(out_r, "whep_restricted_tbl")
+
+  out_r0 <- whep::calculate_cohorts_systems(herd_r[0L, ])
+  testthat::expect_identical(nrow(out_r0), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_r0), "restricted")
+
+  custom_sh <- tibble::tribble(
+    ~species_gen, ~system, ~system_share,
+    "Sheep",      "Dairy", 0.4,
+    "Sheep",      "Meat",  0.6
+  )
+  out_rs <- whep::calculate_cohorts_systems(herd_r, system_shares = custom_sh)
+  testthat::expect_identical(whep::whep_data_access(out_rs), "restricted")
+})
+
+testthat::test_that("cohort private helpers satisfy partition and routing invariants", {
+  # Default system shares are strictly positive and sum to 1 per species_gen.
+  def_sh <- whep:::.default_system_shares()
+  testthat::expect_true(all(def_sh$system_share > 0 & def_sh$system_share <= 1))
+  sh_sums <- def_sh |>
+    dplyr::summarise(total = sum(.data$system_share), .by = "species_gen")
+  testthat::expect_equal(
+    sh_sums$total,
+    rep(1, nrow(sh_sums)),
+    tolerance = 1e-12
+  )
+
+  # Cohort fractions within every (species_gen, production_system) sum to 1.
+  cf <- whep:::.get_cohort_fractions(whep::gleam_livestock_categories)
+  testthat::expect_true(all(cf$cohort_share > 0 & cf$cohort_share <= 1))
+  cf_sums <- cf |>
+    dplyr::summarise(
+      total = sum(.data$cohort_share),
+      .by = c("species_gen", "production_system")
+    )
+  testthat::expect_equal(
+    cf_sums$total,
+    rep(1, nrow(cf_sums)),
+    tolerance = 1e-12
+  )
+
+  # .milked_species() matches exact dairy species set in GLEAM categories.
+  testthat::expect_setequal(
+    whep:::.milked_species(),
+    c("Cattle", "Buffalo", "Sheep", "Goats")
+  )
+
+  # Case-insensitive commodity subcategory routing.
+  testthat::expect_identical(
+    whep:::.commodity_subcategory(c(
+      "cattle, dairy",
+      "CATTLE, NON-DAIRY",
+      "CHICKENS, LAYERS",
+      "chickens, broiler",
+      "Swine, Breeding",
+      "Hogs",
+      "Pigs",
+      "Buffalo",
+      "Ducks"
+    )),
+    c(
+      "Dairy",
+      "Non-Dairy",
+      "Layers",
+      "Broilers",
+      "Breeding",
+      "Breeding",
+      "Market",
+      NA_character_,
+      NA_character_
+    )
+  )
+
+  # .animal_count() chooses cohort_heads when present and heads otherwise.
+  testthat::expect_identical(
+    whep:::.animal_count(tibble::tibble(heads = c(10, 20))),
+    c(10, 20)
+  )
+  testthat::expect_identical(
+    whep:::.animal_count(tibble::tibble(
+      heads = c(10, 20),
+      cohort_heads = c(3, 7)
+    )),
+    c(3, 7)
+  )
+  testthat::expect_identical(
+    whep:::.animal_count(tibble::tibble(
+      heads = numeric(),
+      cohort_heads = numeric()
+    )),
+    numeric()
+  )
+})
