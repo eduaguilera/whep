@@ -42,7 +42,13 @@ under \code{"meisinger_drainage"}, which threads the retained nitrate
 through the years of the balance on each key without its year) and
 \code{regime}, how each grid
 row is split into a rainfed and an irrigated part (see Details):
-\code{"yield_split"} (default), \code{"area_split"} or \code{"none"}. The IPCC 2019
+\code{"yield_split"} (default), \code{"area_split"} or \code{"none"}, and
+\code{uncovered_ratio}, what to do under \code{regime = "yield_split"} when a
+dual-regime cell-crop-year has no matching ratio in \code{data$regime_ratio}
+(or \code{ratio_unbounded} is \code{NA}): \code{"area_split"} (default, falls back to
+the area share and stamps \code{method_regime_split = "no_ratio"}) or
+\code{"abort"} (aborts with \code{whep_regime_ratio_uncovered} naming the
+uncovered keys; ignored when \code{regime != "yield_split"}). The IPCC 2019
 wet/dry methods read \code{moisture_regime} from the driver tables in \code{data}.}
 
 \item{resolution}{\code{"grid"} (default) or \code{"polity"}, as in
@@ -226,6 +232,8 @@ built ones do), the row's wet/dry \code{moisture_regime}, how it was obtained
 (\code{method_moisture_regime}) and \code{climate_fill_km},
 \code{method_regime}
 and \code{method_regime_split} when the split ran (\code{"yield_ratio"};
+\code{"no_ratio"} where a dual-regime cell-crop-year had known production but
+no matching yield ratio and fell back to the area share;
 \code{"area_no_production"} where the crop's production could not be
 expressed in fresh weight and the area share was used for everything;
 \code{"regime_shares"} for shares supplied as \code{data$regime_shares}; or
