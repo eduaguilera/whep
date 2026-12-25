@@ -2761,3 +2761,472 @@ test_that("build_gridded_livestock output satisfies pointblank invariants", {
     c("luh2_area", "luh2_grass", "glw3", "glw3_da", "glw3_aw")
   )
 })
+
+# -- Regression guards for 0-row schema, level-1 provenance, and DT inputs ----
+
+test_that("0-row livestock_data returns properly typed empty schema in native and legacy modes", {
+  fix <- .sl_nat_fixture()
+
+  # 1. Native level = 0L matches 1-row output schema exactly
+  ref_nat <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data[1L, ],
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid
+  ))
+  out_0_nat <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data[0L, ],
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid
+  ))
+  expect_equal(nrow(out_0_nat), 0L)
+  expect_identical(names(out_0_nat), names(ref_nat))
+  expect_identical(
+    vapply(out_0_nat, typeof, character(1L)),
+    vapply(ref_nat, typeof, character(1L))
+  )
+
+  # 2. Native level = 1L matches 1-row depth-1 output schema exactly
+  cg_d1 <- dplyr::mutate(
+    fix$country_grid,
+    level_polity_code = c("AAA-A1-1900-2025", "AAA-A2-1900-2025"),
+    level = 1L
+  )
+  sh_d1 <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~species_group, ~indicator_used, ~value,
+    2000L, "AAA-1900-2025", "AAA-A1-1900-2025", "cattle",       "head_count",      6000,
+    2000L, "AAA-1900-2025", "AAA-A2-1900-2025", "cattle",       "head_count",      4000
+  )
+  ref_d1 <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data[1L, ],
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    cg_d1,
+    admin_shares = sh_d1,
+    level = 1L
+  ))
+  out_0_d1 <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data[0L, ],
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    cg_d1,
+    admin_shares = sh_d1,
+    level = 1L
+  ))
+  expect_equal(nrow(out_0_d1), 0L)
+  expect_identical(names(out_0_d1), names(ref_d1))
+  expect_identical(
+    vapply(out_0_d1, typeof, character(1L)),
+    vapply(ref_d1, typeof, character(1L))
+  )
+
+  # 3. Legacy level = 0L under both area_key = "grid" and "polity_area"
+  ref_leg_grid <- suppressMessages(whep::build_gridded_livestock(
+    livestock_data,
+    gridded_pasture,
+    gridded_cropland,
+    country_grid,
+    area_key = "grid"
+  ))
+  expect_no_warning(
+    out_0_leg_grid <- suppressMessages(whep::build_gridded_livestock(
+      livestock_data[0L, ],
+      gridded_pasture,
+      gridded_cropland,
+      country_grid,
+      area_key = "grid"
+    ))
+  )
+  expect_equal(nrow(out_0_leg_grid), 0L)
+  expect_identical(names(out_0_leg_grid), names(ref_leg_grid))
+  expect_identical(
+    vapply(out_0_leg_grid, typeof, character(1L)),
+    vapply(ref_leg_grid, typeof, character(1L))
+  )
+
+  ref_leg_bkt <- suppressMessages(whep::build_gridded_livestock(
+    livestock_data,
+    gridded_pasture,
+    gridded_cropland,
+    country_grid,
+    area_key = "polity_area"
+  ))
+  expect_no_warning(
+    out_0_leg_bkt <- suppressMessages(whep::build_gridded_livestock(
+      livestock_data[0L, ],
+      gridded_pasture,
+      gridded_cropland,
+      country_grid,
+      area_key = "polity_area"
+    ))
+  )
+  expect_equal(nrow(out_0_leg_bkt), 0L)
+  expect_identical(names(out_0_leg_bkt), names(ref_leg_bkt))
+  expect_identical(
+    vapply(out_0_leg_bkt, typeof, character(1L)),
+    vapply(ref_leg_bkt, typeof, character(1L))
+  )
+
+  # 4. Non-empty legacy filtered to 0 rows via years warns and returns schema
+  expect_warning(
+    out_yr_miss <- suppressMessages(whep::build_gridded_livestock(
+      livestock_data,
+      gridded_pasture,
+      gridded_cropland,
+      country_grid,
+      years = 1999L
+    )),
+    "1999"
+  )
+  expect_equal(nrow(out_yr_miss), 0L)
+  expect_identical(names(out_yr_miss), names(ref_leg_grid))
+
+  # 5. Restricted provenance survives 0-row native and legacy paths
+  out_0_nat_r <- suppressMessages(whep::build_gridded_livestock(
+    whep:::.mark_restricted_derived(fix$livestock_data[0L, ]),
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid
+  ))
+  out_0_leg_r <- suppressMessages(whep::build_gridded_livestock(
+    whep:::.mark_restricted_derived(livestock_data[0L, ]),
+    gridded_pasture,
+    gridded_cropland,
+    country_grid
+  ))
+  expect_identical(whep::whep_data_access(out_0_nat_r), "restricted")
+  expect_identical(whep::whep_data_access(out_0_leg_r), "restricted")
+})
+
+test_that("level = 1L propagates restricted provenance when admin_shares is loaded internally", {
+  fix <- .sl_nat_fixture()
+  cg_d1 <- dplyr::mutate(
+    fix$country_grid,
+    level_polity_code = c("AAA-A1-1900-2025", "AAA-A2-1900-2025"),
+    level = 1L
+  )
+  sh_base <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~species_group, ~indicator_used, ~value,
+    2000L, "AAA-1900-2025", "AAA-A1-1900-2025", "cattle",       "head_count",      6000,
+    2000L, "AAA-1900-2025", "AAA-A2-1900-2025", "cattle",       "head_count",      4000
+  )
+
+  # 1. Public internal admin_shares remains unmarked and publishable
+  out_pub <- testthat::with_mocked_bindings(
+    read_admin_shares = function(...) {
+      list(
+        shares = sh_base,
+        excluded = tibble::tibble(),
+        not_shipped = character()
+      )
+    },
+    suppressMessages(whep::build_gridded_livestock(
+      fix$livestock_data[1L, ],
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      cg_d1,
+      admin_shares = NULL,
+      level = 1L
+    ))
+  )
+  expect_identical(whep::whep_data_access(out_pub), "unknown")
+  expect_no_error(whep::whep_assert_publishable(out_pub))
+
+  # 2. Class-marked restricted shares loaded via read_admin_shares() (native)
+  sh_cls <- whep:::.mark_restricted_derived(sh_base)
+  out_cls <- testthat::with_mocked_bindings(
+    read_admin_shares = function(...) {
+      list(
+        shares = sh_cls,
+        excluded = tibble::tibble(),
+        not_shipped = character()
+      )
+    },
+    suppressMessages(whep::build_gridded_livestock(
+      fix$livestock_data[1L, ],
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      cg_d1,
+      admin_shares = NULL,
+      level = 1L
+    ))
+  )
+  expect_identical(whep::whep_data_access(out_cls), "restricted")
+  expect_error(
+    whep::whep_assert_publishable(out_cls),
+    class = "whep_restricted_publish"
+  )
+
+  # 3. Column-marked data_access = "restricted" shares loaded internally (native)
+  sh_col <- dplyr::mutate(sh_base, data_access = "restricted")
+  out_col <- testthat::with_mocked_bindings(
+    read_admin_shares = function(...) {
+      list(
+        shares = sh_col,
+        excluded = tibble::tibble(),
+        not_shipped = character()
+      )
+    },
+    suppressMessages(whep::build_gridded_livestock(
+      fix$livestock_data[1L, ],
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      cg_d1,
+      admin_shares = NULL,
+      level = 1L
+    ))
+  )
+  expect_identical(whep::whep_data_access(out_col), "restricted")
+  expect_error(
+    whep::whep_assert_publishable(out_col),
+    class = "whep_restricted_publish"
+  )
+
+  # 4. Restricted shares whose year does not match (empty-proto return) still taint
+  sh_other_yr <- dplyr::mutate(sh_cls, year = 1995L)
+  out_miss <- testthat::with_mocked_bindings(
+    read_admin_shares = function(...) {
+      list(
+        shares = sh_other_yr,
+        excluded = tibble::tibble(),
+        not_shipped = character()
+      )
+    },
+    suppressMessages(whep::build_gridded_livestock(
+      fix$livestock_data[1L, ],
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      cg_d1,
+      admin_shares = NULL,
+      level = 1L
+    ))
+  )
+  expect_identical(whep::whep_data_access(out_miss), "restricted")
+
+  # 5. Legacy mode with admin_shares = NULL loading restricted shares
+  cg_leg_d1 <- dplyr::mutate(
+    country_grid,
+    level_polity_code = paste0(
+      "U-",
+      .data$area_code,
+      "-",
+      seq_len(nrow(country_grid))
+    ),
+    level = 1L
+  )
+  sh_leg_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~area_code, ~level_polity_code, ~species_group, ~indicator_used, ~value,
+    2000L,         1L, "U-1-1",            "cattle",       "head_count",      5000,
+    2000L,         1L, "U-1-2",            "cattle",       "head_count",      5000
+  ))
+  out_leg_d1 <- testthat::with_mocked_bindings(
+    read_admin_shares = function(...) {
+      list(
+        shares = sh_leg_r,
+        excluded = tibble::tibble(),
+        not_shipped = character()
+      )
+    },
+    suppressMessages(whep::build_gridded_livestock(
+      livestock_data,
+      gridded_pasture,
+      gridded_cropland,
+      cg_leg_d1,
+      admin_shares = NULL,
+      level = 1L
+    ))
+  )
+  expect_identical(whep::whep_data_access(out_leg_d1), "restricted")
+  expect_error(
+    whep::whep_assert_publishable(out_leg_d1),
+    class = "whep_restricted_publish"
+  )
+
+  # 6. Column-only data_access = "restricted" on livestock_data survives remap summarise
+  ls_1961_col <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads, ~data_access,
+    1961L, "BDI-1922-1962", "cattle",         1200, "restricted",
+    1961L, "RWA-1922-1962", "cattle",          800, "restricted"
+  )
+  cg_1961 <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~cell_area_frac,
+    29.75, -2.25, "RWB-1922-1962", 1961L,               1
+  )
+  p_1961 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    29.75, -2.25, 1961L,         500,           100
+  )
+  c_1961 <- dplyr::transmute(p_1961, lon, lat, year, cropland_ha = 300)
+  out_remap_col <- suppressMessages(whep::build_gridded_livestock(
+    ls_1961_col,
+    p_1961,
+    c_1961,
+    cg_1961
+  ))
+  expect_identical(whep::whep_data_access(out_remap_col), "restricted")
+})
+
+test_that("data.table inputs match tibble outputs without mutating or leaking DT attributes", {
+  fix <- .sl_nat_fixture()
+  sp <- tibble::tribble(
+    ~species_group, ~spatial_proxy,
+    "cattle",       "pasture",
+    "camels",       "rangeland",
+    "pigs",         "cropland",
+    "other",        "mixed"
+  )
+  mp <- tibble::tribble(
+    ~lon,  ~lat, ~manure_intensity,
+    0.25, 50.25,               1.0,
+    0.75, 50.25,               0.5
+  )
+  gp <- tibble::tribble(
+    ~lon,  ~lat, ~grass_npp,
+    0.25, 50.25,        300,
+    0.75, 50.25,        200
+  )
+
+  ref <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data,
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid,
+    species_proxy = sp,
+    manure_pattern = mp,
+    grass_productivity = gp
+  ))
+
+  # 1. Unkeyed data.table for all inputs in native mode
+  dt_ls <- data.table::as.data.table(fix$livestock_data)
+  dt_gp <- data.table::as.data.table(fix$gridded_pasture)
+  dt_gc <- data.table::as.data.table(fix$gridded_cropland)
+  dt_cg <- data.table::as.data.table(fix$country_grid)
+  dt_sp <- data.table::as.data.table(sp)
+  dt_mp <- data.table::as.data.table(mp)
+  dt_gr <- data.table::as.data.table(gp)
+
+  snap_ls <- serialize(dt_ls, NULL)
+  snap_cg <- serialize(dt_cg, NULL)
+  out_dt <- suppressMessages(whep::build_gridded_livestock(
+    dt_ls,
+    dt_gp,
+    dt_gc,
+    dt_cg,
+    species_proxy = dt_sp,
+    manure_pattern = dt_mp,
+    grass_productivity = dt_gr
+  ))
+  expect_identical(out_dt, ref)
+  expect_false(data.table::is.data.table(out_dt))
+  expect_setequal(names(attributes(out_dt)), c("names", "row.names", "class"))
+  expect_identical(serialize(dt_ls, NULL), snap_ls)
+  expect_identical(serialize(dt_cg, NULL), snap_cg)
+
+  # 2. Keyed + indexed data.table inputs: identical result, zero DT attrs leaked
+  dt_ls_k <- data.table::copy(dt_ls)
+  data.table::setkey(dt_ls_k, polity_code)
+  data.table::setindex(dt_ls_k, species_group)
+  dt_cg_k <- data.table::copy(dt_cg)
+  data.table::setkey(dt_cg_k, polity_code)
+  data.table::setindex(dt_cg_k, lon)
+
+  out_dt_k <- suppressMessages(whep::build_gridded_livestock(
+    dt_ls_k,
+    dt_gp,
+    dt_gc,
+    dt_cg_k,
+    species_proxy = dt_sp,
+    manure_pattern = dt_mp,
+    grass_productivity = dt_gr
+  ))
+  expect_identical(out_dt_k, ref)
+  expect_setequal(names(attributes(out_dt_k)), c("names", "row.names", "class"))
+
+  # 3. Keyed data.table with duplicate keys still aborts with whep_polity_key
+  dt_dup_k <- data.table::as.data.table(
+    dplyr::bind_rows(fix$livestock_data[1L, ], fix$livestock_data[1L, ])
+  )
+  data.table::setkey(dt_dup_k, polity_code)
+  expect_error(
+    whep::build_gridded_livestock(
+      dt_dup_k,
+      dt_gp,
+      dt_gc,
+      dt_cg
+    ),
+    class = "whep_polity_key"
+  )
+
+  # 4. Restricted keyed data.table preserves restricted mark with zero DT attrs
+  dt_ls_r <- whep:::.mark_restricted_derived(data.table::copy(dt_ls_k))
+  out_dt_r <- suppressMessages(whep::build_gridded_livestock(
+    dt_ls_r,
+    dt_gp,
+    dt_gc,
+    dt_cg_k
+  ))
+  expect_identical(whep::whep_data_access(out_dt_r), "restricted")
+  expect_false(any(
+    c(".internal.selfref", "sorted", "index") %in% names(attributes(out_dt_r))
+  ))
+
+  # 5. Depth-1 level = 1L with data.table livestock_data, country_grid, admin_shares
+  cg_d1 <- dplyr::mutate(
+    fix$country_grid,
+    level_polity_code = c("AAA-A1-1900-2025", "AAA-A2-1900-2025"),
+    level = 1L
+  )
+  sh_d1 <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~species_group, ~indicator_used, ~value,
+    2000L, "AAA-1900-2025", "AAA-A1-1900-2025", "cattle",       "head_count",      6000,
+    2000L, "AAA-1900-2025", "AAA-A2-1900-2025", "cattle",       "head_count",      4000
+  )
+  ref_d1 <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data[1L, ],
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    cg_d1,
+    admin_shares = sh_d1,
+    level = 1L
+  ))
+  out_dt_d1 <- suppressMessages(whep::build_gridded_livestock(
+    data.table::as.data.table(fix$livestock_data[1L, ]),
+    dt_gp,
+    dt_gc,
+    data.table::as.data.table(cg_d1),
+    admin_shares = data.table::as.data.table(sh_d1),
+    level = 1L
+  ))
+  expect_identical(out_dt_d1, ref_d1)
+  expect_setequal(
+    names(attributes(out_dt_d1)),
+    c("names", "row.names", "class")
+  )
+
+  # 6. Direct private helper calls with unkeyed data.table inputs do not crash
+  dup_grid_dt <- data.table::data.table(
+    lon = c(0.25, 0.25),
+    lat = c(50.25, 50.25),
+    polity_code = c("AAA-1900-2025", "AAA-1900-2025"),
+    year = c(2000L, 2000L),
+    cell_area_frac = c(0.4, 0.6)
+  )
+  col_dt <- whep:::.livestock_collapse_grid(dup_grid_dt)
+  expect_equal(nrow(col_dt), 1L)
+  expect_equal(col_dt$cell_area_frac, 1.0, tolerance = 1e-12)
+  expect_false(data.table::is.data.table(col_dt))
+
+  expect_no_error(whep:::.check_livestock_polity_keys(dt_ls, dt_cg, "grid"))
+  expect_no_error(whep:::.check_livestock_polity_grid(dt_ls, dt_cg))
+  sh_dt <- data.table::data.table(
+    year = c(2000L, 2000L),
+    polity_code = c("AAA-1900-2025", "AAA-1900-2025"),
+    level_polity_code = c("AAA-A1-1900-2025", "AAA-A2-1900-2025"),
+    species_group = c("cattle", "cattle"),
+    value = c(100, 200),
+    share_reported = c(NA_real_, NA_real_)
+  )
+  expect_no_error(whep:::.resolve_livestock_sources(sh_dt))
+  expect_no_error(whep:::.check_livestock_shares_key(sh_dt))
+})
