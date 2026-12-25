@@ -1473,3 +1473,238 @@ testthat::test_that("MANNER bin helpers, species fallbacks, vector/0-row n_appli
     )
   }
 })
+
+# Regression tests for mechanical bugs (W679 Bugs 8-12, 14) ------------------
+
+testthat::test_that(".manner_rainfall_class vectorizes rainfall_mm and irrigated identically to scalar", {
+  r_vec <- c(0, 40, 80, 150)
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(r_vec, FALSE),
+    c("noraindry", "norainmoderate", "lightrainwet", "heavyrainwet")
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(r_vec, FALSE),
+    vapply(r_vec, \(r) whep:::.manner_rainfall_class(r, FALSE), character(1L))
+  )
+
+  # Elementwise irrigated (vector irrigated with vector and scalar rainfall_mm)
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(c(0, 0, 60, 60), c(TRUE, FALSE, TRUE, FALSE)),
+    c("norainwet", "noraindry", "lightrainwet", "lightrainmoderate")
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(40, c(TRUE, FALSE)),
+    c("norainwet", "norainmoderate")
+  )
+
+  # NA handling matches scalar branch elementwise
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(
+      c(NA_real_, NA_real_, 40),
+      c(FALSE, TRUE, NA)
+    ),
+    c("noraindry", "norainwet", "norainmoderate")
+  )
+
+  # Incompatible non-unit lengths abort cleanly
+  testthat::expect_error(
+    whep:::.manner_rainfall_class(c(0, 40), c(TRUE, FALSE, TRUE)),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("calculate_manner_nh3_default scales vector n_applied_t linearly without corruption", {
+  drv <- list(
+    rainfall_mm = 40,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    system = "Arable",
+    temp_c = 15,
+    species = "Cattle"
+  )
+  r10 <- whep::calculate_manner_nh3_default(10, "cattle_slurry", drv)
+  r20 <- whep::calculate_manner_nh3_default(20, "cattle_slurry", drv)
+  r30 <- whep::calculate_manner_nh3_default(30, "cattle_slurry", drv)
+
+  testthat::expect_no_warning(
+    out2 <- whep::calculate_manner_nh3_default(c(10, 20), "cattle_slurry", drv)
+  )
+  testthat::expect_identical(nrow(out2), 2L)
+  testthat::expect_equal(out2$ef, c(r10$ef, r20$ef), tolerance = 1e-12)
+  testthat::expect_equal(
+    out2$nh3_n_t,
+    c(r10$nh3_n_t, r20$nh3_n_t),
+    tolerance = 1e-12
+  )
+
+  # Length 3 (not a divisor of 4-row mix) must emit zero recycling warnings
+  testthat::expect_no_warning(
+    out3 <- whep::calculate_manner_nh3_default(
+      c(10, 20, 30),
+      "cattle_slurry",
+      drv
+    )
+  )
+  testthat::expect_identical(nrow(out3), 3L)
+  testthat::expect_equal(
+    out3$nh3_n_t,
+    c(r10$nh3_n_t, r20$nh3_n_t, r30$nh3_n_t),
+    tolerance = 1e-12
+  )
+
+  # NA element stays NA without corrupting sibling elements
+  out_na <- whep::calculate_manner_nh3_default(
+    c(0, 10, NA_real_),
+    "cattle_slurry",
+    drv
+  )
+  testthat::expect_equal(out_na$nh3_n_t[1:2], c(0, r10$nh3_n_t))
+  testthat::expect_true(is.na(out_na$nh3_n_t[[3L]]))
+})
+
+testthat::test_that("unknown or missing technique and species abort loudly in MANNER", {
+  org_d <- list(
+    rainfall_mm = 40,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf,
+    species = "Cattle"
+  )
+  def_d <- org_d[setdiff(names(org_d), c("technique", "incorporation_delay_h"))]
+
+  # Unknown, omitted (NULL), and NA technique must abort
+  for (bad_tech in list("Broadcats", NULL, NA_character_, "", 123)) {
+    drv_bad <- org_d
+    drv_bad$technique <- bad_tech
+    testthat::expect_error(
+      whep::calculate_manner_nh3(10, "cattle_slurry", drv_bad),
+      class = "rlang_error"
+    )
+  }
+
+  # Unknown species (and species absent from Liquid stream) must abort in both
+  for (bad_sp in list("Alpaca", "", 123, c("Cattle", "Pigs"))) {
+    drv_o <- org_d
+    drv_o$species <- bad_sp
+    drv_d <- def_d
+    drv_d$species <- bad_sp
+    testthat::expect_error(
+      whep::calculate_manner_nh3(10, "FYM", drv_o),
+      class = "rlang_error"
+    )
+    testthat::expect_error(
+      whep::calculate_manner_nh3_default(10, "FYM", drv_d),
+      class = "rlang_error"
+    )
+  }
+  testthat::expect_error(
+    whep::calculate_manner_nh3(
+      10,
+      "cattle_slurry",
+      utils::modifyList(org_d, list(species = "Sheep"))
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_manner_nh3_default(
+      10,
+      "cattle_slurry",
+      utils::modifyList(def_d, list(species = "Sheep"))
+    ),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("omitted temp_c_annual_mean aborts for anomaly-form synthetic fertilisers", {
+  no_tca <- list(
+    soil_ph = 6,
+    rate_kg_ha = 50,
+    rainfall_mm = 0,
+    irrigated = FALSE,
+    temp_c = 12
+  )
+  for (fk in c("AN", "CAN", "AS")) {
+    testthat::expect_error(
+      whep::calculate_manner_nh3(10, fk, no_tca),
+      class = "rlang_error"
+    )
+  }
+  # Calcareous AS under source_port uses anomaly form and must also abort
+  testthat::expect_error(
+    whep::calculate_manner_nh3(
+      10,
+      "AS",
+      utils::modifyList(no_tca, list(soil_ph = 7.8)),
+      temp_method = "source_port"
+    ),
+    class = "rlang_error"
+  )
+  # Absolute-form Urea and calcareous AS (misselbrook_2004) do not require it
+  testthat::expect_identical(
+    nrow(whep::calculate_manner_nh3(10, "Urea", no_tca)),
+    1L
+  )
+  testthat::expect_identical(
+    nrow(whep::calculate_manner_nh3(
+      10,
+      "AS",
+      utils::modifyList(no_tca, list(soil_ph = 7.8))
+    )),
+    1L
+  )
+})
+
+testthat::test_that(".manner_ph_class and .manner_inc_from_entry validate invalid inputs cleanly", {
+  for (bad_ph in list(NA_real_, NaN, NULL, numeric(0L), Inf, c(6, 8), "6")) {
+    testthat::expect_error(
+      whep:::.manner_ph_class(bad_ph),
+      class = "rlang_error"
+    )
+  }
+
+  # Omitted incorporation_delay_h and invalid values abort with cli::cli_abort
+  org_no_inc <- list(
+    rainfall_mm = 40,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    species = "Cattle"
+  )
+  testthat::expect_error(
+    whep::calculate_manner_nh3(10, "cattle_slurry", org_no_inc),
+    class = "rlang_error"
+  )
+  for (bad_inc in list(NULL, NaN, -Inf, -1, "24", c(2, 24), TRUE)) {
+    drv <- org_no_inc
+    drv$incorporation_delay_h <- bad_inc
+    testthat::expect_error(
+      whep::calculate_manner_nh3(10, "cattle_slurry", drv),
+      class = "rlang_error"
+    )
+  }
+})
+
+testthat::test_that("calculate_manner_nh3(example = TRUE) matches real synthetic schema including method_manner_temp", {
+  ex <- whep::calculate_manner_nh3(example = TRUE)
+  real <- whep::calculate_manner_nh3(
+    10,
+    "Urea",
+    list(
+      soil_ph = 6,
+      rate_kg_ha = 50,
+      rainfall_mm = 0,
+      irrigated = FALSE,
+      temp_c = 8.4,
+      temp_c_annual_mean = 8.4
+    )
+  )
+  testthat::expect_identical(names(ex), names(real))
+  testthat::expect_identical(ex$method_manner_temp, "misselbrook_2004")
+  testthat::expect_equal(ex$ef, real$ef, tolerance = 1e-9)
+  testthat::expect_equal(ex$nh3_n_t, real$nh3_n_t, tolerance = 1e-9)
+})
