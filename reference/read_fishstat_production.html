@@ -9,11 +9,11 @@ crocodiles) and recording the excluded counts on the non_mass_excluded
 and provenance attributes.
 Resolves source reporters to year-aware canonical WHEP polity_code values
 at Boundary 1 using CL_FI_COUNTRY_GROUPS.csv, add_polity_code()
-(backcast_anchor = -Inf), and resolve_polity_label() (back_cast = FALSE)
-for non-FAOSTAT territories and genuine pre-1961 observations outside the
-1961+ FAOSTAT crosswalk window. Unresolved reporter-years stay visibly
-labelled with polity_code = NA and coverage_status (&quot;polity_not_live&quot;
-or &quot;area_unresolved&quot;) unless include_unresolved = FALSE.
+(backcast_anchor = -Inf), and resolve_polity_label() (source = &quot;fishstat&quot;, back_cast = FALSE) for non-FAOSTAT territories and
+observations outside FAOSTAT's live crosswalk spans. Unresolved
+reporter-years stay visibly labelled with polity_code = NA and
+coverage_status (&quot;polity_not_live&quot; or &quot;area_unresolved&quot;) unless
+include_unresolved = FALSE.
 Obtain the archive reproducibly via
 inst/scripts/download/download_fishstat_production.R."><meta property="og:description" content="Reads a locally extracted FAO FishStat Global Production archive
 (GlobalProduction_2026.1.0.zip, covering capture and aquaculture
@@ -25,11 +25,11 @@ crocodiles) and recording the excluded counts on the non_mass_excluded
 and provenance attributes.
 Resolves source reporters to year-aware canonical WHEP polity_code values
 at Boundary 1 using CL_FI_COUNTRY_GROUPS.csv, add_polity_code()
-(backcast_anchor = -Inf), and resolve_polity_label() (back_cast = FALSE)
-for non-FAOSTAT territories and genuine pre-1961 observations outside the
-1961+ FAOSTAT crosswalk window. Unresolved reporter-years stay visibly
-labelled with polity_code = NA and coverage_status (&quot;polity_not_live&quot;
-or &quot;area_unresolved&quot;) unless include_unresolved = FALSE.
+(backcast_anchor = -Inf), and resolve_polity_label() (source = &quot;fishstat&quot;, back_cast = FALSE) for non-FAOSTAT territories and
+observations outside FAOSTAT's live crosswalk spans. Unresolved
+reporter-years stay visibly labelled with polity_code = NA and
+coverage_status (&quot;polity_not_live&quot; or &quot;area_unresolved&quot;) unless
+include_unresolved = FALSE.
 Obtain the archive reproducibly via
 inst/scripts/download/download_fishstat_production.R."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
@@ -81,11 +81,11 @@ crocodiles) and recording the excluded counts on the <code>non_mass_excluded</co
 and <code>provenance</code> attributes.</p>
 <p>Resolves source reporters to year-aware canonical WHEP <code>polity_code</code> values
 at Boundary 1 using <code>CL_FI_COUNTRY_GROUPS.csv</code>, <code><a href="add_polity_code.html">add_polity_code()</a></code>
-(<code>backcast_anchor = -Inf</code>), and <code><a href="resolve_polity_label.html">resolve_polity_label()</a></code> (<code>back_cast = FALSE</code>)
-for non-FAOSTAT territories and genuine pre-1961 observations outside the
-1961+ FAOSTAT crosswalk window. Unresolved reporter-years stay visibly
-labelled with <code>polity_code = NA</code> and <code>coverage_status</code> (<code>"polity_not_live"</code>
-or <code>"area_unresolved"</code>) unless <code>include_unresolved = FALSE</code>.</p>
+(<code>backcast_anchor = -Inf</code>), and <code><a href="resolve_polity_label.html">resolve_polity_label()</a></code> (<code>source = "fishstat"</code>, <code>back_cast = FALSE</code>) for non-FAOSTAT territories and
+observations outside FAOSTAT's live crosswalk spans. Unresolved
+reporter-years stay visibly labelled with <code>polity_code = NA</code> and
+<code>coverage_status</code> (<code>"polity_not_live"</code> or <code>"area_unresolved"</code>) unless
+<code>include_unresolved = FALSE</code>.</p>
 <p>Obtain the archive reproducibly via
 <code>inst/scripts/download/download_fishstat_production.R</code>.</p>
     </div>

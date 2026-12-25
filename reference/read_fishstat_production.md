@@ -14,8 +14,8 @@ values at Boundary 1 using `CL_FI_COUNTRY_GROUPS.csv`,
 [`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md)
 (`backcast_anchor = -Inf`), and
 [`resolve_polity_label()`](https://eduaguilera.github.io/whep/reference/resolve_polity_label.md)
-(`back_cast = FALSE`) for non-FAOSTAT territories and genuine pre-1961
-observations outside the 1961+ FAOSTAT crosswalk window. Unresolved
+(`source = "fishstat"`, `back_cast = FALSE`) for non-FAOSTAT territories
+and observations outside FAOSTAT's live crosswalk spans. Unresolved
 reporter-years stay visibly labelled with `polity_code = NA` and
 `coverage_status` (`"polity_not_live"` or `"area_unresolved"`) unless
 `include_unresolved = FALSE`.
