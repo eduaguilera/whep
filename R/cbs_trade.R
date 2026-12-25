@@ -2088,36 +2088,6 @@
     trade_value > 0
 }
 
-# Say out loud how much trade the kept zeros discard, whichever branch is
-# selected. Under `"keep"` this is the only trace the loss leaves: the rows do
-# not go missing, they just stay at zero, so nothing downstream can tell them
-# apart from a genuine absence of trade.
-.report_trade_zero_conflicts <- function(wide) {
-  conflicts <- .count_trade_zero_conflicts(wide)
-  if (conflicts$pairs == 0L) {
-    return(invisible(wide))
-  }
-  pairs <- conflicts$pairs
-  tonnes <- round(conflicts$tonnes)
-  cli::cli_alert_info(
-    "CBS trade zeros against a positive trade record: \\
-     {pairs} key{?s}, {tonnes} tonnes."
-  )
-  invisible(wide)
-}
-
-# One count over both elements. `NA` is not a conflict -- that is the case
-# `coalesce()` already fills.
-.count_trade_zero_conflicts <- function(wide) {
-  hit_import <- .is_trade_zero_conflict(wide$import, wide$fao_trade_import)
-  hit_export <- .is_trade_zero_conflict(wide$export, wide$fao_trade_export)
-  list(
-    pairs = sum(hit_import) + sum(hit_export),
-    tonnes = sum(wide$fao_trade_import[hit_import]) +
-      sum(wide$fao_trade_export[hit_export])
-  )
-}
-
 # -- Impute trade + domestic supply --------------------------------------------
 
 .cbs_impute_trade <- function(
