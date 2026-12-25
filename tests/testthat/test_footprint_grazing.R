@@ -1297,3 +1297,259 @@ testthat::test_that("build_grazing_feed_footprint propagates restricted provenan
   )
   testthat::expect_identical(alloc_rpc, alloc_pol)
 })
+
+# Regression tests for bugs 8-13 cataloged in #2158 ---------------------------
+
+testthat::test_that("build_grazing_feed_footprint ignores NA co-producer production consistently", {
+  testthat::expect_warning(
+    fp <- whep::build_grazing_feed_footprint(
+      year = 2010L,
+      data = list(
+        grass_land = tibble::tibble(
+          year = 2010L,
+          polity_code = "AUS-1901-2025",
+          value = 200
+        ),
+        grazer_intake = tibble::tibble(
+          year = 2010L,
+          polity_code = "AUS-1901-2025",
+          live_anim_code = c(960L, 961L),
+          value = c(50, 50)
+        ),
+        livestock_production = tibble::tibble(
+          year = 2010L,
+          polity_code = "AUS-1901-2025",
+          live_anim_code = c(960L, 961L),
+          item_cbs_code = c(2731L, 2731L),
+          value = c(100, NA_real_)
+        ),
+        trade = tibble::tibble(
+          polity_code = "AUS-1901-2025",
+          partner_polity_code = "CHN-1950-2025",
+          item_cbs_code = 2731L,
+          value = 40
+        )
+      )
+    ),
+    "50% of grazing land"
+  )
+  fp <- dplyr::arrange(fp, .data$polity_code)
+
+  testthat::expect_identical(
+    fp$polity_code,
+    c("AUS-1901-2025", "CHN-1950-2025")
+  )
+  testthat::expect_equal(fp$value, c(60, 40), tolerance = 1e-12)
+  testthat::expect_equal(sum(fp$value), 100, tolerance = 1e-12)
+})
+
+testthat::test_that(".warn_unattributed_land counts unique countries across pooled grass rows", {
+  gl_one <- tibble::tibble(
+    year = c(2010L, 2010L, 2010L),
+    polity_code = c("AUS-1901-2025", "ISL-1944-2025", "ISL-1944-2025"),
+    value = c(100, 25, 25)
+  )
+  gi <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    live_anim_code = 961L,
+    value = 80
+  )
+  testthat::expect_warning(
+    whep:::.warn_unattributed_land(gl_one, gi),
+    "33.3% of grazing land is in 1 country"
+  )
+
+  gl_two <- tibble::tibble(
+    year = rep(2010L, 4L),
+    polity_code = c(
+      "AUS-1901-2025",
+      "ISL-1944-2025",
+      "ISL-1944-2025",
+      "NOR-1905-2025"
+    ),
+    value = c(100, 20, 30, 50)
+  )
+  testthat::expect_warning(
+    whep:::.warn_unattributed_land(gl_two, gi),
+    "50% of grazing land is in 2 countries"
+  )
+})
+
+testthat::test_that("build_grazing_feed_footprint validates required columns before warning", {
+  base_data <- list(
+    grass_land = tibble::tibble(
+      year = 2010L,
+      polity_code = "AUS-1901-2025",
+      value = 100
+    ),
+    grazer_intake = tibble::tibble(
+      year = 2010L,
+      polity_code = "AUS-1901-2025",
+      live_anim_code = 960L,
+      value = 10
+    ),
+    livestock_production = tibble::tibble(
+      year = 2010L,
+      polity_code = "AUS-1901-2025",
+      live_anim_code = 960L,
+      item_cbs_code = 2731L,
+      value = 10
+    ),
+    trade = tibble::tibble(
+      polity_code = "AUS-1901-2025",
+      partner_polity_code = "CHN-1950-2025",
+      item_cbs_code = 2731L,
+      value = 0
+    )
+  )
+
+  d_no_gl <- base_data
+  d_no_gl$grass_land <- dplyr::select(d_no_gl$grass_land, -"polity_code")
+  testthat::expect_error(
+    whep::build_grazing_feed_footprint(year = 2010L, data = d_no_gl),
+    "grass_land.*polity_code"
+  )
+
+  d_no_gi <- base_data
+  d_no_gi$grazer_intake <- dplyr::select(d_no_gi$grazer_intake, -"polity_code")
+  testthat::expect_error(
+    whep::build_grazing_feed_footprint(year = 2010L, data = d_no_gi),
+    "grazer_intake.*polity_code"
+  )
+})
+
+testthat::test_that("grazing allocation and footprint reject infinite values in inputs", {
+  gl <- tibble::tibble(year = 2010L, polity_code = "AUS-1901-2025", value = 100)
+  gi <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    live_anim_code = c(960L, 976L),
+    value = c(75, 25)
+  )
+  lp <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    live_anim_code = c(960L, 976L),
+    item_cbs_code = c(2848L, 2732L),
+    value = c(10, 10)
+  )
+  tr <- tibble::tibble(
+    polity_code = "AUS-1901-2025",
+    partner_polity_code = "CHN-1950-2025",
+    item_cbs_code = 2848L,
+    value = 0
+  )
+
+  for (bad_v in c(Inf, -Inf)) {
+    testthat::expect_error(
+      whep::allocate_grazing_to_products(
+        dplyr::mutate(gl, value = bad_v),
+        gi,
+        lp
+      ),
+      class = "whep_grazing_nonfinite"
+    )
+    testthat::expect_error(
+      whep::allocate_grazing_to_products(
+        gl,
+        dplyr::mutate(gi, value = c(bad_v, 25)),
+        lp
+      ),
+      class = "whep_grazing_nonfinite"
+    )
+    testthat::expect_error(
+      whep::allocate_grazing_to_products(
+        gl,
+        gi,
+        dplyr::mutate(lp, value = c(bad_v, 10))
+      ),
+      class = "whep_grazing_nonfinite"
+    )
+    testthat::expect_error(
+      whep::build_grazing_feed_footprint(
+        year = 2010L,
+        data = list(
+          grass_land = gl,
+          grazer_intake = dplyr::mutate(gi, value = c(bad_v, 25)),
+          livestock_production = lp,
+          trade = tr
+        )
+      ),
+      class = "whep_grazing_nonfinite"
+    )
+  }
+})
+
+testthat::test_that("build_grazing_feed_footprint filters multi-year injected data to target year", {
+  tag <- tibble::tibble(data_access = "restricted")
+  gl_multi <- tibble::tibble(
+    year = c(2010L, 2011L),
+    polity_code = "AUS-1901-2025",
+    value = c(100, 200)
+  ) |>
+    whep::whep_carry_access(tag)
+  gi_multi <- tibble::tibble(
+    year = c(2010L, 2011L),
+    polity_code = "AUS-1901-2025",
+    live_anim_code = 961L,
+    value = c(50, 50)
+  )
+  lp_multi <- tibble::tibble(
+    year = c(2010L, 2011L),
+    polity_code = "AUS-1901-2025",
+    live_anim_code = 961L,
+    item_cbs_code = 2731L,
+    value = c(100, 100)
+  )
+  tr_multi <- tibble::tibble(
+    year = c(2010L, 2011L),
+    polity_code = "AUS-1901-2025",
+    partner_polity_code = "CHN-1950-2025",
+    item_cbs_code = 2731L,
+    value = c(40, 20)
+  )
+
+  fp_10 <- whep::build_grazing_feed_footprint(
+    year = 2010L,
+    data = list(
+      grass_land = gl_multi,
+      grazer_intake = gi_multi,
+      livestock_production = lp_multi,
+      trade = tr_multi
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_equal(sum(fp_10$value), 100, tolerance = 1e-12)
+  testthat::expect_equal(fp_10$value, c(60, 40), tolerance = 1e-12)
+  testthat::expect_identical(whep::whep_data_access(fp_10), "restricted")
+
+  fp_11 <- whep::build_grazing_feed_footprint(
+    year = 2011L,
+    data = list(
+      grass_land = gl_multi,
+      grazer_intake = gi_multi,
+      livestock_production = lp_multi,
+      trade = tr_multi
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_equal(sum(fp_11$value), 200, tolerance = 1e-12)
+  testthat::expect_equal(fp_11$value, c(160, 40), tolerance = 1e-12)
+})
+
+testthat::test_that("build_grazing_feed_footprint rejects infinite year values before calling builders", {
+  testthat::local_mocked_bindings(
+    build_grassland_land_extension = function(...) {
+      cli::cli_abort("upstream_builder_reached")
+    }
+  )
+  for (bad_yr in c(Inf, -Inf)) {
+    testthat::expect_error(
+      whep::build_grazing_feed_footprint(year = bad_yr),
+      "finite"
+    )
+  }
+})

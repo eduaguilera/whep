@@ -833,3 +833,225 @@ testthat::test_that("build_protein_requirement handles NA pop, age_span clamping
     testthat::expect_equal(all_avg[[col]], all_safe[[col]], tolerance = 1e-12)
   }
 })
+
+# Regression tests for bugs 16-20 cataloged in #2158 --------------------------
+
+testthat::test_that("build_protein_requirement validates protein_requirement columns and 0-row coefs", {
+  pop_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~age_start, ~age_span, ~sex, ~population,
+    2010L, "AUS-1901-2025", 30L,        5L,        "m",  500
+  )
+  coefs_pkg <- whep::whep_coef_table("protein_requirement")
+
+  for (col in c("year_from", "year_to", "sex", "avg_req_g_day")) {
+    testthat::expect_error(
+      whep::build_protein_requirement(
+        data = list(
+          population_age = pop_pol,
+          protein_requirement = dplyr::select(coefs_pkg, -dplyr::all_of(col))
+        ),
+        requirement = "average"
+      ),
+      col
+    )
+  }
+  testthat::expect_error(
+    whep::build_protein_requirement(
+      data = list(
+        population_age = pop_pol,
+        protein_requirement = dplyr::select(coefs_pkg, -"safe_req_g_day")
+      ),
+      requirement = "safe"
+    ),
+    "safe_req_g_day"
+  )
+
+  # 0-row protein_requirement alongside 0-row population_age succeeds cleanly.
+  pop0 <- pop_pol[0L, ]
+  coefs0 <- coefs_pkg[0L, ]
+  out0 <- testthat::expect_no_warning(
+    whep::build_protein_requirement(
+      data = list(population_age = pop0, protein_requirement = coefs0)
+    )
+  )
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_null(attr(out0, ".internal.selfref"))
+
+  # 0-row protein_requirement with non-empty population aborts naming ages.
+  testthat::expect_error(
+    whep::build_protein_requirement(
+      data = list(population_age = pop_pol, protein_requirement = coefs0)
+    ),
+    "No protein requirement for ages"
+  )
+})
+
+testthat::test_that("build_protein_requirement handles 0-row protein_scoring_pattern cleanly", {
+  pop0 <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    age_start = integer(),
+    age_span = integer(),
+    sex = character(),
+    population = numeric()
+  )
+  pat0 <- whep::whep_coef_table("protein_scoring_pattern")[0L, ]
+  out0 <- testthat::expect_no_warning(
+    whep::build_protein_requirement(
+      data = list(population_age = pop0, protein_scoring_pattern = pat0)
+    )
+  )
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_null(attr(out0, ".internal.selfref"))
+})
+
+testthat::test_that("build_protein_requirement rejects non-finite age_start or age_span cleanly", {
+  for (bad_v in c(NA_real_, NaN, Inf, -Inf)) {
+    pop_as <- tibble::tibble(
+      year = 2010L,
+      polity_code = "AUS-1901-2025",
+      age_start = bad_v,
+      age_span = 5L,
+      sex = "m",
+      population = 500
+    )
+    testthat::expect_error(
+      whep::build_protein_requirement(data = list(population_age = pop_as)),
+      class = "whep_pr_invalid_age"
+    )
+
+    pop_sp <- tibble::tibble(
+      year = 2010L,
+      polity_code = "AUS-1901-2025",
+      age_start = 30L,
+      age_span = bad_v,
+      sex = "m",
+      population = 500
+    )
+    testthat::expect_error(
+      whep::build_protein_requirement(data = list(population_age = pop_sp)),
+      class = "whep_pr_invalid_age"
+    )
+  }
+})
+
+testthat::test_that("build_protein_requirement aborts when protein_scoring_pattern omits ages", {
+  pop_multi <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    age_start = 30L,
+    age_span = 5L,
+    sex = "m",
+    population = 500
+  )
+  pop_single <- dplyr::mutate(pop_multi, age_span = 1L)
+  pat_short <- dplyr::filter(
+    whep::whep_coef_table("protein_scoring_pattern"),
+    .data$year_to < 19L
+  )
+
+  testthat::expect_error(
+    whep::build_protein_requirement(
+      data = list(
+        population_age = pop_multi,
+        protein_scoring_pattern = pat_short
+      )
+    ),
+    class = "whep_pr_uncovered_pattern_age"
+  )
+  testthat::expect_error(
+    whep::build_protein_requirement(
+      data = list(
+        population_age = pop_single,
+        protein_scoring_pattern = pat_short
+      )
+    ),
+    class = "whep_pr_uncovered_pattern_age"
+  )
+
+  # 0-row scoring pattern with non-empty population also aborts cleanly.
+  pat0 <- pat_short[0L, ]
+  testthat::expect_error(
+    whep::build_protein_requirement(
+      data = list(
+        population_age = pop_multi,
+        protein_scoring_pattern = pat0
+      )
+    ),
+    class = "whep_pr_uncovered_pattern_age"
+  )
+
+  # NA in a single amino acid column aborts cleanly too.
+  pat_na_aa <- whep::whep_coef_table("protein_scoring_pattern") |>
+    dplyr::mutate(
+      lysine_mg_g = dplyr::if_else(
+        .data$year_to >= 19L,
+        NA_real_,
+        .data$lysine_mg_g
+      )
+    )
+  testthat::expect_error(
+    whep::build_protein_requirement(
+      data = list(
+        population_age = pop_single,
+        protein_scoring_pattern = pat_na_aa
+      )
+    ),
+    class = "whep_pr_uncovered_pattern_age"
+  )
+})
+
+testthat::test_that("build_protein_requirement emits NA_real_ on zero population and rejects negative or infinite population", {
+  pop_zero_all <- tibble::tribble(
+    ~year, ~polity_code,    ~age_start, ~age_span, ~sex, ~population,
+    2010L, "AUS-1901-2025", 30L,        5L,        "m",  0,
+    2010L, "AUS-1901-2025", 30L,        5L,        "f",  0,
+    2010L, "BRA-1909-2025", 30L,        5L,        "m",  500
+  )
+  out0 <- whep::build_protein_requirement(
+    data = list(population_age = pop_zero_all)
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_equal(out0$population, c(0, 500))
+  testthat::expect_true(
+    is.na(out0$requirement_g_cap_day[[1L]]) &&
+      !is.nan(out0$requirement_g_cap_day[[1L]])
+  )
+  for (col in c(
+    "lysine_mg_g",
+    "saa_mg_g",
+    "threonine_mg_g",
+    "tryptophan_mg_g"
+  )) {
+    testthat::expect_true(
+      is.na(out0[[col]][[1L]]) && !is.nan(out0[[col]][[1L]])
+    )
+  }
+  testthat::expect_equal(out0$requirement_g_cap_day[[2L]], 36.30)
+
+  pop_cancel <- tibble::tribble(
+    ~year, ~polity_code,    ~age_start, ~age_span, ~sex, ~population,
+    2010L, "AUS-1901-2025", 30L,        5L,        "m",  500,
+    2010L, "AUS-1901-2025", 4L,         3L,        "m",  -500
+  )
+  testthat::expect_error(
+    whep::build_protein_requirement(data = list(population_age = pop_cancel)),
+    class = "whep_pr_invalid_population"
+  )
+
+  for (bad_p in c(-10, Inf, -Inf)) {
+    pop_bad <- tibble::tibble(
+      year = 2010L,
+      polity_code = "AUS-1901-2025",
+      age_start = 30L,
+      age_span = 5L,
+      sex = "m",
+      population = bad_p
+    )
+    testthat::expect_error(
+      whep::build_protein_requirement(data = list(population_age = pop_bad)),
+      class = "whep_pr_invalid_population"
+    )
+  }
+})

@@ -96,6 +96,8 @@ build_protein_requirement <- function(
   pattern <- data$protein_scoring_pattern %||%
     whep::whep_coef_table("protein_scoring_pattern")
   .pr_validate_sex(boundary$data)
+  .pr_validate_ages(boundary$data)
+  .pr_validate_population(boundary$data)
 
   by_year <- .pr_requirement_by_year(coefs, requirement) |>
     .pr_attach_pattern(.pr_pattern_by_year(pattern))
@@ -122,6 +124,42 @@ build_protein_requirement <- function(
   }
 }
 
+.pr_validate_ages <- function(population) {
+  for (col in c("age_start", "age_span")) {
+    vals <- population[[col]]
+    if (length(vals) > 0L && (!is.numeric(vals) || any(!is.finite(vals)))) {
+      cli::cli_abort(
+        "{.arg data$population_age} column {.field {col}} must contain \\
+         finite numeric values (no NA/NaN/Inf).",
+        class = "whep_pr_invalid_age"
+      )
+    }
+  }
+  invisible(NULL)
+}
+
+.pr_validate_population <- function(population) {
+  pop <- population$population
+  if (length(pop) == 0L) {
+    return(invisible(NULL))
+  }
+  if (any(is.infinite(pop))) {
+    cli::cli_abort(
+      "{.arg data$population_age} column {.field population} must not \\
+       contain infinite values.",
+      class = "whep_pr_invalid_population"
+    )
+  }
+  if (any(!is.na(pop) & pop < 0)) {
+    cli::cli_abort(
+      "{.arg data$population_age} column {.field population} must be \\
+       non-negative.",
+      class = "whep_pr_invalid_population"
+    )
+  }
+  invisible(NULL)
+}
+
 # One requirement per single year of age and sex, expanded from the TRS 935
 # classes over their integer year-of-age bounds.
 #
@@ -136,6 +174,21 @@ build_protein_requirement <- function(
     "avg_req_g_day"
   } else {
     "safe_req_g_day"
+  }
+  .check_columns(
+    coefs,
+    c("year_from", "year_to", "sex", column),
+    "data$protein_requirement"
+  )
+  if (nrow(coefs) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        age = integer(0L),
+        sex = character(0L),
+        requirement_g_day = numeric(0L)
+      ),
+      nrow = 0L
+    ))
   }
   ages <- Map(seq, coefs$year_from, coefs$year_to)
   lens <- lengths(ages)
@@ -166,6 +219,13 @@ build_protein_requirement <- function(
 .pr_pattern_by_year <- function(pattern) {
   .check_columns(pattern, .pr_pattern_cols(), "data$protein_scoring_pattern")
   aa_cols <- .pr_pattern_amino_acids()
+  if (nrow(pattern) == 0L) {
+    empty <- list(age = integer(0L))
+    for (col in aa_cols) {
+      empty[[col]] <- numeric(0L)
+    }
+    return(tibble::new_tibble(empty, nrow = 0L))
+  }
   ages <- Map(seq, pattern$year_from, pattern$year_to)
   lens <- lengths(ages)
   dt_list <- list(age = unlist(ages, use.names = FALSE))
@@ -267,6 +327,7 @@ build_protein_requirement <- function(
   )
   exp_req <- by_year$requirement_g_day[m_idx]
   .pr_check_ages_covered(list(age = exp_age, requirement_g_day = exp_req))
+  .pr_check_pattern_covered(exp_age, by_year, m_idx, aa_cols)
 
   grp_pos <- split(seq_along(exp_tid), exp_tid)
   tu_req <- vapply(
@@ -310,6 +371,26 @@ build_protein_requirement <- function(
     ))
   }
   expanded
+}
+
+.pr_check_pattern_covered <- function(exp_age, by_year, m_idx, aa_cols) {
+  is_miss <- rep(FALSE, length(exp_age))
+  for (col in aa_cols) {
+    is_miss <- is_miss | is.na(by_year[[col]][m_idx])
+  }
+  missing <- sort(unique(exp_age[is_miss]))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      c(
+        "No protein scoring pattern for
+         age{cli::qty(length(missing))}{?s} {.val {missing}}.",
+        "i" = "The scoring pattern table must cover every year of age present
+               in {.arg data$population_age}."
+      ),
+      class = "whep_pr_uncovered_pattern_age"
+    )
+  }
+  invisible(NULL)
 }
 
 # Population-weighted mean requirement, and the population's scoring pattern,
@@ -375,13 +456,19 @@ build_protein_requirement <- function(
     .SDcols = sd_cols
   ]
   n_out <- nrow(agg)
+  pos_pop <- !is.na(agg$pop) & agg$pop > 0
+  pos_pw <- !is.na(agg$pw) & agg$pw > 0
+  req_out <- rep(NA_real_, n_out)
+  req_out[pos_pop] <- agg$req_num[pos_pop] / agg$pop[pos_pop]
   out_list <- list(
     year = agg$year,
     polity_code = agg$polity_code,
-    requirement_g_cap_day = agg$req_num / agg$pop
+    requirement_g_cap_day = req_out
   )
   for (i in seq_along(aa_cols)) {
-    out_list[[aa_cols[[i]]]] <- agg[[aa_num_cols[[i]]]] / agg$pw
+    aa_out <- rep(NA_real_, n_out)
+    aa_out[pos_pw] <- agg[[aa_num_cols[[i]]]][pos_pw] / agg$pw[pos_pw]
+    out_list[[aa_cols[[i]]]] <- aa_out
   }
   out_list$population <- agg$pop
   out_list$method_requirement <- rep(requirement, n_out)

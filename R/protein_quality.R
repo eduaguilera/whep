@@ -119,6 +119,7 @@ build_protein_quality <- function(
     c("year", "item_cbs_code", "protein_t"),
     "data$protein_supply"
   )
+  .pq_validate_supply(boundary$data)
   classes <- data[["protein_digestibility"]] %||%
     whep::whep_coef_table("protein_digestibility")
   .check_columns(
@@ -126,6 +127,7 @@ build_protein_quality <- function(
     c("item_cbs_code", "protein_class"),
     "data$protein_digestibility"
   )
+  .pq_check_unique_key(classes, "item_cbs_code", "data$protein_digestibility")
 
   items <- data$protein_digestibility_items %||%
     whep::whep_coef_table("protein_digestibility_items")
@@ -150,6 +152,43 @@ build_protein_quality <- function(
 # and 80% for animal and plant protein sources respectively". Two numbers, one
 # footnote, cited here rather than in a coefficient table because that is where
 # they are read.
+.pq_validate_supply <- function(supply) {
+  prot <- supply$protein_t
+  if (length(prot) == 0L) {
+    return(invisible(NULL))
+  }
+  if (any(is.infinite(prot))) {
+    cli::cli_abort(
+      "{.arg data$protein_supply} column {.field protein_t} must not \\
+       contain infinite values.",
+      class = "whep_pq_invalid_supply"
+    )
+  }
+  if (any(!is.na(prot) & prot < 0)) {
+    cli::cli_abort(
+      "{.arg data$protein_supply} column {.field protein_t} must be \\
+       non-negative.",
+      class = "whep_pq_invalid_supply"
+    )
+  }
+  invisible(NULL)
+}
+
+.pq_check_unique_key <- function(df, col, arg) {
+  vals <- df[[col]]
+  if (anyDuplicated(vals) != 0L) {
+    dups <- unique(vals[duplicated(vals)])
+    cli::cli_abort(
+      c(
+        "Duplicate {.field {col}} key{?s} in {.arg {arg}}: {.val {dups}}.",
+        "i" = "Lookup tables must have at most one row per {.field {col}}."
+      ),
+      class = "whep_pq_duplicate_key"
+    )
+  }
+  invisible(NULL)
+}
+
 .pq_animal_digestibility <- function() 0.95
 
 .pq_plant_digestibility <- function() 0.80
@@ -185,31 +224,26 @@ build_protein_quality <- function(
     c("source_name", "true_digestibility"),
     "protein_digestibility_trs935"
   )
-  if (anyDuplicated(measured$source_name) == 0L) {
-    idx <- match(items[[column]], measured$source_name)
-    keep <- !is.na(idx)
-    out <- tibble::new_tibble(
-      list(
-        item_cbs_code = items$item_cbs_code[keep],
-        item_rate = measured$true_digestibility[idx[keep]]
-      ),
-      nrow = sum(keep)
-    )
-    return(whep_carry_access(out, items, measured))
-  }
-  items |>
-    dplyr::transmute(
-      item_cbs_code = .data$item_cbs_code,
-      source_name = .data[[column]]
-    ) |>
-    dplyr::inner_join(
-      dplyr::select(measured, "source_name", "true_digestibility"),
-      by = "source_name"
-    ) |>
-    dplyr::transmute(
-      item_cbs_code = .data$item_cbs_code,
-      item_rate = .data$true_digestibility
-    )
+  .pq_check_unique_key(
+    items,
+    "item_cbs_code",
+    "data$protein_digestibility_items"
+  )
+  .pq_check_unique_key(
+    measured,
+    "source_name",
+    "data$protein_digestibility_trs935"
+  )
+  idx <- match(items[[column]], measured$source_name)
+  keep <- !is.na(idx)
+  out <- tibble::new_tibble(
+    list(
+      item_cbs_code = items$item_cbs_code[keep],
+      item_rate = measured$true_digestibility[idx[keep]]
+    ),
+    nrow = sum(keep)
+  )
+  whep_carry_access(out, items, measured)
 }
 
 # Digestibility IS additive over protein -- TRS 935 Table 6 computes it as "sum
@@ -237,12 +271,6 @@ build_protein_quality <- function(
     )
     return(whep_carry_access(out, supply, classes, item_rates))
   }
-  unique_lookups <- anyDuplicated(classes$item_cbs_code) == 0L &&
-    anyDuplicated(item_rates$item_cbs_code) == 0L
-  if (!unique_lookups) {
-    return(.pq_diet_digestibility_join(supply, classes, method, item_rates))
-  }
-
   u_items <- unique(supply$item_cbs_code)
   u_cls <- classes$protein_class[match(u_items, classes$item_cbs_code)]
   u_cls_rate <- rep(NA_real_, length(u_items))
@@ -254,7 +282,7 @@ build_protein_quality <- function(
     rep(NA_real_, length(u_items))
   }
   u_measured <- !is.na(u_item_rate)
-  u_rate <- ifelse(u_measured, u_item_rate, u_cls_rate)
+  u_rate <- dplyr::if_else(u_measured, u_item_rate, u_cls_rate)
   u_has_rate <- !is.na(u_rate)
   u_is_animal <- !is.na(u_cls) & u_cls == "animal"
 
@@ -267,33 +295,6 @@ build_protein_quality <- function(
     has_rate = u_has_rate[idx],
     is_animal = u_is_animal[idx],
     is_measured = u_measured[idx],
-    method = method
-  )
-  whep_carry_access(out, supply, classes, item_rates)
-}
-
-.pq_diet_digestibility_join <- function(supply, classes, method, item_rates) {
-  rates <- tibble::tibble(
-    protein_class = c("animal", "plant"),
-    rate = c(.pq_animal_digestibility(), .pq_plant_digestibility())
-  )
-  keyed <- supply |>
-    dplyr::left_join(
-      dplyr::select(classes, "item_cbs_code", "protein_class"),
-      by = "item_cbs_code"
-    ) |>
-    dplyr::left_join(rates, by = "protein_class") |>
-    dplyr::left_join(item_rates, by = "item_cbs_code")
-  measured <- !is.na(keyed$item_rate)
-  rate <- dplyr::coalesce(keyed$item_rate, keyed$rate)
-  out <- .pq_agg_diet(
-    year = keyed$year,
-    polity_code = keyed$polity_code,
-    prot = keyed$protein_t,
-    rate = rate,
-    has_rate = !is.na(rate),
-    is_animal = keyed$protein_class %in% "animal",
-    is_measured = measured,
     method = method
   )
   whep_carry_access(out, supply, classes, item_rates)
