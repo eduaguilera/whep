@@ -4168,3 +4168,192 @@ testthat::test_that("build_nitrogen_balance() aborts on invalid data$initial_ret
     class = "whep_leaching_initial_pool"
   )
 })
+
+testthat::test_that("gridded multi-year Meisinger closes balance, carries pool, rejects duplicate drivers, and keeps restricted provenance", {
+  base_grid <- tidyr::expand_grid(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = c(2511L, 3000L),
+    year = 2010:2011
+  )
+  n_inputs <- tidyr::expand_grid(
+    base_grid,
+    fert_type = c("synthetic", "manure_solid", "recycling")
+  ) |>
+    dplyr::mutate(
+      n_input_t = dplyr::case_when(
+        .data$fert_type == "synthetic" ~ 40,
+        .data$fert_type == "manure_solid" ~ 20,
+        TRUE ~ 10
+      )
+    )
+  npp <- base_grid |>
+    dplyr::mutate(
+      item_prod_code = dplyr::if_else(
+        .data$item_cbs_code == 2511L,
+        "15",
+        "3000"
+      ),
+      area_ha = 25,
+      product_dm_t = 30,
+      residue_dm_t = 15,
+      root_dm_t = 8,
+      residue_soil_dm_t = 5
+    )
+  ag_land <- base_grid |>
+    dplyr::mutate(
+      land_use = dplyr::if_else(
+        .data$item_cbs_code == 3000L,
+        "grassland",
+        "cropland"
+      ),
+      area_ha = 25
+    )
+  res_dest <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    year = integer(),
+    item_prod_code = character(),
+    residue_dm_t = double(),
+    region_krausmann = character(),
+    region_un_sub = character()
+  )
+  drivers <- tidyr::expand_grid(
+    base_grid,
+    fert_type = c("Synthetic", "Solid", "Recycling")
+  ) |>
+    dplyr::mutate(moisture_regime = "wet")
+  leach_drv <- base_grid |>
+    dplyr::mutate(
+      moisture_regime = "wet",
+      climate = "ATL",
+      irrig_cat = "Rainfed",
+      land_use = dplyr::if_else(
+        .data$item_cbs_code == 3000L,
+        "Grassland",
+        "Cropland"
+      ),
+      c_input_t = dplyr::if_else(.data$lon == 0.25, 1000, NA_real_),
+      c_input_mgc_ha = dplyr::if_else(
+        .data$lon == 0.75 & .data$item_cbs_code == 3000L,
+        20,
+        NA_real_
+      ),
+      method_c_input = dplyr::if_else(
+        .data$lon == 0.25,
+        "soil_carbon_inputs",
+        dplyr::if_else(
+          .data$item_cbs_code == 3000L,
+          "nearest_grassland",
+          NA_character_
+        )
+      ),
+      tillage = "Tillage",
+      som_share = 0.03,
+      root_depth_cm = 100,
+      soil_porosity = 0.45,
+      drainage_mm = 400
+    )
+  d <- list(
+    n_inputs = n_inputs,
+    npp_n_input = npp,
+    ag_land_support = ag_land,
+    residue_destiny_input = res_dest,
+    n_balance_drivers = drivers,
+    n_balance_leaching_drivers = leach_drv
+  )
+  methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "meisinger_drainage",
+    regime = "none"
+  )
+
+  both <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    data = d
+  ))
+  testthat::expect_equal(
+    both$n_balance_t,
+    both$n_input_full_t - both$n_output_full_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    both$surplus_t,
+    pmax(0, both$n_balance_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_true(is.data.frame(attr(both, "retained_pool")))
+
+  # Splitting 2010 then 2011 via initial_retained_pool matches the 2-year run.
+  filter_year <- function(lst, yr) {
+    lapply(lst, \(df) {
+      if (is.data.frame(df) && "year" %in% names(df)) {
+        dplyr::filter(df, .data$year == yr)
+      } else {
+        df
+      }
+    })
+  }
+  y1 <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    data = filter_year(d, 2010L)
+  ))
+  d2 <- filter_year(d, 2011L)
+  d2$initial_retained_pool <- attr(y1, "retained_pool")
+  y2 <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    data = d2
+  ))
+  both_2011 <- dplyr::filter(both, .data$year == 2011L) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$item_cbs_code)
+  y2_ord <- dplyr::arrange(y2, .data$lon, .data$lat, .data$item_cbs_code)
+  testthat::expect_equal(
+    y2_ord$no3_n_t,
+    both_2011$no3_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    y2_ord$retained_profile_n_t,
+    both_2011$retained_profile_n_t,
+    tolerance = 1e-12
+  )
+
+  # Duplicate key in n_balance_leaching_drivers aborts as many-to-one violation.
+  d_dup <- d
+  d_dup$n_balance_leaching_drivers <- dplyr::bind_rows(
+    leach_drv,
+    leach_drv[1L, ]
+  )
+  testthat::expect_error(
+    suppressMessages(whep::build_nitrogen_balance(
+      methods = methods,
+      data = d_dup
+    ))
+  )
+
+  # Restricted provenance propagates from either n_inputs or data elements.
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  d_r_in <- d
+  d_r_in$n_inputs <- whep::whep_carry_access(d$n_inputs, tag)
+  out_r_in <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    data = d_r_in
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_r_in), "restricted")
+
+  d_r_drv <- d
+  d_r_drv$n_balance_leaching_drivers <- whep::whep_carry_access(
+    d$n_balance_leaching_drivers,
+    tag
+  )
+  out_r_drv <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    data = d_r_drv
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_r_drv), "restricted")
+})
