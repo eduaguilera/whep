@@ -471,7 +471,13 @@ seam_gate <- function(
   .sg_report(tiers, verdict, coverage)
   ext_in <- if (!is.null(holdout)) holdout$extent else NULL
   tiers <- lapply(tiers, function(tbl) {
-    whep_carry_access(tbl, shares_backcast, seams, cells, ext_in)
+    whep_carry_access(
+      .sg_strip_selfref(tbl),
+      shares_backcast,
+      seams,
+      cells,
+      ext_in
+    )
   })
   c(tiers, list(verdict = verdict))
 }
@@ -487,17 +493,51 @@ seam_gate <- function(
 }
 
 # The smallest gated-pair count at which a single exceeding pair does not
-# on its own put the container over the band. Searched rather than
-# solved: the closed form is a quadratic in `1 / sqrt(n)` and reads far
-# worse than the inequality it comes from.
+# on its own put the container over the band. Solved in closed form from
+# the quadratic in `1 / sqrt(n)` and checked against the floating-point
+# inequality at the boundary so high-quantile tolerances above 1000L resolve
+# accurately while integer-overflow cases return `NA_integer_`.
 .sg_min_gated <- function(null_rate, sigma) {
-  n <- seq_len(1000L)
-  band <- null_rate + sigma * sqrt(null_rate * (1 - null_rate) / n)
-  passable <- n[1 / n <= band]
-  if (length(passable) == 0L) {
+  b <- sigma * sqrt(null_rate * (1 - null_rate))
+  u_pos <- 0.5 * (b + sqrt(b * b + 4 * null_rate))
+  n_est <- ceiling(1 / (u_pos * u_pos))
+  if (!is.finite(n_est) || n_est > .Machine$integer.max) {
     return(NA_integer_)
   }
-  min(passable)
+  n <- max(1L, as.integer(n_est))
+  while (n > 1L && .sg_one_exceeds_passes(n - 1L, null_rate, sigma)) {
+    n <- n - 1L
+  }
+  while (!.sg_one_exceeds_passes(n, null_rate, sigma)) {
+    if (n == .Machine$integer.max) {
+      return(NA_integer_)
+    }
+    n <- n + 1L
+  }
+  n
+}
+
+.sg_one_exceeds_passes <- function(n, null_rate, sigma) {
+  band <- null_rate + sigma * sqrt(null_rate * (1 - null_rate) / n)
+  1 / n <= band
+}
+
+.sg_strip_selfref <- function(tbl) {
+  if (!is.null(attr(tbl, ".internal.selfref"))) {
+    attr(tbl, ".internal.selfref") <- NULL
+  }
+  tbl
+}
+
+.sg_to_polity <- function(df, year_col = "year") {
+  .sg_strip_selfref(.admin_to_polity(df, year_col = year_col))
+}
+
+.sg_col_ptype <- function(tbl, col, default) {
+  if (!is.null(tbl) && rlang::has_name(tbl, col)) {
+    return(tbl[[col]][0L])
+  }
+  default
 }
 
 .sg_check_quantile <- function(value) {
@@ -515,24 +555,28 @@ seam_gate <- function(
 
 .sg_check_k <- function(value) {
   ok <- is.numeric(value) &&
-    length(value) == 1 &&
-    !is.na(value) &&
+    length(value) == 1L &&
+    is.finite(value) &&
     value >= 1 &&
+    value <= .Machine$integer.max &&
     value == trunc(value)
   if (!ok) {
-    cli::cli_abort("{.arg holdout_k} must be one whole number of years >= 1.")
+    cli::cli_abort(
+      "{.arg holdout_k} must be one finite whole number of years >= 1."
+    )
   }
 }
 
 .sg_check_bounds <- function(bounds) {
   ok <- is.numeric(bounds) &&
-    length(bounds) == 2 &&
-    !anyNA(bounds) &&
+    length(bounds) == 2L &&
+    all(is.finite(bounds)) &&
     all(bounds > 0) &&
-    bounds[1] < bounds[2]
+    bounds[1L] < bounds[2L]
   if (!ok) {
     cli::cli_abort(
-      "{.arg cell_ratio_bounds} must be two positive numbers, low then high."
+      "{.arg cell_ratio_bounds} must be two finite positive numbers,
+       low then high."
     )
   }
 }
@@ -543,6 +587,9 @@ seam_gate <- function(
 .sg_validate_tolerances <- function(tolerances) {
   if (!is.list(tolerances)) {
     cli::cli_abort("{.arg tolerances} must be a list.")
+  }
+  if (length(tolerances) > 0L && !rlang::is_named(tolerances)) {
+    cli::cli_abort("{.arg tolerances} must be a named list.")
   }
   settable <- names(formals(seam_gate_tolerances))
   derived <- c("null_rate", "min_gated")
@@ -571,10 +618,12 @@ seam_gate <- function(
     ),
     "shares_backcast"
   )
-  if (!is.numeric(shares$year)) {
-    cli::cli_abort("{.arg shares_backcast} needs a numeric {.field year}.")
+  if (!is.numeric(shares$year) || any(!is.finite(shares$year))) {
+    cli::cli_abort(
+      "{.arg shares_backcast} needs a finite numeric {.field year}."
+    )
   }
-  shares <- .admin_to_polity(shares, year_col = "year")
+  shares <- .sg_to_polity(shares, year_col = "year")
   if (nrow(shares) > 1L) {
     key_df <- shares[c(.sg_unit_key(), "year")]
     if (vctrs::vec_duplicate_any(key_df)) {
@@ -596,10 +645,12 @@ seam_gate <- function(
     c("level", "item_prod_code", "seam_year", "seam_kind"),
     "seams"
   )
-  if (!is.numeric(seams$seam_year)) {
-    cli::cli_abort("{.arg seams} needs a numeric {.field seam_year}.")
+  if (!is.numeric(seams$seam_year) || any(!is.finite(seams$seam_year))) {
+    cli::cli_abort(
+      "{.arg seams} needs a finite numeric {.field seam_year}."
+    )
   }
-  .admin_to_polity(seams, year_col = "seam_year")
+  .sg_to_polity(seams, year_col = "seam_year")
 }
 
 # The hold-out re-runs the back-cast, so it needs the extent table and
@@ -628,7 +679,7 @@ seam_gate <- function(
     "shares_backcast"
   )
   list(
-    extent = .admin_to_polity(holdout$extent, year_col = "year"),
+    extent = .sg_to_polity(holdout$extent, year_col = "year"),
     args = .sg_holdout_args(holdout$args)
   )
 }
@@ -700,7 +751,7 @@ seam_gate <- function(
            {.field irrigated_ha} as the crop-level engine output does."
     ))
   }
-  .admin_to_polity(cells, year_col = "year")
+  .sg_to_polity(cells, year_col = "year")
 }
 
 # --- Tier A: identity at the anchor -------------------------------------------
@@ -712,7 +763,7 @@ seam_gate <- function(
 .sg_tier_a <- function(shares, seams, tol) {
   series <- .sg_distinct_keys(shares, .sg_series_key())
   if (nrow(series) == 0L) {
-    return(.sg_tier_a_prototype())
+    return(.sg_tier_a_prototype(shares))
   }
   measured <- .sg_anchor_measures(shares, tol)
   dplyr::bind_rows(measured, .sg_unanchored_rows(series, measured)) |>
@@ -771,7 +822,7 @@ seam_gate <- function(
   agg <- dt[, lapply(.SD, min), by = keys, .SDcols = "year"]
   data.table::setnames(agg, "year", "t0")
   data.table::setDF(agg)
-  tibble::as_tibble(agg)
+  .sg_strip_selfref(tibble::as_tibble(agg))
 }
 
 .sg_distinct_keys <- function(data, keys) {
@@ -892,11 +943,11 @@ seam_gate <- function(
     )))
 }
 
-.sg_tier_a_prototype <- function() {
+.sg_tier_a_prototype <- function(shares = NULL) {
   tibble::tibble(
-    polity_code = character(),
-    level = integer(),
-    item_prod_code = integer(),
+    polity_code = .sg_col_ptype(shares, "polity_code", character()),
+    level = .sg_col_ptype(shares, "level", integer()),
+    item_prod_code = .sg_col_ptype(shares, "item_prod_code", integer()),
     t0 = integer(),
     n_units = integer(),
     n_observed = integer(),
@@ -915,7 +966,7 @@ seam_gate <- function(
 .sg_tier_b <- function(shares, seams, tol) {
   gates <- .sg_seam_years(seams)
   if (nrow(gates) == 0L) {
-    return(.sg_tier_b_prototype())
+    return(.sg_tier_b_prototype(shares))
   }
   pairs <- .sg_consecutive_pairs(shares)
   reference <- .sg_reference_quantiles(pairs, gates, tol)
@@ -1007,7 +1058,7 @@ seam_gate <- function(
 # `NA` wherever the ratio is undefined, computed on a substituted vector
 # so a zero or missing denominator never reaches `log()`.
 .sg_log_ratio <- function(now, prev) {
-  ok <- !is.na(now) & !is.na(prev) & now > 0 & prev > 0
+  ok <- is.finite(now) & is.finite(prev) & now > 0 & prev > 0
   out <- rep(NA_real_, length(now))
   if (any(ok)) {
     out[ok] <- abs(log(now[ok] / prev[ok]))
@@ -1023,7 +1074,7 @@ seam_gate <- function(
     !is.na(pairs$prev_treatment) &
     pairs$treatment == "observed" &
     pairs$prev_treatment == "observed" &
-    !is.na(pairs$log_ratio)
+    is.finite(pairs$log_ratio)
   if (!any(keep)) {
     out_cols <- c(
       as.list(pairs[0L, sk, drop = FALSE]),
@@ -1087,7 +1138,7 @@ seam_gate <- function(
       n_reference = dplyr::coalesce(n_reference, 0L),
       status = dplyr::case_when(
         is.na(prev_year) ~ "no_previous_row",
-        is.na(share) | is.na(prev_share) ~ "na_share",
+        !is.finite(share) | !is.finite(prev_share) ~ "na_share",
         is.na(log_ratio) ~ "zero_share",
         n_reference < tol$min_reference ~ "no_reference",
         .default = "gated"
@@ -1122,7 +1173,7 @@ seam_gate <- function(
       gate_status = dplyr::case_when(
         basis == "vacuous_by_construction" ~ "vacuous_by_construction",
         n_gated == 0L ~ "no_pairs",
-        n_gated < tol$min_gated ~ "too_few_pairs",
+        is.na(tol$min_gated) | n_gated < tol$min_gated ~ "too_few_pairs",
         .default = "gated"
       ),
       pass = dplyr::if_else(
@@ -1168,12 +1219,12 @@ seam_gate <- function(
   )
 }
 
-.sg_tier_b_prototype <- function() {
+.sg_tier_b_prototype <- function(shares = NULL) {
   tibble::tibble(
-    polity_code = character(),
-    level = integer(),
-    item_prod_code = integer(),
-    level_polity_code = character(),
+    polity_code = .sg_col_ptype(shares, "polity_code", character()),
+    level = .sg_col_ptype(shares, "level", integer()),
+    item_prod_code = .sg_col_ptype(shares, "item_prod_code", integer()),
+    level_polity_code = .sg_col_ptype(shares, "level_polity_code", character()),
     seam_year = integer(),
     seam_kinds = character(),
     prev_year = integer(),
@@ -1199,7 +1250,7 @@ seam_gate <- function(
 .sg_tier_b_holdout <- function(shares, seams, holdout, tol) {
   series <- .sg_holdout_series(shares, seams, tol)
   if (nrow(series) == 0L) {
-    return(.sg_holdout_prototype())
+    return(.sg_holdout_prototype(shares))
   }
   rows <- if (is.null(holdout)) {
     .sg_holdout_refusal(series, "not_applicable_no_extent")
@@ -1229,7 +1280,7 @@ seam_gate <- function(
   starts <- .sg_start_seams(seams)
   observed <- dplyr::filter(shares, treatment == "observed")
   if (nrow(starts) == 0L || nrow(observed) == 0L) {
-    return(.sg_holdout_series_prototype())
+    return(.sg_holdout_series_prototype(shares))
   }
   observed |>
     dplyr::distinct(dplyr::pick(dplyr::all_of(c(.sg_series_key(), "year")))) |>
@@ -1270,11 +1321,11 @@ seam_gate <- function(
   as.integer(years[[n]])
 }
 
-.sg_holdout_series_prototype <- function() {
+.sg_holdout_series_prototype <- function(shares = NULL) {
   tibble::tibble(
-    polity_code = character(),
-    level = integer(),
-    item_prod_code = integer(),
+    polity_code = .sg_col_ptype(shares, "polity_code", character()),
+    level = .sg_col_ptype(shares, "level", integer()),
+    item_prod_code = .sg_col_ptype(shares, "item_prod_code", integer()),
     t0 = integer(),
     anchor_year = integer(),
     holdout_k = integer(),
@@ -1290,7 +1341,7 @@ seam_gate <- function(
 # the argument rather than a column of `series` should one ever be added.
 .sg_holdout_refusal <- function(series, why) {
   if (nrow(series) == 0L) {
-    return(.sg_holdout_prototype())
+    return(.sg_holdout_prototype(series))
   }
   series |>
     dplyr::mutate(
@@ -1309,7 +1360,7 @@ seam_gate <- function(
 
 .sg_holdout_scored <- function(shares, seams, series, holdout, tol) {
   if (nrow(series) == 0L) {
-    return(.sg_holdout_prototype())
+    return(.sg_holdout_prototype(series))
   }
   withheld <- .sg_holdout_withheld(shares, series)
   produced <- .sg_holdout_backcast(shares, series, holdout)
@@ -1341,7 +1392,7 @@ seam_gate <- function(
       n_reference = dplyr::coalesce(n_reference, 0L),
       status = dplyr::case_when(
         !dplyr::coalesce(reconstructed, FALSE) ~ "not_reconstructed",
-        is.na(share_backcast) | is.na(share_observed) ~ "na_share",
+        !is.finite(share_backcast) | !is.finite(share_observed) ~ "na_share",
         is.na(log_ratio) ~ "zero_share",
         n_reference < tol$min_reference ~ "no_reference",
         .default = "gated"
@@ -1455,7 +1506,8 @@ seam_gate <- function(
         n_gated == 0L & startsWith(status, "not_applicable") ~
           "not_applicable",
         n_gated == 0L ~ "no_pairs",
-        n_units_gated < tol$min_gated ~ "too_few_units",
+        is.na(tol$min_gated) | n_units_gated < tol$min_gated ~
+          "too_few_units",
         .default = "gated"
       ),
       pass = dplyr::if_else(
@@ -1494,12 +1546,12 @@ seam_gate <- function(
   )
 }
 
-.sg_holdout_prototype <- function() {
+.sg_holdout_prototype <- function(shares = NULL) {
   tibble::tibble(
-    polity_code = character(),
-    level = integer(),
-    item_prod_code = integer(),
-    level_polity_code = character(),
+    polity_code = .sg_col_ptype(shares, "polity_code", character()),
+    level = .sg_col_ptype(shares, "level", integer()),
+    item_prod_code = .sg_col_ptype(shares, "item_prod_code", integer()),
+    level_polity_code = .sg_col_ptype(shares, "level_polity_code", character()),
     t0 = integer(),
     anchor_year = integer(),
     year = integer(),

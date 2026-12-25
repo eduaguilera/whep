@@ -1796,3 +1796,109 @@ testthat::test_that("all option/schema abort paths and conservation failure guar
     class = "whep_disagg_conservation_error"
   )
 })
+
+testthat::test_that("BUG-PD-1a: single .by NA group keeps benchmarks and matches benchmark_col", {
+  df_na <- tibble::tibble(
+    polity_code = c(
+      "A",
+      "A",
+      "A",
+      "NA",
+      "NA",
+      "NA",
+      NA_character_,
+      NA_character_,
+      NA_character_
+    ),
+    year = rep(c(1900L, 1901L, 1902L), times = 3L),
+    indicator = rep(c(10, 20, 30), times = 3L)
+  )
+  bm_na <- tibble::tibble(
+    polity_code = c("A", "NA", NA_character_),
+    start_year = c(1900L, 1900L, 1900L),
+    end_year = c(1902L, 1902L, 1902L),
+    benchmark = c(120, 240, 180)
+  )
+  for (m in c("denton_proportional", "denton_additive", "chow_lin")) {
+    res <- whep::disaggregate_benchmark_series(
+      df_na,
+      indicator_col = indicator,
+      benchmarks = bm_na,
+      .by = "polity_code",
+      method = m
+    )
+    a_vals <- res$value_disagg[!is.na(res$polity_code) & res$polity_code == "A"]
+    lit_vals <- res$value_disagg[
+      !is.na(res$polity_code) & res$polity_code == "NA"
+    ]
+    na_vals <- res$value_disagg[is.na(res$polity_code)]
+    testthat::expect_true(all(is.finite(na_vals)))
+    testthat::expect_equal(sum(a_vals), 120, tolerance = 1e-10)
+    testthat::expect_equal(sum(lit_vals), 240, tolerance = 1e-10)
+    testthat::expect_equal(sum(na_vals), 180, tolerance = 1e-10)
+  }
+
+  df_pt <- tibble::tibble(
+    polity_code = c("A", "A", "A", NA_character_, NA_character_, NA_character_),
+    year = rep(c(1900L, 1901L, 1902L), times = 2L),
+    indicator = rep(c(10, 20, 30), times = 2L),
+    census = c(20, NA_real_, NA_real_, 30, NA_real_, NA_real_)
+  )
+  bm_pt <- tibble::tibble(
+    polity_code = c("A", NA_character_),
+    start_year = c(1900L, 1900L),
+    end_year = c(1900L, 1900L),
+    benchmark = c(20, 30)
+  )
+  r_col <- whep::disaggregate_benchmark_series(
+    df_pt,
+    indicator_col = indicator,
+    benchmark_col = census,
+    .by = "polity_code"
+  )
+  r_tbl <- whep::disaggregate_benchmark_series(
+    dplyr::select(df_pt, -"census"),
+    indicator_col = indicator,
+    benchmarks = bm_pt,
+    .by = "polity_code"
+  )
+  testthat::expect_equal(
+    r_tbl$value_disagg,
+    r_col$value_disagg,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("BUG-PD-1b: multi-column .by distinguishes NA_character_ from literal NA", {
+  df_2by <- tibble::tibble(
+    polity_code = c(
+      "NA",
+      "NA",
+      "NA",
+      NA_character_,
+      NA_character_,
+      NA_character_
+    ),
+    item_prod_code = rep("15", 6L),
+    year = rep(c(1900L, 1901L, 1902L), times = 2L),
+    indicator = rep(c(10, 20, 30), times = 2L)
+  )
+  bm_2by <- tibble::tibble(
+    polity_code = c("NA", NA_character_),
+    item_prod_code = c("15", "15"),
+    start_year = c(1900L, 1900L),
+    end_year = c(1902L, 1902L),
+    benchmark = c(120, 300)
+  )
+  res_2by <- whep::disaggregate_benchmark_series(
+    df_2by,
+    indicator_col = indicator,
+    benchmarks = bm_2by,
+    .by = c("polity_code", "item_prod_code"),
+    method = "denton_proportional"
+  )
+  lit_2 <- res_2by$value_disagg[!is.na(res_2by$polity_code)]
+  na_2 <- res_2by$value_disagg[is.na(res_2by$polity_code)]
+  testthat::expect_equal(lit_2, c(20, 40, 60), tolerance = 1e-12)
+  testthat::expect_equal(na_2, c(50, 100, 150), tolerance = 1e-12)
+})
