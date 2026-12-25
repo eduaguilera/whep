@@ -57,6 +57,7 @@ build_sjos_nitrogen(
   country_table = FALSE,
   beyond_share_cut = 0.5,
   include = c("pathway", "scatter", "footprint"),
+  non_fbs = c("keep", "exclude"),
   example = FALSE
 )
 ```
@@ -76,7 +77,11 @@ build_sjos_nitrogen(
   [`read_population()`](https://eduaguilera.github.io/whep/reference/read_population.md)
   at its own default composition over the years of `cbs_food` and
   `n_inputs` when absent; inject a table to use any other source),
-  `biomass_coefs` / `items_full` for the food supply,
+  `biomass_coefs` / `items_full` for the food supply, optional
+  `fbs_coverage` passed to
+  [`build_food_supply()`](https://eduaguilera.github.io/whep/reference/build_food_supply.md)
+  to stamp `food_balance_source` (`"fbs_anchored"` vs
+  `"whep_assembled"`) and to support `non_fbs = "exclude"`,
   `manure_mgmt_nh3_n_t` for the pathway boundary when
   `nh3_source = "total_agricultural"`, `critical_binding` (a
   [`build_critical_n_binding()`](https://eduaguilera.github.io/whep/reference/build_critical_n_binding.md)
@@ -207,6 +212,15 @@ build_sjos_nitrogen(
   nourishment axis and the classification are always built, and are the
   same whichever elements are included.
 
+- non_fbs:
+
+  Treatment of `"whep_native"` polity-years with no FAOSTAT Food Balance
+  Sheet behind their commodity balance, passed to
+  [`build_food_supply()`](https://eduaguilera.github.io/whep/reference/build_food_supply.md):
+  `"keep"` (default, keeps every polity-year with its
+  `food_balance_source` and `food_item_count` stamps) or `"exclude"`
+  (drops `"whep_assembled"` polity-years; requires `data$fbs_coverage`).
+
 - example:
 
   If `TRUE`, drive the whole chain from the coherent fixture set instead
@@ -317,15 +331,16 @@ build_sjos_nitrogen(example = TRUE)
 #> #   within_water_kgn_ha <dbl>, exceedance_water_n_t <dbl>, …
 #> 
 #> $nourishment
-#> # A tibble: 2 × 14
+#> # A tibble: 2 × 16
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> 2  2010 AFG-1919-2025 AFG-1919-2025         Afghanistan          
-#> # ℹ 10 more variables: reporting_polity_has_geometry <lgl>,
+#> # ℹ 12 more variables: reporting_polity_has_geometry <lgl>,
 #> #   protein_g_cap_day <dbl>, energy_kcal_cap_day <dbl>, population <dbl>,
-#> #   method_food_supply <chr>, method_protein_basis <chr>, method_basket <chr>,
-#> #   value_norm <dbl>, nourish <chr>, method_population <chr>
+#> #   food_item_count <int>, food_balance_source <chr>, method_food_supply <chr>,
+#> #   method_protein_basis <chr>, method_basket <chr>, value_norm <dbl>,
+#> #   nourish <chr>, method_population <chr>
 #> 
 #> $scatter
 #> # A tibble: 2 × 6

@@ -122,6 +122,7 @@ build_food_supply(
   data = list(),
   protein_basis = c("edible_portion", "whole_commodity", "product_nitrogen"),
   basket = c("fao_composition", "representative_species"),
+  non_fbs = c("keep", "exclude"),
   example = FALSE
 )
 ```
@@ -141,16 +142,26 @@ build_food_supply(
   Named list of injected inputs. For `"whep_native"`: `cbs_food`
   (`year`, `polity_code`, `item_cbs_code`, `food_t`; legacy `area_code`
   is resolved at Boundary 1 via `.ensure_polity_key()`) and `population`
-  (`year`, `polity_code`, `population`) are required, and
-  `biomass_coefs` / `items_full` override the packaged
+  (`year`, `polity_code`, `population`) are required, `biomass_coefs` /
+  `items_full` override the packaged
   [`whep::biomass_coefs`](https://eduaguilera.github.io/whep/reference/biomass_coefs.md)
   /
-  [`whep::items_full`](https://eduaguilera.github.io/whep/reference/items_full.md).
-  For `"faostat_fbs"`: `fbs_supply` (`year`, `polity_code`,
-  `protein_g_cap_day`, `energy_kcal_cap_day`, `population`) is returned
-  on native `polity_code` if supplied; otherwise `fbs_old` and/or
-  `fbs_new`, the raw pins in their own long FAOSTAT layout (`Area Code`,
-  `Item Code`, `Element Code`, `Year`, `Value`), replace the
+  [`whep::items_full`](https://eduaguilera.github.io/whep/reference/items_full.md),
+  and optional `fbs_coverage` supplies the `(year, polity_code)` pairs
+  backed by a FAOSTAT Food Balance Sheet (legacy `area_code` is resolved
+  year-aware at Boundary 1; an optional logical `has_fbs` column
+  restricts coverage to `TRUE` rows, and any `(year, polity_code)` table
+  such as
+  [`read_fbs_population()`](https://eduaguilera.github.io/whep/reference/read_fbs_population.md)
+  or `build_food_supply(method = "faostat_fbs")` works directly). When
+  `fbs_coverage` is supplied, every polity-year is stamped
+  `"fbs_anchored"` or `"whep_assembled"` in `food_balance_source`; when
+  absent, it is stamped `"unknown"` (#1563). For `"faostat_fbs"`:
+  `fbs_supply` (`year`, `polity_code`, `protein_g_cap_day`,
+  `energy_kcal_cap_day`, `population`) is returned on native
+  `polity_code` if supplied; otherwise `fbs_old` and/or `fbs_new`, the
+  raw pins in their own long FAOSTAT layout (`Area Code`, `Item Code`,
+  `Element Code`, `Year`, `Value`), replace the
   [`whep_read_file()`](https://eduaguilera.github.io/whep/reference/whep_read_file.md)
   read of whichever is absent.
 
@@ -177,6 +188,18 @@ build_food_supply(
   [items_full](https://eduaguilera.github.io/whep/reference/items_full.md)
   bridges the item to.
 
+- non_fbs:
+
+  Treatment of `"whep_native"` polity-years with no FAOSTAT Food Balance
+  Sheet behind their commodity balance (#1563): `"keep"` (default)
+  retains every polity-year with its `food_balance_source` and
+  `food_item_count` stamps, leaving every numeric output unchanged;
+  `"exclude"` drops `"whep_assembled"` polity-years and keeps only
+  `"fbs_anchored"` ones, aborting with class
+  `whep_food_missing_fbs_coverage` if `data$fbs_coverage` was not
+  supplied so the filter never silently becomes a no-op. Ignored for
+  `"faostat_fbs"`, where every row is `"fbs_anchored"`.
+
 - example:
 
   If `TRUE`, return a small fixture instead of computing. Defaults to
@@ -185,9 +208,12 @@ build_food_supply(
 ## Value
 
 A tibble keyed by `year`, `polity_code` with `protein_g_cap_day`,
-`energy_kcal_cap_day`, `population`, `method_food_supply`,
-`method_protein_basis` and `method_basket` (both `NA` for
-`"faostat_fbs"`), plus the polity columns below.
+`energy_kcal_cap_day`, `population`, `food_item_count` (integer count of
+distinct matched food items with positive `food_t` for `"whep_native"`,
+`NA_integer_` for `"faostat_fbs"`), `food_balance_source`
+(`"fbs_anchored"`, `"whep_assembled"`, or `"unknown"`),
+`method_food_supply`, `method_protein_basis` and `method_basket` (both
+`NA` for `"faostat_fbs"`), plus the polity columns below.
 
 ## Polity columns
 
@@ -244,13 +270,14 @@ extra column.
 
 ``` r
 build_food_supply(example = TRUE)
-#> # A tibble: 3 × 11
+#> # A tibble: 3 × 13
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
 #> 2  2010 CMR-1961-2025 CMR-1961-2025         Cameroon             
 #> 3  2011 AUS-1901-2025 AUS-1901-2025         Australia            
-#> # ℹ 7 more variables: reporting_polity_has_geometry <lgl>,
+#> # ℹ 9 more variables: reporting_polity_has_geometry <lgl>,
 #> #   protein_g_cap_day <dbl>, energy_kcal_cap_day <dbl>, population <dbl>,
-#> #   method_food_supply <chr>, method_protein_basis <chr>, method_basket <chr>
+#> #   food_item_count <int>, food_balance_source <chr>, method_food_supply <chr>,
+#> #   method_protein_basis <chr>, method_basket <chr>
 ```

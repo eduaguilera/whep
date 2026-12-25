@@ -39,7 +39,11 @@ build_nitrogen_balance(
   [`calculate_soil_n2o()`](https://eduaguilera.github.io/whep/reference/calculate_soil_n2o.md),
   default `"ipcc2019"`, the IPCC 2019 Tier 1 wet/dry factors of Table
   11.1 (Updated) p. 11.13; `"ipcc2019_atl_med"`, `"aguilera"` and
-  `"ipcc2006"` are selectable), `n2o_indirect` (forwarded to
+  `"ipcc2006"` are selectable), `rice_ef_regime` (forwarded to
+  [`calculate_soil_n2o()`](https://eduaguilera.github.io/whep/reference/calculate_soil_n2o.md),
+  default `"all_flooded"`; `"irrigated_flooded"` keeps `EF1FR` on
+  irrigated rice and prices rainfed rice with `EF1`, requiring
+  `water_regime` on rice rows), `n2o_indirect` (forwarded to
   [`calculate_indirect_n2o_nh3()`](https://eduaguilera.github.io/whep/reference/calculate_indirect_n2o_nh3.md),
   default `"ipcc2019"`, the wet/dry EF4 of Table 11.3 (Updated) p.
   11.26, or `"ipcc2019_atl_med"`), `leaching` (forwarded to

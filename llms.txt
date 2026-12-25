@@ -1630,6 +1630,9 @@ availability.
 
 - [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)
   : Redistribute available feed supply among livestock demand.
+- [`build_origin_residue_kgdm()`](https://eduaguilera.github.io/whep/reference/build_origin_residue_kgdm.md)
+  : Build origin-weighted dry-matter content for composite crop-residue
+  feed
 
 ### Feed coefficient tables
 
