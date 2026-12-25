@@ -1159,3 +1159,74 @@ testthat::test_that("remaining invalid argument branches abort cleanly", {
     class = "whep_error_invalid_arg"
   )
 })
+
+testthat::test_that("camelid_mapping option propagates in .etd_assemble_rows", {
+  herd_cam <- tibble::tribble(
+    ~polity_code,    ~year, ~species,          ~heads,
+    "PER-1821-2025", 2020L, "Camelids, other", 1e6
+  )
+  ref_cam <- tibble::tribble(
+    ~polity_code,    ~year, ~species,          ~heads, ~enteric_ch4_kt,
+    "PER-1821-2025", 2020L, "Camelids, other", 1e6,    10
+  )
+
+  # Direct data path respects camelid_mapping = "distinct" vs "legacy_camels".
+  d_dist <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_cam,
+    tier2_config = list(include_sensitivity = FALSE),
+    options = list(camelid_mapping = "distinct")
+  )
+  d_leg <- suppressWarnings(whep::diagnose_enteric_ch4_tier_gap(
+    herd_cam,
+    tier2_config = list(include_sensitivity = FALSE),
+    options = list(camelid_mapping = "legacy_camels")
+  ))
+  testthat::expect_identical(
+    d_dist$by_polity_species$species_gen,
+    "Camelids, other"
+  )
+  testthat::expect_identical(
+    d_leg$by_polity_species$species_gen,
+    "Camels"
+  )
+
+  # tier1_ref-only camelid row forwards camelid_mapping to both
+  # .get_general_species() and .has_tier2_method().
+  testthat::local_mocked_bindings(
+    .has_tier2_method = function(species, camelid_mapping = "legacy_camels") {
+      whep:::.get_general_species(species, camelid_mapping) %in%
+        c("Cattle", "Buffalo", "Sheep", "Goats", "Camels")
+    },
+    .package = "whep"
+  )
+
+  d_ref_dist <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_cam[0L, ],
+    tier1_ref = ref_cam,
+    tier2_config = list(include_sensitivity = FALSE),
+    options = list(camelid_mapping = "distinct")
+  )
+  testthat::expect_identical(
+    d_ref_dist$by_polity_species$species_gen,
+    "Camelids, other"
+  )
+  testthat::expect_identical(
+    d_ref_dist$by_polity_species$tier2_method_scope,
+    "tier1_fallback"
+  )
+
+  d_ref_leg <- suppressWarnings(whep::diagnose_enteric_ch4_tier_gap(
+    herd_cam[0L, ],
+    tier1_ref = ref_cam,
+    tier2_config = list(include_sensitivity = FALSE),
+    options = list(camelid_mapping = "legacy_camels")
+  ))
+  testthat::expect_identical(
+    d_ref_leg$by_polity_species$species_gen,
+    "Camels"
+  )
+  testthat::expect_identical(
+    d_ref_leg$by_polity_species$tier2_method_scope,
+    "tier2_energy_balance"
+  )
+})
