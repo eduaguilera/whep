@@ -110,8 +110,13 @@ type-aware allocation.</p></li>
 <li><p><code>aggregate_to_cft</code> (logical, default <code>TRUE</code>): write a
 CFT-aggregated parquet alongside the crop-level output.</p></li>
 <li><p><code>max_iterations</code>: forwarded to the landuse engine.</p></li>
-<li><p><code>expansion_threshold</code>: defunct, dropped with a warning; it never
-changed the allocation (whep#1001). See <code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code>.</p></li>
+<li><p><code>expansion_mode</code>: <code>"none"</code> (default) or <code>"expand_after_threshold"</code>,
+forwarded to <code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code>.</p></li>
+<li><p><code>expansion_threshold</code>: under <code>expansion_mode = "none"</code> (default),
+defunct and dropped with a warning (whep#1001). Under
+<code>expansion_mode = "expand_after_threshold"</code>, forwarded as the
+expansion iteration threshold (default <code>100L</code>). See
+<code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code>.</p></li>
 <li><p><code>pattern_signal_floor</code>: forwarded to the landuse engine as
 <code>config$pattern_signal_floor</code>; the <code>harvest_fraction</code> below which a
 <code>crop_patterns</code> cell is float underflow rather than an allocated

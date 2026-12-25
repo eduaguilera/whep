@@ -250,6 +250,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/default_source_correlations.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_admin_livestock_drops.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_balance_truncation.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_bilateral_unit_dedup.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_containment_overlap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.html</loc></url>
@@ -259,16 +260,19 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_head_trade_seeding.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_headline_policy.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_humification_cn_drift.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_humified_weighting.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_ipcc_2019_divergence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_irrig_rf_coverage.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_nh3_wind_driver.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_other_birds_gap.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_pre1961_fish_production.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_precision_pooling.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_processing_reconcile.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_regime_ratio_divergence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_reused_iso3_partitions.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_soc_depth_profile.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_spatialize_expansion.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_stock_vintage_footprint.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_zero_fills.html</loc></url>
@@ -394,6 +398,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/manner_rate_factor.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/manure_engine_options.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/manure_inorganic_n.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/map_fishstat_to_cbs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/map_irrig_rf_ratios.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/max_intake_share.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/meisinger_denitrification.html</loc></url>
@@ -460,6 +465,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/read_cru_climate.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_emep_deposition.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_fbs_population.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/read_fishstat_production.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_flag_reliability.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_glaciated_areas.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_glw_density.html</loc></url>

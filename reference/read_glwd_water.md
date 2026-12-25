@@ -52,7 +52,10 @@ rasters cover.
 
 ``` r
 # Requires WHEP_LPJML_INPUT_DIR to be set; not run without it.
-if (nzchar(Sys.getenv("WHEP_LPJML_INPUT_DIR"))) {
+if (
+  requireNamespace("terra", quietly = TRUE) &&
+    nzchar(Sys.getenv("WHEP_LPJML_INPUT_DIR"))
+) {
   read_glwd_water()
 }
 ```

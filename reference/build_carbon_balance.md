@@ -24,6 +24,7 @@ build_carbon_balance(
   method_grazing = c("whep", "lpjml"),
   method_som_cn = c("justes_2009", "nicolardot_2001", "century"),
   method_input_cn = c("known_crops", "require_all"),
+  humified_weighting = c("area", "c_mass"),
   block_years = 10L,
   output_dir = NULL,
   example = FALSE
@@ -266,6 +267,22 @@ historical reconstruction.
   land-use default C:N. Only read when the carbon inputs are built here
   rather than supplied through `data$c_inputs`.
 
+- humified_weighting:
+
+  How `humified_fraction` is aggregated when multiple historical-polity
+  fragments collapse onto a single fixed march cell in
+  `.cb_align_pool_stage()` (whep#2002). `"area"` (default) retains the
+  legacy area-weighted pooling (`sum(humified_fraction * w) / sum(w)`),
+  held unchanged until validation review (Policy 18). `"c_mass"` weights
+  `humified_fraction` by per-row carbon mass (`c_input_mgc_ha_yr * w`),
+  strictly conserving total humified carbon input
+  `sum(humified_fraction * c_input_mgc_ha_yr * w)` and falling back to
+  the area-weighted mean only when total carbon mass is zero. Recorded
+  in `method_humified_weighting`. Use
+  [`diagnose_humified_weighting()`](https://eduaguilera.github.io/whep/reference/diagnose_humified_weighting.md)
+  to quantify the difference between both weightings on any alignment
+  input.
+
 - block_years:
 
   How many consecutive years are built at a time. The climate drivers
@@ -305,12 +322,13 @@ resolution (or `(area_code, year)` at `"polity"`), with `stock_mgc_ha`,
 `luc_transfer_mgc`, `rate_mgc_ha`, `son_change_kgn_ha`, `area_ha`, and
 one column per method choice that moves a number: `method_soc`,
 `method_soc_init`, `method_class_water`, `method_area_basis`,
-`method_grazing`, `method_som_cn` and `method_input_cn` and
-`method_crop_groups`. All of them survive the `"polity"` roll-up, which
-additionally carries `input_land_ha` (the land the land-use input gave
-that polity-year) and `modelled_land_frac` (`area_ha / input_land_ha`,
-the share of it the densities in the same row are a mean over); see the
-coverage section below. Plus the polity columns below, plus
+`method_grazing`, `method_som_cn`, `method_input_cn`,
+`method_humified_weighting` and `method_crop_groups`. All of them
+survive the `"polity"` roll-up, which additionally carries
+`input_land_ha` (the land the land-use input gave that polity-year) and
+`modelled_land_frac` (`area_ha / input_land_ha`, the share of it the
+densities in the same row are a mean over); see the coverage section
+below. Plus the polity columns below, plus
 `reporting_polity_out_of_span` when `polity_validity = "flag"`. When
 `output_dir` is supplied, returns the character vector of written
 Parquet file paths instead of collecting all blocks in memory.

@@ -85,7 +85,8 @@ redistributed using a logit-based transformation.</p></li>
 <span>  <span class="va">crop_patterns</span>,</span>
 <span>  <span class="va">gridded_cropland</span>,</span>
 <span>  <span class="va">country_grid</span>,</span>
-<span>  config <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span></span>
+<span>  config <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
+<span>  expansion_mode <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"none"</span>, <span class="st">"expand_after_threshold"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -191,9 +192,16 @@ Default <code>1e-12</code>, argued from EarthStat's own float32 precision in
 behaviour of whep#1070, in which a (country, crop) whose whole
 pattern is underflow is placed proportional to that underflow instead
 of uniformly.</p></li>
-<li><p><code>expansion_threshold</code>: defunct. It was accepted but never changed the
-allocation, and is dropped with a warning (whep#1001). LandInG's
-expansion step is not implemented.</p></li>
+<li><p><code>expansion_mode</code>: Cell-expansion policy when a crop's pattern cells
+cannot hold its target after redistribution, <code>"none"</code> (default) or
+<code>"expand_after_threshold"</code>. Can also be passed directly via the
+top-level <code>expansion_mode</code> argument.</p></li>
+<li><p><code>expansion_threshold</code>: Under <code>expansion_mode = "none"</code> (default),
+defunct and dropped with a warning (whep#1001) so legacy runs stay
+unchanged. Under <code>expansion_mode = "expand_after_threshold"</code>, the
+positive integer iteration after which remaining capacity overflow
+expands into same-polity cells with remaining cropland capacity headroom
+(default <code>100L</code>, matching LandInG's <code>redist_exp_thresh</code>).</p></li>
 <li><p><code>area_key</code>: Which area code the output is keyed on, <code>"grid"</code>
 (default) or <code>"polity_area"</code>. See <em>Which area code the output is
 keyed on</em>.</p></li>
@@ -209,6 +217,16 @@ target for gains one at <code>harvest_fraction = 0</code>, so the crop is
 placed uniformly over that unit's cropland of its LUH2 type
 instead of being dropped. Level-0 rows are never extended.</p></li>
 </ul></dd>
+
+
+<dt id="arg-expansion-mode">expansion_mode<a class="anchor" aria-label="anchor" href="#arg-expansion-mode"></a></dt>
+<dd><p>Character scalar selecting whether crops may expand
+beyond their <code>crop_patterns</code> cells when capacity ceilings bind: <code>"none"</code>
+(default, bit-for-bit legacy behaviour where pattern cells keep the crop
+and overloaded ceilings give way) or <code>"expand_after_threshold"</code> (after
+<code>expansion_threshold</code> iterations, remaining overflow expands into
+same-polity cells with positive cropland capacity headroom). Validated
+with <code><a href="https://rlang.r-lib.org/reference/arg_match.html" class="external-link">rlang::arg_match()</a></code>.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -377,7 +395,7 @@ LUH2-proportional allocation.</p></li>
 <span class="r-in"><span>  <span class="va">country_areas</span>, <span class="va">crop_patterns</span>, <span class="va">gridded_cropland</span>, <span class="va">country_grid</span>,</span></span>
 <span class="r-in"><span>  config <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>years <span class="op">=</span> <span class="fl">2000L</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-msg co"><span class="r-pr">#&gt;</span> →   Year 2000: 2 rows (alloc 0.02s, cap 0.05s)</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> →   Year 2000: 2 rows (alloc 0.02s, cap 0.04s)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 9</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code     lon   lat item_prod_code rainfed_ha irrigated_ha</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>

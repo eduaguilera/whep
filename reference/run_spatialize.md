@@ -58,8 +58,14 @@ run_spatialize(
 
   - `max_iterations`: forwarded to the landuse engine.
 
-  - `expansion_threshold`: defunct, dropped with a warning; it never
-    changed the allocation (whep#1001). See
+  - `expansion_mode`: `"none"` (default) or `"expand_after_threshold"`,
+    forwarded to
+    [`build_gridded_landuse()`](https://eduaguilera.github.io/whep/reference/build_gridded_landuse.md).
+
+  - `expansion_threshold`: under `expansion_mode = "none"` (default),
+    defunct and dropped with a warning (whep#1001). Under
+    `expansion_mode = "expand_after_threshold"`, forwarded as the
+    expansion iteration threshold (default `100L`). See
     [`build_gridded_landuse()`](https://eduaguilera.github.io/whep/reference/build_gridded_landuse.md).
 
   - `pattern_signal_floor`: forwarded to the landuse engine as

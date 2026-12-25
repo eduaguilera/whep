@@ -48,7 +48,8 @@
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  cbs <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  method_items_not_in_cbs <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"drop"</span>, <span class="st">"keep"</span>, <span class="st">"abort"</span><span class="op">)</span>,</span>
-<span>  method_seed_unit <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"target"</span>, <span class="st">"tonnes"</span>, <span class="st">"match_single_unit"</span><span class="op">)</span></span>
+<span>  method_seed_unit <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"target"</span>, <span class="st">"tonnes"</span>, <span class="st">"match_single_unit"</span><span class="op">)</span>,</span>
+<span>  dedup_unit_policy <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"legacy_unitless"</span>, <span class="st">"by_unit"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -97,6 +98,25 @@ mix); when a group has zero tonnes rows and all observed rows share a
 single non-tonnes physical unit (such as <code>"heads"</code>), keep that
 homogeneous unit as its seed; refuse mixed non-tonnes groups.</p></li>
 </ul><p><code>example = TRUE</code> always returns the <code>"target"</code> fixture.</p></dd>
+
+
+<dt id="arg-dedup-unit-policy">dedup_unit_policy<a class="anchor" aria-label="anchor" href="#arg-dedup-unit-policy"></a></dt>
+<dd><p>Whether export-preference deduplication in
+<code>.clean_bilateral_trade()</code> matches mirror reports without <code>unit</code> or by
+<code>unit</code> (<code>whep#2000</code>). One of:</p><ul><li><p><code>"legacy_unitless"</code> (default): deduplicate on
+<code>(from_code, to_code, year, item_cbs_code)</code> without <code>unit</code>, keeping
+legacy outputs bit-for-bit identical (Policy 18). When one partner
+reports a dual-unit live-animal flow in <code>heads</code> and the other in
+<code>tonnes</code>, the exporter's row drops the importer's cross-unit row
+(measured on pinned <code>bilateral_trade</code> <code>20261001T135651Z-ca7b3</code>: 2,643
+rows across 15 live-animal items in 2014 to 2021, comprising 201 <code>heads</code>
+rows totalling 2,749,329 head and 2,442 <code>tonnes</code> rows totalling
+7,662,613 t).</p></li>
+<li><p><code>"by_unit"</code>: include <code>unit</code> in <code>.flow_direction_key()</code> so an exporter's
+<code>heads</code> report never suppresses an importer's <code>tonnes</code> report (or vice
+versa), while same-unit export and import mirrors still deduplicate by
+export preference.</p></li>
+</ul><p><code>example = TRUE</code> always returns the <code>"legacy_unitless"</code> fixture.</p></dd>
 
 </dl></div>
     <div class="section level2">

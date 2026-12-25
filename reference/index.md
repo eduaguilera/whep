@@ -145,6 +145,9 @@ comparison.
 - [`diagnose_grid_polity_shift()`](https://eduaguilera.github.io/whep/reference/diagnose_grid_polity_shift.md)
   : Diagnose area shifts and polity coverage between centroid and
   fraction grids
+- [`diagnose_spatialize_expansion()`](https://eduaguilera.github.io/whep/reference/diagnose_spatialize_expansion.md)
+  : Diagnose capacity-overflow cell expansion in gridded landuse
+  spatialization
 - [`read_glw_density()`](https://eduaguilera.github.io/whep/reference/read_glw_density.md)
   : Read GLW3 gridded livestock counts on WHEP's 0.5-degree grid
 - [`admin_shares_prototype()`](https://eduaguilera.github.io/whep/reference/admin_shares_prototype.md)
@@ -676,6 +679,8 @@ its observational benchmark.
   : Adjust humification fractions for litter C:N drift
 - [`diagnose_humification_cn_drift()`](https://eduaguilera.github.io/whep/reference/diagnose_humification_cn_drift.md)
   : Diagnose SOC sensitivity to humification C:N drift
+- [`diagnose_humified_weighting()`](https://eduaguilera.github.io/whep/reference/diagnose_humified_weighting.md)
+  : Diagnose humified-fraction weighting on historical polity merges
 - [`read_luh2_landuse()`](https://eduaguilera.github.io/whep/reference/read_luh2_landuse.md)
   : Read gridded yearly LUH2 land-use-class fractions and areas.
 - [`read_lpjml_crop_cover()`](https://eduaguilera.github.io/whep/reference/read_lpjml_crop_cover.md)
@@ -750,6 +755,11 @@ Production, supply/use, and processing datasets.
   : Commodity balance sheet data.
 - [`get_livestock_cbs()`](https://eduaguilera.github.io/whep/reference/get_livestock_cbs.md)
   : Livestock commodity balance sheet entries
+- [`read_fishstat_production()`](https://eduaguilera.github.io/whep/reference/read_fishstat_production.md)
+  : Read FAO FishStat Global Production (1950-present) in tonnes live
+  weight
+- [`map_fishstat_to_cbs()`](https://eduaguilera.github.io/whep/reference/map_fishstat_to_cbs.md)
+  : Map FAO FishStat Global Production rows to WHEP CBS fish items
 
 ### Trade
 
@@ -759,6 +769,8 @@ Bilateral trade datasets.
   : Bilateral trade data
 - [`diagnose_head_trade_seeding()`](https://eduaguilera.github.io/whep/reference/diagnose_head_trade_seeding.md)
   : Diagnose head-denominated bilateral trade seeding
+- [`diagnose_bilateral_unit_dedup()`](https://eduaguilera.github.io/whep/reference/diagnose_bilateral_unit_dedup.md)
+  : Diagnose cross-unit drops in bilateral trade mirror deduplication
 
 ### Nitrogen cycles
 
@@ -1286,6 +1298,8 @@ diagnostics.
   : Check the commodity balance sheet supply-use identity.
 - [`diagnose_fbs_trade_mechanisms()`](https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.md)
   : Diagnose mechanisms behind FBS global trade imbalances
+- [`diagnose_pre1961_fish_production()`](https://eduaguilera.github.io/whep/reference/diagnose_pre1961_fish_production.md)
+  : Diagnose pre-1961 FishStat production against 1961 CBS/FBS anchors
 - [`diagnose_meat_nes_backcast()`](https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.md)
   : Diagnose pre-1961 "Meat nes" (1166) back-cast exposure and collapse
   signals

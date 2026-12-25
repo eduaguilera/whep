@@ -9,7 +9,8 @@ get_bilateral_trade(
   example = FALSE,
   cbs = NULL,
   method_items_not_in_cbs = c("drop", "keep", "abort"),
-  method_seed_unit = c("target", "tonnes", "match_single_unit")
+  method_seed_unit = c("target", "tonnes", "match_single_unit"),
+  dedup_unit_policy = c("legacy_unitless", "by_unit")
 )
 ```
 
@@ -68,6 +69,29 @@ get_bilateral_trade(
     homogeneous unit as its seed; refuse mixed non-tonnes groups.
 
   `example = TRUE` always returns the `"target"` fixture.
+
+- dedup_unit_policy:
+
+  Whether export-preference deduplication in `.clean_bilateral_trade()`
+  matches mirror reports without `unit` or by `unit` (`whep#2000`). One
+  of:
+
+  - `"legacy_unitless"` (default): deduplicate on
+    `(from_code, to_code, year, item_cbs_code)` without `unit`, keeping
+    legacy outputs bit-for-bit identical (Policy 18). When one partner
+    reports a dual-unit live-animal flow in `heads` and the other in
+    `tonnes`, the exporter's row drops the importer's cross-unit row
+    (measured on pinned `bilateral_trade` `20261001T135651Z-ca7b3`:
+    2,643 rows across 15 live-animal items in 2014 to 2021, comprising
+    201 `heads` rows totalling 2,749,329 head and 2,442 `tonnes` rows
+    totalling 7,662,613 t).
+
+  - `"by_unit"`: include `unit` in `.flow_direction_key()` so an
+    exporter's `heads` report never suppresses an importer's `tonnes`
+    report (or vice versa), while same-unit export and import mirrors
+    still deduplicate by export preference.
+
+  `example = TRUE` always returns the `"legacy_unitless"` fixture.
 
 ## Value
 

@@ -25,7 +25,8 @@ build_gridded_landuse(
   crop_patterns,
   gridded_cropland,
   country_grid,
-  config = list()
+  config = list(),
+  expansion_mode = c("none", "expand_after_threshold")
 )
 ```
 
@@ -157,9 +158,17 @@ build_gridded_landuse(
     pattern is underflow is placed proportional to that underflow
     instead of uniformly.
 
-  - `expansion_threshold`: defunct. It was accepted but never changed
-    the allocation, and is dropped with a warning (whep#1001). LandInG's
-    expansion step is not implemented.
+  - `expansion_mode`: Cell-expansion policy when a crop's pattern cells
+    cannot hold its target after redistribution, `"none"` (default) or
+    `"expand_after_threshold"`. Can also be passed directly via the
+    top-level `expansion_mode` argument.
+
+  - `expansion_threshold`: Under `expansion_mode = "none"` (default),
+    defunct and dropped with a warning (whep#1001) so legacy runs stay
+    unchanged. Under `expansion_mode = "expand_after_threshold"`, the
+    positive integer iteration after which remaining capacity overflow
+    expands into same-polity cells with remaining cropland capacity
+    headroom (default `100L`, matching LandInG's `redist_exp_thresh`).
 
   - `area_key`: Which area code the output is keyed on, `"grid"`
     (default) or `"polity_area"`. See *Which area code the output is
@@ -177,6 +186,17 @@ build_gridded_landuse(
     for gains one at `harvest_fraction = 0`, so the crop is placed
     uniformly over that unit's cropland of its LUH2 type instead of
     being dropped. Level-0 rows are never extended.
+
+- expansion_mode:
+
+  Character scalar selecting whether crops may expand beyond their
+  `crop_patterns` cells when capacity ceilings bind: `"none"` (default,
+  bit-for-bit legacy behaviour where pattern cells keep the crop and
+  overloaded ceilings give way) or `"expand_after_threshold"` (after
+  `expansion_threshold` iterations, remaining overflow expands into
+  same-polity cells with positive cropland capacity headroom). Validated
+  with
+  [`rlang::arg_match()`](https://rlang.r-lib.org/reference/arg_match.html).
 
 ## Value
 
@@ -364,7 +384,7 @@ build_gridded_landuse(
   country_areas, crop_patterns, gridded_cropland, country_grid,
   config = list(years = 2000L)
 )
-#> →   Year 2000: 2 rows (alloc 0.02s, cap 0.05s)
+#> →   Year 2000: 2 rows (alloc 0.02s, cap 0.04s)
 #> # A tibble: 2 × 9
 #>    year polity_code     lon   lat item_prod_code rainfed_ha irrigated_ha
 #>   <int> <chr>         <dbl> <dbl>          <int>      <dbl>        <dbl>

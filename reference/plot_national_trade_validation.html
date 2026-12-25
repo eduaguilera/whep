@@ -69,14 +69,16 @@ Values are aggregated over all items per year.</p>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">validation</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">item</span>, <span class="op">~</span><span class="va">net_prov</span>, <span class="op">~</span><span class="va">net_fao</span>, <span class="op">~</span><span class="va">diff_net</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">1960</span>, <span class="st">"Barley and products"</span>, <span class="fl">12000</span>, <span class="fl">9500</span>, <span class="fl">2500</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">1960</span>, <span class="st">"Bovine Meat"</span>, <span class="op">-</span><span class="fl">3000</span>, <span class="op">-</span><span class="fl">2800</span>, <span class="op">-</span><span class="fl">200</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">2000</span>, <span class="st">"Barley and products"</span>, <span class="fl">56943</span>, <span class="fl">2175</span>, <span class="fl">54768</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">2000</span>, <span class="st">"Bovine Meat"</span>, <span class="fl">1601</span>, <span class="fl">1569</span>, <span class="fl">32</span></span></span>
-<span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="va">p</span> <span class="op">&lt;-</span> <span class="fu">plot_national_trade_validation</span><span class="op">(</span><span class="va">validation</span><span class="op">)</span></span></span>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/ns-load.html" class="external-link">requireNamespace</a></span><span class="op">(</span><span class="st">"ggplot2"</span>, quietly <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span></span>
+<span class="r-in"><span>  <span class="va">validation</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
+<span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">item</span>, <span class="op">~</span><span class="va">net_prov</span>, <span class="op">~</span><span class="va">net_fao</span>, <span class="op">~</span><span class="va">diff_net</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">1960</span>, <span class="st">"Barley and products"</span>, <span class="fl">12000</span>, <span class="fl">9500</span>, <span class="fl">2500</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">1960</span>, <span class="st">"Bovine Meat"</span>, <span class="op">-</span><span class="fl">3000</span>, <span class="op">-</span><span class="fl">2800</span>, <span class="op">-</span><span class="fl">200</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2000</span>, <span class="st">"Barley and products"</span>, <span class="fl">56943</span>, <span class="fl">2175</span>, <span class="fl">54768</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2000</span>, <span class="st">"Bovine Meat"</span>, <span class="fl">1601</span>, <span class="fl">1569</span>, <span class="fl">32</span></span></span>
+<span class="r-in"><span>  <span class="op">)</span></span></span>
+<span class="r-in"><span>  <span class="va">p</span> <span class="op">&lt;-</span> <span class="fu">plot_national_trade_validation</span><span class="op">(</span><span class="va">validation</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="op">}</span></span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

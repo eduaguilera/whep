@@ -60,7 +60,10 @@ fraction rather than counting whole.
 
 ``` r
 # Requires the GLWD download; not run without it.
-if (nzchar(Sys.getenv("WHEP_LPJML_INPUT_DIR"))) {
+if (
+  requireNamespace("terra", quietly = TRUE) &&
+    nzchar(Sys.getenv("WHEP_LPJML_INPUT_DIR"))
+) {
   glwd_water_fraction(
     file.path(Sys.getenv("WHEP_LPJML_INPUT_DIR"), "GLWD")
   )
