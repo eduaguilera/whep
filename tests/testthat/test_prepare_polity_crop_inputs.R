@@ -405,3 +405,611 @@ testthat::test_that("prepare_polity_crop_inputs preserves join class, dt immutab
     "restricted"
   )
 })
+
+# Multi-polity/cell/year/type invariants, helper coverage, and aborts ----------
+
+.ppci_multi_data <- function() {
+  list(
+    production = tibble::tribble(
+      ~source,   ~source_area_code, ~year, ~item_prod_code, ~harvested_area_ha, ~territorial_basis,
+      "fixture", "reg_a",           1900L, 15L,             30,                 "source_reported",
+      "fixture", "reg_a",           1900L, 56L,             70,                 "source_reported",
+      "fixture", "reg_a",           1900L, 27L,             40,                 "source_reported",
+      "fixture", "reg_b",           1900L, 15L,             50,                 "source_reported",
+      "fixture", "reg_b",           1900L, 27L,             50,                 "source_reported",
+      "fixture", "reg_a",           1901L, 15L,             60,                 "source_reported",
+      "fixture", "reg_a",           1901L, 27L,             40,                 "source_reported",
+      "fixture", "reg_b",           1901L, 15L,             40,                 "source_reported",
+      "fixture", "reg_b",           1901L, 27L,             60,                 "source_reported"
+    ),
+    mapping = tibble::tribble(
+      ~source,   ~source_area_code, ~start_year, ~end_year, ~polity_code,
+      "fixture", "reg_a",           1800L,       1950L,     "AAA-1800-1950",
+      "fixture", "reg_b",           1800L,       1950L,     "BBB-1800-1950"
+    ),
+    support = tibble::tribble(
+      ~lon, ~lat, ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+      0.25, 0.25, "AAA-1800-1950", 1800L,       1950L,     100,           40,
+      0.25, 0.25, "BBB-1800-1950", 1800L,       1950L,     100,           60,
+      0.75, 0.25, "AAA-1800-1950", 1800L,       1950L,     100,           100
+    ),
+    luh2 = tibble::tribble(
+      ~year, ~lon, ~lat, ~luh2_type, ~crop_ha, ~irrig_ha,
+      1900L, 0.25, 0.25, "c3ann",    50,       10,
+      1900L, 0.25, 0.25, "c4ann",    50,       20,
+      1900L, 0.75, 0.25, "c3ann",    60,       12,
+      1900L, 0.75, 0.25, "c4ann",    40,       8,
+      1901L, 0.25, 0.25, "c3ann",    50,       15,
+      1901L, 0.25, 0.25, "c4ann",    50,       25,
+      1901L, 0.75, 0.25, "c3ann",    60,       18,
+      1901L, 0.75, 0.25, "c4ann",    40,       10
+    ),
+    type_mapping = tibble::tribble(
+      ~item_prod_code, ~luh2_type,
+      15L,             "c3ann",
+      56L,             "c3ann",
+      27L,             "c4ann"
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon, ~lat, ~item_prod_code, ~harvest_fraction,
+      0.25, 0.25, 15L,             0.4,
+      0.25, 0.25, 56L,             0.3,
+      0.25, 0.25, 27L,             0.3,
+      0.75, 0.25, 15L,             0.5,
+      0.75, 0.25, 56L,             0.2,
+      0.75, 0.25, 27L,             0.3
+    ),
+    mirca = tibble::tribble(
+      ~lon, ~lat, ~item_prod_code, ~irrig_ha, ~rainfed_ha,
+      0.25, 0.25, 15L,             30,        70,
+      0.25, 0.25, 56L,             10,        90,
+      0.25, 0.25, 27L,             40,        60,
+      0.75, 0.25, 15L,             20,        80,
+      0.75, 0.25, 56L,             20,        80,
+      0.75, 0.25, 27L,             50,        50
+    ),
+    input_revisions = list(
+      production = "multi-prod",
+      mapping = "multi-map",
+      support = "multi-sup",
+      luh2 = "multi-luh2",
+      crop_patterns = "multi-pat",
+      mirca = "multi-mirca"
+    )
+  )
+}
+
+testthat::test_that("multi-polity/cell/year/type preparation satisfies irrigation conservation, bounds, monotonicity, and order invariance", {
+  d <- .ppci_multi_data()
+  out_l <- whep::prepare_polity_crop_inputs(d, method = "luh2")
+  out_m <- whep::prepare_polity_crop_inputs(d, method = "mirca")
+
+  # Support shares partition every cell cleanly to 1.0
+  cell_sum <- dplyr::summarise(
+    out_l$country_grid,
+    total_frac = sum(.data$cell_area_frac),
+    .by = c("lon", "lat")
+  )
+  testthat::expect_equal(
+    cell_sum$total_frac,
+    rep(1, nrow(cell_sum)),
+    tolerance = 1e-12
+  )
+
+  # Gridded cropland conserves type_cropland sums and satisfies irrig <= crop
+  type_agg <- dplyr::summarise(
+    out_l$type_cropland,
+    cropland_ha = sum(.data$type_ha),
+    irrigated_ha = sum(.data$type_irrig_ha),
+    .by = c("year", "lon", "lat")
+  ) |>
+    dplyr::arrange(.data$year, .data$lon, .data$lat)
+  grid_ord <- dplyr::arrange(
+    out_l$gridded_cropland,
+    .data$year,
+    .data$lon,
+    .data$lat
+  )
+  testthat::expect_equal(grid_ord$cropland_ha, type_agg$cropland_ha)
+  testthat::expect_equal(grid_ord$irrigated_ha, type_agg$irrigated_ha)
+  testthat::expect_true(all(grid_ord$irrigated_ha <= grid_ord$cropland_ha))
+
+  # Physical bounds 0 <= irrigated_area_ha <= harvested_area_ha and method stamp
+  testthat::expect_true(all(out_l$country_areas$irrigated_area_ha >= 0))
+  testthat::expect_true(all(
+    out_l$country_areas$irrigated_area_ha <=
+      out_l$country_areas$harvested_area_ha + 1e-12
+  ))
+  testthat::expect_true(all(
+    out_l$country_areas$method_irrigation == "luh2_proportional"
+  ))
+  testthat::expect_true(all(out_m$country_areas$irrigated_area_ha >= 0))
+  testthat::expect_true(all(
+    out_m$country_areas$irrigated_area_ha <=
+      out_m$country_areas$harvested_area_ha + 1e-12
+  ))
+  testthat::expect_true(all(
+    out_m$country_areas$method_irrigation == "mirca_scaled_luh2"
+  ))
+
+  # Exact uncapped LUH2 irrigation conservation per (year, polity, luh2_type)
+  # Cell (0.25, 0.25) splits 0.4 AAA / 0.6 BBB; cell (0.75, 0.25) is 1.0 AAA.
+  luh2_wt <- dplyr::inner_join(
+    d$luh2,
+    out_l$country_grid[, c("lon", "lat", "polity_code", "cell_area_frac")],
+    by = c("lon", "lat"),
+    relationship = "many-to-many"
+  ) |>
+    dplyr::summarise(
+      expected_irrig = sum(.data$irrig_ha * .data$cell_area_frac),
+      .by = c("year", "polity_code", "luh2_type")
+    )
+  luh2_got <- dplyr::summarise(
+    out_l$country_areas,
+    got_irrig = sum(.data$irrigated_area_ha),
+    .by = c("year", "polity_code", "luh2_type")
+  ) |>
+    dplyr::inner_join(luh2_wt, by = c("year", "polity_code", "luh2_type"))
+  testthat::expect_equal(
+    luh2_got$got_irrig,
+    luh2_got$expected_irrig,
+    tolerance = 1e-12
+  )
+
+  # Exact uncapped MIRCA irrigation conservation per (year, polity)
+  mirca_wt <- dplyr::summarise(
+    luh2_wt,
+    expected_irrig = sum(.data$expected_irrig),
+    .by = c("year", "polity_code")
+  )
+  mirca_got <- dplyr::summarise(
+    out_m$country_areas,
+    got_irrig = sum(.data$irrigated_area_ha),
+    .by = c("year", "polity_code")
+  ) |>
+    dplyr::inner_join(mirca_wt, by = c("year", "polity_code"))
+  testthat::expect_equal(
+    mirca_got$got_irrig,
+    mirca_got$expected_irrig,
+    tolerance = 1e-12
+  )
+
+  # Monotonicity: raising LUH2 irrig_ha never reduces any crop's irrigated area
+  d_hi <- d
+  d_hi$luh2$irrig_ha <- pmin(d_hi$luh2$crop_ha, d_hi$luh2$irrig_ha * 1.25)
+  out_l_hi <- whep::prepare_polity_crop_inputs(d_hi, method = "luh2")
+  out_m_hi <- whep::prepare_polity_crop_inputs(d_hi, method = "mirca")
+  testthat::expect_true(all(
+    out_l_hi$country_areas$irrigated_area_ha >=
+      out_l$country_areas$irrigated_area_ha - 1e-12
+  ))
+  testthat::expect_true(all(
+    out_m_hi$country_areas$irrigated_area_ha >=
+      out_m$country_areas$irrigated_area_ha - 1e-12
+  ))
+
+  # Permutation invariance across shuffled inputs
+  d_perm <- d
+  d_perm$production <- d$production[rev(seq_len(nrow(d$production))), ]
+  d_perm$support <- d$support[rev(seq_len(nrow(d$support))), ]
+  d_perm$luh2 <- d$luh2[rev(seq_len(nrow(d$luh2))), ]
+  d_perm$crop_patterns <- d$crop_patterns[rev(seq_len(nrow(d$crop_patterns))), ]
+  d_perm$mirca <- d$mirca[rev(seq_len(nrow(d$mirca))), ]
+  for (meth in c("luh2", "mirca")) {
+    ref <- if (meth == "luh2") out_l else out_m
+    got <- whep::prepare_polity_crop_inputs(d_perm, method = meth)
+    ref_ca <- dplyr::arrange(
+      ref$country_areas,
+      .data$year,
+      .data$polity_code,
+      .data$item_prod_code
+    )
+    got_ca <- dplyr::arrange(
+      got$country_areas,
+      .data$year,
+      .data$polity_code,
+      .data$item_prod_code
+    )
+    testthat::expect_equal(
+      got_ca$irrigated_area_ha,
+      ref_ca$irrigated_area_ha,
+      tolerance = 1e-12
+    )
+  }
+})
+
+testthat::test_that(".allocate_polity_mirca handles 0-row, zero-area NA basis, interleaved groups, dup mirca, and provenance", {
+  # 0-row targets preserve schema and carry restricted provenance
+  t0 <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    harvested_area_ha = numeric()
+  )
+  l0 <- whep::whep_carry_access(
+    tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      total_irrig_ha = numeric()
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  m0 <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    irrig_frac = numeric()
+  )
+  out0 <- whep:::.allocate_polity_mirca(t0, l0, m0)
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_true(all(
+    c("irrigated_area_ha", "method_irrigation") %in% names(out0)
+  ))
+  testthat::expect_identical(whep::whep_data_access(out0), "restricted")
+
+  # Interleaved unsorted multi-polity/year targets + zero-ha row with NA irrig_frac
+  tgts <- tibble::tribble(
+    ~year, ~polity_code, ~item_prod_code, ~harvested_area_ha,
+    1901L, "BBB",        15L,             50,
+    1900L, "AAA",        15L,             0,
+    1900L, "AAA",        56L,             40,
+    1901L, "BBB",        56L,             50
+  )
+  land <- tibble::tribble(
+    ~year, ~polity_code, ~total_irrig_ha,
+    1900L, "AAA",        20,
+    1901L, "BBB",        30
+  )
+  mirca <- tibble::tribble(
+    ~year, ~polity_code, ~item_prod_code, ~irrig_frac,
+    1900L, "AAA",        15L,             NA_real_,
+    1900L, "AAA",        56L,             0.5,
+    1901L, "BBB",        15L,             0.2,
+    1901L, "BBB",        56L,             0.6
+  )
+  alloc <- whep:::.allocate_polity_mirca(tgts, land, mirca)
+  # BBB 1901: raw = (10, 30), sum = 40 -> scaled to 30: (7.5, 22.5)
+  # AAA 1900: raw = (0, 20), sum = 20 -> scaled to 20: (0, 20)
+  testthat::expect_equal(alloc$irrigated_area_ha, c(7.5, 0, 20, 22.5))
+
+  # Duplicate mirca keys abort with many_to_one join error class
+  dup_mirca <- dplyr::bind_rows(mirca, mirca[1L, , drop = FALSE])
+  testthat::expect_error(
+    whep:::.allocate_polity_mirca(tgts, land, dup_mirca),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+
+  # Missing land match aborts with whep_polity_preparation
+  testthat::expect_error(
+    whep:::.allocate_polity_mirca(tgts, land[1L, , drop = FALSE], mirca),
+    class = "whep_polity_preparation"
+  )
+
+  # Restricted provenance propagates independently from targets, land, or mirca
+  r_tag <- tibble::tibble(data_access = "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.allocate_polity_mirca(
+        whep::whep_carry_access(tgts, r_tag),
+        land,
+        mirca
+      )
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.allocate_polity_mirca(
+        tgts,
+        whep::whep_carry_access(land, r_tag),
+        mirca
+      )
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.allocate_polity_mirca(
+        tgts,
+        land,
+        whep::whep_carry_access(mirca, r_tag)
+      )
+    ),
+    "restricted"
+  )
+})
+
+testthat::test_that(".check_polity_pattern_coverage covers yearly, interval, static, open-ended, and zero-frac branches", {
+  tgts <- tibble::tribble(
+    ~year, ~polity_code, ~item_prod_code, ~harvested_area_ha,
+    1900L, "AAA",        15L,             10,
+    1901L, "AAA",        15L,             20
+  )
+  pats <- tibble::tribble(
+    ~lon, ~lat, ~item_prod_code, ~harvest_fraction,
+    0.25, 0.25, 15L,             1
+  )
+
+  # Yearly grid branch (.count_missing_yearly_cov)
+  grid_yr <- tibble::tribble(
+    ~year, ~lon, ~lat, ~polity_code, ~cell_area_frac,
+    1900L, 0.25, 0.25, "AAA",        1,
+    1901L, 0.25, 0.25, "AAA",        1
+  )
+  testthat::expect_no_error(
+    whep:::.check_polity_pattern_coverage(tgts, grid_yr, pats)
+  )
+  # Missing year 1901 in yearly grid aborts
+  testthat::expect_error(
+    whep:::.check_polity_pattern_coverage(
+      tgts,
+      grid_yr[1L, , drop = FALSE],
+      pats
+    ),
+    class = "whep_polity_preparation"
+  )
+  # Non-overlapping coordinates in yearly grid abort
+  testthat::expect_error(
+    whep:::.check_polity_pattern_coverage(
+      tgts,
+      dplyr::mutate(grid_yr, lon = 9.25),
+      pats
+    ),
+    class = "whep_polity_preparation"
+  )
+
+  # Interval grid branch (.count_missing_interval_cov): valid_from/valid_to, NA, static
+  grid_vf <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "AAA",
+    valid_from = NA_integer_,
+    valid_to = NA_integer_,
+    cell_area_frac = 1
+  )
+  testthat::expect_no_error(
+    whep:::.check_polity_pattern_coverage(tgts, grid_vf, pats)
+  )
+  grid_static <- dplyr::select(grid_vf, -"valid_from", -"valid_to")
+  testthat::expect_no_error(
+    whep:::.check_polity_pattern_coverage(tgts, grid_static, pats)
+  )
+  # Half-open end_year == 1901 leaves 1901 uncovered
+  grid_half <- dplyr::mutate(grid_static, from_year = 1800L, to_year = 1901L)
+  testthat::expect_error(
+    whep:::.check_polity_pattern_coverage(tgts, grid_half, pats),
+    class = "whep_polity_preparation"
+  )
+  # Zero cell_area_frac is treated as uncovered
+  grid_zero <- dplyr::mutate(grid_static, cell_area_frac = 0)
+  testthat::expect_error(
+    whep:::.check_polity_pattern_coverage(tgts, grid_zero, pats),
+    class = "whep_polity_preparation"
+  )
+  # All-zero harvested_area_ha skips pattern coverage even with empty patterns
+  zero_tgts <- dplyr::mutate(tgts, harvested_area_ha = 0)
+  testthat::expect_no_error(
+    whep:::.check_polity_pattern_coverage(zero_tgts, grid_zero, pats[0L, ])
+  )
+})
+
+testthat::test_that("validation aborts, metadata conflicts, faostat filtering, data.table parity, and full parquet write", {
+  base <- .polity_preparation_data()
+
+  # Invalid method and source_format abort via rlang::arg_match
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(base, method = "other"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(
+      base,
+      method = "luh2",
+      source_format = "other"
+    ),
+    class = "rlang_error"
+  )
+
+  # .check_polity_preparation rejects non-list data and invalid input_revisions
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(NULL, method = "luh2"),
+    class = "whep_polity_preparation"
+  )
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(123, method = "luh2"),
+    class = "whep_polity_preparation"
+  )
+  for (bad_rev in list("", "   ", NA_character_, 1L, c("a", "b"))) {
+    d_rev <- base
+    d_rev$input_revisions$luh2 <- bad_rev
+    testthat::expect_error(
+      whep::prepare_polity_crop_inputs(d_rev, method = "luh2"),
+      class = "whep_polity_preparation"
+    )
+  }
+  d_nolist <- base
+  d_nolist$input_revisions <- "rev-string"
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(d_nolist, method = "luh2"),
+    class = "whep_polity_preparation"
+  )
+
+  # Physical measure & duplicate guards
+  d_irrig_over <- base
+  d_irrig_over$luh2$irrig_ha <- 150
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(d_irrig_over, method = "luh2"),
+    class = "whep_polity_input_measure"
+  )
+  d_dup_pat <- base
+  d_dup_pat$crop_patterns <- dplyr::bind_rows(
+    base$crop_patterns,
+    base$crop_patterns[1L, , drop = FALSE]
+  )
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(d_dup_pat, method = "luh2"),
+    class = "whep_polity_input_duplicate"
+  )
+  for (bad_hf in list(-0.1, NA_real_, Inf)) {
+    d_hf <- base
+    d_hf$crop_patterns$harvest_fraction[1L] <- bad_hf
+    testthat::expect_error(
+      whep::prepare_polity_crop_inputs(d_hf, method = "luh2"),
+      class = "whep_polity_input_measure"
+    )
+  }
+
+  # .native_target_metadata rejects conflicting input_* columns
+  d_conf1 <- base
+  d_conf1$production$area_code <- 10L
+  d_conf1$production$input_area_code <- 20L
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(d_conf1, method = "luh2"),
+    class = "whep_polity_preparation"
+  )
+  d_conf2 <- base
+  d_conf2$production$polity_area_code <- 10L
+  d_conf2$production$input_polity_area_code <- 20L
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(d_conf2, method = "luh2"),
+    class = "whep_polity_preparation"
+  )
+
+  # .polity_faostat_inputs filters NA Element/Unit, unmapped items, checks cols,
+  # and handles data.table + restricted provenance cleanly
+  fao_raw <- base
+  fao_raw$production <- data.table::data.table(
+    `Area Code` = c(203L, 203L, 203L, 203L, 203L),
+    Year = c(1900L, 1900L, 1900L, 1900L, 1900L),
+    `Item Code` = c(15L, 56L, 999L, 15L, 15L),
+    Element = c(
+      "Area harvested",
+      "Area harvested",
+      "Area harvested",
+      NA,
+      "Area harvested"
+    ),
+    Unit = c("ha", "ha", "ha", "ha", "t"),
+    Value = c(30, 70, 50, 10, 20),
+    Flag = c("A", "E", "A", "A", "A")
+  )
+  fao_raw$mapping <- data.table::data.table(
+    area_code = 203L,
+    year_start = 1800L,
+    year_end = 1949L,
+    polity_code = "AAA-1800-1950"
+  )
+  snap_p <- serialize(fao_raw$production, NULL)
+  snap_m <- serialize(fao_raw$mapping, NULL)
+  fao_out <- whep::prepare_polity_crop_inputs(
+    fao_raw,
+    method = "mirca",
+    source_format = "faostat"
+  )
+  testthat::expect_identical(serialize(fao_raw$production, NULL), snap_p)
+  testthat::expect_identical(serialize(fao_raw$mapping, NULL), snap_m)
+  testthat::expect_equal(fao_out$country_areas$harvested_area_ha, c(30, 70))
+
+  # Missing required faostat columns abort
+  fao_bad <- fao_raw
+  fao_bad$production <- dplyr::select(
+    tibble::as_tibble(fao_raw$production),
+    -"Flag"
+  )
+  testthat::expect_error(
+    whep::prepare_polity_crop_inputs(
+      fao_bad,
+      method = "luh2",
+      source_format = "faostat"
+    )
+  )
+
+  # data.table parity for support, luh2, and mirca inputs
+  dt_phys <- base
+  dt_phys$support <- data.table::as.data.table(base$support)
+  dt_phys$luh2 <- data.table::as.data.table(base$luh2)
+  dt_phys$mirca <- data.table::as.data.table(base$mirca)
+  ref_m <- whep::prepare_polity_crop_inputs(base, method = "mirca")
+  got_m <- whep::prepare_polity_crop_inputs(dt_phys, method = "mirca")
+  testthat::expect_equal(got_m$country_areas, ref_m$country_areas)
+  testthat::expect_equal(got_m$country_grid, ref_m$country_grid)
+  testthat::expect_equal(got_m$gridded_cropland, ref_m$gridded_cropland)
+  testthat::expect_equal(got_m$type_cropland, ref_m$type_cropland)
+
+  # Restricted provenance across supported inputs (production, support, luh2,
+  # crop_patterns, mirca)
+  r_tag <- tibble::tibble(data_access = "restricted")
+  r_prod <- base
+  r_prod$production <- whep::whep_carry_access(base$production, r_tag)
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::prepare_polity_crop_inputs(r_prod, method = "luh2")$country_areas
+    ),
+    "restricted"
+  )
+  r_mirca <- base
+  r_mirca$mirca <- whep::whep_carry_access(base$mirca, r_tag)
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::prepare_polity_crop_inputs(r_mirca, method = "mirca")$country_areas
+    ),
+    "restricted"
+  )
+  r_luh2 <- base
+  r_luh2$luh2 <- whep::whep_carry_access(base$luh2, r_tag)
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::prepare_polity_crop_inputs(r_luh2, method = "mirca")$country_areas
+    ),
+    "restricted"
+  )
+  r_sup <- base
+  r_sup$support <- whep::whep_carry_access(base$support, r_tag)
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::prepare_polity_crop_inputs(r_sup, method = "luh2")$country_grid
+    ),
+    "restricted"
+  )
+  r_pat <- base
+  r_pat$crop_patterns <- whep::whep_carry_access(base$crop_patterns, r_tag)
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::prepare_polity_crop_inputs(r_pat, method = "luh2")$crop_patterns
+    ),
+    "restricted"
+  )
+
+  # Full artifact round-trip: all 5 parquet files + manifest MD5 checksums
+  testthat::skip_if_not_installed("nanoparquet")
+  out_dir <- withr::local_tempdir()
+  written <- whep::prepare_polity_crop_inputs(
+    base,
+    method = "mirca",
+    output_dir = out_dir
+  )
+  manifest <- jsonlite::read_json(
+    file.path(out_dir, "polity_input_manifest.json"),
+    simplifyVector = TRUE
+  )
+  file_map <- c(
+    country_areas = "polity_country_areas.parquet",
+    country_grid = "polity_country_grid.parquet",
+    crop_patterns = "crop_patterns.parquet",
+    gridded_cropland = "gridded_cropland.parquet",
+    type_cropland = "type_cropland.parquet"
+  )
+  for (tbl_nm in names(file_map)) {
+    fpath <- file.path(out_dir, file_map[[tbl_nm]])
+    testthat::expect_true(file.exists(fpath))
+    testthat::expect_identical(
+      unname(tools::md5sum(fpath)),
+      unname(manifest$files[[file_map[[tbl_nm]]]])
+    )
+    testthat::expect_equal(
+      tibble::as_tibble(nanoparquet::read_parquet(fpath)),
+      written[[tbl_nm]],
+      tolerance = 1e-12
+    )
+  }
+})

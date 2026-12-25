@@ -636,3 +636,491 @@ testthat::test_that("soil N2O preserves national totals, Coello fallback, empty 
   testthat::expect_identical(nrow(empty_co2e), 0L)
   testthat::expect_named(empty_co2e, names(collapsed))
 })
+
+# Mathematical invariants: additivity, ordering, GWP, monotonicity, shares -----
+
+testthat::test_that("soil N2O satisfies three-stream additivity, factor ordering, GWP scaling, and removal linearity", {
+  primary_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2015L, "AUS-1901-2025", 2511L,          "ha",  600,
+    2015L, "AUS-1901-2025", 2514L,          "ha",  400
+  )
+  fert <- tibble::tribble(
+    ~year, ~polity_code,    ~synthetic_n_t,
+    2015L, "AUS-1901-2025", 500
+  )
+  manure <- tibble::tribble(
+    ~year, ~polity_code,    ~manure_applied_n_t,
+    2015L, "AUS-1901-2025", 250
+  )
+  residues <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~value, ~value_dm,
+    2015L, "AUS-1901-2025", 2511L,               1000,   866,
+    2015L, "AUS-1901-2025", 2514L,               1200,   900
+  )
+  empty_f <- fert[0L, , drop = FALSE]
+  empty_m <- manure[0L, , drop = FALSE]
+  empty_r <- residues[0L, , drop = FALSE]
+
+  # Three-stream exact additivity
+  all_3 <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = primary_prod,
+      fertilizer = fert,
+      manure = manure,
+      primary_residues = residues
+    )
+  ) |>
+    dplyr::arrange(.data$item_cbs_code)
+  only_s <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = primary_prod,
+      fertilizer = fert,
+      manure = empty_m,
+      primary_residues = empty_r
+    )
+  ) |>
+    dplyr::arrange(.data$item_cbs_code)
+  only_m <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = primary_prod,
+      fertilizer = empty_f,
+      manure = manure,
+      primary_residues = empty_r
+    )
+  ) |>
+    dplyr::arrange(.data$item_cbs_code)
+  only_r <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = primary_prod,
+      fertilizer = empty_f,
+      manure = empty_m,
+      primary_residues = residues
+    )
+  ) |>
+    dplyr::arrange(.data$item_cbs_code)
+
+  testthat::expect_equal(
+    all_3$impact_u,
+    only_s$impact_u + only_m$impact_u + only_r$impact_u,
+    tolerance = 1e-10
+  )
+
+  # Emission-factor ordering per tonne N: manure > synthetic > residue > 0
+  one_t <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    n_t = 1
+  )
+  empty_stream <- one_t[0L, , drop = FALSE]
+  imp_s <- whep:::.soil_n2o_co2e(
+    one_t,
+    empty_stream,
+    empty_stream,
+    "ar6"
+  )$impact_u
+  imp_m <- whep:::.soil_n2o_co2e(
+    empty_stream,
+    one_t,
+    empty_stream,
+    "ar6"
+  )$impact_u
+  imp_r <- whep:::.soil_n2o_co2e(
+    empty_stream,
+    empty_stream,
+    one_t,
+    "ar6"
+  )$impact_u
+  testthat::expect_gt(imp_m, imp_s)
+  testthat::expect_gt(imp_s, imp_r)
+  testthat::expect_gt(imp_r, 0)
+
+  # GWP proportionality and strict ordering across AR5 (265) < AR6 (273) < AR4 (298)
+  d_all <- list(
+    primary_prod = primary_prod,
+    fertilizer = fert,
+    manure = manure,
+    primary_residues = residues
+  )
+  out_ar4 <- whep::build_crop_soil_n2o_extension(
+    gwp = "ar4",
+    synthetic_method = "area_share",
+    data = d_all
+  ) |>
+    dplyr::arrange(.data$item_cbs_code)
+  out_ar5 <- whep::build_crop_soil_n2o_extension(
+    gwp = "ar5",
+    synthetic_method = "area_share",
+    data = d_all
+  ) |>
+    dplyr::arrange(.data$item_cbs_code)
+  testthat::expect_true(all(out_ar4$method_soil_n2o == "IPCC_2019_Tier1_AR4"))
+  testthat::expect_true(all(out_ar5$method_soil_n2o == "IPCC_2019_Tier1_AR5"))
+  testthat::expect_equal(out_ar4$impact_u / all_3$impact_u, rep(298 / 273, 2))
+  testthat::expect_equal(out_ar5$impact_u / all_3$impact_u, rep(265 / 273, 2))
+  testthat::expect_true(all(out_ar5$impact_u < all_3$impact_u))
+  testthat::expect_true(all(all_3$impact_u < out_ar4$impact_u))
+
+  # Linear monotonicity in residue_removed_frac, including lower bound 0
+  r_zero <- whep::build_crop_soil_n2o_extension(
+    residue_removed_frac = 0,
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = primary_prod,
+      fertilizer = empty_f,
+      manure = empty_m,
+      primary_residues = residues
+    )
+  ) |>
+    dplyr::arrange(.data$item_cbs_code)
+  for (frac in c(0.25, 0.45, 0.9)) {
+    r_frac <- whep::build_crop_soil_n2o_extension(
+      residue_removed_frac = frac,
+      synthetic_method = "area_share",
+      data = list(
+        primary_prod = primary_prod,
+        fertilizer = empty_f,
+        manure = empty_m,
+        primary_residues = residues
+      )
+    ) |>
+      dplyr::arrange(.data$item_cbs_code)
+    testthat::expect_equal(
+      r_frac$impact_u,
+      r_zero$impact_u * (1 - frac),
+      tolerance = 1e-10
+    )
+  }
+
+  # Scale homogeneity (k = 2.5) and row-permutation invariance
+  k <- 2.5
+  scaled <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = primary_prod,
+      fertilizer = dplyr::mutate(fert, synthetic_n_t = .data$synthetic_n_t * k),
+      manure = dplyr::mutate(
+        manure,
+        manure_applied_n_t = .data$manure_applied_n_t * k
+      ),
+      primary_residues = dplyr::mutate(residues, value_dm = .data$value_dm * k)
+    )
+  ) |>
+    dplyr::arrange(.data$item_cbs_code)
+  testthat::expect_equal(scaled$impact_u, all_3$impact_u * k, tolerance = 1e-10)
+
+  perm <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = primary_prod[c(2L, 1L), , drop = FALSE],
+      fertilizer = fert,
+      manure = manure,
+      primary_residues = residues[c(2L, 1L), , drop = FALSE]
+    )
+  ) |>
+    dplyr::arrange(.data$item_cbs_code)
+  testthat::expect_equal(perm$impact_u, all_3$impact_u, tolerance = 1e-12)
+})
+
+testthat::test_that("crop shares, Coello rate fallbacks, grass exclusion, and IPCC Table 11.1a cover all branches", {
+  # Grass exclusion, non-ha filtering, <=0/NA drops, and duplicate area summing
+  grass_codes <- whep:::.grass_item_cbs()
+  prod <- tibble::tibble(
+    year = rep(2015L, 7L),
+    polity_code = rep("AUS-1901-2025", 7L),
+    item_cbs_code = c(
+      2511L,
+      2511L,
+      2514L,
+      grass_codes[1L],
+      2513L,
+      2515L,
+      2511L
+    ),
+    unit = c("ha", "ha", "ha", "ha", "ha", "ha", "tonnes"),
+    value = c(300, 100, 600, 9999, 0, NA_real_, 5000)
+  )
+  area_ha <- whep:::.crop_area_ha_polity(prod)
+  testthat::expect_setequal(area_ha$item_cbs_code, c(2511L, 2514L))
+  testthat::expect_equal(
+    area_ha$area_ha[match(c(2511L, 2514L), area_ha$item_cbs_code)],
+    c(400, 600)
+  )
+  shares <- whep:::.cnwp_area_shares_from_ha(area_ha)
+  testthat::expect_equal(sum(shares$area_share), 1, tolerance = 1e-12)
+  testthat::expect_true(all(shares$area_share > 0))
+  testthat::expect_null(attr(area_ha, ".internal.selfref"))
+
+  # Coello edge cases: zero-rate crop alongside positive crop, negative/NaN rates
+  # treated as unobserved (receiving polity mean rate), and exact sum-to-1
+  ah3 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~area_ha,
+    2015L, "AUS-1901-2025", 2511L,          100,
+    2015L, "AUS-1901-2025", 2513L,          100,
+    2015L, "AUS-1901-2025", 2514L,          100
+  )
+  co_edge <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~kg_n_ha,
+    2015L, "AUS-1901-2025", 2511L,          100,
+    2015L, "AUS-1901-2025", 2513L,          0,
+    2015L, "AUS-1901-2025", 2514L,          -5
+  )
+  sh_co <- whep:::.cnwp_synth_shares_from_ha(ah3, "coello", co_edge)
+  # Observed rates: 100 and 0 -> mean_rate = 50 assigned to 2514; weights 100,0,50
+  testthat::expect_equal(sum(sh_co$area_share), 1, tolerance = 1e-12)
+  testthat::expect_equal(
+    sh_co$area_share[match(c(2511L, 2513L, 2514L), sh_co$item_cbs_code)],
+    c(100, 0, 50) / 150,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(sh_co$method_synthetic == "coello"))
+
+  # .cnwp_resolve_coello_polity handles reporting_polity_code and area_code mean
+  co_rep <- tibble::tibble(
+    year = 2015L,
+    reporting_polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    kg_n_ha = 80
+  )
+  res_rep <- whep:::.cnwp_resolve_coello_polity(co_rep, ah3)
+  testthat::expect_identical(res_rep$polity_code, "AUS-1901-2025")
+  testthat::expect_equal(res_rep$kg_n_ha, 80)
+
+  co_dup_area <- tibble::tibble(
+    year = c(2015L, 2015L),
+    area_code = c(10L, 10L),
+    item_cbs_code = c(2511L, 2511L),
+    kg_n_ha = c(80, 120)
+  )
+  res_dup_area <- whep:::.cnwp_resolve_coello_polity(co_dup_area, ah3)
+  testthat::expect_identical(nrow(res_dup_area), 1L)
+  testthat::expect_equal(res_dup_area$kg_n_ha, 100)
+  testthat::expect_null(attr(res_dup_area, ".internal.selfref"))
+
+  # All 17 IPCC Table 11.1a crops stamp ipcc_2019_table_11_1a; unlisted gets 0.008
+  tbl_11_1a <- whep:::.crop_residue_n_content()
+  testthat::expect_identical(nrow(tbl_11_1a), 17L)
+  res_in <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code_crop = c(tbl_11_1a$item_cbs_code, 2511L, 2601L),
+    value_dm = rep(100, nrow(tbl_11_1a) + 2L)
+  )
+  res_n <- whep:::.residue_n_inputs(res_in, removed_frac = 0.5)
+  testthat::expect_true(all(
+    res_n$method_residue_n[res_n$item_cbs_code %in% tbl_11_1a$item_cbs_code] ==
+      "ipcc_2019_table_11_1a"
+  ))
+  testthat::expect_identical(
+    res_n$method_residue_n[res_n$item_cbs_code == 2601L],
+    "generic_default_0.008"
+  )
+  # Duplicate wheat rows (100 + 100 = 200 DM) summed before multiplying n_ag
+  testthat::expect_equal(
+    res_n$n_t[res_n$item_cbs_code == 2511L],
+    200 * 0.006 * 0.5,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res_n$n_t[res_n$item_cbs_code == 2601L],
+    100 * 0.008 * 0.5,
+    tolerance = 1e-12
+  )
+})
+
+# Mocked readers, data.table parity, 0-row outputs, and abort paths ------------
+
+testthat::test_that("build_crop_soil_n2o_extension default readers work offline via mocked bindings and match data.table inputs", {
+  f <- .soil_n2o_fixture()
+  ref <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = f
+  )
+
+  # Stub all three default readers offline
+  calls <- new.env(parent = emptyenv())
+  calls$pins <- character(0)
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) f$primary_prod,
+    whep_read_file = function(alias, ...) {
+      calls$pins <- c(calls$pins, alias)
+      if (identical(alias, "faostat-fertilizer-nutrients")) {
+        f$fertilizer
+      } else {
+        f$manure
+      }
+    },
+    get_primary_residues = function(...) f$primary_residues,
+    .package = "whep"
+  )
+  via_readers <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share"
+  )
+  testthat::expect_identical(
+    calls$pins,
+    c("faostat-fertilizer-nutrients", "faostat-emissions-livestock")
+  )
+  testthat::expect_equal(via_readers, ref, tolerance = 1e-12)
+
+  # data.table input parity with zero .internal.selfref attribute leaks
+  f_dt <- lapply(f, data.table::as.data.table)
+  out_dt <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = f_dt
+  )
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  testthat::expect_equal(out_dt, ref, tolerance = 1e-12)
+})
+
+testthat::test_that("soil N2O handles 0-row/zero-impact streams, validation aborts, and polity/country helpers", {
+  f <- .soil_n2o_fixture()
+
+  # All-empty inputs return a typed 0-row tibble matching non-empty columns
+  ref <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = f
+  )
+  empty_data <- list(
+    primary_prod = f$primary_prod[0L, , drop = FALSE],
+    fertilizer = f$fertilizer[0L, , drop = FALSE],
+    manure = f$manure[0L, , drop = FALSE],
+    primary_residues = f$primary_residues[0L, , drop = FALSE]
+  )
+  out_empty <- whep::build_crop_soil_n2o_extension(data = empty_data)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(names(out_empty), names(ref))
+
+  # Zero-only N inputs also produce a typed 0-row tibble (no zero rows emitted)
+  zero_f <- f
+  zero_f$fertilizer$Value <- 0
+  out_zero <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = zero_f
+  )
+  testthat::expect_identical(nrow(out_zero), 0L)
+  testthat::expect_identical(names(out_zero), names(ref))
+
+  # Validation aborts: residue_removed_frac, gwp, synthetic_method, absent labels
+  for (bad_frac in list(
+    -0.01,
+    1,
+    1.5,
+    NA_real_,
+    NaN,
+    Inf,
+    "0.45",
+    c(0.1, 0.2)
+  )) {
+    testthat::expect_error(
+      whep::build_crop_soil_n2o_extension(
+        residue_removed_frac = bad_frac,
+        data = f
+      ),
+      "residue_removed_frac"
+    )
+  }
+  testthat::expect_error(
+    whep::build_crop_soil_n2o_extension(gwp = "ar7", data = f)
+  )
+  testthat::expect_error(
+    whep::build_crop_soil_n2o_extension(synthetic_method = "bogus", data = f),
+    class = "rlang_error"
+  )
+
+  bad_unit <- dplyr::mutate(f$primary_prod, unit = "tonnes")
+  testthat::expect_error(
+    whep:::.crop_area_ha_polity(bad_unit),
+    class = "whep_absent_label"
+  )
+  bad_fert_item <- tibble::tribble(
+    ~Element,           ~Item,          ~Year, ~`Area Code`, ~Value,
+    "Agricultural Use", "Wrong N item", 2010L, 10L,          100
+  )
+  testthat::expect_error(
+    whep:::.synthetic_n_polity(bad_fert_item),
+    class = "whep_absent_label"
+  )
+  bad_man_item <- tibble::tribble(
+    ~Item,     ~Element,                              ~Year, ~`Area Code`, ~Value,
+    "Cattle",  "Manure applied to soils (N content)", 2010L, 10L,          1000
+  )
+  testthat::expect_error(
+    whep:::.manure_applied_n_polity(bad_man_item),
+    class = "whep_absent_label"
+  )
+
+  # Polity-native shortcut unit parity: manure_applied_n_t (tonnes) vs Value (kg)
+  m_tonnes <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    manure_applied_n_t = 10
+  )
+  m_kg <- tibble::tibble(
+    Year = 2015L,
+    polity_code = "AUS-1901-2025",
+    Value = 10000
+  )
+  testthat::expect_equal(
+    whep:::.manure_applied_n_polity(m_tonnes),
+    whep:::.manure_applied_n_polity(m_kg),
+    tolerance = 1e-12
+  )
+
+  # Polity-native synthetic_n_t skips negative/NA values and sums duplicates
+  s_pol <- tibble::tribble(
+    ~Year, ~polity_code,    ~synthetic_n_t,
+    2015L, "AUS-1901-2025", 40,
+    2015L, "AUS-1901-2025", 60,
+    2015L, "AUS-1901-2025", -10,
+    2015L, "AUS-1901-2025", NA_real_
+  )
+  s_out <- whep:::.synthetic_n_polity(s_pol)
+  testthat::expect_equal(s_out$synthetic_n_t, 100)
+  testthat::expect_null(attr(s_out, ".internal.selfref"))
+
+  # Legacy Boundary-1 .synthetic_n_country drops rollups, negative, and NA
+  fert_c <- tibble::tribble(
+    ~Element,           ~Item,                         ~Year, ~`Area Code`, ~Value,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 10L,          100,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 10L,          50,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 5000L,        1e6,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 351L,         1e5,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 20L,          -5,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 20L,          NA_real_
+  )
+  c_out <- whep:::.synthetic_n_country(fert_c)
+  testthat::expect_identical(c_out$area_code, 10L)
+  testthat::expect_equal(c_out$synthetic_n_t, 150)
+
+  # Multi-label collapse on method_residue_n and NA when synthetic is absent
+  dup_res <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~n_t, ~method_residue_n,
+    2015L, "AUS-1901-2025", 2511L,          10,   "ipcc_2019_table_11_1a",
+    2015L, "AUS-1901-2025", 2511L,          5,    "generic_default_0.008"
+  )
+  empty_s <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    n_t = numeric(),
+    method_synthetic = character()
+  )
+  empty_m <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    n_t = numeric()
+  )
+  res_col <- whep:::.soil_n2o_co2e(empty_s, empty_m, dup_res, "ar6")
+  testthat::expect_identical(
+    res_col$method_residue_n,
+    "generic_default_0.008|ipcc_2019_table_11_1a"
+  )
+  testthat::expect_true(is.na(res_col$method_synthetic))
+})
