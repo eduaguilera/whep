@@ -129,21 +129,287 @@ build_crop_water_consumption <- function(
 
 # Weight each cube per band and join the three on the cell-year-band key.
 .cwc_grid <- function(data, bands) {
-  .wb_warn_rainfed_blue(data$cft_consump_water_b, data$cft_consump_water_g)
+  .cnwp_warn_rainfed_blue(data$cft_consump_water_b, data$cft_consump_water_g)
   cubes <- .cwc_cubes()
-  parts <- purrr::imap(cubes, function(out_col, var) {
-    data[[var]] |>
-      .wb_filter_bands(bands) |>
-      .wb_band_consump(out_col, data$stand_frac)
-  })
-  parts <- purrr::compact(parts)
-  if (length(parts) == 0L) {
+  raws <- list()
+  for (var in names(cubes)) {
+    raw <- data[[var]]
+    if (!is.null(raw)) {
+      raws[[var]] <- .cnwp_cwc_filter_bands(raw, bands)
+    }
+  }
+  if (length(raws) == 0L) {
     cli::cli_abort("No per-CFT water cube supplied or readable.")
   }
-  purrr::reduce(parts, .cwc_join_bands) |>
+  sf <- data$stand_frac
+  if (is.null(sf)) {
+    first_var <- names(raws)[[1L]]
+    .wb_weight_by_stand(raws[[first_var]], cubes[[first_var]], NULL)
+  }
+  sf_use <- if (!is.null(bands) && rlang::has_name(sf, "band_name")) {
+    bn <- sf[["band_name"]]
+    sf[!is.na(bn) & bn %in% bands, , drop = FALSE]
+  } else {
+    sf
+  }
+  key <- .wb_band_key(raws[[1L]], sf_use)
+  .check_columns(
+    sf_use,
+    c("lon", "lat", "year", key, "value"),
+    "data$stand_frac"
+  )
+  if (.cnwp_cwc_is_aligned(raws, sf_use, key)) {
+    grid <- .cnwp_cwc_grid_aligned(raws, sf_use, cubes, key)
+  } else {
+    grid <- .cnwp_cwc_grid_joined(raws, sf_use, cubes)
+  }
+  grid |>
     .cwc_complete_columns(cubes) |>
     .cwc_drop_unsimulated(cubes) |>
     .cwc_label_bands()
+}
+
+.cnwp_rainfed_sum <- function(raw) {
+  if (is.null(raw) || !rlang::has_name(raw, "band_name")) {
+    return(NULL)
+  }
+  bn <- raw[["band_name"]]
+  u <- unique(bn)
+  rf <- u[!is.na(u) & startsWith(u, "rainfed")]
+  if (length(rf) == 0L) {
+    return(NULL)
+  }
+  mask <- bn %in% rf
+  if (!any(mask)) {
+    return(NULL)
+  }
+  sum(raw[["value"]][mask], na.rm = TRUE)
+}
+
+.cnwp_warn_rainfed_blue <- function(blue, green, tol = 0.10) {
+  b_sum <- .cnwp_rainfed_sum(blue)
+  if (is.null(b_sum)) {
+    return(invisible(NULL))
+  }
+  g_sum <- .cnwp_rainfed_sum(green)
+  if (is.null(g_sum)) {
+    return(invisible(NULL))
+  }
+  tot <- b_sum + g_sum
+  if (tot <= 0 || (b_sum / tot) <= tol) {
+    return(invisible(NULL))
+  }
+  .wb_warn_rainfed_blue(blue, green, tol = tol)
+}
+
+.cnwp_cwc_filter_bands <- function(raw, bands) {
+  if (is.null(bands)) {
+    return(raw)
+  }
+  if (!rlang::has_name(raw, "band_name")) {
+    return(.wb_filter_bands(raw, bands))
+  }
+  u <- unique(raw[["band_name"]])
+  if (length(setdiff(bands, u)) > 0L) {
+    return(.wb_filter_bands(raw, bands))
+  }
+  bn <- raw[["band_name"]]
+  raw[!is.na(bn) & bn %in% bands, , drop = FALSE]
+}
+
+.cnwp_cwc_is_aligned <- function(raws, sf, key) {
+  n <- nrow(sf)
+  sf_lon <- sf[["lon"]]
+  sf_lat <- sf[["lat"]]
+  sf_yr <- sf[["year"]]
+  sf_k <- sf[[key]]
+  first <- raws[[1L]]
+  has_band <- rlang::has_name(first, "band")
+  has_bn <- rlang::has_name(first, "band_name")
+  for (r in raws) {
+    if (
+      nrow(r) != n ||
+        !identical(r[["lon"]], sf_lon) ||
+        !identical(r[["lat"]], sf_lat) ||
+        !identical(r[["year"]], sf_yr) ||
+        !identical(r[[key]], sf_k) ||
+        !identical(rlang::has_name(r, "band"), has_band) ||
+        !identical(rlang::has_name(r, "band_name"), has_bn)
+    ) {
+      return(FALSE)
+    }
+    if (has_band && !identical(r[["band"]], first[["band"]])) {
+      return(FALSE)
+    }
+    if (has_bn && !identical(r[["band_name"]], first[["band_name"]])) {
+      return(FALSE)
+    }
+  }
+  TRUE
+}
+
+.cnwp_cwc_check_stand <- function(raw, sf_val, out_col, key) {
+  val <- raw[["value"]]
+  pos_idx <- which(val > 0)
+  if (length(pos_idx) > 0L) {
+    sf_pos <- sf_val[pos_idx]
+    if (!any(!is.na(sf_pos) & sf_pos > 0)) {
+      .wb_check_stand_supplied(
+        tibble::tibble(value = val[pos_idx], stand_frac = sf_pos),
+        out_col
+      )
+    }
+    if (anyNA(sf_pos)) {
+      bad_idx <- pos_idx[is.na(sf_pos)]
+      bad_tbl <- tibble::tibble(
+        year = raw[["year"]][bad_idx],
+        value = val[bad_idx],
+        stand_frac = NA_real_
+      )
+      bad_tbl[[key]] <- raw[[key]][bad_idx]
+      .wb_check_stand_match(bad_tbl, out_col, key)
+    }
+  }
+  invisible(NULL)
+}
+
+.cnwp_cwc_grid_aligned <- function(raws, sf, cubes, key) {
+  first <- raws[[1L]]
+  sf_raw <- sf[["value"]]
+  sf_clean <- data.table::fcoalesce(as.double(sf_raw), 0)
+  out_list <- list(
+    lon = first[["lon"]],
+    lat = first[["lat"]],
+    year = first[["year"]]
+  )
+  if (rlang::has_name(first, "band")) {
+    out_list[["band"]] <- first[["band"]]
+  }
+  if (rlang::has_name(first, "band_name")) {
+    out_list[["band_name"]] <- first[["band_name"]]
+  }
+  out_list[["stand_frac"]] <- sf_clean
+  for (var in names(raws)) {
+    out_col <- cubes[[var]]
+    r <- raws[[var]]
+    .cnwp_cwc_check_stand(r, sf_raw, out_col, key)
+    out_list[[out_col]] <- r[["value"]] * sf_clean
+  }
+  tibble::new_tibble(out_list, nrow = nrow(first))
+}
+
+.cnwp_cwc_grid_joined <- function(raws, sf, cubes) {
+  parts <- list()
+  sf_cache <- list()
+  first_has_band <- rlang::has_name(raws[[1L]], "band")
+  first_has_bn <- rlang::has_name(raws[[1L]], "band_name")
+  same_band_cols <- all(vapply(
+    raws,
+    function(r) {
+      identical(rlang::has_name(r, "band"), first_has_band) &&
+        identical(rlang::has_name(r, "band_name"), first_has_bn)
+    },
+    logical(1L)
+  ))
+  for (var in names(raws)) {
+    out_col <- cubes[[var]]
+    r <- raws[[var]]
+    if (same_band_cols) {
+      keep_val <- !is.na(r[["value"]])
+      if (!all(keep_val)) {
+        r <- r[keep_val, , drop = FALSE]
+      }
+    }
+    key <- .wb_band_key(r, sf)
+    .check_columns(
+      sf,
+      c("lon", "lat", "year", key, "value"),
+      "data$stand_frac"
+    )
+    if (is.null(sf_cache[[key]])) {
+      sf_dt <- data.table::data.table(
+        lon = as.double(sf[["lon"]]),
+        lat = as.double(sf[["lat"]]),
+        year = sf[["year"]],
+        stand_frac = as.double(sf[["value"]])
+      )
+      data.table::set(sf_dt, j = key, value = sf[[key]])
+      data.table::setkeyv(sf_dt, c("lon", "lat", "year", key))
+      sf_cache[[key]] <- sf_dt
+    }
+    sf_dt <- sf_cache[[key]]
+    r_dt <- data.table::setDT(as.list(r))
+    if (!is.double(r_dt[["lon"]])) {
+      data.table::set(r_dt, j = "lon", value = as.double(r_dt[["lon"]]))
+    }
+    if (!is.double(r_dt[["lat"]])) {
+      data.table::set(r_dt, j = "lat", value = as.double(r_dt[["lat"]]))
+    }
+    if (is.integer(r_dt[["year"]]) && !is.integer(sf_dt[["year"]])) {
+      data.table::set(
+        sf_dt,
+        j = "year",
+        value = as.integer(sf_dt[["year"]])
+      )
+      data.table::setkeyv(sf_dt, c("lon", "lat", "year", key))
+    } else if (is.double(r_dt[["year"]]) && !is.double(sf_dt[["year"]])) {
+      data.table::set(
+        sf_dt,
+        j = "year",
+        value = as.double(sf_dt[["year"]])
+      )
+      data.table::setkeyv(sf_dt, c("lon", "lat", "year", key))
+    }
+    joined <- sf_dt[
+      r_dt,
+      on = c("lon", "lat", "year", key),
+      allow.cartesian = TRUE
+    ]
+    sf_raw <- joined[["stand_frac"]]
+    .cnwp_cwc_check_stand(joined, sf_raw, out_col, key)
+    sf_clean <- data.table::fcoalesce(sf_raw, 0)
+    keep_cols <- c(
+      "lon",
+      "lat",
+      "year",
+      intersect(c("band", "band_name"), names(joined))
+    )
+    part <- joined[, keep_cols, with = FALSE]
+    data.table::set(part, j = "stand_frac", value = sf_clean)
+    data.table::set(part, j = out_col, value = joined[["value"]] * sf_clean)
+    parts[[var]] <- part
+  }
+  res <- parts[[1L]]
+  if (length(parts) > 1L) {
+    for (i in seq.int(2L, length(parts))) {
+      y <- parts[[i]]
+      jkey <- intersect(
+        c("lon", "lat", "year", "band", "band_name"),
+        intersect(names(res), names(y))
+      )
+      data.table::setkeyv(res, jkey)
+      data.table::setkeyv(y, jkey)
+      res <- merge(
+        res,
+        y,
+        by = jkey,
+        all = TRUE,
+        sort = FALSE,
+        suffixes = c("", ".y")
+      )
+      data.table::set(
+        res,
+        j = "stand_frac",
+        value = data.table::fcoalesce(
+          res[["stand_frac"]],
+          res[["stand_frac.y"]]
+        )
+      )
+      data.table::set(res, j = "stand_frac.y", value = NULL)
+    }
+  }
+  data.table::setDF(res)
+  tibble::as_tibble(res)
 }
 
 # Drop band rows where every term is NA: the cubes span the full 720 x 277
@@ -152,44 +418,58 @@ build_crop_water_consumption <- function(
 # water, so dropping them changes no band sum; a row where only one cube is
 # NA is kept, so a missing term stays visibly NA.
 .cwc_drop_unsimulated <- function(grid, cubes) {
-  terms <- grid[unname(cubes)]
-  grid[rowSums(!is.na(terms)) > 0L, ]
-}
-
-# Full join two per-band parts. The stand fraction is the same weight on both
-# sides (one stand_frac table), so it is coalesced rather than joined on.
-.cwc_join_bands <- function(x, y) {
-  key <- intersect(
-    c("lon", "lat", "year", "band", "band_name"),
-    intersect(names(x), names(y))
-  )
-  dplyr::full_join(x, y, by = key, suffix = c("", ".y")) |>
-    dplyr::mutate(
-      stand_frac = dplyr::coalesce(.data$stand_frac, .data$stand_frac.y)
-    ) |>
-    dplyr::select(-"stand_frac.y")
+  cols <- unname(cubes)
+  keep <- !is.na(grid[[cols[[1L]]]])
+  if (length(cols) > 1L) {
+    for (col in cols[-1L]) {
+      keep <- keep | !is.na(grid[[col]])
+    }
+  }
+  if (all(keep)) {
+    return(grid)
+  }
+  grid[keep, , drop = FALSE]
 }
 
 # Add an all-NA column for every cube that was not supplied, so the output
 # schema does not depend on which inputs were present.
 .cwc_complete_columns <- function(grid, cubes) {
-  prototype <- tibble::as_tibble(
-    rlang::set_names(rep(list(double()), length(cubes)), unname(cubes))
-  )
-  ensure_columns(grid, prototype) |>
-    dplyr::relocate(dplyr::all_of(unname(cubes)), .after = "stand_frac")
+  cube_cols <- unname(cubes)
+  missing <- setdiff(cube_cols, names(grid))
+  if (length(missing) > 0L) {
+    n <- nrow(grid)
+    for (col in missing) {
+      grid[[col]] <- rep(NA_real_, n)
+    }
+  }
+  base_cols <- setdiff(names(grid), cube_cols)
+  sf_pos <- match("stand_frac", base_cols)
+  if (!is.na(sf_pos)) {
+    order_cols <- c(
+      base_cols[seq_len(sf_pos)],
+      cube_cols,
+      base_cols[seq_len(length(base_cols)) > sf_pos]
+    )
+    grid <- grid[order_cols]
+  }
+  grid
 }
 
 # The soil-carbon crop group of each band, in build_crop_water_use()'s
 # vocabulary so the two per-crop water layers share it.
 .cwc_label_bands <- function(grid) {
   if (!rlang::has_name(grid, "band_name")) {
-    grid$band_name <- NA_character_
+    grid$band_name <- rep(NA_character_, nrow(grid))
   }
-  grid |>
-    dplyr::mutate(crop_group = .cwu_band_group(.data$band_name)) |>
-    dplyr::relocate("crop_group", .after = "band_name") |>
-    tibble::as_tibble()
+  grid$crop_group <- .cwu_band_group(grid[["band_name"]])
+  nms <- setdiff(names(grid), "crop_group")
+  bn_pos <- match("band_name", nms)
+  order_cols <- c(
+    nms[seq_len(bn_pos)],
+    "crop_group",
+    nms[seq_len(length(nms)) > bn_pos]
+  )
+  tibble::as_tibble(grid[order_cols])
 }
 
 # Aggregate the per-band depths to per-polity volumes: mm over a cell times
@@ -201,18 +481,157 @@ build_crop_water_consumption <- function(
   )
   .cwc_check_polity_join(grid, crosswalk)
   keys <- intersect(c("band", "band_name", "crop_group"), names(grid))
-  joined <- dplyr::inner_join(grid, crosswalk, by = c("lon", "lat"))
-  entered <- .nb_enter_polity(joined)
-  entered$data |>
-    dplyr::mutate(weight_ha = .data$polity_frac * .data$cell_area_ha) |>
-    dplyr::summarise(
-      stand_area_ha = sum(.data$stand_frac * .data$weight_ha),
-      blue_consump_m3 = .cwc_volume(.data$blue_consump_mm, .data$weight_ha),
-      green_consump_m3 = .cwc_volume(.data$green_consump_mm, .data$weight_ha),
-      cft_nir_m3 = .cwc_volume(.data$cft_nir_mm, .data$weight_ha),
-      .by = dplyr::all_of(c("year", "polity_code", keys))
-    ) |>
-    .nb_exit_polity(entered)
+  is_native <- rlang::has_name(crosswalk, "polity_code") &&
+    !rlang::has_name(crosswalk, "area_code")
+  if (is_native) {
+    cw_entered <- .nb_enter_polity(
+      crosswalk,
+      year_col = NULL,
+      legacy = FALSE
+    )
+    cw_use <- cw_entered$data
+    entered <- list(legacy = FALSE, map = NULL)
+  } else {
+    cw_use <- crosswalk
+    entered <- NULL
+  }
+  if (nrow(grid) == 0L) {
+    out <- tibble::tibble(
+      year = grid[["year"]][0L],
+      polity_code = character()
+    )
+    for (k in keys) {
+      out[[k]] <- grid[[k]][0L]
+    }
+    out$stand_area_ha <- numeric()
+    out$blue_consump_m3 <- numeric()
+    out$green_consump_m3 <- numeric()
+    out$cft_nir_m3 <- numeric()
+    if (!is_native) {
+      entered <- .nb_enter_polity(
+        dplyr::inner_join(grid, cw_use, by = c("lon", "lat"))
+      )
+      return(.nb_exit_polity(out, entered))
+    }
+    return(out)
+  }
+  g_dt <- data.table::setDT(as.list(grid))
+  cw_dt <- data.table::setDT(as.list(cw_use))
+  if (!is.double(g_dt[["lon"]])) {
+    data.table::set(g_dt, j = "lon", value = as.double(g_dt[["lon"]]))
+  }
+  if (!is.double(g_dt[["lat"]])) {
+    data.table::set(g_dt, j = "lat", value = as.double(g_dt[["lat"]]))
+  }
+  if (!is.double(cw_dt[["lon"]])) {
+    data.table::set(cw_dt, j = "lon", value = as.double(cw_dt[["lon"]]))
+  }
+  if (!is.double(cw_dt[["lat"]])) {
+    data.table::set(cw_dt, j = "lat", value = as.double(cw_dt[["lat"]]))
+  }
+  joined <- cw_dt[
+    g_dt,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (!is_native) {
+    if (
+      rlang::has_name(joined, "area_code") &&
+        !rlang::has_name(joined, "polity_code") &&
+        !rlang::has_name(joined, "reporting_polity_code")
+    ) {
+      ya_dt <- unique(data.table::data.table(
+        year = joined[["year"]],
+        area_code = joined[["area_code"]]
+      ))
+      entered <- .nb_enter_polity(tibble::as_tibble(ya_dt))
+      ya_map <- data.table::data.table(
+        year = ya_dt[["year"]],
+        area_code = ya_dt[["area_code"]],
+        polity_code = entered$data[["polity_code"]]
+      )
+      pol_vec <- ya_map[
+        joined,
+        on = c("year", "area_code")
+      ][["polity_code"]]
+      data.table::set(joined, j = "polity_code", value = pol_vec)
+      data.table::set(joined, j = "area_code", value = NULL)
+    } else {
+      data.table::setDF(joined)
+      entered <- .nb_enter_polity(tibble::as_tibble(joined))
+      joined <- data.table::as.data.table(entered$data)
+    }
+  }
+  w_ha <- as.double(joined[["polity_frac"]]) *
+    as.double(joined[["cell_area_ha"]])
+  sa_cell <- as.double(joined[["stand_frac"]]) * w_ha
+  blue_d <- as.double(joined[["blue_consump_mm"]])
+  green_d <- as.double(joined[["green_consump_mm"]])
+  nir_d <- as.double(joined[["cft_nir_mm"]])
+
+  has_sa_na <- anyNA(sa_cell)
+  agg_dt <- data.table::data.table(
+    year = joined[["year"]],
+    polity_code = joined[["polity_code"]]
+  )
+  for (k in keys) {
+    data.table::set(agg_dt, j = k, value = joined[[k]])
+  }
+  data.table::set(agg_dt, j = "..cnwp_sa", value = sa_cell)
+  data.table::set(agg_dt, j = "..cnwp_b", value = blue_d * w_ha * 10)
+  data.table::set(agg_dt, j = "..cnwp_g", value = green_d * w_ha * 10)
+  data.table::set(agg_dt, j = "..cnwp_n", value = nir_d * w_ha * 10)
+  data.table::set(agg_dt, j = "..cnwp_nb", value = as.integer(!is.na(blue_d)))
+  data.table::set(agg_dt, j = "..cnwp_ng", value = as.integer(!is.na(green_d)))
+  data.table::set(agg_dt, j = "..cnwp_nn", value = as.integer(!is.na(nir_d)))
+  sd_cols <- c(
+    "..cnwp_sa",
+    "..cnwp_b",
+    "..cnwp_g",
+    "..cnwp_n",
+    "..cnwp_nb",
+    "..cnwp_ng",
+    "..cnwp_nn"
+  )
+  if (has_sa_na) {
+    data.table::set(
+      agg_dt,
+      j = "..cnwp_nsa",
+      value = as.integer(is.na(sa_cell))
+    )
+    sd_cols <- c(sd_cols, "..cnwp_nsa")
+  }
+  grp_cols <- c("year", "polity_code", keys)
+  res <- agg_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = grp_cols,
+    .SDcols = sd_cols
+  ]
+  sa_out <- res[["..cnwp_sa"]]
+  if (has_sa_na) {
+    sa_out[res[["..cnwp_nsa"]] > 0L] <- NA_real_
+  }
+  b_out <- res[["..cnwp_b"]]
+  b_out[res[["..cnwp_nb"]] == 0L] <- NA_real_
+  g_out <- res[["..cnwp_g"]]
+  g_out[res[["..cnwp_ng"]] == 0L] <- NA_real_
+  n_out <- res[["..cnwp_n"]]
+  n_out[res[["..cnwp_nn"]] == 0L] <- NA_real_
+
+  out_list <- list(
+    year = res[["year"]],
+    polity_code = res[["polity_code"]]
+  )
+  for (k in keys) {
+    out_list[[k]] <- res[[k]]
+  }
+  out_list[["stand_area_ha"]] <- sa_out
+  out_list[["blue_consump_m3"]] <- b_out
+  out_list[["green_consump_m3"]] <- g_out
+  out_list[["cft_nir_m3"]] <- n_out
+  out <- tibble::new_tibble(out_list, nrow = nrow(res))
+  .nb_exit_polity(out, entered)
 }
 
 # A crosswalk on shifted coordinates silently empties the inner join, while an
@@ -223,12 +642,28 @@ build_crop_water_consumption <- function(
   if (nrow(grid) == 0L) {
     return(invisible(NULL))
   }
-  cells <- dplyr::distinct(grid, .data$lon, .data$lat) |>
-    dplyr::left_join(
-      dplyr::select(crosswalk, "lon", "lat", "polity_frac", "cell_area_ha"),
-      by = c("lon", "lat")
-    ) |>
-    dplyr::mutate(weight_ha = .data$polity_frac * .data$cell_area_ha)
+  cell_dt <- unique(data.table::data.table(
+    lon = as.double(grid[["lon"]]),
+    lat = as.double(grid[["lat"]])
+  ))
+  cw_dt <- data.table::data.table(
+    lon = as.double(crosswalk[["lon"]]),
+    lat = as.double(crosswalk[["lat"]]),
+    polity_frac = crosswalk[["polity_frac"]],
+    cell_area_ha = crosswalk[["cell_area_ha"]]
+  )
+  joined <- cw_dt[
+    cell_dt,
+    on = c("lon", "lat"),
+    allow.cartesian = TRUE
+  ]
+  cells <- tibble::tibble(
+    lon = joined[["lon"]],
+    lat = joined[["lat"]],
+    polity_frac = joined[["polity_frac"]],
+    cell_area_ha = joined[["cell_area_ha"]],
+    weight_ha = joined[["polity_frac"]] * joined[["cell_area_ha"]]
+  )
   check_inputs_supplied(
     cells,
     c(
@@ -245,13 +680,4 @@ build_crop_water_consumption <- function(
     )
   )
   invisible(NULL)
-}
-
-# Sum of depth x area in m3, NA (never 0) when no depth is available, so an
-# absent cube stays visibly absent after aggregation.
-.cwc_volume <- function(depth_mm, weight_ha) {
-  if (all(is.na(depth_mm))) {
-    return(NA_real_)
-  }
-  sum(depth_mm * weight_ha * 10, na.rm = TRUE)
 }

@@ -380,3 +380,76 @@ testthat::test_that("shifted or vacuous cell_polity cannot zero-fill polity wate
   )
   testthat::expect_true(all(out_partial$green_consump_m3 > 0))
 })
+
+testthat::test_that("unaligned/shuffled cubes, band-index-only inputs, and all-NA cubes preserve parity", {
+  inputs <- .cwc_inputs()
+  aligned_grid <- whep::build_crop_water_consumption(
+    resolution = "grid",
+    data = inputs
+  ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$band)
+  aligned_pol <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = inputs
+  ) |>
+    dplyr::arrange(.data$year, .data$area_code, .data$band)
+
+  shuffled <- inputs
+  shuffled$cft_consump_water_g <- inputs$cft_consump_water_g[
+    rev(seq_len(nrow(inputs$cft_consump_water_g))),
+  ]
+  shuffled$stand_frac <- inputs$stand_frac[
+    rev(seq_len(nrow(inputs$stand_frac))),
+  ]
+  shuf_grid <- whep::build_crop_water_consumption(
+    resolution = "grid",
+    data = shuffled
+  ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$band)
+  shuf_pol <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = shuffled
+  ) |>
+    dplyr::arrange(.data$year, .data$area_code, .data$band)
+
+  testthat::expect_identical(shuf_grid, aligned_grid)
+  testthat::expect_equal(shuf_pol, aligned_pol, tolerance = 1e-12)
+
+  # Band-index-only cubes (no band_name column) key cleanly on `band`.
+  no_bn <- inputs
+  for (nm in c(
+    "cft_consump_water_b",
+    "cft_consump_water_g",
+    "cft_nir",
+    "stand_frac"
+  )) {
+    no_bn[[nm]] <- dplyr::select(no_bn[[nm]], -"band_name")
+  }
+  idx_grid <- whep::build_crop_water_consumption(
+    resolution = "grid",
+    data = no_bn
+  ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$band)
+  testthat::expect_true(all(is.na(idx_grid$band_name)))
+  testthat::expect_true(all(is.na(idx_grid$crop_group)))
+  testthat::expect_identical(
+    idx_grid$green_consump_mm,
+    aligned_grid$green_consump_mm
+  )
+
+  # All-NA cubes yield empty zero-row grid and polity tables cleanly.
+  all_na <- inputs
+  for (nm in c("cft_consump_water_b", "cft_consump_water_g", "cft_nir")) {
+    all_na[[nm]]$value <- NA_real_
+  }
+  empty_g <- whep::build_crop_water_consumption(
+    resolution = "grid",
+    data = all_na
+  )
+  empty_p <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = all_na
+  )
+  testthat::expect_identical(nrow(empty_g), 0L)
+  testthat::expect_identical(nrow(empty_p), 0L)
+})

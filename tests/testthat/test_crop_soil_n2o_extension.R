@@ -547,3 +547,92 @@ testthat::test_that("build_crop_soil_n2o_extension runs polity_code-only across 
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that("soil N2O preserves national totals, Coello fallback, empty inputs, and multi-label collapse", {
+  primary_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2015L, "SDN-2011-2025", 2511L,          "ha",  300,
+    2015L, "SDN-2011-2025", 2514L,          "ha",  700,
+    2015L, "SSD-2011-2025", 2511L,          "ha",  400,
+    2015L, "SSD-2011-2025", 2513L,          "ha",  600
+  )
+  # Partial Coello coverage for SDN (2514 unobserved -> gets SDN mean rate 120)
+  # and zero positive rates for SSD -> falls back to area_share.
+  coello <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~kg_n_ha,
+    2015L, "SDN-2011-2025", 2511L,          120,
+    2015L, "SSD-2011-2025", 2511L,          0
+  )
+  fert <- tibble::tribble(
+    ~year, ~polity_code,    ~synthetic_n_t,
+    2015L, "SDN-2011-2025", 500,
+    2015L, "SSD-2011-2025", 200
+  )
+  empty_manure <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    manure_applied_n_t = numeric()
+  )
+  empty_res <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code_crop = integer(),
+    value_dm = numeric()
+  )
+
+  out <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "coello",
+    data = list(
+      primary_prod = primary_prod,
+      fertilizer = fert,
+      manure = empty_manure,
+      primary_residues = empty_res,
+      coello_rates = coello
+    )
+  )
+  per_t_n <- (0.010 + 0.11 * 0.010 + 0.24 * 0.011) * (44 / 28) * 1000 * 273
+  testthat::expect_equal(
+    sum(out$impact_u[out$polity_code == "SDN-2011-2025"]),
+    500 * per_t_n,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(out$impact_u[out$polity_code == "SSD-2011-2025"]),
+    200 * per_t_n,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(
+    out$method_synthetic[out$polity_code == "SDN-2011-2025"] == "coello"
+  ))
+  testthat::expect_true(all(
+    out$method_synthetic[out$polity_code == "SSD-2011-2025"] == "area_share"
+  ))
+
+  # Multi-label collapse in .soil_n2o_co2e() joins sorted distinct labels.
+  dup_synth <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~n_t, ~method_synthetic,
+    2015L, "SDN-2011-2025", 2511L,          10,   "coello",
+    2015L, "SDN-2011-2025", 2511L,          5,    "area_share"
+  )
+  empty_m <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    n_t = numeric()
+  )
+  empty_r <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    n_t = numeric(),
+    method_residue_n = character()
+  )
+  collapsed <- whep:::.soil_n2o_co2e(dup_synth, empty_m, empty_r, "ar6")
+  testthat::expect_identical(collapsed$method_synthetic, "area_share|coello")
+  testthat::expect_equal(collapsed$impact_u, 15 * per_t_n, tolerance = 1e-12)
+
+  # All-empty streams return valid zero-row tibble with expected schema.
+  empty_co2e <- whep:::.soil_n2o_co2e(dup_synth[0L, ], empty_m, empty_r, "ar6")
+  testthat::expect_identical(nrow(empty_co2e), 0L)
+  testthat::expect_named(empty_co2e, names(collapsed))
+})
