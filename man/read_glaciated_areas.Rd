@@ -31,7 +31,11 @@ rather than a driver.
 }
 \examples{
 # Requires WHEP_NATURALEARTH_DIR to be set; not run without it.
-if (nzchar(Sys.getenv("WHEP_NATURALEARTH_DIR"))) {
+if (
+  requireNamespace("sf", quietly = TRUE) &&
+    requireNamespace("terra", quietly = TRUE) &&
+    nzchar(Sys.getenv("WHEP_NATURALEARTH_DIR"))
+) {
   read_glaciated_areas()
 }
 }

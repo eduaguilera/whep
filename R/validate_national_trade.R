@@ -250,14 +250,16 @@ compute_trade_flows_raw <- function(n_nat_destiny = NULL, example = FALSE) {
 #' @export
 #'
 #' @examples
-#' validation <- tibble::tribble(
-#'   ~year, ~item, ~net_prov, ~net_fao, ~diff_net,
-#'   1960, "Barley and products", 12000, 9500, 2500,
-#'   1960, "Bovine Meat", -3000, -2800, -200,
-#'   2000, "Barley and products", 56943, 2175, 54768,
-#'   2000, "Bovine Meat", 1601, 1569, 32
-#' )
-#' p <- plot_national_trade_validation(validation)
+#' if (requireNamespace("ggplot2", quietly = TRUE)) {
+#'   validation <- tibble::tribble(
+#'     ~year, ~item, ~net_prov, ~net_fao, ~diff_net,
+#'     1960, "Barley and products", 12000, 9500, 2500,
+#'     1960, "Bovine Meat", -3000, -2800, -200,
+#'     2000, "Barley and products", 56943, 2175, 54768,
+#'     2000, "Bovine Meat", 1601, 1569, 32
+#'   )
+#'   p <- plot_national_trade_validation(validation)
+#' }
 plot_national_trade_validation <- function(validation = NULL) {
   rlang::check_installed(
     "ggplot2",
@@ -322,14 +324,16 @@ plot_national_trade_validation <- function(validation = NULL) {
 #' @export
 #'
 #' @examples
-#' trade_flows <- tibble::tribble(
-#'   ~year, ~item, ~source, ~category, ~flow, ~value_n,
-#'   1930, "Nuts and products", "FAO (raw)", "Crop", "Export", 825,
-#'   1930, "Nuts and products", "WHEP model", "Crop", "Export", 910,
-#'   1930, "Bovine Meat", "FAO (raw)", "Livestock", "Import", 340,
-#'   1930, "Bovine Meat", "WHEP model", "Livestock", "Import", 295
-#' )
-#' p <- plot_national_trade_flows_raw(trade_flows)
+#' if (requireNamespace("ggplot2", quietly = TRUE)) {
+#'   trade_flows <- tibble::tribble(
+#'     ~year, ~item, ~source, ~category, ~flow, ~value_n,
+#'     1930, "Nuts and products", "FAO (raw)", "Crop", "Export", 825,
+#'     1930, "Nuts and products", "WHEP model", "Crop", "Export", 910,
+#'     1930, "Bovine Meat", "FAO (raw)", "Livestock", "Import", 340,
+#'     1930, "Bovine Meat", "WHEP model", "Livestock", "Import", 295
+#'   )
+#'   p <- plot_national_trade_flows_raw(trade_flows)
+#' }
 plot_national_trade_flows_raw <- function(trade_flows = NULL) {
   rlang::check_installed(
     "ggplot2",
