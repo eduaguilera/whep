@@ -5,7 +5,7 @@
 
   raw <- .read_historical_production(historical_data)
   if (nrow(raw) == 0L) {
-    return(.empty_historical_cbs())
+    return(whep_carry_access(.empty_historical_cbs(), historical_data, raw))
   }
 
   missing <- setdiff(c("year", "value"), names(raw))
@@ -127,7 +127,11 @@
     dt <- dt[!is.na(polity_code) & nzchar(trimws(polity_code))]
   }
   if (nrow(dt) == 0L) {
-    return(.empty_historical_cbs(include_legacy = has_legacy))
+    return(whep_carry_access(
+      .empty_historical_cbs(include_legacy = has_legacy),
+      historical_data,
+      raw
+    ))
   }
 
   if (has_legacy) {
@@ -198,7 +202,11 @@
       !is.na(item_cbs_code)
   ]
   if (nrow(dt) == 0L) {
-    return(.empty_historical_cbs(include_legacy = has_legacy))
+    return(whep_carry_access(
+      .empty_historical_cbs(include_legacy = has_legacy),
+      historical_data,
+      raw
+    ))
   }
 
   # #778: `items_full` above has just overwritten every 2807 label with the
@@ -248,10 +256,7 @@
 
   out_cols <- .historical_cbs_cols(include_legacy = has_legacy)
   res <- .cbs_dt_to_tibble(out[, out_cols, with = FALSE])
-  if (is.data.frame(historical_data)) {
-    res <- whep_carry_access(res, historical_data)
-  }
-  res
+  whep_carry_access(res, historical_data, raw)
 }
 
 .empty_historical_cbs <- function(include_legacy = FALSE) {
@@ -399,7 +404,7 @@
     return(df)
   }
   is_dt <- data.table::is.data.table(df)
-  out <- if (is_dt) df else tibble::as_tibble(df)
+  out <- if (is_dt) data.table::copy(df) else tibble::as_tibble(df)
   if (!is.null(ctx$map) && !("area_code" %in% names(out))) {
     idx <- match(out$polity_code, ctx$map$polity_code)
     vals <- ctx$map[["area_code"]][idx]
@@ -416,9 +421,15 @@
       out$polity_code <- NULL
     }
   }
-  if (isTRUE(reorder) && !is_dt) {
+  if (isTRUE(reorder)) {
     lead <- intersect(c("year", "area", "polity_code", "area_code"), names(out))
-    out <- dplyr::select(out, dplyr::all_of(lead), dplyr::everything())
+    if (is_dt) {
+      if (length(lead) > 0L) {
+        data.table::setcolorder(out, lead)
+      }
+    } else {
+      out <- dplyr::select(out, dplyr::all_of(lead), dplyr::everything())
+    }
   }
   out
 }
@@ -592,15 +603,13 @@
     )
   }
   items <- whep::items_full
+  cbs_raw0_in <- cbs_raw0
 
   # The back-cast crop residue enters as an observation, so the destiny fills
   # below leave it alone: its uses are derived from its production, as after
   # 1961, instead of being grown along population and land (whep#1508).
   if (NROW(inputs$residue_backcast) > 0L) {
-    rb <- inputs$residue_backcast
-    if (!"area" %in% names(cbs_raw0) && "area" %in% names(rb)) {
-      rb <- dplyr::select(rb, -"area")
-    }
+    rb <- .align_residue_backcast_area(inputs$residue_backcast, cbs_raw0)
     cbs_raw0 <- dplyr::bind_rows(cbs_raw0, rb)
   }
 
@@ -763,7 +772,99 @@
     use.names = TRUE,
     fill = TRUE
   )
-  whep_carry_access(.cbs_dt_to_tibble(out_dt), cbs_raw0)
+  whep_carry_access(.cbs_dt_to_tibble(out_dt), cbs_raw0_in, inputs)
+}
+
+.align_residue_backcast_area <- function(rb, cbs_raw0) {
+  cbs_has_area <- "area" %in% names(cbs_raw0)
+  rb_has_area <- "area" %in% names(rb)
+  if (!cbs_has_area && rb_has_area) {
+    return(dplyr::select(rb, -"area"))
+  }
+  if (!cbs_has_area || rb_has_area) {
+    return(rb)
+  }
+  rb_dt <- .ensure_cbs_hist_polity(rb, drop_legacy = FALSE)
+  pc <- rb_dt[["polity_code"]]
+  lbl <- rep(NA_character_, length(pc))
+  if (nrow(cbs_raw0) > 0L) {
+    if ("polity_code" %in% names(cbs_raw0)) {
+      ok <- !is.na(cbs_raw0[["polity_code"]]) & !is.na(cbs_raw0[["area"]])
+      if (any(ok)) {
+        idx <- match(pc, as.character(cbs_raw0[["polity_code"]][ok]))
+        lbl <- as.character(cbs_raw0[["area"]][ok])[idx]
+      }
+    } else if ("area_code" %in% names(cbs_raw0) && "area_code" %in% names(rb)) {
+      ok <- !is.na(cbs_raw0[["area_code"]]) & !is.na(cbs_raw0[["area"]])
+      if (any(ok)) {
+        idx <- match(rb[["area_code"]], cbs_raw0[["area_code"]][ok])
+        lbl <- as.character(cbs_raw0[["area"]][ok])[idx]
+      }
+    }
+  }
+  need <- is.na(lbl) & !is.na(pc) & nzchar(trimws(pc))
+  if (any(need)) {
+    lbl[need] <- .polity_display_name(pc[need])
+  }
+  out <- if (data.table::is.data.table(rb)) data.table::copy(rb) else rb
+  out[["area"]] <- lbl
+  out
+}
+
+.resolve_cbs_area_lookup <- function(area_lookup, ctx) {
+  if ("polity_code" %in% names(area_lookup)) {
+    return(area_lookup)
+  }
+  if ("reporting_polity_code" %in% names(area_lookup)) {
+    return(data.table::data.table(
+      polity_code = as.character(area_lookup[["reporting_polity_code"]]),
+      area = as.character(area_lookup[["area"]])
+    ))
+  }
+  code_col <- intersect(
+    c("area_code", "polity_area_code"),
+    names(area_lookup)
+  )
+  if (length(code_col) == 0L) {
+    return(area_lookup)
+  }
+  lk_codes <- suppressWarnings(as.integer(area_lookup[[code_col[[1L]]]]))
+  lk_areas <- as.character(area_lookup[["area"]])
+  parts <- list()
+  if (!is.null(ctx$map) && nrow(ctx$map) > 0L) {
+    idx <- match(ctx$map[["area_code"]], lk_codes)
+    keep <- !is.na(idx)
+    if (any(keep)) {
+      parts[[length(parts) + 1L]] <- data.table::data.table(
+        polity_code = as.character(ctx$map[["polity_code"]][keep]),
+        area = lk_areas[idx[keep]]
+      )
+    }
+  }
+  cw <- whep::polity_area_crosswalk
+  cw_ok <- !is.na(cw[["polity_code"]]) & !is.na(cw[["area_code"]])
+  cw_u <- unique(
+    data.table::data.table(
+      polity_code = as.character(cw[["polity_code"]][cw_ok]),
+      area_code = as.integer(cw[["area_code"]][cw_ok])
+    ),
+    by = "polity_code"
+  )
+  idx_cw <- match(cw_u[["area_code"]], lk_codes)
+  keep_cw <- !is.na(idx_cw)
+  if (any(keep_cw)) {
+    parts[[length(parts) + 1L]] <- data.table::data.table(
+      polity_code = cw_u[["polity_code"]][keep_cw],
+      area = lk_areas[idx_cw[keep_cw]]
+    )
+  }
+  if (length(parts) == 0L) {
+    return(data.table::data.table(
+      polity_code = character(0L),
+      area = character(0L)
+    ))
+  }
+  unique(data.table::rbindlist(parts, use.names = TRUE), by = "polity_code")
 }
 
 .fill_historical_destinies <- function(
@@ -850,10 +951,11 @@
       years = complete_years
     )
     if (!is.null(area_lookup)) {
-      if ("polity_code" %in% names(area_lookup)) {
-        wide_dt <- .attach_cbs_polity_label(wide_dt, area_lookup)
+      resolved_lk <- .resolve_cbs_area_lookup(area_lookup, ctx)
+      if ("polity_code" %in% names(resolved_lk)) {
+        wide_dt <- .attach_cbs_polity_label(wide_dt, resolved_lk)
       } else {
-        wide_dt <- .attach_cbs_area_label(wide_dt, area_lookup)
+        wide_dt <- .attach_cbs_area_label(wide_dt, resolved_lk)
       }
     }
   }
@@ -918,7 +1020,17 @@
       include_uncertainty = include_uncertainty
     )
 
-  whep_carry_access(.exit_cbs_hist_polity(out, ctx, reorder = TRUE), df)
+  whep_carry_access(
+    .exit_cbs_hist_polity(out, ctx, reorder = TRUE),
+    df,
+    primary_area,
+    gdp_pop,
+    land_wide,
+    items,
+    area_lookup,
+    anchor_data,
+    flag_data
+  )
 }
 
 # -- The pre-1962 seed back-cast ----------------------------------------------
@@ -1885,14 +1997,37 @@
   out
 }
 
+.sum_or_na_num <- function(x) {
+  if (all(is.na(x))) {
+    return(NA_real_)
+  }
+  sum(as.numeric(x), na.rm = TRUE)
+}
+
 .proxy_land_polity_dt <- function(land_wide, aggregate_proxy) {
   if (is.null(land_wide) || nrow(land_wide) == 0L) {
-    out <- data.table::as.data.table(land_wide)
+    out <- if (is.null(land_wide)) {
+      data.table::data.table(
+        year = integer(0L),
+        polity_code = character(0L),
+        Cropland = numeric(0L),
+        Pasture = numeric(0L),
+        agriland = numeric(0L)
+      )
+    } else {
+      data.table::copy(data.table::as.data.table(land_wide))
+    }
+    if (!"year" %in% names(out)) {
+      data.table::set(out, j = "year", value = integer(0L))
+    }
     if (!"polity_code" %in% names(out)) {
-      out[, polity_code := character(0L)]
+      data.table::set(out, j = "polity_code", value = character(0L))
+    }
+    if (!"agriland" %in% names(out)) {
+      data.table::set(out, j = "agriland", value = numeric(0L))
     }
     if ("area_code" %in% names(out)) {
-      out[, area_code := NULL]
+      data.table::set(out, j = "area_code", value = NULL)
     }
     return(out)
   }
@@ -1900,6 +2035,47 @@
   land_dt <- land_dt[!is.na(polity_code)]
   if (aggregate_proxy == "none") {
     land_dt <- land_dt[polity_code != .rest_of_world_polity_code()]
+  }
+  if (nrow(land_dt) == 0L) {
+    return(land_dt)
+  }
+  key_cols <- c("year", "polity_code")
+  if (anyDuplicated(land_dt, by = key_cols) > 0L) {
+    val_cols <- setdiff(names(land_dt), key_cols)
+    is_num <- vapply(
+      land_dt[, val_cols, with = FALSE],
+      is.numeric,
+      logical(1L)
+    )
+    num_cols <- val_cols[is_num]
+    other_cols <- val_cols[!is_num]
+    agg_parts <- list()
+    if (length(num_cols) > 0L) {
+      agg_parts[[length(agg_parts) + 1L]] <- land_dt[,
+        lapply(.SD, .sum_or_na_num),
+        by = key_cols,
+        .SDcols = num_cols
+      ]
+    }
+    if (length(other_cols) > 0L) {
+      agg_parts[[length(agg_parts) + 1L]] <- unique(
+        land_dt[, c(key_cols, other_cols), with = FALSE],
+        by = key_cols
+      )
+    }
+    if (length(agg_parts) == 2L) {
+      land_dt <- merge(
+        agg_parts[[1L]],
+        agg_parts[[2L]],
+        by = key_cols,
+        sort = FALSE
+      )
+      data.table::setcolorder(land_dt, c(key_cols, val_cols))
+    } else if (length(agg_parts) == 1L) {
+      land_dt <- agg_parts[[1L]]
+    } else {
+      land_dt <- unique(land_dt, by = key_cols)
+    }
   }
   land_dt
 }
@@ -2187,7 +2363,11 @@
       include_uncertainty = include_uncertainty
     ))
   }
-  dt <- data.table::setDT(as.list(df))
+  dt <- if (data.table::is.data.table(df)) {
+    data.table::copy(df)
+  } else {
+    data.table::setDT(as.list(df))
+  }
   if (anyDuplicated(items[["item_cbs"]]) == 0L) {
     g_idx <- match(dt[["item_cbs"]], items[["item_cbs"]])
     data.table::set(dt, j = "group", value = items[["group"]][g_idx])
@@ -2202,14 +2382,6 @@
       allow.cartesian = TRUE
     )
   }
-  prod_v <- dt[["production"]]
-  fill_prod <- is.na(prod_v) &
-    !is.na(dt[["group"]]) &
-    dt[["group"]] != "Crop products"
-  if (any(fill_prod)) {
-    prod_v[fill_prod] <- 0
-    data.table::set(dt, j = "production", value = prod_v)
-  }
   zero_cols <- c(
     "food",
     "other_uses",
@@ -2218,13 +2390,6 @@
     "processing_primary",
     "seed"
   )
-  for (col in zero_cols) {
-    v <- dt[[col]]
-    if (anyNA(v)) {
-      v[is.na(v)] <- 0
-      dt[, (col) := v]
-    }
-  }
   measure_cols <- c(
     "production",
     "domestic_supply",
@@ -2237,6 +2402,28 @@
     "processing_primary",
     "seed"
   )
+  for (col in measure_cols) {
+    if (!(col %in% names(dt))) {
+      data.table::set(dt, j = col, value = NA_real_)
+    } else if (!is.double(dt[[col]])) {
+      data.table::set(dt, j = col, value = as.double(dt[[col]]))
+    }
+  }
+  prod_v <- dt[["production"]]
+  fill_prod <- is.na(prod_v) &
+    !is.na(dt[["group"]]) &
+    dt[["group"]] != "Crop products"
+  if (any(fill_prod)) {
+    prod_v[fill_prod] <- 0
+    data.table::set(dt, j = "production", value = prod_v)
+  }
+  for (col in zero_cols) {
+    v <- dt[[col]]
+    if (anyNA(v)) {
+      v[is.na(v)] <- 0
+      dt[, (col) := v]
+    }
+  }
   id_cols <- c(
     "year",
     intersect(c("polity_code", "area", "area_code"), names(dt)),
@@ -2253,9 +2440,7 @@
     variable.factor = FALSE,
     na.rm = TRUE
   )
-  data.table::setDF(long)
-  attr(long, ".internal.selfref") <- NULL
-  tibble::as_tibble(long)
+  whep_carry_access(.cbs_dt_to_tibble(long), df, items)
 }
 
 # -- State-space proxy backcasting and cell classification --------------------
@@ -2748,7 +2933,7 @@
       data.table::set(empty_out, j = "value_lower", value = numeric(0))
       data.table::set(empty_out, j = "value_upper", value = numeric(0))
     }
-    return(tibble::as_tibble(empty_out))
+    return(whep_carry_access(.cbs_dt_to_tibble(empty_out), df, items))
   }
 
   # A row has active balance evidence if any primary balance/destiny element is
@@ -2887,7 +3072,11 @@
     )
   }
 
-  whep_carry_access(.cbs_dt_to_tibble(long[, out_cols, with = FALSE]), df)
+  whep_carry_access(
+    .cbs_dt_to_tibble(long[, out_cols, with = FALSE]),
+    df,
+    items
+  )
 }
 
 .cbs_melt_one_sd <- function(sc, dt, key_cols) {
@@ -2998,9 +3187,7 @@
   st_out <- status_in
   st_out[pre_is_obs & is_zero] <- "published_zero"
   st_out[pre_is_obs & !is_zero] <- "observed"
-  st_out[
-    !pre_is_obs & !.chr_in(st_out, c("structural_zero", "published_zero"))
-  ] <- "imputed"
+  st_out[!pre_is_obs & !.chr_in(st_out, "structural_zero")] <- "imputed"
 
   sd_out <- sd_in
   obs_idx <- which(pre_is_obs & !is_zero)

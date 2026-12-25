@@ -1583,3 +1583,527 @@ test_that("uncertainty helpers compute exact bounds and attach pre/post status",
   expect_equal(pn_out$value_sd_log, c(0.15, 0, 0.15), tolerance = 1e-12)
   expect_true(is.na(pn_out$value_lower[3L]))
 })
+
+# -- Mechanical regression tests for cbs_history bugs -------------------------
+
+test_that(".proxy_land_polity_dt and .fill_with_proxies handle NULL land_wide", {
+  l_null <- whep:::.proxy_land_polity_dt(NULL, "member_sum")
+  expect_equal(nrow(l_null), 0L)
+  expect_named(
+    l_null,
+    c("year", "polity_code", "Cropland", "Pasture", "agriland")
+  )
+  expect_type(l_null$year, "integer")
+  expect_type(l_null$polity_code, "character")
+  expect_type(l_null$agriland, "double")
+
+  # 0-row caller data.table is never mutated in place.
+  l0_dt <- data.table::data.table(
+    year = integer(),
+    area_code = integer(),
+    agriland = double()
+  )
+  snap_l0 <- serialize(l0_dt, NULL)
+  l0_out <- whep:::.proxy_land_polity_dt(l0_dt, "member_sum")
+  expect_identical(serialize(l0_dt, NULL), snap_l0)
+  expect_equal(nrow(l0_out), 0L)
+  expect_true(all(c("year", "polity_code", "agriland") %in% names(l0_out)))
+
+  frame <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,            ~item_cbs_code, ~food,    ~other_uses, ~feed,    ~processing,
+    1959L, "ESP-1800-2025", "Wheat and products", 2511L,          NA_real_, NA_real_,    NA_real_, NA_real_,
+    1960L, "ESP-1800-2025", "Wheat and products", 2511L,          NA_real_, NA_real_,    NA_real_, NA_real_,
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          100,      NA_real_,    50,       NA_real_
+  )
+  pop <- tibble::tibble(
+    year = 1959L:1961L,
+    polity_code = "ESP-1800-2025",
+    pop = c(90, 95, 100)
+  )
+
+  res_ssm <- whep:::.fill_with_proxies(
+    frame,
+    pop,
+    NULL,
+    backcast_method = "ssm_proxy"
+  )
+  expect_equal(nrow(res_ssm), 3L)
+  expect_true(all(is.finite(res_ssm$food) & res_ssm$food > 0))
+
+  res_ssm0 <- whep:::.fill_with_proxies(
+    frame[0L, ],
+    pop,
+    NULL,
+    backcast_method = "ssm_proxy"
+  )
+  expect_equal(nrow(res_ssm0), 0L)
+
+  res_leg <- expect_no_warning(
+    whep:::.fill_with_proxies(
+      frame,
+      pop,
+      NULL,
+      backcast_method = "legacy"
+    )
+  )
+  expect_equal(res_leg$food, c(90, 95, 100), tolerance = 1e-10)
+})
+
+test_that(".cbs_extend_historical keeps area-less residue_backcast when cbs_raw0 has area", {
+  cbs_in <- tibble::tribble(
+    ~year, ~polity_code,    ~area,          ~item_cbs,            ~item_cbs_code, ~element,          ~value, ~source,
+    1950L, "ESP-1800-2025", NA_character_,  "Wheat and products", 2511L,          "food",            999,    "historical_bad",
+    1961L, "ESP-1800-2025", "Spain Custom", "Wheat and products", 2511L,          "production",      1000,   "FAOSTAT_FBS_Old",
+    1961L, "ESP-1800-2025", "Spain Custom", "Wheat and products", 2511L,          "domestic_supply", 1000,   "FAOSTAT_FBS_Old",
+    1961L, "ESP-1800-2025", "Spain Custom", "Wheat and products", 2511L,          "food",            600,    "FAOSTAT_FBS_Old"
+  )
+  rb_dt <- data.table::data.table(
+    year = c(1950L, 1950L, 1950L, 1950L),
+    polity_code = c(
+      "ESP-1800-2025",
+      "ESP-1800-2025",
+      "FRA-1919-2025",
+      NA_character_
+    ),
+    item_cbs = rep("Straw", 4L),
+    item_cbs_code = rep(2105L, 4L),
+    element = c("production", "feed", "production", "production"),
+    value = c(250, 200, 120, 777),
+    source = rep("historical_residue", 4L)
+  )
+  snap_rb <- serialize(rb_dt, NULL)
+  inputs <- .ch_std_inputs(c(1950L, 1961L))
+  inputs$residue_backcast <- rb_dt
+
+  res <- suppressMessages(
+    whep:::.cbs_extend_historical(cbs_in, inputs, c(1950L, 1961L))
+  )
+  expect_identical(serialize(rb_dt, NULL), snap_rb)
+
+  esp_straw <- dplyr::filter(
+    res,
+    .data$year == 1950L,
+    .data$polity_code == "ESP-1800-2025",
+    .data$item_cbs_code == 2105L,
+    .data$element == "feed"
+  )
+  fra_straw <- dplyr::filter(
+    res,
+    .data$year == 1950L,
+    .data$polity_code == "FRA-1919-2025",
+    .data$item_cbs_code == 2105L,
+    .data$element == "production"
+  )
+  expect_equal(nrow(esp_straw), 1L)
+  expect_equal(esp_straw$value, 200)
+  expect_equal(esp_straw$area, "Spain Custom")
+  expect_equal(esp_straw$source, "historical_residue")
+
+  expect_equal(nrow(fra_straw), 1L)
+  expect_equal(fra_straw$value, 120)
+  expect_equal(fra_straw$area, "France")
+  expect_equal(fra_straw$source, "historical_residue")
+
+  # Invalid NA area in cbs_raw0 and NA polity_code in rb stay filtered out.
+  expect_false("historical_bad" %in% res$source)
+  expect_false(anyNA(res$polity_code))
+  expect_false(777 %in% res$value)
+})
+
+test_that("cbs_history carries restricted access across auxiliary inputs and empty returns", {
+  yrs <- c(1950L, 1961L)
+  inputs_base <- .ch_std_inputs(yrs)
+  cbs_pub <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,            ~item_cbs_code, ~element,          ~value, ~source,
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          "production",      1000,   "FAOSTAT_FBS_Old",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          "domestic_supply", 1000,   "FAOSTAT_FBS_Old",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          "food",            600,    "FAOSTAT_FBS_Old"
+  )
+  rb_pub <- tibble::tibble(
+    year = 1950L,
+    polity_code = "ESP-1800-2025",
+    item_cbs = "Straw",
+    item_cbs_code = 2105L,
+    element = "production",
+    value = 250,
+    source = "historical_residue"
+  )
+
+  # 1. .cbs_extend_historical carries restricted access from any inputs element.
+  for (nm in c(
+    "residue_backcast",
+    "gdp_pop",
+    "primary_cbs_area",
+    "land_areas_wide"
+  )) {
+    inp_r <- inputs_base
+    inp_r$residue_backcast <- rb_pub
+    inp_r[[nm]] <- whep:::.mark_restricted_derived(inp_r[[nm]])
+    out_r <- suppressMessages(
+      whep:::.cbs_extend_historical(cbs_pub, inp_r, yrs)
+    )
+    expect_identical(whep::whep_data_access(out_r), "restricted")
+  }
+
+  # 2. .fill_historical_destinies carries restricted access from auxiliary inputs.
+  df_pub <- dplyr::select(cbs_pub, -"source")
+  lk_r <- whep:::.mark_restricted_derived(
+    tibble::tibble(polity_code = "ESP-1800-2025", area = "Spain")
+  )
+  out_f_pop <- suppressMessages(whep:::.fill_historical_destinies(
+    df_pub,
+    inputs_base$primary_cbs_area,
+    whep:::.mark_restricted_derived(inputs_base$gdp_pop),
+    inputs_base$land_areas_wide,
+    whep::items_full
+  ))
+  out_f_land <- suppressMessages(whep:::.fill_historical_destinies(
+    df_pub,
+    inputs_base$primary_cbs_area,
+    inputs_base$gdp_pop,
+    whep:::.mark_restricted_derived(inputs_base$land_areas_wide),
+    whep::items_full
+  ))
+  out_f_lk <- suppressMessages(whep:::.fill_historical_destinies(
+    df_pub,
+    inputs_base$primary_cbs_area,
+    inputs_base$gdp_pop,
+    inputs_base$land_areas_wide,
+    whep::items_full,
+    complete_years = yrs,
+    area_lookup = lk_r
+  ))
+  expect_identical(whep::whep_data_access(out_f_pop), "restricted")
+  expect_identical(whep::whep_data_access(out_f_land), "restricted")
+  expect_identical(whep::whep_data_access(out_f_lk), "restricted")
+
+  # 3. .prepare_historical_cbs carries restricted access on all early empty returns.
+  r_zero <- whep:::.mark_restricted_derived(tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    value = double()
+  ))
+  r_outwin <- whep:::.mark_restricted_derived(tibble::tibble(
+    year = 1955L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    element = "production",
+    value = 10
+  ))
+  r_unmap <- whep:::.mark_restricted_derived(tibble::tibble(
+    year = 1950L,
+    area_code = 252L,
+    item_cbs_code = 2511L,
+    element = "production",
+    value = 10
+  ))
+  expect_identical(
+    whep::whep_data_access(whep:::.prepare_historical_cbs(r_zero, 1950L)),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(whep:::.prepare_historical_cbs(r_outwin, 1950L)),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep:::.prepare_historical_cbs(r_unmap, 1950L))
+    ),
+    "restricted"
+  )
+
+  # Restricted file path attribute carries across both empty and non-empty reads.
+  r_csv <- withr::local_tempfile(fileext = ".csv")
+  readr::write_csv(
+    tibble::tibble(
+      year = 1950L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      element = "production",
+      value = 10
+    ),
+    r_csv
+  )
+  attr(r_csv, "data_access") <- "restricted"
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep:::.prepare_historical_cbs(r_csv, 1950L))
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(whep:::.prepare_historical_cbs(r_csv, 1955L)),
+    "restricted"
+  )
+
+  # 4. .finalise_historical carries restricted access on legacy & 0-row ssm_proxy.
+  w_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,            ~item_cbs_code, ~production, ~domestic_supply, ~import, ~export, ~food, ~feed, ~other_uses, ~processing, ~processing_primary, ~seed,
+    1950L, "ESP-1800-2025", "Wheat and products", 2511L,          100,         100,              0,       0,       60,    NA,    NA,          NA,          NA,                  NA
+  ))
+  fin_leg <- whep:::.finalise_historical(
+    w_r,
+    whep::items_full,
+    backcast_method = "legacy"
+  )
+  fin_ssm0 <- whep:::.finalise_historical(
+    w_r[0L, ],
+    whep::items_full,
+    backcast_method = "ssm_proxy"
+  )
+  expect_identical(whep::whep_data_access(fin_leg), "restricted")
+  expect_identical(whep::whep_data_access(fin_ssm0), "restricted")
+  expect_true(inherits(fin_ssm0, "whep_restricted_tbl"))
+})
+
+test_that(".fill_historical_destinies resolves legacy area_code area_lookup without NA area", {
+  yrs <- c(1950L, 1961L)
+  inputs <- .ch_std_inputs(yrs)
+  lk_leg <- tibble::tibble(area_code = 203L, area = "Spain Legacy")
+
+  df_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs,            ~item_cbs_code, ~element,          ~value,
+    1961L, 203L,       "Wheat and products", 2511L,          "domestic_supply", 100,
+    1961L, 203L,       "Wheat and products", 2511L,          "food",            60
+  )
+  res_leg <- suppressMessages(whep:::.fill_historical_destinies(
+    df_leg,
+    inputs$primary_cbs_area,
+    inputs$gdp_pop,
+    inputs$land_areas_wide,
+    whep::items_full,
+    complete_years = yrs,
+    area_lookup = lk_leg
+  ))
+  expect_false(anyNA(res_leg$area))
+  expect_true(all(res_leg$area == "Spain Legacy"))
+
+  df_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,            ~item_cbs_code, ~element,          ~value,
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          "domestic_supply", 100,
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          "food",            60
+  )
+  res_pol <- suppressMessages(whep:::.fill_historical_destinies(
+    df_pol,
+    inputs$primary_cbs_area,
+    inputs$gdp_pop,
+    inputs$land_areas_wide,
+    whep::items_full,
+    complete_years = yrs,
+    area_lookup = lk_leg
+  ))
+  expect_false(anyNA(res_pol$area))
+  expect_true(all(res_pol$area == "Spain Legacy"))
+})
+
+test_that(".proxy_land_polity_dt aggregates duplicate (year, polity_code) rows in legacy and ssm_proxy", {
+  land_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~area,     ~Cropland, ~Pasture, ~agriland,
+    1959L, "ESP-1800-2025", "Spain",   20,        20,       40,
+    1959L, "ESP-1800-2025", "Spain B", 10,        10,       20,
+    1960L, "ESP-1800-2025", "Spain",   45,        45,       90,
+    1961L, "ESP-1800-2025", "Spain",   60,        60,       120,
+    1959L, "FRA-1919-2025", "France",  NA_real_,  NA_real_, NA_real_,
+    1959L, "FRA-1919-2025", "France",  NA_real_,  NA_real_, NA_real_
+  )
+  agg_l <- whep:::.proxy_land_polity_dt(land_dup, "member_sum")
+  expect_equal(anyDuplicated(agg_l, by = c("year", "polity_code")), 0L)
+  esp59 <- agg_l[agg_l$year == 1959L & agg_l$polity_code == "ESP-1800-2025"]
+  fra59 <- agg_l[agg_l$year == 1959L & agg_l$polity_code == "FRA-1919-2025"]
+  expect_equal(esp59$area, "Spain")
+  expect_equal(esp59$Cropland, 30)
+  expect_equal(esp59$Pasture, 30)
+  expect_equal(esp59$agriland, 60)
+  expect_true(is.na(fra59$agriland))
+  land_dup <- dplyr::select(land_dup, -"area")
+
+  frame <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,            ~item_cbs_code, ~food,    ~other_uses, ~feed,    ~processing,
+    1959L, "ESP-1800-2025", "Wheat and products", 2511L,          NA_real_, NA_real_,    NA_real_, NA_real_,
+    1960L, "ESP-1800-2025", "Wheat and products", 2511L,          NA_real_, NA_real_,    NA_real_, NA_real_,
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          100,      NA_real_,    100,      NA_real_
+  )
+  land_uniq <- tibble::tribble(
+    ~year, ~polity_code,    ~Cropland, ~Pasture, ~agriland,
+    1959L, "ESP-1800-2025", 30,        30,       60,
+    1960L, "ESP-1800-2025", 45,        45,       90,
+    1961L, "ESP-1800-2025", 60,        60,       120
+  )
+
+  res_leg <- whep:::.fill_with_proxies(
+    frame,
+    .ch_empty_pop(),
+    land_dup,
+    backcast_method = "legacy"
+  )
+  ref_leg <- whep:::.fill_with_proxies(
+    frame,
+    .ch_empty_pop(),
+    land_uniq,
+    backcast_method = "legacy"
+  )
+  expect_equal(nrow(res_leg), nrow(frame))
+  expect_equal(res_leg$feed, c(50, 75, 100), tolerance = 1e-10)
+  expect_equal(res_leg$feed, ref_leg$feed, tolerance = 1e-12)
+
+  res_ssm <- whep:::.fill_with_proxies(
+    frame,
+    .ch_empty_pop(),
+    land_dup,
+    backcast_method = "ssm_proxy"
+  )
+  ref_ssm <- whep:::.fill_with_proxies(
+    frame,
+    .ch_empty_pop(),
+    land_uniq,
+    backcast_method = "ssm_proxy"
+  )
+  expect_equal(nrow(res_ssm), nrow(frame))
+  expect_equal(res_ssm$feed, ref_ssm$feed, tolerance = 1e-12)
+  expect_equal(res_ssm$feed[res_ssm$year == 1959L], 50, tolerance = 1e-6)
+})
+
+test_that("ssm_proxy uncertainty labels share-imputed pre-1961 zeros as imputed, not published_zero", {
+  yrs <- c(1950L, 1951L, 1961L)
+  inputs <- .ch_std_inputs(yrs)
+  cbs_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,            ~item_cbs_code, ~element,          ~value, ~source,
+    1950L, "ESP-1800-2025", "Wheat and products", 2511L,          "production",      100,    "historical_test",
+    1950L, "ESP-1800-2025", "Wheat and products", 2511L,          "import",          0,      "historical_test",
+    1950L, "ESP-1800-2025", "Wheat and products", 2511L,          "export",          0,      "historical_test",
+    1950L, "ESP-1800-2025", "Wheat and products", 2511L,          "other_uses",      0,      "historical_test",
+    1951L, "ESP-1800-2025", "Wheat and products", 2511L,          "production",      0,      "historical_test",
+    1951L, "ESP-1800-2025", "Wheat and products", 2511L,          "import",          0,      "historical_test",
+    1951L, "ESP-1800-2025", "Wheat and products", 2511L,          "export",          0,      "historical_test",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          "production",      100,    "FAOSTAT_FBS_Old",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          "domestic_supply", 100,    "FAOSTAT_FBS_Old",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          "food",            0,      "FAOSTAT_FBS_Old",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,          "feed",            40,     "FAOSTAT_FBS_Old"
+  )
+
+  res <- suppressMessages(whep:::.cbs_extend_historical(
+    cbs_in,
+    inputs,
+    yrs,
+    backcast_method = "ssm_proxy",
+    include_uncertainty = TRUE
+  ))
+
+  # Share-imputed zero via zero share (food 1950) -> imputed.
+  f50 <- dplyr::filter(res, .data$year == 1950L, .data$element == "food")
+  expect_equal(f50$value, 0)
+  expect_equal(f50$source, "historical_fill")
+  expect_equal(f50$imputation_status, "imputed")
+
+  # Share-imputed zero via zero supply (feed 1951) -> imputed.
+  fd51 <- dplyr::filter(res, .data$year == 1951L, .data$element == "feed")
+  expect_equal(fd51$value, 0)
+  expect_equal(fd51$source, "historical_fill")
+  expect_equal(fd51$imputation_status, "imputed")
+
+  # Truly observed pre-1961 zero (other_uses 1950) -> published_zero.
+  ou50 <- dplyr::filter(res, .data$year == 1950L, .data$element == "other_uses")
+  expect_equal(ou50$value, 0)
+  expect_equal(ou50$source, "historical_test")
+  expect_equal(ou50$imputation_status, "published_zero")
+
+  # Never-positive unobserved destiny (processing 1950) -> structural_zero.
+  pr50 <- dplyr::filter(res, .data$year == 1950L, .data$element == "processing")
+  expect_equal(pr50$value, 0)
+  expect_equal(pr50$imputation_status, "structural_zero")
+})
+
+test_that(".finalise_historical legacy handles partial-column wide input like ssm_proxy", {
+  partial_w <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,               ~item_cbs_code, ~food,
+    1950L, "ESP-1800-2025", "Wheat and products",    2511L,          100L,
+    1950L, "ESP-1800-2025", "Bovine Meat",           2731L,          50L,
+    1950L, "ESP-1800-2025", "Sugar (Raw Equivalent)", 2542L,         30L
+  )
+  full_w <- dplyr::mutate(
+    partial_w,
+    production = NA_real_,
+    domestic_supply = NA_real_,
+    import = NA_real_,
+    export = NA_real_,
+    feed = NA_real_,
+    other_uses = NA_real_,
+    processing = NA_real_,
+    processing_primary = NA_real_,
+    seed = NA_real_
+  )
+
+  res_part <- whep:::.finalise_historical(
+    partial_w,
+    whep::items_full,
+    backcast_method = "legacy"
+  )
+  res_full <- whep:::.finalise_historical(
+    full_w,
+    whep::items_full,
+    backcast_method = "legacy"
+  )
+  expect_equal(res_part, res_full)
+
+  bm_prod <- dplyr::filter(
+    res_part,
+    .data$item_cbs_code == 2731L,
+    .data$element == "production"
+  )
+  sug_prod <- dplyr::filter(
+    res_part,
+    .data$item_cbs_code == 2542L,
+    .data$element == "production"
+  )
+  expect_equal(bm_prod$value, 0)
+  expect_equal(nrow(sug_prod), 0L)
+
+  res_part0 <- whep:::.finalise_historical(
+    partial_w[0L, ],
+    whep::items_full,
+    backcast_method = "legacy"
+  )
+  expect_equal(nrow(res_part0), 0L)
+})
+
+test_that(".exit_cbs_hist_polity does not mutate caller data.table and respects reorder", {
+  leg <- tibble::tibble(
+    year = 1950L,
+    area_code = 203L,
+    area = "Spain",
+    v = 1
+  )
+  ctx_leg <- whep:::.enter_cbs_hist_polity(leg, drop_legacy = TRUE)
+  dt_in <- data.table::data.table(
+    v = 1,
+    polity_code = "ESP-1800-2025",
+    area = "Spain",
+    year = 1950L
+  )
+  snap <- serialize(dt_in, NULL)
+
+  out_dt <- whep:::.exit_cbs_hist_polity(dt_in, ctx_leg, reorder = TRUE)
+  expect_identical(serialize(dt_in, NULL), snap)
+  expect_true(data.table::is.data.table(out_dt))
+  expect_false("polity_code" %in% names(out_dt))
+  expect_equal(out_dt$area_code, 203L)
+  expect_equal(names(out_dt), c("year", "area", "area_code", "v"))
+
+  # Dual-key caller data.table retains both keys in expected lead order.
+  dual <- tibble::tibble(
+    year = 1950L,
+    polity_code = "ESP-1800-2025",
+    area_code = 203L,
+    area = "Spain",
+    v = 1
+  )
+  ctx_dual <- whep:::.enter_cbs_hist_polity(dual, drop_legacy = TRUE)
+  snap2 <- serialize(dt_in, NULL)
+  out_dual <- whep:::.exit_cbs_hist_polity(dt_in, ctx_dual, reorder = TRUE)
+  expect_identical(serialize(dt_in, NULL), snap2)
+  expect_equal(
+    names(out_dual),
+    c("year", "area", "polity_code", "area_code", "v")
+  )
+})
