@@ -877,23 +877,6 @@ add_polity_code <- function(
     dplyr::distinct(.data$area_code, .keep_all = TRUE)
 }
 
-.bind_area_label_sources <- function(...) {
-  sources <- list(...)
-  sources <- purrr::keep(
-    sources,
-    ~ is.data.frame(.x) && "area_code" %in% names(.x)
-  )
-  if (length(sources) == 0L) {
-    return(tibble::tibble(area_code = integer(0)))
-  }
-
-  sources |>
-    purrr::map(.add_label_polity_cols) |>
-    dplyr::bind_rows() |>
-    dplyr::select(dplyr::any_of(c("area_code", .reporting_polity_cols()))) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE)
-}
-
 .add_role_polity_from_labels <- function(
   table,
   labels,

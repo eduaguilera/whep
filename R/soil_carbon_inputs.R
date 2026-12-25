@@ -1348,28 +1348,6 @@ build_soil_carbon_inputs <- function(
   tibble::as_tibble(out)
 }
 
-.sci_rescale_cell_area <- function(joined, harvested_area) {
-  faostat <- .sci_faostat_area(harvested_area)
-  if (is.null(faostat)) {
-    return(joined)
-  }
-  join_keys <- c("polity_code", "item_prod_code", "year")
-  j_dt <- data.table::setDT(as.list(joined))
-  f_dt <- data.table::as.data.table(faostat)
-  out <- f_dt[j_dt, on = join_keys]
-  out[,
-    crop_area_ha := data.table::fifelse(
-      is.finite(faostat_area_ha) & faostat_area_ha > 0,
-      as.numeric(area_weight) * as.numeric(faostat_area_ha),
-      as.numeric(crop_area_ha)
-    )
-  ]
-  out[, faostat_area_ha := NULL]
-  data.table::setcolorder(out, names(joined))
-  data.table::setDF(out)
-  tibble::as_tibble(out)
-}
-
 .sci_faostat_area <- function(harvested_area) {
   .crop_alloc_table_years(harvested_area)
   if (is.null(harvested_area) || nrow(harvested_area) == 0) {
