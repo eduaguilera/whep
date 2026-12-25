@@ -172,13 +172,14 @@
   invisible(NULL)
 }
 
-# Valid disposal policies for gridded nitrogen manure allocation (whep#1704).
+# Valid disposal policies for gridded nitrogen manure allocation (whep#1704,
+# whep#391).
 .n_manure_disposal_methods <- function() {
-  c("polity_room", "over_apply_local")
+  c("polity_room", "over_apply_local", "split_fates")
 }
 
 .n_manure_disposal_method <- function(
-  disposal_method = c("polity_room", "over_apply_local"),
+  disposal_method = c("polity_room", "over_apply_local", "split_fates"),
   error_call = rlang::caller_env()
 ) {
   rlang::arg_match(
@@ -189,16 +190,18 @@
   )
 }
 
-# Build the manure-engine `methods` list for build_n_inputs() (whep#1704).
-# Defaults `methods$allocation$disposal_method` to `"polity_room"`, matching
-# soil carbon (#1703) cell-for-cell and eliminating trace-cropland density
-# blow-ups while conserving 100% of polity N mass. Explicit `disposal_method`
-# or `data$disposal_method` overrides; an explicit
+# Build the manure-engine `methods` list for build_n_inputs() (whep#1704,
+# whep#391). Defaults `methods$allocation$disposal_method` to `"polity_room"`,
+# matching soil carbon (#1703) cell-for-cell and eliminating trace-cropland
+# density blow-ups while conserving 100% of polity N mass. Explicit
+# `disposal_method` or `data$disposal_method` overrides; an explicit
 # `data$methods$allocation$disposal_method` is preserved when `disposal_method`
-# is unset.
+# is unset. Under `"split_fates"`, caller-supplied `residual_fate_shares` are
+# validated up front so no unverified forest share is ever invented.
 .n_manure_methods <- function(
   data = list(),
   disposal_method = NULL,
+  residual_fate_shares = NULL,
   error_call = rlang::caller_env()
 ) {
   methods <- data$methods %||% list()
@@ -211,6 +214,18 @@
     )
   } else if (is.null(alloc$disposal_method)) {
     alloc$disposal_method <- .n_manure_disposal_method("polity_room")
+  }
+  explicit_shares <- residual_fate_shares %||% data$residual_fate_shares
+  if (!is.null(explicit_shares)) {
+    alloc$residual_fate_shares <- explicit_shares
+  }
+  if (identical(alloc$disposal_method, "split_fates")) {
+    alloc$residual_fate_shares <- .check_residual_fate_shares(
+      alloc$residual_fate_shares,
+      error_call = error_call
+    )
+  } else if (!is.null(alloc$residual_fate_shares)) {
+    .abort_unused_fate_shares(alloc$disposal_method, error_call = error_call)
   }
   methods$allocation <- alloc
   methods

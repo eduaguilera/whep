@@ -531,7 +531,7 @@ estimate_energy_demand <- function(
 #' `livestock_production_defaults` holds one growth rate and one pregnancy
 #' rate per species, but the energy balance is solved per GLEAM cohort. Both
 #' defaults are therefore filled by the cohort's life stage
-#' ([.cohort_life_stages()]), following IPCC 2019 Refinement Vol 4 Ch 10:
+#' (`.cohort_life_stages()`), following IPCC 2019 Refinement Vol 4 Ch 10:
 #' weight gain "may be assumed to be zero for mature animals" and the share of
 #' females giving birth "is only relevant for mature females" (p. 10.18), and
 #' NEp is weighted by "the portion of the mature females that actually go
@@ -540,7 +540,7 @@ estimate_energy_demand <- function(
 #' Before whep#1440 every cohort took both, so breeding cows and bulls grew
 #' 0.5 kg/day for life and bulls and calves were 90% pregnant in dairy herds.
 #' Beef breeding cows take the regional IPCC rate instead of the species
-#' default of zero ([.beef_cow_pregnancy()]). A row with no cohort (or the
+#' default of zero (`.beef_cow_pregnancy()`). A row with no cohort (or the
 #' whole-herd `"All"`) keeps the species default. A value the caller supplied
 #' is always kept. `method_pregnancy` records which rule set each row.
 #' @noRd
@@ -724,7 +724,7 @@ estimate_energy_demand <- function(
 #' Attach `cohort_life_stage`, refusing a cohort label it cannot place.
 #'
 #' A missing cohort and the whole-herd `"All"` stay `NA`, so they keep the
-#' species defaults. Any other label outside [.cohort_life_stages()] is a
+#' species defaults. Any other label outside `.cohort_life_stages()` is a
 #' vocabulary the growth and pregnancy rules cannot read, and silently
 #' treating it as growing or mature would move the energy balance either way.
 #' @noRd
@@ -827,7 +827,7 @@ estimate_energy_demand <- function(
 #' it -- taking its animals out of the energy balance without a warning. The bin
 #' lookup is now a `findInterval()` that cannot drop a row at all, and a row
 #' with no temperature keeps its animals under a declared assumption rather than
-#' being refused: see [.assume_missing_temperature()].
+#' being refused: see `.assume_missing_temperature()`.
 #' @noRd
 .join_temperature_adjustment <- function(data) {
   data |>

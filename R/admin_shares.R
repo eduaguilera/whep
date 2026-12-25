@@ -160,14 +160,15 @@
 #' catches either -- [check_table_schema()] guards `min` and `max` with
 #' `!is.na(values)`, and `value` has no maximum.
 #'
-#' @inheritSection whep_polity_columns Polity columns
-#'
-#' `area_code` and `level_polity_code` above follow that same
-#' two-code-space convention at admin-shares' own granularity: `area_code`
-#' is the container's key exactly as described there, and
-#' `level_polity_code` plays the role `reporting_polity_code` plays there,
+#' @section Admin-shares polity columns:
+#' `area_code` and `level_polity_code` above follow the two-code-space
+#' convention described in *Polity columns* below at admin-shares' own
+#' granularity: `area_code` is the container's key exactly as described there,
+#' and `level_polity_code` plays the role `reporting_polity_code` plays there,
 #' naming the polity resolved at the row's granted depth (`level`) rather
 #' than at a fixed year-resolved depth.
+#'
+#' @inheritSection whep_polity_columns Polity columns
 #'
 #' @return A schema list, as documented in [check_table_schema()]: closed
 #'   (`extra_columns = "forbid"`), keyed on `(area_code, level_polity_code,

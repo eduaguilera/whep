@@ -278,7 +278,7 @@ calculate_cohorts_systems <- function(
 #' only so that a herd no reported item splits still reaches cohorts, and every
 #' row they reach is stamped `method_system_share = "assumed"`.
 #'
-#' What each row still applies to, given that [.route_to_commodity_system()]
+#' What each row still applies to, given that `.route_to_commodity_system()`
 #' sends a herd whose commodity names its system wholly to that system:
 #' * Cattle, Swine: only a herd under an aggregate label (`"Cattle"`,
 #'   `"Swine"`). The production items are reported-split (cattle 960/961,
@@ -338,9 +338,9 @@ calculate_cohorts_systems <- function(
 
 #' Production-system subcategory named by a commodity, else `NA`.
 #'
-#' Unlike [.get_subcategory()], this returns `NA` (not "Non-Dairy") when the name
-#' does not name a subcategory, so single-commodity species (e.g. "Buffalo")
-#' keep the generic system blend instead of collapsing to one system.
+#' Unlike `.get_subcategory()`, this returns `NA` (not "Non-Dairy") when the
+#' name does not name a subcategory, so single-commodity species (e.g.
+#' "Buffalo") keep the generic system blend instead of collapsing to one system.
 #'
 #' Swine joined cattle here at whep#1107. FAOSTAT reports the market and
 #' breeding halves of the herd as separate stock items (1049 and 1051), so once

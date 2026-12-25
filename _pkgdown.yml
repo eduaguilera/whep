@@ -845,11 +845,13 @@ reference:
   - check_live_animal_n_retention
   - get_reindeer_ipcc_coefs
   - check_reindeer_item1171_overlap
+  - diagnose_other_birds_gap
   - split_manure_management
   - add_manure_bedding
   - apply_management_losses
   - build_livestock_nutrient_flows
   - allocate_manure_to_land
+  - summarize_manure_fates
   - allocate_manure_transport
   - estimate_energy_demand
   - calculate_cohorts_systems
