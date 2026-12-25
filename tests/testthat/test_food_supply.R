@@ -1802,3 +1802,616 @@ testthat::test_that("food supply builders preserve restricted provenance without
   testthat::expect_null(attr(out_dens, ".internal.selfref", exact = TRUE))
   testthat::expect_identical(out_dens$fbs_density_source, "FAOSTAT FBS new")
 })
+
+# ---- Offline mathematical invariants and edge cases -------------------------
+
+testthat::test_that("whep_native satisfies scaling, mass linearity, and order invariance", {
+  base_data <- .food_data()
+  base <- whep::build_food_supply(data = base_data)
+  again <- whep::build_food_supply(data = base_data)
+  testthat::expect_identical(again, base)
+
+  # Exact national protein and gross-energy mass conservation against coefs.
+  lookup <- whep:::.food_nutrition_lookup(
+    base_data$items_full,
+    base_data$biomass_coefs,
+    "edible_portion"
+  )
+  expected_totals <- base_data$cbs_food |>
+    dplyr::left_join(lookup, by = "item_cbs_code") |>
+    dplyr::summarise(
+      prot_t = sum(.data$food_t * .data$protein_frac_kgfm),
+      ener_mj = sum(.data$food_t * 1000 * .data$energy_mj_kgfm),
+      .by = c("year", "polity_code")
+    ) |>
+    dplyr::arrange(.data$polity_code)
+  actual_totals <- base |>
+    dplyr::arrange(.data$polity_code) |>
+    dplyr::transmute(
+      polity_code = .data$polity_code,
+      prot_t = .data$protein_g_cap_day * .data$population * 365 / 1e6,
+      ener_mj = .data$energy_kcal_cap_day *
+        .data$population *
+        365 *
+        0.004184
+    )
+  testthat::expect_equal(
+    actual_totals$prot_t,
+    expected_totals$prot_t,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    actual_totals$ener_mj,
+    expected_totals$ener_mj,
+    tolerance = 1e-10
+  )
+
+  # Population scaling by k scales per-capita protein and energy by 1 / k.
+  k_pop <- 2.5
+  pop_scaled <- base_data
+  pop_scaled$population <- dplyr::mutate(
+    base_data$population,
+    population = .data$population * k_pop
+  )
+  out_pop <- whep::build_food_supply(data = pop_scaled) |>
+    dplyr::arrange(.data$polity_code)
+  base_ord <- dplyr::arrange(base, .data$polity_code)
+  testthat::expect_equal(
+    out_pop$protein_g_cap_day * k_pop,
+    base_ord$protein_g_cap_day,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_pop$energy_kcal_cap_day * k_pop,
+    base_ord$energy_kcal_cap_day,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(out_pop$food_item_count, base_ord$food_item_count)
+
+  # Food tonnage scaling by c scales per-capita protein and energy by c.
+  c_food <- 3.0
+  food_scaled <- base_data
+  food_scaled$cbs_food <- dplyr::mutate(
+    base_data$cbs_food,
+    food_t = .data$food_t * c_food
+  )
+  out_food <- whep::build_food_supply(data = food_scaled) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(
+    out_food$protein_g_cap_day,
+    base_ord$protein_g_cap_day * c_food,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_food$energy_kcal_cap_day,
+    base_ord$energy_kcal_cap_day * c_food,
+    tolerance = 1e-12
+  )
+
+  # Splitting one item's tonnage across two rows is strictly additive.
+  split_cbs <- base_data$cbs_food |>
+    dplyr::filter(
+      !(.data$polity_code == "AUS-1901-2025" &
+        .data$item_cbs_code == 2511L)
+    ) |>
+    dplyr::bind_rows(tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+      2010L, "AUS-1901-2025", 2511L,          600,
+      2010L, "AUS-1901-2025", 2511L,          400
+    ))
+  out_split <- whep::build_food_supply(data = .food_data(split_cbs)) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(
+    out_split$protein_g_cap_day,
+    base_ord$protein_g_cap_day,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_split$energy_kcal_cap_day,
+    base_ord$energy_kcal_cap_day,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    out_split$food_item_count,
+    base_ord$food_item_count
+  )
+
+  # Input row-order invariance across reversed cbs_food and population.
+  shuf_data <- base_data
+  shuf_data$cbs_food <- dplyr::slice(
+    base_data$cbs_food,
+    rev(seq_len(nrow(base_data$cbs_food)))
+  )
+  shuf_data$population <- dplyr::slice(
+    base_data$population,
+    rev(seq_len(nrow(base_data$population)))
+  )
+  out_shuf <- whep::build_food_supply(data = shuf_data) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(out_shuf, base_ord, tolerance = 1e-12)
+})
+
+testthat::test_that("whep_native handles zero food, missing energy coefs, and cross-basis invariants", {
+  # Zero food_t produces zero protein/energy, 0 items, and NA share (not NaN).
+  zero_cbs <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    food_t = 0
+  )
+  zero_pop <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    population = 10000
+  )
+  zero_out <- whep::build_food_supply(
+    data = list(
+      cbs_food = zero_cbs,
+      population = zero_pop,
+      biomass_coefs = .food_coefs(),
+      items_full = .food_items()
+    )
+  )
+  testthat::expect_identical(nrow(zero_out), 1L)
+  testthat::expect_equal(zero_out$protein_g_cap_day, 0)
+  testthat::expect_equal(zero_out$energy_kcal_cap_day, 0)
+  testthat::expect_identical(zero_out$food_item_count, 0L)
+  testthat::expect_true(is.na(zero_out$fbs_protein_density_share))
+  testthat::expect_false(is.nan(zero_out$fbs_protein_density_share))
+
+  # Missing gross energy contributes 0 kcal while still counting protein & item.
+  no_ge_coefs <- .food_coefs() |>
+    dplyr::mutate(
+      GE_product_edible_portion_MJ_kgFM = NA_real_,
+      GE_product_MJ_kgFM = NA_real_
+    )
+  one_cbs <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    food_t = 1000
+  )
+  out_no_ge <- whep::build_food_supply(
+    data = list(
+      cbs_food = one_cbs,
+      population = zero_pop,
+      biomass_coefs = no_ge_coefs,
+      items_full = .food_items()
+    )
+  )
+  testthat::expect_equal(
+    out_no_ge$protein_g_cap_day,
+    .food_g_day(1000 * 0.019, 10000)
+  )
+  testthat::expect_equal(out_no_ge$energy_kcal_cap_day, 0)
+  testthat::expect_identical(out_no_ge$food_item_count, 1L)
+
+  # Cross-basis invariance: energy, population, item count, and source match.
+  fbs_dens <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    protein_g_kg_fm = 88.0
+  )
+  bases <- c(
+    "edible_portion",
+    "whole_commodity",
+    "product_nitrogen",
+    "fbs_polity"
+  )
+  res_list <- purrr::map(bases, function(b) {
+    dat <- if (b == "fbs_polity") {
+      c(.food_data(), list(fbs_protein_density = fbs_dens))
+    } else {
+      .food_data()
+    }
+    whep::build_food_supply(data = dat, protein_basis = b) |>
+      dplyr::arrange(.data$polity_code)
+  })
+  ref <- res_list[[1L]]
+  for (i in seq_along(res_list)) {
+    cur <- res_list[[i]]
+    testthat::expect_identical(cur$energy_kcal_cap_day, ref$energy_kcal_cap_day)
+    testthat::expect_identical(cur$population, ref$population)
+    testthat::expect_identical(cur$food_item_count, ref$food_item_count)
+    testthat::expect_identical(cur$food_balance_source, ref$food_balance_source)
+    testthat::expect_true(all(cur$protein_g_cap_day >= 0))
+  }
+})
+
+testthat::test_that("faostat_fbs population-weights multi-area polities and handles absent energy", {
+  # Two FAOSTAT areas mapped to one polity-year plus one standalone polity.
+  raw_multi <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    203L,         2501L,        511L,            2010L, 30000,
+    203L,         2901L,        674L,            2010L, 100,
+    203L,         2901L,        664L,            2010L, 3200,
+    11L,          2501L,        511L,            2010L, 10000,
+    11L,          2901L,        674L,            2010L, 60,
+    11L,          2901L,        664L,            2010L, 2400,
+    79L,          2501L,        511L,            2010L, 80000,
+    79L,          2901L,        674L,            2010L, 95,
+    79L,          2901L,        664L,            2010L, 3400
+  )
+  testthat::local_mocked_bindings(
+    add_polity_code = function(df, code_column = "area_code", ...) {
+      codes <- df[[code_column]]
+      dplyr::mutate(
+        df,
+        polity_code = dplyr::if_else(
+          codes %in% c(203L, 11L),
+          "ESP-1800-2025",
+          "DEU-1990-2025"
+        ),
+        polity_area_code = dplyr::if_else(codes %in% c(203L, 11L), 203L, 79L)
+      )
+    },
+    .package = "whep"
+  )
+  out <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_old = raw_multi, fbs_new = raw_multi)
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(nrow(out), 2L)
+  esp <- dplyr::filter(out, .data$polity_code == "ESP-1800-2025")
+  testthat::expect_equal(esp$population, 40000 * 1000)
+  testthat::expect_equal(esp$protein_g_cap_day, (100 * 30 + 60 * 10) / 40)
+  testthat::expect_equal(esp$energy_kcal_cap_day, (3200 * 30 + 2400 * 10) / 40)
+  # Total national protein conserved across folding.
+  testthat::expect_equal(
+    esp$protein_g_cap_day * esp$population,
+    (100 * 30000 + 60 * 10000) * 1000,
+    tolerance = 1e-8
+  )
+
+  # Absent energy element (664) returns NA_real_ energy cleanly; absent pop aborts.
+  no_ener <- dplyr::filter(raw_multi, .data$`Element Code` != 664L)
+  out_no_ener <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_old = no_ener, fbs_new = no_ener)
+  )
+  testthat::expect_true(all(is.na(out_no_ener$energy_kcal_cap_day)))
+  testthat::expect_true(all(is.finite(out_no_ener$protein_g_cap_day)))
+
+  no_pop <- dplyr::filter(raw_multi, .data$`Element Code` != 511L)
+  testthat::expect_error(
+    whep::build_food_supply(
+      method = "faostat_fbs",
+      data = list(fbs_old = no_pop, fbs_new = no_pop)
+    ),
+    "population_thousands"
+  )
+})
+
+testthat::test_that("build_fbs_protein_density handles tonnage-only, bounds, rice cap, and food weights", {
+  # Tonnage-only layout (5142/671), exact bounds [0, 1000], and invalid filters.
+  raw_ton <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    # Valid tonnage-only item (100 g/kg)
+    203L,         2511L,        5142L,           2010L, 50.0,
+    203L,         2511L,        671L,            2010L, 5000.0,
+    # Exact boundary 0 g/kg (kept)
+    203L,         2542L,        5142L,           2010L, 20.0,
+    203L,         2542L,        671L,            2010L, 0.0,
+    # Exact boundary 1000 g/kg (kept)
+    203L,         2555L,        5142L,           2010L, 10.0,
+    203L,         2555L,        671L,            2010L, 10000.0,
+    # Just above 1000 g/kg (dropped)
+    203L,         2556L,        5142L,           2010L, 10.0,
+    203L,         2556L,        671L,            2010L, 10001.0,
+    # Negative food, negative protein, Inf food, Inf protein (all dropped)
+    203L,         2514L,        5142L,           2010L, -10.0,
+    203L,         2514L,        671L,            2010L, 500.0,
+    203L,         2517L,        5142L,           2010L, 10.0,
+    203L,         2517L,        671L,            2010L, -5.0,
+    203L,         2520L,        5142L,           2010L, Inf,
+    203L,         2520L,        671L,            2010L, 100.0,
+    203L,         2531L,        5142L,           2010L, 10.0,
+    203L,         2531L,        671L,            2010L, Inf,
+    # Paddy rice 700 g/kg: 700 / 0.67 = 1044.78 > 1000 on milled, 700 on raw
+    203L,         2807L,        5142L,           2010L, 10.0,
+    203L,         2807L,        671L,            2010L, 7000.0
+  )
+  empty_fbs <- raw_ton[0L, ]
+  d_milled <- whep::build_fbs_protein_density(
+    data = list(fbs_old = empty_fbs, fbs_new = raw_ton),
+    rice_basis = "milled"
+  )
+  testthat::expect_identical(
+    d_milled,
+    whep::build_fbs_protein_density(
+      data = list(fbs_old = empty_fbs, fbs_new = raw_ton),
+      rice_basis = "milled"
+    )
+  )
+  testthat::expect_setequal(d_milled$item_cbs_code, c(2511L, 2542L, 2555L))
+  vals_m <- stats::setNames(d_milled$protein_g_kg_fm, d_milled$item_cbs_code)
+  testthat::expect_equal(unname(vals_m["2511"]), 100)
+  testthat::expect_equal(unname(vals_m["2542"]), 0)
+  testthat::expect_equal(unname(vals_m["2555"]), 1000)
+
+  d_raw <- whep::build_fbs_protein_density(
+    data = list(fbs_old = empty_fbs, fbs_new = raw_ton),
+    rice_basis = "raw"
+  )
+  testthat::expect_true(2807L %in% d_raw$item_cbs_code)
+  testthat::expect_equal(
+    d_raw$protein_g_kg_fm[d_raw$item_cbs_code == 2807L],
+    700
+  )
+
+  # Empty years filter returns typed 0-row tibble.
+  d_none <- whep::build_fbs_protein_density(
+    years = integer(0L),
+    data = list(fbs_old = empty_fbs, fbs_new = raw_ton)
+  )
+  testthat::expect_identical(nrow(d_none), 0L)
+  testthat::expect_type(d_none$protein_g_kg_fm, "double")
+
+  # fbs_old with both 2805 and 2807 folds onto 2807 by food weight, no dups.
+  raw_both_rice <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    203L,         2501L,        511L,            2005L, 40000,
+    203L,         2805L,        645L,            2005L, 30.0,
+    203L,         2805L,        674L,            2005L, 60.0 * 30.0 / 365,
+    203L,         2807L,        645L,            2005L, 10.0,
+    203L,         2807L,        674L,            2005L, 100.0 * 10.0 / 365
+  )
+  d_fold <- whep::build_fbs_protein_density(
+    data = list(fbs_old = raw_both_rice, fbs_new = empty_fbs),
+    rice_basis = "milled"
+  )
+  testthat::expect_identical(nrow(d_fold), 1L)
+  testthat::expect_identical(d_fold$item_cbs_code, 2807L)
+  testthat::expect_equal(
+    d_fold$protein_g_kg_fm,
+    (60.0 * 30.0 + 100.0 * 10.0) / 40.0,
+    tolerance = 1e-12
+  )
+
+  # Multi-area -> single polity food-weighted mean using pop * food_kg_cap_yr.
+  raw_two_area <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    203L,         2501L,        511L,            2010L, 30000,
+    203L,         2511L,        645L,            2010L, 100.0,
+    203L,         2511L,        674L,            2010L, 90.0 * 100.0 / 365,
+    11L,          2501L,        511L,            2010L, 10000,
+    11L,          2511L,        645L,            2010L, 100.0,
+    11L,          2511L,        674L,            2010L, 50.0 * 100.0 / 365
+  )
+  testthat::local_mocked_bindings(
+    add_polity_code = function(df, ...) {
+      dplyr::mutate(df, polity_code = "ESP-1800-2025", polity_area_code = 203L)
+    },
+    .package = "whep"
+  )
+  d_multi <- whep::build_fbs_protein_density(
+    data = list(fbs_old = empty_fbs, fbs_new = raw_two_area)
+  )
+  testthat::expect_identical(nrow(d_multi), 1L)
+  testthat::expect_equal(
+    d_multi$protein_g_kg_fm,
+    (90.0 * 30000 * 100 + 50.0 * 10000 * 100) / (40000 * 100),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("food supply readers mock whep_read_file offline and enforce error contracts", {
+  rec <- new.env(parent = emptyenv())
+  rec$aliases <- character(0L)
+  raw_pin <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    203L,         2501L,        511L,            2010L, 46000,
+    203L,         2901L,        674L,            2010L, 105,
+    203L,         2901L,        664L,            2010L, 3200,
+    203L,         2511L,        645L,            2010L, 90,
+    203L,         2511L,        674L,            2010L, 90 * 92 / 365
+  )
+  raw_pin_res <- whep::whep_carry_access(
+    dplyr::mutate(raw_pin, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      rec$aliases <- c(rec$aliases, alias)
+      if (identical(alias, "faostat-fbs-old")) raw_pin_res else raw_pin
+    },
+    .package = "whep"
+  )
+  sup <- whep::build_food_supply(method = "faostat_fbs", data = list())
+  testthat::expect_identical(
+    rec$aliases,
+    c("faostat-fbs-old", "faostat-fbs-new")
+  )
+  testthat::expect_equal(sup$protein_g_cap_day, 105)
+  testthat::expect_identical(whep::whep_data_access(sup), "restricted")
+
+  rec$aliases <- character(0L)
+  dens <- whep::build_fbs_protein_density(data = list())
+  testthat::expect_identical(
+    rec$aliases,
+    c("faostat-fbs-old", "faostat-fbs-new")
+  )
+  testthat::expect_equal(dens$protein_g_kg_fm, 92, tolerance = 1e-10)
+  testthat::expect_identical(whep::whep_data_access(dens), "restricted")
+
+  # Error contracts for build_fbs_protein_density() and density/coverage args.
+  testthat::expect_error(
+    whep::build_fbs_protein_density(data = "not_a_list"),
+    class = "whep_food_invalid_fbs_density"
+  )
+  for (bad_yr in list(c(2010, NA), Inf, "2010")) {
+    testthat::expect_error(
+      whep::build_fbs_protein_density(years = bad_yr, data = list()),
+      class = "whep_food_invalid_fbs_density"
+    )
+  }
+  testthat::expect_error(
+    whep::build_fbs_protein_density(rice_basis = "paddy", data = list()),
+    class = "rlang_error"
+  )
+
+  cbs1 <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    food_t = 100
+  )
+  pop1 <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    population = 10000
+  )
+  bad_dens_cases <- list(
+    tibble::tibble(
+      year = "2010",
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      protein_g_kg_fm = 90
+    ),
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = "2511",
+      protein_g_kg_fm = 90
+    ),
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      protein_g_kg_fm = "90"
+    )
+  )
+  for (bd in bad_dens_cases) {
+    testthat::expect_error(
+      whep::build_food_supply(
+        data = list(
+          cbs_food = cbs1,
+          population = pop1,
+          fbs_protein_density = bd
+        ),
+        protein_basis = "fbs_polity"
+      ),
+      class = "whep_food_invalid_fbs_density"
+    )
+  }
+  testthat::expect_error(
+    whep::build_food_supply(
+      method = "faostat_fbs",
+      data = list(
+        fbs_supply = tibble::tibble(
+          year = 2010L,
+          polity_code = "ESP-1800-2025",
+          protein_g_cap_day = 90
+        )
+      )
+    ),
+    "energy_kcal_cap_day"
+  )
+
+  # Duplicate fbs_coverage rows deduplicate cleanly; NA has_fbs is not anchored.
+  dup_cov <- tibble::tribble(
+    ~year, ~polity_code,    ~has_fbs,
+    2010L, "AUS-1901-2025", TRUE,
+    2010L, "AUS-1901-2025", TRUE,
+    2010L, "BWA-1966-2025", NA,
+    2010L, "ESP-1800-2025", FALSE
+  )
+  out_cov <- whep::build_food_supply(
+    data = c(.food_data(), list(fbs_coverage = dup_cov))
+  )
+  testthat::expect_identical(nrow(out_cov), 3L)
+  src <- stats::setNames(out_cov$food_balance_source, out_cov$polity_code)
+  testthat::expect_identical(
+    unname(src[c("AUS-1901-2025", "BWA-1966-2025", "ESP-1800-2025")]),
+    c("fbs_anchored", "whep_assembled", "whep_assembled")
+  )
+})
+
+testthat::test_that("food supply preserves data.table immutability and restricted access across inputs", {
+  cbs_dt <- data.table::as.data.table(.food_cbs())
+  pop_dt <- data.table::as.data.table(.food_pop())
+  coefs_dt <- data.table::as.data.table(.food_coefs())
+  items_dt <- data.table::as.data.table(.food_items())
+  cov_dt <- data.table::data.table(year = 2010L, polity_code = "AUS-1901-2025")
+  dens_dt <- data.table::data.table(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    protein_g_kg_fm = 95
+  )
+  snaps <- lapply(
+    list(cbs_dt, pop_dt, coefs_dt, items_dt, cov_dt, dens_dt),
+    data.table::copy
+  )
+
+  out_nat <- whep::build_food_supply(
+    data = list(
+      cbs_food = cbs_dt,
+      population = pop_dt,
+      biomass_coefs = coefs_dt,
+      items_full = items_dt,
+      fbs_coverage = cov_dt,
+      fbs_protein_density = dens_dt
+    ),
+    protein_basis = "fbs_polity"
+  )
+  testthat::expect_s3_class(out_nat, "tbl_df")
+  testthat::expect_false(inherits(out_nat, "data.table"))
+  testthat::expect_null(attr(out_nat, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(whep::whep_data_access(out_nat), "unknown")
+  testthat::expect_no_error(whep::whep_assert_publishable(out_nat))
+  cur_dts <- list(cbs_dt, pop_dt, coefs_dt, items_dt, cov_dt, dens_dt)
+  for (i in seq_along(cur_dts)) {
+    testthat::expect_identical(cur_dts[[i]], snaps[[i]])
+  }
+
+  raw_dt <- data.table::as.data.table(.fbs413_new())
+  raw_snap <- data.table::copy(raw_dt)
+  out_fbs_dt <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_old = raw_dt, fbs_new = raw_dt)
+  )
+  testthat::expect_s3_class(out_fbs_dt, "tbl_df")
+  testthat::expect_false(inherits(out_fbs_dt, "data.table"))
+  testthat::expect_null(attr(out_fbs_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(raw_dt, raw_snap)
+
+  # Restricted provenance propagates from population, coverage, coefs, items,
+  # and pre-marked fbs_supply.
+  mk_rest <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  base_d <- .food_data()
+  for (slot in c("population", "biomass_coefs", "items_full")) {
+    d_r <- base_d
+    d_r[[slot]] <- mk_rest(base_d[[slot]])
+    out_r <- whep::build_food_supply(data = d_r)
+    testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(out_r),
+      class = "whep_restricted_publish"
+    )
+  }
+  cov_r <- mk_rest(tibble::tibble(year = 2010L, polity_code = "AUS-1901-2025"))
+  out_cov_r <- whep::build_food_supply(
+    data = c(base_d, list(fbs_coverage = cov_r))
+  )
+  testthat::expect_identical(whep::whep_data_access(out_cov_r), "restricted")
+
+  fbs_sup_r <- mk_rest(tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    protein_g_cap_day = 95,
+    energy_kcal_cap_day = 3100,
+    population = 4.6e7
+  ))
+  out_sup_r <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_supply = fbs_sup_r)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_sup_r), "restricted")
+})
