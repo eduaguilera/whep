@@ -59,11 +59,11 @@ and \code{provenance} attributes.
 
 Resolves source reporters to year-aware canonical WHEP \code{polity_code} values
 at Boundary 1 using \code{CL_FI_COUNTRY_GROUPS.csv}, \code{\link[=add_polity_code]{add_polity_code()}}
-(\code{backcast_anchor = -Inf}), and \code{\link[=resolve_polity_label]{resolve_polity_label()}} (\code{back_cast = FALSE})
-for non-FAOSTAT territories and genuine pre-1961 observations outside the
-1961+ FAOSTAT crosswalk window. Unresolved reporter-years stay visibly
-labelled with \code{polity_code = NA} and \code{coverage_status} (\code{"polity_not_live"}
-or \code{"area_unresolved"}) unless \code{include_unresolved = FALSE}.
+(\code{backcast_anchor = -Inf}), and \code{\link[=resolve_polity_label]{resolve_polity_label()}} (\code{source = "fishstat"}, \code{back_cast = FALSE}) for non-FAOSTAT territories and
+observations outside FAOSTAT's live crosswalk spans. Unresolved
+reporter-years stay visibly labelled with \code{polity_code = NA} and
+\code{coverage_status} (\code{"polity_not_live"} or \code{"area_unresolved"}) unless
+\code{include_unresolved = FALSE}.
 
 Obtain the archive reproducibly via
 \code{inst/scripts/download/download_fishstat_production.R}.

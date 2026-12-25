@@ -1810,7 +1810,6 @@ testthat::test_that("shipped polities carries 91448e13 Saint Helena scope, edges
   ))
 
   aliases <- whep::polity_label_aliases
-  testthat::expect_equal(nrow(aliases), 3506L)
   alias_keys <- paste(
     aliases$source,
     aliases$source_label,
@@ -1919,6 +1918,66 @@ testthat::test_that("shipped polities carries b1506fa5 CShapes 2.0 rebinds and d
     joined$area_km2,
     tolerance = 1e-6
   )
+})
+
+testthat::test_that("shipped polity_label_aliases carries 8b0e3247 fishstat colonial aliases", {
+  aliases <- whep::polity_label_aliases
+  testthat::expect_equal(nrow(aliases), 3522L)
+  testthat::expect_identical(
+    attr(aliases, "label_key", exact = TRUE),
+    "qualifiers_kept"
+  )
+
+  expected <- tibble::tribble(
+    ~source_label,                      ~year_start, ~year_end, ~polity_code,
+    "Democratic Republic of the Congo", 1950L,       1959L,     "COD-1910-1960",
+    "Lao People's Democratic Republic", 1950L,       1953L,     "LAO-1893-1954",
+    "Libya",                            1950L,       1950L,     "LBY-1949-1951",
+    "Malawi",                           1950L,       1952L,     "MWI-1891-1953",
+    "Mali",                             1950L,       1959L,     "MLI-1944-1960",
+    "Mauritania",                       1950L,       1959L,     "MRT-1944-1960",
+    "Micronesia (Federated States of)", 1950L,       1977L,     "CAR-1945-1978",
+    "Netherlands Antilles [former]",    1950L,       1960L,     "ANT-1816-1961",
+    "Northern Mariana Islands",         1950L,       1985L,     "MNP-1899-1986",
+    "Palau",                            1950L,       1952L,     "PLW-1914-1953",
+    "Sudan [former]",                   1950L,       1955L,     "SUD-1934-1956",
+    "Suriname",                         1950L,       1953L,     "SUR-1886-1954",
+    "Togo",                             1950L,       1959L,     "FTO-1920-1960",
+    "United Republic of Tanzania",      1950L,       1960L,     "TAN-1922-1964",
+    "Western Sahara",                   1950L,       1957L,     "SWA-1912-1958",
+    "Zambia",                           1950L,       1952L,     "NRH-1911-1953"
+  )
+
+  got <- aliases |>
+    dplyr::filter(.data$source == "fishstat") |>
+    dplyr::select("source_label", "year_start", "year_end", "polity_code") |>
+    dplyr::arrange(.data$source_label, .data$year_start)
+
+  testthat::expect_equal(got, expected, ignore_attr = "label_key")
+
+  probes <- tibble::tribble(
+    ~label,                                   ~year, ~expected_polity,
+    "Democratic Republic of the Congo",       1955L, "COD-1910-1960",
+    "United Republic of Tanzania",            1955L, "TAN-1922-1964",
+    "Mali",                                   1955L, "MLI-1944-1960",
+    "Sudan [former]",                         1953L, "SUD-1934-1956",
+    "Micronesia (Federated States of)",       1977L, "CAR-1945-1978",
+    "Northern Mariana Islands",               1985L, "MNP-1899-1986",
+    "Malaysia",                               1955L, NA_character_,
+    "Morocco",                                1953L, NA_character_,
+    "Cameroon",                               1959L, NA_character_,
+    "Somalia",                                1959L, NA_character_,
+    "Ethiopia PDR [former]",                  1951L, NA_character_,
+    "British Indian Ocean Territory [former]", 1960L, NA_character_,
+    "Other NEI",                              1960L, NA_character_
+  )
+  resolved <- whep::resolve_polity_label(
+    probes$label,
+    source = "fishstat",
+    year = probes$year,
+    back_cast = FALSE
+  )
+  testthat::expect_identical(resolved, probes$expected_polity)
 })
 
 # Canonical region-attribute lookup parity (whep#1674) -----------------------

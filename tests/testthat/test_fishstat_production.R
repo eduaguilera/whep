@@ -233,6 +233,69 @@ testthat::test_that("read_fishstat_production resolves 1950-1960 historical poli
   testthat::expect_false(any(adopted$reporter_code %in% c("836", "896")))
 })
 
+testthat::test_that("read_fishstat_production activates fishstat colonial aliases and guards Class B", {
+  fishstat_aliases <- dplyr::filter(
+    whep::polity_label_aliases,
+    .data$source == "fishstat"
+  )
+  testthat::expect_equal(nrow(fishstat_aliases), 16L)
+
+  td <- withr::local_tempdir()
+  cty <- dplyr::bind_rows(
+    .fsp_fixture_countries(),
+    tibble::tribble(
+      ~UN_Code, ~Identifier, ~ISO3_Code, ~Name_En,
+      "180",    "250",       "COD",      "Democratic Republic of the Congo",
+      "834",    "215",       "TZA",      "United Republic of Tanzania",
+      "466",    "133",       "MLI",      "Mali",
+      "736",    "206",       "",         "Sudan [former]",
+      "583",    "145",       "FSM",      "Micronesia (Federated States of)",
+      "580",    "163",       "MNP",      "Northern Mariana Islands",
+      "504",    "143",       "MAR",      "Morocco",
+      "804",    "230",       "UKR",      "Ukraine"
+    )
+  )
+  qty <- tibble::tribble(
+    ~COUNTRY.UN_CODE, ~SPECIES.ALPHA_3_CODE, ~AREA.CODE, ~PRODUCTION_SOURCE_DET.CODE, ~MEASURE, ~PERIOD, ~VALUE, ~STATUS,
+    "180",            "FRF",                 "01",       "CAPTURE",                   "Q_tlw",  1955L,   80,     "A",
+    "834",            "FRF",                 "01",       "CAPTURE",                   "Q_tlw",  1955L,   60,     "A",
+    "466",            "FRF",                 "01",       "CAPTURE",                   "Q_tlw",  1955L,   70,     "A",
+    "736",            "FRF",                 "01",       "CAPTURE",                   "Q_tlw",  1953L,   12,     "A",
+    "583",            "MZZ",                 "71",       "CAPTURE",                   "Q_tlw",  1970L,   15,     "A",
+    "580",            "MZZ",                 "71",       "CAPTURE",                   "Q_tlw",  1975L,   4,      "A",
+    "458",            "MZZ",                 "71",       "CAPTURE",                   "Q_tlw",  1955L,   110,    "A",
+    "504",            "VET",                 "34",       "CAPTURE",                   "Q_tlw",  1953L,   125,    "A",
+    "804",            "FRF",                 "05",       "CAPTURE",                   "Q_tlw",  1975L,   0,      "A",
+    "736",            "FRF",                 "01",       "CAPTURE",                   "Q_tlw",  2014L,   0,      "A"
+  )
+  .fsp_write_fixture(td, qty, countries = cty)
+
+  expected <- tibble::tribble(
+    ~reporter_code, ~year, ~expected_polity, ~expected_status,  ~expected_source,
+    "180",          1955L, "COD-1910-1960",  "adopted",         "polity_label",
+    "834",          1955L, "TAN-1922-1964",  "adopted",         "polity_label",
+    "466",          1955L, "MLI-1944-1960",  "adopted",         "polity_label",
+    "736",          1953L, "SUD-1934-1956",  "adopted",         "polity_label",
+    "583",          1970L, "CAR-1945-1978",  "adopted",         "polity_label",
+    "580",          1975L, "MNP-1899-1986",  "adopted",         "polity_label",
+    "458",          1955L, NA_character_,    "polity_not_live", "unresolved",
+    "504",          1953L, NA_character_,    "polity_not_live", "unresolved",
+    "804",          1975L, NA_character_,    "polity_not_live", "unresolved",
+    "736",          2014L, NA_character_,    "polity_not_live", "unresolved"
+  )
+
+  joined <- whep::read_fishstat_production(dir = td) |>
+    dplyr::right_join(
+      expected,
+      by = c("reporter_code", "year"),
+      relationship = "one-to-one"
+    )
+
+  testthat::expect_identical(joined$polity_code, joined$expected_polity)
+  testthat::expect_identical(joined$coverage_status, joined$expected_status)
+  testthat::expect_identical(joined$polity_source, joined$expected_source)
+})
+
 testthat::test_that("read_fishstat_production guards polity overlap and containment", {
   # Two distinct reporters resolving to DEU-1949-1990 in 1955 must abort.
   td_ov <- withr::local_tempdir()
