@@ -28,6 +28,7 @@ reference:
     and balance validation.
   contents:
   - build_primary_production
+  - supplement_french_dom_crops
   - build_crop_residues
   - build_historical_land_areas
   - build_commodity_balances
@@ -761,6 +762,7 @@ reference:
   - diagnose_fbs_trade_mechanisms
   - diagnose_tobacco_manufacturing
   - diagnose_cereal_bran
+  - diagnose_french_dom_crop_gap
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps
