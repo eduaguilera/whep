@@ -518,3 +518,486 @@ testthat::test_that("build_loss_wedge handles empty input, NA values, dt immutab
   testthat::expect_identical(nrow(out_ecbs), 0L)
   testthat::expect_true(inherits(out_ecbs, "whep_restricted_tbl"))
 })
+
+# ---- Offline mathematical invariants, edge cases & provenance ---------------
+
+testthat::test_that("loss wedge obeys bounds, method ordering, convex hull, and zero-loss identity", {
+  # Basket spanning all 7 Annex 2 groups plus ungrouped eggs across 3 regions
+  # (Europe, Sub-Saharan Africa, and outside-Annex-1 Madagascar) and 2 years.
+  basket <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "ESP-1800-2025", 2511L,          120,
+    2010L, "ESP-1800-2025", 2531L,           30,
+    2010L, "ESP-1800-2025", 2546L,           40,
+    2010L, "ESP-1800-2025", 2605L,           50,
+    2010L, "ESP-1800-2025", 2731L,           90,
+    2010L, "ESP-1800-2025", 2761L,           60,
+    2010L, "ESP-1800-2025", 2848L,          110,
+    2010L, "ESP-1800-2025", 2744L,           25,
+    2011L, "NGA-1961-2025", 2511L,          200,
+    2011L, "NGA-1961-2025", 2531L,          150,
+    2011L, "NGA-1961-2025", 2546L,          100,
+    2010L, "MDG-1882-2025", 2511L,          180,
+    2010L, "MDG-1882-2025", 2848L,           20
+  )
+
+  ord <- function(d) dplyr::arrange(d, .data$year, .data$polity_code)
+  out_none <- ord(
+    whep::build_loss_wedge(
+      data = list(protein_supply = basket),
+      method = "none"
+    )
+  )
+  out_half <- ord(
+    whep::build_loss_wedge(
+      data = list(protein_supply = basket),
+      method = "gustavsson_half_min"
+    )
+  )
+  out_min <- ord(
+    whep::build_loss_wedge(
+      data = list(protein_supply = basket),
+      method = "gustavsson_min"
+    )
+  )
+  out_reg <- ord(
+    whep::build_loss_wedge(
+      data = list(protein_supply = basket),
+      method = "gustavsson_regional_actual"
+    )
+  )
+
+  # Strict [0, 1) bounds, floor_divisor >= 1, grouped share in [0, 1].
+  for (res in list(out_none, out_half, out_min, out_reg)) {
+    testthat::expect_true(all(res$omega >= 0 & res$omega < 1))
+    testthat::expect_true(all(
+      res$floor_divisor >= 1 & is.finite(res$floor_divisor)
+    ))
+    testthat::expect_equal(
+      res$floor_divisor,
+      1 / (1 - res$omega),
+      tolerance = 1e-12
+    )
+    testthat::expect_true(all(
+      res$protein_grouped_share >= 0 & res$protein_grouped_share <= 1
+    ))
+  }
+
+  # Monotone method ordering: 0 = none < half_min < min <= regional_actual.
+  testthat::expect_true(all(out_none$omega == 0))
+  testthat::expect_true(all(out_none$floor_divisor == 1))
+  testthat::expect_true(all(out_half$omega > 0))
+  testthat::expect_true(all(out_min$omega > out_half$omega))
+  testthat::expect_true(all(out_reg$omega >= out_min$omega - 1e-12))
+  testthat::expect_true(all(
+    out_reg$floor_divisor >= out_min$floor_divisor - 1e-12
+  ))
+
+  # Convex-hull invariant: weighted mean lies within [min(omega_g), max(omega_g)].
+  gw <- whep:::.lw_group_wedge(
+    "gustavsson_half_min",
+    whep::whep_coef_table("food_loss_wedge")
+  )
+  testthat::expect_true(all(out_half$omega >= min(gw$omega_group) - 1e-12))
+  testthat::expect_true(all(out_half$omega <= max(gw$omega_group) + 1e-12))
+
+  # Zero-loss identity: loss_pct == 0 gives omega == 0 & floor_divisor == 1
+  # across all four methods.
+  zero_wedge <- whep::whep_coef_table("food_loss_wedge") |>
+    dplyr::mutate(loss_pct = 0)
+  for (m in c(
+    "gustavsson_half_min",
+    "gustavsson_min",
+    "gustavsson_regional_actual",
+    "none"
+  )) {
+    res0 <- whep::build_loss_wedge(
+      data = list(protein_supply = basket, food_loss_wedge = zero_wedge),
+      method = m
+    )
+    testthat::expect_equal(res0$omega, rep(0, nrow(res0)))
+    testthat::expect_equal(res0$floor_divisor, rep(1, nrow(res0)))
+  }
+
+  # Scale invariance (degree 0), duplicate-row additivity, row-order invariance,
+  # and idempotency.
+  for (k in c(0.01, 17.5, 1e5)) {
+    scaled <- dplyr::mutate(basket, protein_t = .data$protein_t * k)
+    out_k <- ord(
+      whep::build_loss_wedge(
+        data = list(protein_supply = scaled),
+        method = "gustavsson_regional_actual"
+      )
+    )
+    testthat::expect_equal(out_k$omega, out_reg$omega, tolerance = 1e-12)
+    testthat::expect_equal(
+      out_k$protein_grouped_share,
+      out_reg$protein_grouped_share,
+      tolerance = 1e-12
+    )
+  }
+
+  split_b <- dplyr::bind_rows(
+    dplyr::mutate(basket, protein_t = .data$protein_t * 0.3),
+    dplyr::mutate(basket, protein_t = .data$protein_t * 0.7)
+  )
+  out_dup <- ord(
+    whep::build_loss_wedge(
+      data = list(protein_supply = split_b),
+      method = "gustavsson_regional_actual"
+    )
+  )
+  testthat::expect_equal(out_dup, out_reg, tolerance = 1e-12)
+
+  rev_b <- basket[rev(seq_len(nrow(basket))), ]
+  out_rev <- ord(
+    whep::build_loss_wedge(
+      data = list(protein_supply = rev_b),
+      method = "gustavsson_regional_actual"
+    )
+  )
+  testthat::expect_equal(out_rev, out_reg)
+
+  out_again <- ord(
+    whep::build_loss_wedge(
+      data = list(protein_supply = basket),
+      method = "gustavsson_regional_actual"
+    )
+  )
+  testthat::expect_identical(out_again, out_reg)
+})
+
+testthat::test_that("cbs_food supports all protein_basis options, duplicate rows, data.table, and legacy area_code", {
+  coefs <- tibble::tribble(
+    ~Name_biomass, ~N_kgN_kgFM, ~Product_kgN_kgDM, ~Product_kgDM_kgFM,
+    "Wheat",       0.02,        0.025,             0.87,
+    "Artichoke",   0.004,       0.030,             0.10
+  ) |>
+    dplyr::mutate(
+      Edible_portion = c(1, 0.5),
+      GE_product_edible_portion_MJ_kgFM = 15,
+      GE_product_MJ_kgFM = 15
+    )
+  items <- tibble::tribble(
+    ~item_cbs_code, ~Name_biomass,
+    2511L,          "Wheat",
+    2605L,          "Artichoke"
+  )
+  food <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "AUS-1901-2025", 2511L,          1000,
+    2010L, "AUS-1901-2025", 2605L,          1000
+  )
+
+  # Distinct protein_basis choices compute different protein weights cleanly.
+  w_edible <- whep::build_loss_wedge(
+    data = list(cbs_food = food, biomass_coefs = coefs, items_full = items),
+    protein_basis = "edible_portion"
+  )
+  w_whole <- whep::build_loss_wedge(
+    data = list(cbs_food = food, biomass_coefs = coefs, items_full = items),
+    protein_basis = "whole_commodity"
+  )
+  w_prodn <- whep::build_loss_wedge(
+    data = list(cbs_food = food, biomass_coefs = coefs, items_full = items),
+    protein_basis = "product_nitrogen"
+  )
+  testthat::expect_true(all(
+    c(w_edible$omega, w_whole$omega, w_prodn$omega) > 0 &
+      c(w_edible$omega, w_whole$omega, w_prodn$omega) < 1
+  ))
+  # Edible_portion = 0.5 halves Artichoke's weight relative to whole_commodity,
+  # lowering omega toward cereals (1.495%) vs vegetables (6.400%).
+  testthat::expect_lt(w_edible$omega, w_whole$omega)
+  testthat::expect_false(isTRUE(all.equal(w_prodn$omega, w_whole$omega)))
+
+  # Duplicate cbs_food rows sum identically to pre-aggregated rows.
+  food_dup <- dplyr::bind_rows(
+    dplyr::mutate(food, food_t = .data$food_t * 0.4),
+    dplyr::mutate(food, food_t = .data$food_t * 0.6)
+  )
+  w_dup <- whep::build_loss_wedge(
+    data = list(cbs_food = food_dup, biomass_coefs = coefs, items_full = items)
+  )
+  testthat::expect_equal(w_dup, w_edible, tolerance = 1e-12)
+
+  # data.table cbs_food input is unmutated and emits tibble without selfref.
+  food_dt <- data.table::as.data.table(food)
+  snap <- serialize(food_dt, NULL)
+  w_dt <- whep::build_loss_wedge(
+    data = list(cbs_food = food_dt, biomass_coefs = coefs, items_full = items)
+  )
+  testthat::expect_identical(serialize(food_dt, NULL), snap)
+  testthat::expect_s3_class(w_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(w_dt))
+  testthat::expect_null(attr(w_dt, ".internal.selfref"))
+  testthat::expect_equal(w_dt, w_edible)
+
+  # Legacy area_code input normalizes cleanly to parity with polity_code.
+  food_area <- food |>
+    dplyr::mutate(area_code = 10L) |>
+    dplyr::select(-"polity_code")
+  w_area <- whep::build_loss_wedge(
+    data = list(cbs_food = food_area, biomass_coefs = coefs, items_full = items)
+  )
+  testthat::expect_equal(w_area, w_edible)
+})
+
+testthat::test_that("loss wedge handles 0-row inputs, empty regions, edge values, and argument/schema guards", {
+  empty_ps <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    protein_t = numeric()
+  )
+  non_empty <- whep::build_loss_wedge(
+    data = list(protein_supply = .lw_supply())
+  )
+
+  # 0-row supply across all 4 methods and both coverages preserves exact schema.
+  for (m in c(
+    "gustavsson_half_min",
+    "gustavsson_min",
+    "gustavsson_regional_actual",
+    "none"
+  )) {
+    for (cov in c("global_mean", "annex1_only")) {
+      out0 <- whep::build_loss_wedge(
+        data = list(protein_supply = empty_ps),
+        method = m,
+        coverage = cov
+      )
+      testthat::expect_identical(nrow(out0), 0L)
+      testthat::expect_named(out0, names(non_empty))
+      testthat::expect_no_error(dplyr::bind_rows(out0, non_empty))
+    }
+  }
+
+  # 0-row and unknown-iso3 regions fall back to global_mean or warn under annex1_only.
+  one <- .lw_cereals("AUS-1901-2025")
+  for (reg_tbl in list(
+    tibble::tibble(polity_code = character(), region = character()),
+    tibble::tibble(iso3c = character(), region = character()),
+    tibble::tibble(
+      iso3c = c("ZZZ", NA_character_),
+      region = c("europe", "europe")
+    )
+  )) {
+    res_gm <- whep::build_loss_wedge(
+      data = list(protein_supply = one, food_loss_regions = reg_tbl),
+      method = "gustavsson_regional_actual",
+      coverage = "global_mean"
+    )
+    testthat::expect_identical(res_gm$method_region, "global_mean")
+    testthat::expect_warning(
+      res_ao <- whep::build_loss_wedge(
+        data = list(protein_supply = one, food_loss_regions = reg_tbl),
+        method = "gustavsson_regional_actual",
+        coverage = "annex1_only"
+      ),
+      "Annex 1 lists no region"
+    )
+    testthat::expect_true(is.na(res_ao$omega))
+  }
+
+  # Identical duplicate (polity_code, region) rows deduplicate cleanly.
+  dup_ok <- tibble::tribble(
+    ~polity_code,    ~region,
+    "AUS-1901-2025", "europe",
+    "AUS-1901-2025", "europe"
+  )
+  res_dup_ok <- whep::build_loss_wedge(
+    data = list(protein_supply = one, food_loss_regions = dup_ok),
+    method = "gustavsson_regional_actual"
+  )
+  testthat::expect_identical(nrow(res_dup_ok), 1L)
+  testthat::expect_equal(res_dup_ok$omega, 1 - 0.98 * 0.75)
+
+  # Zero protein_t and NaN protein_t produce NA omega + warning; Inf yields NaN.
+  ps_zero <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          0
+  )
+  testthat::expect_warning(
+    out_z <- whep::build_loss_wedge(data = list(protein_supply = ps_zero)),
+    "commodity group"
+  )
+  testthat::expect_true(is.na(out_z$omega))
+  testthat::expect_true(is.na(out_z$protein_grouped_share))
+
+  ps_inf_nan <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          Inf,
+    2010L, "BWA-1966-2025", 2511L,          NaN
+  )
+  testthat::expect_warning(
+    out_in <- whep::build_loss_wedge(data = list(protein_supply = ps_inf_nan)),
+    "BWA-1966-2025"
+  )
+  testthat::expect_true(is.nan(
+    out_in$omega[out_in$polity_code == "AUS-1901-2025"]
+  ))
+  testthat::expect_true(is.na(
+    out_in$omega[out_in$polity_code == "BWA-1966-2025"]
+  ))
+
+  # Argument and schema validation guards.
+  testthat::expect_error(
+    whep::build_loss_wedge(
+      data = list(protein_supply = one),
+      coverage = "nearest"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_loss_wedge(
+      data = list(protein_supply = one),
+      protein_basis = "crude"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_loss_wedge(
+      data = list(
+        cbs_food = tibble::tibble(
+          year = 2010L,
+          polity_code = "AUS-1901-2025",
+          item_cbs_code = 2511L
+        )
+      )
+    ),
+    "food_t"
+  )
+  testthat::expect_error(
+    whep::build_loss_wedge(
+      data = list(
+        protein_supply = one,
+        food_loss_wedge = tibble::tibble(
+          region = "europe",
+          loss_group = "cereals"
+        )
+      )
+    ),
+    "step"
+  )
+  testthat::expect_error(
+    whep::build_loss_wedge(
+      data = list(
+        protein_supply = one,
+        food_loss_item_groups = tibble::tibble(item_cbs_code = 2511L)
+      )
+    ),
+    "loss_group"
+  )
+  testthat::expect_error(
+    whep::build_loss_wedge(
+      data = list(
+        protein_supply = one,
+        food_loss_regions = tibble::tibble(polity_code = "AUS-1901-2025")
+      ),
+      method = "gustavsson_regional_actual"
+    ),
+    "region"
+  )
+  testthat::expect_error(
+    whep::build_loss_wedge(
+      data = list(
+        protein_supply = one,
+        food_loss_regions = tibble::tibble(iso3c = "AUS")
+      ),
+      method = "gustavsson_regional_actual"
+    ),
+    "region"
+  )
+})
+
+testthat::test_that("loss wedge carries provenance on cbs_food/items/wedge/groups and handles fallback weighting", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  one <- .lw_cereals("AUS-1901-2025")
+
+  # Restricted food_loss_wedge and food_loss_item_groups propagate on fast path.
+  out_rw <- whep::build_loss_wedge(
+    data = list(
+      protein_supply = one,
+      food_loss_wedge = whep::whep_carry_access(
+        whep::whep_coef_table("food_loss_wedge"),
+        tag
+      )
+    )
+  )
+  out_rg <- whep::build_loss_wedge(
+    data = list(
+      protein_supply = one,
+      food_loss_item_groups = whep::whep_carry_access(
+        whep::whep_coef_table("food_loss_item_groups"),
+        tag
+      )
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rw), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_rg), "restricted")
+
+  # Restricted cbs_food (non-empty) and items_full propagate through nutrition path.
+  coefs <- tibble::tribble(
+    ~Name_biomass, ~N_kgN_kgFM, ~Product_kgN_kgDM, ~Product_kgDM_kgFM,
+    "Wheat",       0.02,        0.02,              0.87
+  ) |>
+    dplyr::mutate(
+      Edible_portion = 1,
+      GE_product_edible_portion_MJ_kgFM = 15,
+      GE_product_MJ_kgFM = 15
+    )
+  items <- tibble::tribble(~item_cbs_code, ~Name_biomass, 2511L, "Wheat")
+  food <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "AUS-1901-2025", 2511L,          1000
+  )
+  out_rcbs <- whep::build_loss_wedge(
+    data = list(
+      cbs_food = whep::whep_carry_access(food, tag),
+      biomass_coefs = coefs,
+      items_full = items
+    )
+  )
+  out_ritm <- whep::build_loss_wedge(
+    data = list(
+      cbs_food = food,
+      biomass_coefs = coefs,
+      items_full = whep::whep_carry_access(items, tag)
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rcbs), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_ritm), "restricted")
+
+  # Fallback weighting path (.lw_weight_fallback) when a polity's region varies
+  # across years matches exact per-year regional rates and preserves restricted
+  # supply provenance without leaking data.table selfref.
+  pol_2yr <- tibble::tribble(
+    ~year, ~polity_code,    ~region,              ~method_region,
+    2010L, "AUS-1901-2025", "europe",             "annex1",
+    2011L, "AUS-1901-2025", "sub_saharan_africa", "annex1"
+  )
+  sup_2yr <- whep::whep_carry_access(
+    data.table::data.table(
+      year = c(2010L, 2011L),
+      polity_code = c("AUS-1901-2025", "AUS-1901-2025"),
+      item_cbs_code = c(2511L, 2511L),
+      protein_t = c(100, 100)
+    ),
+    tag
+  )
+  rw <- whep:::.lw_region_wedge(
+    whep::whep_coef_table("food_loss_wedge"),
+    "gustavsson_regional_actual"
+  )
+  grps <- whep::whep_coef_table("food_loss_item_groups")
+  out_fb <- whep:::.lw_weight(sup_2yr, grps, rw, pol_2yr) |>
+    dplyr::arrange(.data$year)
+
+  testthat::expect_equal(out_fb$omega, c(1 - 0.98 * 0.75, 1 - 0.98 * 0.99))
+  testthat::expect_identical(whep::whep_data_access(out_fb), "restricted")
+  testthat::expect_false(data.table::is.data.table(out_fb))
+  testthat::expect_null(attr(out_fb, ".internal.selfref"))
+})

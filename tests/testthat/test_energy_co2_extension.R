@@ -1,3 +1,16 @@
+# Muffle only the unconditional crosswalk gap warning ("GLEAM cannot classify")
+# so unexpected warnings still fail loudly in tests.
+.muffle_gleam_gap_warn <- function(expr) {
+  withCallingHandlers(
+    expr,
+    warning = function(w) {
+      if (grepl("GLEAM cannot classify", conditionMessage(w), fixed = TRUE)) {
+        invokeRestart("muffleWarning")
+      }
+    }
+  )
+}
+
 # USA (USA-1959-2025) production: carcass tonnes per meat group plus the
 # slaughtered head counts used to attribute each group to its live-animal
 # sectors. iso3 USA resolves to GLEAM energy factors for every meat species.
@@ -32,8 +45,10 @@ testthat::test_that("example has the expected structure", {
 
 testthat::test_that("output is keyed by the meat live-animal sectors", {
   testthat::skip_if_not_installed("pointblank")
-  result <- whep::build_energy_co2_extension(
-    data = list(primary_prod = .energy_prod_fixture())
+  result <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(
+      data = list(primary_prod = .energy_prod_fixture())
+    )
   )
 
   pointblank::expect_col_exists(
@@ -59,23 +74,29 @@ testthat::test_that("milk and egg sectors get no energy CO2 (meat only)", {
         2000L, "USA-1959-2025", 1052L,          "slaughtered_heads", 1e8
       )
     )
-  result <- whep::build_energy_co2_extension(
-    data = list(primary_prod = prod)
+  result <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(
+      data = list(primary_prod = prod)
+    )
   )
 
   testthat::expect_false(any(result$item_cbs_code %in% c(960L, 1052L)))
 })
 
 testthat::test_that("emissions scale linearly with carcass production", {
-  base <- whep::build_energy_co2_extension(
-    data = list(primary_prod = .energy_prod_fixture())
+  base <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(
+      data = list(primary_prod = .energy_prod_fixture())
+    )
   )
   doubled <- .energy_prod_fixture() |>
     dplyr::mutate(
       value = dplyr::if_else(unit == "tonnes", value * 2, value)
     )
-  result <- whep::build_energy_co2_extension(
-    data = list(primary_prod = doubled)
+  result <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(
+      data = list(primary_prod = doubled)
+    )
   )
 
   joined <- dplyr::inner_join(
@@ -88,8 +109,10 @@ testthat::test_that("emissions scale linearly with carcass production", {
 })
 
 testthat::test_that("a group is split across its sectors by slaughtered heads", {
-  result <- whep::build_energy_co2_extension(
-    data = list(primary_prod = .energy_prod_fixture())
+  result <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(
+      data = list(primary_prod = .energy_prod_fixture())
+    )
   )
 
   cattle <- result$impact_u[result$item_cbs_code == 961L]
@@ -112,11 +135,13 @@ testthat::test_that("a group is split across its sectors by slaughtered heads", 
 testthat::test_that("the sector fan-out is not reported as unexpected", {
   # The join is many-to-many by design, so only the extension's own warnings
   # (unpriced meat, missing slaughter shares) should ever reach a caller.
-  testthat::expect_no_warning(
-    result <- whep::build_energy_co2_extension(
-      data = list(primary_prod = .energy_multi_area_fixture())
-    ),
-    class = "dplyr_warning_join_relationship_many_to_many"
+  .muffle_gleam_gap_warn(
+    testthat::expect_no_warning(
+      result <- whep::build_energy_co2_extension(
+        data = list(primary_prod = .energy_multi_area_fixture())
+      ),
+      class = "dplyr_warning_join_relationship_many_to_many"
+    )
   )
 
   # The fan-out spreads each group without duplicating an output key...
@@ -125,8 +150,10 @@ testthat::test_that("the sector fan-out is not reported as unexpected", {
     nrow(result)
   )
   # ...and it leaves each country-year exactly where it was on its own.
-  single <- whep::build_energy_co2_extension(
-    data = list(primary_prod = .energy_prod_fixture())
+  single <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(
+      data = list(primary_prod = .energy_prod_fixture())
+    )
   )
   usa_2000 <- dplyr::filter(
     result,
@@ -421,11 +448,13 @@ testthat::test_that("carcass with no slaughter heads is not dropped", {
     ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
     2000L, "USA-1959-2025", 2731L,          "tonnes", 1e7
   )
-  testthat::expect_warning(
-    result <- whep::build_energy_co2_extension(
-      data = list(primary_prod = prod)
-    ),
-    "slaughtered-head"
+  .muffle_gleam_gap_warn(
+    testthat::expect_warning(
+      result <- whep::build_energy_co2_extension(
+        data = list(primary_prod = prod)
+      ),
+      "slaughtered-head"
+    )
   )
 
   # The group's CO2e survives and is split equally across both sectors.
@@ -478,8 +507,10 @@ testthat::test_that("unpriceable meat production is reported with its size", {
 })
 
 testthat::test_that("the default still drops it, and taints nothing else", {
-  base <- whep::build_energy_co2_extension(
-    data = list(primary_prod = .energy_prod_fixture())
+  base <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(
+      data = list(primary_prod = .energy_prod_fixture())
+    )
   )
   with_bucket <- suppressWarnings(
     whep::build_energy_co2_extension(
@@ -492,13 +523,17 @@ testthat::test_that("the default still drops it, and taints nothing else", {
 })
 
 testthat::test_that("global_mean prices the bucket and says so per row", {
-  base <- whep::build_energy_co2_extension(
-    data = list(primary_prod = .energy_prod_fixture())
+  base <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(
+      data = list(primary_prod = .energy_prod_fixture())
+    )
   )
   result <- suppressMessages(
-    whep::build_energy_co2_extension(
-      data = list(primary_prod = .energy_unpriced_fixture()),
-      unclassified = "global_mean"
+    .muffle_gleam_gap_warn(
+      whep::build_energy_co2_extension(
+        data = list(primary_prod = .energy_unpriced_fixture()),
+        unclassified = "global_mean"
+      )
     )
   )
 
@@ -897,19 +932,23 @@ testthat::test_that("a moved carcass unit cannot ship as no energy CO2", {
     .energy_prod_fixture(),
     unit = dplyr::if_else(.data$unit == "tonnes", "t", .data$unit)
   )
-  unguarded <- testthat::with_mocked_bindings(
-    whep::build_energy_co2_extension(data = list(primary_prod = relabelled)),
-    check_labels_supplied = function(data, ...) invisible(data)
+  unguarded <- .muffle_gleam_gap_warn(
+    testthat::with_mocked_bindings(
+      whep::build_energy_co2_extension(data = list(primary_prod = relabelled)),
+      check_labels_supplied = function(data, ...) invisible(data)
+    )
   )
 
-  expect_supplied_guard(
-    identity = nrow(unguarded) == 0L &&
-      all(unguarded$impact_u >= 0) &&
-      sum(unguarded$impact_u) == 0,
-    guard = whep::build_energy_co2_extension(
-      data = list(primary_prod = relabelled)
-    ),
-    class = "whep_absent_label"
+  .muffle_gleam_gap_warn(
+    expect_supplied_guard(
+      identity = nrow(unguarded) == 0L &&
+        all(unguarded$impact_u >= 0) &&
+        sum(unguarded$impact_u) == 0,
+      guard = whep::build_energy_co2_extension(
+        data = list(primary_prod = relabelled)
+      ),
+      class = "whep_absent_label"
+    )
   )
 })
 
@@ -1017,4 +1056,352 @@ testthat::test_that("build_energy_co2_extension handles empty meat rows and part
     res2$impact_u[res2$item_cbs_code == 1016L],
     tolerance = 1e-12
   )
+})
+
+# ---- Offline mathematical invariants, edge cases & provenance ---------------
+
+testthat::test_that("group CO2e satisfies exact conservation, linearity, and head-scale invariance", {
+  prod <- .energy_multi_area_fixture()
+  hierarchy <- .muffle_gleam_gap_warn(whep:::.energy_hierarchy("drop"))
+  intensity <- whep:::.energy_intensity_by_country(hierarchy)
+  by_grp <- whep:::.energy_co2e_by_group(prod, intensity, "drop", hierarchy)
+
+  ext <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = prod))
+  )
+
+  # Sector allocation strictly conserves each (year, polity_code, grp) total.
+  sec_map <- whep:::.energy_sector_map()
+  by_sec <- ext |>
+    dplyr::left_join(sec_map, by = "item_cbs_code") |>
+    dplyr::summarise(
+      alloc_kg = sum(.data$impact_u),
+      .by = c("year", "polity_code", "grp")
+    ) |>
+    dplyr::inner_join(by_grp, by = c("year", "polity_code", "grp"))
+
+  testthat::expect_equal(nrow(by_sec), nrow(by_grp))
+  testthat::expect_equal(by_sec$alloc_kg, by_sec$co2e_kg, tolerance = 1e-10)
+
+  # Analytical formula check: carcass_t * 1000 / dressing * ef_total.
+  dressing <- whep:::.energy_dressing_by_group()
+  usa_reg <- hierarchy$gleam_region[hierarchy$iso3 == "USA"]
+  bov_d <- dressing$dressing[
+    dressing$grp == "bovine" & dressing$reg == usa_reg
+  ]
+  bov_ef <- intensity$ef_total[
+    intensity$iso3 == "USA" & intensity$grp == "bovine"
+  ]
+  usa_bov_2000 <- sum(ext$impact_u[
+    ext$year == 2000L &
+      ext$polity_code == "USA-1959-2025" &
+      ext$item_cbs_code %in% c(961L, 946L)
+  ])
+  testthat::expect_equal(
+    usa_bov_2000,
+    1e7 * 1000 / bov_d * bov_ef,
+    tolerance = 1e-10
+  )
+
+  # Scaling slaughtered_heads uniformly (degree 0) leaves every sector unchanged.
+  scaled_h <- dplyr::mutate(
+    prod,
+    value = dplyr::if_else(
+      .data$unit == "slaughtered_heads",
+      .data$value * 7,
+      .data$value
+    )
+  )
+  ext_sh <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = scaled_h))
+  )
+  testthat::expect_equal(
+    dplyr::arrange(ext_sh, .data$year, .data$polity_code, .data$item_cbs_code),
+    dplyr::arrange(ext, .data$year, .data$polity_code, .data$item_cbs_code),
+    tolerance = 1e-12
+  )
+
+  # Homogeneity of degree 1 in carcass tonnes (0.25x and 3.5x).
+  for (k in c(0.25, 3.5)) {
+    scaled_t <- dplyr::mutate(
+      prod,
+      value = dplyr::if_else(
+        .data$unit == "tonnes",
+        .data$value * k,
+        .data$value
+      )
+    )
+    ext_k <- .muffle_gleam_gap_warn(
+      whep::build_energy_co2_extension(data = list(primary_prod = scaled_t))
+    ) |>
+      dplyr::arrange(.data$year, .data$polity_code, .data$item_cbs_code)
+    ext_ord <- dplyr::arrange(
+      ext,
+      .data$year,
+      .data$polity_code,
+      .data$item_cbs_code
+    )
+    testthat::expect_equal(
+      ext_k$impact_u,
+      ext_ord$impact_u * k,
+      tolerance = 1e-10
+    )
+  }
+
+  # Row-order invariance, duplicate-row additivity, and idempotency.
+  rev_prod <- prod[rev(seq_len(nrow(prod))), ]
+  ext_rev <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = rev_prod))
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$item_cbs_code)
+  ext_ord <- dplyr::arrange(
+    ext,
+    .data$year,
+    .data$polity_code,
+    .data$item_cbs_code
+  )
+  testthat::expect_equal(ext_rev, ext_ord)
+
+  split_prod <- dplyr::bind_rows(
+    dplyr::mutate(prod, value = .data$value * 0.35),
+    dplyr::mutate(prod, value = .data$value * 0.65)
+  )
+  ext_dup <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = split_prod))
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$item_cbs_code)
+  testthat::expect_equal(ext_dup, ext_ord, tolerance = 1e-10)
+
+  ext_again <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = prod))
+  )
+  testthat::expect_identical(ext_again, ext)
+})
+
+testthat::test_that("build_energy_co2_extension handles 0-row, single-row, zero/NA/NaN/negative values", {
+  # 0-row input preserves exact output schema and column types and binds cleanly.
+  empty_prod <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    unit = character(),
+    value = numeric()
+  )
+  out0 <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = empty_prod))
+  )
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_named(
+    out0,
+    c(
+      "year",
+      "polity_code",
+      "item_cbs_code",
+      "impact_u",
+      "method_energy",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry"
+    )
+  )
+  testthat::expect_type(out0$year, "integer")
+  testthat::expect_type(out0$polity_code, "character")
+  testthat::expect_type(out0$item_cbs_code, "integer")
+  testthat::expect_type(out0$impact_u, "double")
+  testthat::expect_type(out0$method_energy, "character")
+
+  # Single-row poultry carcass without heads splits 100% onto sector 1053.
+  single_row <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    2005L, "ESP-1800-2025", 2734L,          "tonnes", 500
+  )
+  .muffle_gleam_gap_warn(
+    testthat::expect_warning(
+      out1 <- whep::build_energy_co2_extension(
+        data = list(primary_prod = single_row)
+      ),
+      "slaughtered-head"
+    )
+  )
+  testthat::expect_identical(nrow(out1), 1L)
+  testthat::expect_identical(out1$item_cbs_code, 1053L)
+  testthat::expect_gt(out1$impact_u, 0)
+  testthat::expect_no_error(dplyr::bind_rows(out0, out1))
+
+  # Zero, NA, NaN, and negative carcass tonnes are dropped without tainting
+  # valid groups; zero/NA slaughtered_heads trigger equal-split conservation.
+  mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes",            1000,
+    2000L, "USA-1959-2025", 961L,           "slaughtered_heads", 0,
+    2000L, "USA-1959-2025", 946L,           "slaughtered_heads", NA_real_,
+    2000L, "USA-1959-2025", 2732L,          "tonnes",            0,
+    2000L, "USA-1959-2025", 2733L,          "tonnes",            NA_real_,
+    2000L, "USA-1959-2025", 2734L,          "tonnes",            NaN,
+    2001L, "USA-1959-2025", 2731L,          "tonnes",            -500,
+    2000L, "USA-1959-2025", 2511L,          "tonnes",            9999,
+    2000L, "USA-1959-2025", 961L,           "heads",             5000
+  )
+  .muffle_gleam_gap_warn(
+    testthat::expect_warning(
+      out_mix <- whep::build_energy_co2_extension(
+        data = list(primary_prod = mixed)
+      ),
+      "slaughtered-head"
+    )
+  )
+  testthat::expect_identical(nrow(out_mix), 2L)
+  testthat::expect_setequal(out_mix$item_cbs_code, c(961L, 946L))
+  testthat::expect_equal(out_mix$impact_u[1L], out_mix$impact_u[2L])
+
+  # Heads-only table and missing unit column abort with whep_absent_label.
+  heads_only <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+    2000L, "USA-1959-2025", 961L,           "slaughtered_heads", 100
+  )
+  .muffle_gleam_gap_warn(
+    testthat::expect_error(
+      whep::build_energy_co2_extension(data = list(primary_prod = heads_only)),
+      class = "whep_absent_label"
+    )
+  )
+  no_unit <- dplyr::select(single_row, -"unit")
+  .muffle_gleam_gap_warn(
+    testthat::expect_error(
+      whep::build_energy_co2_extension(data = list(primary_prod = no_unit)),
+      class = "whep_absent_label"
+    )
+  )
+})
+
+testthat::test_that("build_energy_co2_extension uses mocked reader, preserves provenance, and keeps data.table immutable", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  base_prod <- .energy_prod_fixture()
+  restr_prod <- whep::whep_carry_access(base_prod, tag)
+
+  # Mocked get_primary_production() when data = list() (no network/pins).
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) restr_prod
+  )
+  via_reader <- .muffle_gleam_gap_warn(whep::build_energy_co2_extension())
+  direct <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = restr_prod))
+  )
+  testthat::expect_equal(via_reader, direct)
+  testthat::expect_identical(whep::whep_data_access(via_reader), "restricted")
+  testthat::expect_s3_class(via_reader, "whep_restricted_tbl")
+
+  # Restricted provenance carries across all unclassified modes and 0-row inputs.
+  for (mode in c("drop", "polity_region", "historical_region", "global_mean")) {
+    res_m <- suppressMessages(
+      .muffle_gleam_gap_warn(
+        whep::build_energy_co2_extension(
+          data = list(primary_prod = restr_prod),
+          unclassified = mode
+        )
+      )
+    )
+    testthat::expect_identical(whep::whep_data_access(res_m), "restricted")
+  }
+  empty_r <- whep::whep_carry_access(base_prod[0L, ], tag)
+  out0_r <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = empty_r))
+  )
+  testthat::expect_identical(nrow(out0_r), 0L)
+  testthat::expect_identical(whep::whep_data_access(out0_r), "restricted")
+
+  # data.table input: zero mutation, tibble output, no .internal.selfref leak.
+  prod_dt <- data.table::as.data.table(base_prod)
+  snap <- serialize(prod_dt, NULL)
+  out_dt <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = prod_dt))
+  )
+  testthat::expect_identical(serialize(prod_dt, NULL), snap)
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  prod_dt_r <- whep::whep_carry_access(
+    data.table::as.data.table(base_prod),
+    tag
+  )
+  out_dt_r <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = prod_dt_r))
+  )
+  testthat::expect_identical(whep::whep_data_access(out_dt_r), "restricted")
+  testthat::expect_null(attr(out_dt_r, ".internal.selfref"))
+})
+
+testthat::test_that("energy helper formatting, override schemas, and empty-gap branches work", {
+  # Override schema adapters: iso3, polity_code, and legacy polity_area_code.
+  ov_iso <- testthat::with_mocked_bindings(
+    whep:::.energy_gleam_overrides(),
+    .gleam_region_overrides = function() {
+      tibble::tibble(iso3 = "TUV", gleam_region = "Oceania")
+    }
+  )
+  ov_pol <- testthat::with_mocked_bindings(
+    whep:::.energy_gleam_overrides(),
+    .gleam_region_overrides = function() {
+      tibble::tibble(
+        polity_code = c("TUV-1800-2025", "UNKNOWN-2000-2025"),
+        gleam_region = c("Oceania", "Oceania")
+      )
+    }
+  )
+  ov_pac <- testthat::with_mocked_bindings(
+    whep:::.energy_gleam_overrides(),
+    .gleam_region_overrides = function() {
+      tibble::tibble(
+        polity_area_code = c(227L, -999L),
+        gleam_region = c("Oceania", "Oceania")
+      )
+    }
+  )
+  testthat::expect_identical(ov_iso$iso3, "TUV")
+  testthat::expect_identical(ov_pol$iso3, "TUV")
+  testthat::expect_identical(ov_pac$iso3, "TUV")
+
+  # Unpriced label truncation (> 6 areas) and share formatting (positive & zero).
+  many <- tibble::tibble(
+    area_name = paste0("Area", seq_len(8L)),
+    carcass_t = seq(8e6, 1e6, by = -1e6)
+  )
+  lbl_many <- whep:::.energy_unpriced_labels(many)
+  testthat::expect_match(lbl_many, "Area1 \\(8 Mt\\)")
+  testthat::expect_match(lbl_many, "; and 2 smaller$")
+  lbl_few <- whep:::.energy_unpriced_labels(many[seq_len(3L), ])
+  testthat::expect_false(grepl("smaller", lbl_few, fixed = TRUE))
+  testthat::expect_identical(
+    whep:::.energy_share_label(2.5e6, 1e7),
+    "2.5 Mt (25%)"
+  )
+  testthat::expect_identical(whep:::.energy_share_label(0, 0), "0 Mt (NA%)")
+
+  # Zero-row gap/dissolved informers are quiet no-ops.
+  testthat::expect_no_warning(
+    whep:::.warn_areas_gleam_cannot_group(
+      "drop",
+      gaps = whep:::.areas_gleam_cannot_group()[0L, ]
+    )
+  )
+  testthat::expect_no_message(
+    whep:::.inform_dissolved_grouped(
+      rows = whep:::.energy_dissolved_rows()[0L, ]
+    )
+  )
+
+  # Global-mean dressing fallback applies when a polity carries NA gleam_region.
+  dressing <- whep:::.energy_dressing_by_group()
+  global_bov <- mean(dressing$dressing[dressing$grp == "bovine"])
+  hierarchy <- suppressMessages(whep:::.energy_hierarchy("polity_region"))
+  na_reg_iso <- hierarchy$iso3[is.na(hierarchy$gleam_region)][1L]
+  joined_d <- whep:::.energy_join_dressing(
+    tibble::tibble(iso3 = na_reg_iso, grp = "bovine"),
+    dressing,
+    hierarchy
+  )
+  testthat::expect_equal(joined_d$dressing, global_bov)
 })
