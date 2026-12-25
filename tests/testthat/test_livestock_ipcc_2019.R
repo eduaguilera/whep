@@ -1083,3 +1083,133 @@ testthat::test_that("check_excretion_faostat_floor handles aliases, RHS restrict
     class = "whep_error_excretion_floor_input"
   )
 })
+
+testthat::test_that("check_excretion_faostat_floor rejects non-finite and non-numeric excretion columns", {
+  w_ok <- tibble::tibble(
+    iso3 = "DEU",
+    species_group = "cattle",
+    whep_excreted_n = 100
+  )
+  f_ok <- tibble::tibble(
+    iso3 = "DEU",
+    species_group = "cattle",
+    faostat_excreted_n = 100,
+    faostat_pasture_n = 40,
+    faostat_treated_n = 50
+  )
+
+  # Inf / -Inf / NaN in any excretion column abort cleanly without NaN leaks.
+  for (bad_v in c(Inf, -Inf, NaN)) {
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(
+        dplyr::mutate(w_ok, whep_excreted_n = bad_v),
+        f_ok
+      ),
+      class = "whep_error_excretion_floor_input"
+    )
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(
+        w_ok,
+        dplyr::mutate(f_ok, faostat_excreted_n = bad_v)
+      ),
+      class = "whep_error_excretion_floor_input"
+    )
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(
+        w_ok,
+        dplyr::mutate(f_ok, faostat_pasture_n = bad_v)
+      ),
+      class = "whep_error_excretion_floor_input"
+    )
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(
+        w_ok,
+        dplyr::mutate(f_ok, faostat_treated_n = bad_v)
+      ),
+      class = "whep_error_excretion_floor_input"
+    )
+    f_long_bad <- tibble::tibble(
+      iso3 = c("DEU", "DEU"),
+      species_group = c("cattle", "cattle"),
+      element_code = c(72538L, 72380L),
+      value = c(bad_v, 40)
+    )
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(w_ok, f_long_bad),
+      class = "whep_error_excretion_floor_input"
+    )
+  }
+
+  # Character excretion columns abort with zero coercion warnings.
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(
+        dplyr::mutate(w_ok, whep_excreted_n = "bad"),
+        f_ok
+      ),
+      class = "whep_error_excretion_floor_input"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(
+        w_ok,
+        dplyr::mutate(f_ok, faostat_excreted_n = "bad")
+      ),
+      class = "whep_error_excretion_floor_input"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(
+        w_ok,
+        dplyr::mutate(f_ok, faostat_pasture_n = "bad")
+      ),
+      class = "whep_error_excretion_floor_input"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(
+        w_ok,
+        dplyr::mutate(f_ok, faostat_treated_n = "bad")
+      ),
+      class = "whep_error_excretion_floor_input"
+    )
+  )
+  f_long_char <- tibble::tibble(
+    iso3 = "DEU",
+    species_group = "cattle",
+    element_code = 72538L,
+    value = "bad"
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(w_ok, f_long_char),
+      class = "whep_error_excretion_floor_input"
+    )
+  )
+
+  # Direct internal assembly guards finite operands against NaN leakage.
+  asm_inf <- whep:::.i19_assemble_floor_tbl(
+    whep_agg = tibble::tibble(
+      iso3 = "DEU",
+      species_group = "cattle",
+      whep_excreted_n = 100
+    ),
+    fao_agg = tibble::tibble(
+      iso3 = "DEU",
+      species_group = "cattle",
+      faostat_excreted_n = Inf,
+      faostat_pasture_n = Inf,
+      faostat_treated_n = 50
+    ),
+    key_cols = c("iso3", "species_group"),
+    ratio_bounds = c(0.5, 2.0)
+  )
+  testthat::expect_false(is.nan(asm_inf$faostat_pasture_share))
+  testthat::expect_false(is.nan(asm_inf$faostat_residual_n))
+  testthat::expect_false(is.nan(asm_inf$whep_to_faostat_ratio))
+  testthat::expect_true(is.na(asm_inf$faostat_pasture_share))
+  testthat::expect_true(is.na(asm_inf$faostat_residual_n))
+})

@@ -1587,3 +1587,139 @@ testthat::test_that("mass index validators abort cleanly across remaining invali
     class = "whep_error_duplicate_keys"
   )
 })
+
+testthat::test_that("NaN slaughter values warn and normalize to NA_real_ and NaN mass_index aborts", {
+  sl_nan_cw <- tibble::tribble(
+    ~polity_code,    ~species, ~year, ~carcass_weight_kg,
+    "ESP-1800-2025", "Cattle", 1961L, NaN,
+    "ESP-1800-2025", "Cattle", 2015L, 250,
+    "ESP-1800-2025", "Cattle", 2016L, 250,
+    "ESP-1800-2025", "Cattle", 2017L, 250
+  )
+  testthat::expect_warning(
+    res_cw <- whep::build_animal_mass_index(sl_nan_cw, ref_years = 2015:2017),
+    class = "whep_warn_invalid_slaughter"
+  )
+  cw_1961 <- res_cw$carcass_weight_kg[res_cw$year == 1961L]
+  testthat::expect_true(is.na(cw_1961))
+  testthat::expect_false(is.nan(cw_1961))
+  testthat::expect_true(is.na(res_cw$mass_index[res_cw$year == 1961L]))
+
+  sl_nan_meat <- tibble::tribble(
+    ~polity_code,    ~species, ~year, ~meat_production_t, ~slaughtered_heads,
+    "ESP-1800-2025", "Cattle", 1961L, NaN,                100000,
+    "ESP-1800-2025", "Cattle", 1962L, 25000,              NaN,
+    "ESP-1800-2025", "Cattle", 2015L, 25000,              100000,
+    "ESP-1800-2025", "Cattle", 2016L, 25000,              100000,
+    "ESP-1800-2025", "Cattle", 2017L, 25000,              100000
+  )
+  testthat::expect_warning(
+    res_ratio <- whep::build_animal_mass_index(
+      sl_nan_meat,
+      ref_years = 2015:2017
+    ),
+    class = "whep_warn_invalid_slaughter"
+  )
+  bad_cw <- res_ratio$carcass_weight_kg[res_ratio$year %in% c(1961L, 1962L)]
+  testthat::expect_true(all(is.na(bad_cw)))
+  testthat::expect_false(any(is.nan(bad_cw)))
+
+  bm_ok <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 2016L,
+    tam_kg = 400
+  )
+  idx_nan <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 2016L,
+    mass_index = NaN
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      bm_ok,
+      mass_index = idx_nan,
+      method = "carcass_index"
+    ),
+    class = "whep_error_invalid_arg"
+  )
+})
+
+testthat::test_that("build_animal_mass_index warns when positive meat/heads quotient overflows", {
+  sl_ovf <- tibble::tribble(
+    ~polity_code,    ~species, ~year, ~meat_production_t, ~slaughtered_heads,
+    "ESP-1800-2025", "Cattle", 1961L, 1e307,              1e-10,
+    "ESP-1800-2025", "Cattle", 1962L, 1e306,              1,
+    "ESP-1800-2025", "Cattle", 2015L, 25000,              100000,
+    "ESP-1800-2025", "Cattle", 2016L, 25000,              100000,
+    "ESP-1800-2025", "Cattle", 2017L, 25000,              100000
+  )
+  testthat::expect_warning(
+    res_ovf <- whep::build_animal_mass_index(sl_ovf, ref_years = 2015:2017),
+    class = "whep_warn_invalid_slaughter"
+  )
+  ovf_rows <- res_ovf[res_ovf$year %in% c(1961L, 1962L), ]
+  testthat::expect_true(all(is.na(ovf_rows$carcass_weight_kg)))
+  testthat::expect_false(any(is.infinite(ovf_rows$carcass_weight_kg)))
+  testthat::expect_true(all(is.na(ovf_rows$mass_index)))
+  testthat::expect_true(all(ovf_rows$method_animal_mass == "constant_tam"))
+  testthat::expect_equal(unique(res_ovf$ref_carcass_weight_kg), 250)
+})
+
+testthat::test_that("scale_animal_mass_by_year handles extreme year spans without int32 overflow", {
+  idx_wide <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    species = c("Cattle", "Cattle"),
+    year = c(-2000000000L, 2000000000L),
+    mass_index = c(0.8, 1.2)
+  )
+  panel_wide <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", 4L),
+    species = rep("Cattle", 4L),
+    year = c(-2000000001L, -2000000000L, 0L, 2000000000L),
+    tam_kg = rep(400, 4L)
+  )
+  testthat::expect_no_warning(
+    out_wide <- whep::scale_animal_mass_by_year(
+      panel_wide,
+      idx_wide,
+      method = "carcass_index",
+      pre_index_policy = "carry_first"
+    )
+  )
+  testthat::expect_equal(out_wide$mass_index, c(0.8, 0.8, NA_real_, 1.2))
+  testthat::expect_equal(out_wide$tam_kg, c(320, 320, NA_real_, 480))
+  testthat::expect_identical(
+    out_wide$method_animal_mass,
+    c(
+      "carried_earliest_index",
+      "carcass_index",
+      "missing_index",
+      "carcass_index"
+    )
+  )
+
+  # Dense index with extreme panel year offset also avoids int32 overflow.
+  idx_dense <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", 2L),
+    species = rep("Cattle", 2L),
+    year = c(2015L, 2016L),
+    mass_index = c(0.9, 1.0)
+  )
+  panel_ext <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", 3L),
+    species = rep("Cattle", 3L),
+    year = c(-2000000000L, 2016L, 2000000000L),
+    tam_kg = rep(400, 3L)
+  )
+  testthat::expect_no_warning(
+    out_ext <- whep::scale_animal_mass_by_year(
+      panel_ext,
+      idx_dense,
+      method = "carcass_index",
+      pre_index_policy = "carry_first"
+    )
+  )
+  testthat::expect_equal(out_ext$mass_index, c(0.9, 1.0, NA_real_))
+})

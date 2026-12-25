@@ -555,6 +555,24 @@ check_excretion_faostat_floor <- function(
   found[[1L]]
 }
 
+.i19_validate_num_col <- function(x, col_name, arg_name) {
+  if (!is.numeric(x)) {
+    cli::cli_abort(
+      "Column {.field {col_name}} in {.arg {arg_name}} must be numeric.",
+      class = "whep_error_excretion_floor_input"
+    )
+  }
+  vals <- as.double(x)
+  if (any(is.nan(vals)) || any(!is.na(vals) & !is.finite(vals))) {
+    cli::cli_abort(
+      "Column {.field {col_name}} in {.arg {arg_name}} must contain finite \\
+       numeric values (or {.code NA}).",
+      class = "whep_error_excretion_floor_input"
+    )
+  }
+  vals
+}
+
 .i19_prepare_whep_nex <- function(df, key_cols) {
   val_candidates <- c(
     "whep_excreted_n",
@@ -572,7 +590,8 @@ check_excretion_faostat_floor <- function(
       class = "whep_error_excretion_floor_input"
     )
   }
-  vals <- as.numeric(df[[val_col[[1L]]]])
+  col_nm <- val_col[[1L]]
+  vals <- .i19_validate_num_col(df[[col_nm]], col_nm, "whep_excretion")
   .i19_agg_by_key(df, key_cols, list(whep_excreted_n = vals))
 }
 
@@ -588,14 +607,26 @@ check_excretion_faostat_floor <- function(
   }
   if (is_wide) {
     n <- nrow(df)
-    ex <- as.numeric(df$faostat_excreted_n)
+    ex <- .i19_validate_num_col(
+      df$faostat_excreted_n,
+      "faostat_excreted_n",
+      "faostat_manure"
+    )
     pa <- if (rlang::has_name(df, "faostat_pasture_n")) {
-      as.numeric(df$faostat_pasture_n)
+      .i19_validate_num_col(
+        df$faostat_pasture_n,
+        "faostat_pasture_n",
+        "faostat_manure"
+      )
     } else {
       rep(NA_real_, n)
     }
     tr <- if (rlang::has_name(df, "faostat_treated_n")) {
-      as.numeric(df$faostat_treated_n)
+      .i19_validate_num_col(
+        df$faostat_treated_n,
+        "faostat_treated_n",
+        "faostat_manure"
+      )
     } else {
       rep(NA_real_, n)
     }
@@ -613,6 +644,7 @@ check_excretion_faostat_floor <- function(
 }
 
 .i19_pivot_faostat_long <- function(df, key_cols) {
+  val <- .i19_validate_num_col(df$value, "value", "faostat_manure")
   if (nrow(df) == 0L) {
     return(.i19_agg_by_key(
       df,
@@ -625,7 +657,6 @@ check_excretion_faostat_floor <- function(
     ))
   }
   ec <- as.integer(df$element_code)
-  val <- as.numeric(df$value)
   keep <- ec %in% c(72538L, 72380L, 72386L)
   if (!any(ec == 72538L, na.rm = TRUE)) {
     cli::cli_abort(
@@ -779,32 +810,32 @@ check_excretion_faostat_floor <- function(
     f_tr[tail_pos] <- fao_agg$faostat_treated_n[fao_only]
   }
 
-  valid_f_ex <- !is.na(f_ex) & f_ex > 0
+  valid_f_ex <- is.finite(f_ex) & f_ex > 0
   p_share <- rep(NA_real_, n_out)
-  ok_p <- valid_f_ex & !is.na(f_pa)
+  ok_p <- valid_f_ex & is.finite(f_pa)
   p_share[ok_p] <- f_pa[ok_p] / f_ex[ok_p]
 
   f_res <- rep(NA_real_, n_out)
-  ok_r <- !is.na(f_ex) & !is.na(f_pa) & !is.na(f_tr)
+  ok_r <- is.finite(f_ex) & is.finite(f_pa) & is.finite(f_tr)
   f_res[ok_r] <- pmax(0, f_ex[ok_r] - f_pa[ok_r] - f_tr[ok_r])
 
   ratio <- rep(NA_real_, n_out)
-  ok_rat <- valid_f_ex & !is.na(w_ex)
+  ok_rat <- valid_f_ex & is.finite(w_ex)
   ratio[ok_rat] <- w_ex[ok_rat] / f_ex[ok_rat]
 
   r_flag <- .i19_classify_ratio(ratio, ratio_bounds)
   is_ext <- r_flag == "below_lower" | r_flag == "above_upper"
 
   abs_floor <- rep(NA_real_, n_out)
-  ok_af <- !is.na(f_pa) & !is.na(f_res)
+  ok_af <- is.finite(f_pa) & is.finite(f_res)
   abs_floor[ok_af] <- f_pa[ok_af] + f_res[ok_af]
 
   abs_inf <- rep(NA_real_, n_out)
-  ok_ai <- !is.na(abs_floor) & !is.na(w_ex)
+  ok_ai <- is.finite(abs_floor) & is.finite(w_ex)
   abs_inf[ok_ai] <- pmax(0, abs_floor[ok_ai] - w_ex[ok_ai])
 
   res_inf <- rep(NA_real_, n_out)
-  ok_ri <- !is.na(f_res) & !is.na(p_share) & !is.na(w_ex)
+  ok_ri <- is.finite(f_res) & is.finite(p_share) & is.finite(w_ex)
   res_inf[ok_ri] <- pmax(0, f_res[ok_ri] - w_ex[ok_ri] * (1 - p_share[ok_ri]))
 
   out_cols$whep_excreted_n <- w_ex
@@ -818,9 +849,9 @@ check_excretion_faostat_floor <- function(
   out_cols$is_extreme_ratio <- is_ext
   out_cols$abs_floor_n <- abs_floor
   out_cols$abs_floor_infeasibility_n <- abs_inf
-  out_cols$is_below_abs_floor <- !is.na(abs_inf) & abs_inf > 0
+  out_cols$is_below_abs_floor <- is.finite(abs_inf) & abs_inf > 0
   out_cols$residual_infeasibility_n <- res_inf
-  out_cols$is_below_residual_floor <- !is.na(res_inf) & res_inf > 0
+  out_cols$is_below_residual_floor <- is.finite(res_inf) & res_inf > 0
 
   ord_keys <- lapply(out_cols[key_cols], .i19_order_key)
   ord <- do.call(order, c(ord_keys, list(method = "radix")))

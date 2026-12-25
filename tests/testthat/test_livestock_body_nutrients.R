@@ -662,3 +662,237 @@ testthat::test_that("get_live_animal_nutrients aborts when mocked CSV reader ret
     class = "whep_error_live_animal_schema"
   )
 })
+
+testthat::test_that("check_live_animal_n_retention carries restricted provenance on all return paths", {
+  nut_col <- tibble::tibble(
+    item_cbs = "Pigs",
+    n_kg_per_kg = 0.03,
+    data_access = "restricted"
+  )
+  out_col <- whep::check_live_animal_n_retention(
+    weight_gain_kg = 50,
+    n_intake_kg = 5,
+    item_cbs = "Pigs",
+    nutrients = nut_col
+  )
+  testthat::expect_identical(whep::whep_data_access(out_col), "restricted")
+  testthat::expect_s3_class(out_col, "whep_restricted_tbl")
+  testthat::expect_false("data_access" %in% names(out_col))
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_col),
+    class = "whep_restricted_publish"
+  )
+
+  nut_marked <- whep::whep_carry_access(nut_col) |>
+    dplyr::select(-"data_access")
+  out_marked <- whep::check_live_animal_n_retention(
+    weight_gain_kg = 50,
+    n_intake_kg = 5,
+    item_cbs = "Pigs",
+    nutrients = nut_marked
+  )
+  testthat::expect_identical(whep::whep_data_access(out_marked), "restricted")
+  testthat::expect_s3_class(out_marked, "whep_restricted_tbl")
+
+  out_empty_col <- whep::check_live_animal_n_retention(
+    weight_gain_kg = numeric(),
+    n_intake_kg = numeric(),
+    item_cbs = character(),
+    nutrients = nut_col
+  )
+  testthat::expect_equal(nrow(out_empty_col), 0L)
+  testthat::expect_identical(
+    whep::whep_data_access(out_empty_col),
+    "restricted"
+  )
+  testthat::expect_s3_class(out_empty_col, "whep_restricted_tbl")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_empty_col),
+    class = "whep_restricted_publish"
+  )
+
+  out_empty_marked <- whep::check_live_animal_n_retention(
+    weight_gain_kg = numeric(),
+    n_intake_kg = numeric(),
+    item_cbs = character(),
+    nutrients = nut_marked
+  )
+  testthat::expect_equal(nrow(out_empty_marked), 0L)
+  testthat::expect_identical(
+    whep::whep_data_access(out_empty_marked),
+    "restricted"
+  )
+
+  nut_dt_r <- data.table::data.table(
+    item_cbs = "Pigs",
+    n_kg_per_kg = 0.03,
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access()
+  snap_dt <- serialize(nut_dt_r, NULL)
+  out_dt_r <- whep::check_live_animal_n_retention(
+    weight_gain_kg = 50,
+    n_intake_kg = 5,
+    item_cbs = "Pigs",
+    nutrients = nut_dt_r
+  )
+  testthat::expect_identical(serialize(nut_dt_r, NULL), snap_dt)
+  testthat::expect_identical(whep::whep_data_access(out_dt_r), "restricted")
+  testthat::expect_s3_class(out_dt_r, "whep_restricted_tbl")
+  testthat::expect_null(attr(out_dt_r, ".internal.selfref"))
+
+  out_dt_empty <- whep::check_live_animal_n_retention(
+    weight_gain_kg = numeric(),
+    n_intake_kg = numeric(),
+    item_cbs = character(),
+    nutrients = nut_dt_r
+  )
+  testthat::expect_identical(whep::whep_data_access(out_dt_empty), "restricted")
+  testthat::expect_null(attr(out_dt_empty, ".internal.selfref"))
+})
+
+testthat::test_that("check_live_animal_n_retention accepts data.frame and data.table overrides", {
+  nut_tbl <- tibble::tibble(item_cbs = "Pigs", n_kg_per_kg = 0.03)
+  ref <- whep::check_live_animal_n_retention(50, 5, "Pigs", nutrients = nut_tbl)
+
+  nut_df <- data.frame(
+    item_cbs = "Pigs",
+    n_kg_per_kg = 0.03,
+    stringsAsFactors = FALSE
+  )
+  out_df <- whep::check_live_animal_n_retention(
+    50,
+    5,
+    "Pigs",
+    nutrients = nut_df
+  )
+  testthat::expect_identical(out_df, ref)
+  testthat::expect_s3_class(out_df, "tbl_df")
+
+  nut_dt <- data.table::data.table(
+    item_cbs = "Pigs",
+    n_kg_per_kg = 0.03,
+    extra_col = 1L
+  )
+  snap_dt <- serialize(nut_dt, NULL)
+  out_dt <- whep::check_live_animal_n_retention(
+    50,
+    5,
+    "Pigs",
+    nutrients = nut_dt
+  )
+  testthat::expect_identical(serialize(nut_dt, NULL), snap_dt)
+  testthat::expect_identical(out_dt, ref)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+})
+
+testthat::test_that("check_live_animal_n_retention rejects NA override keys and never joins NA to NA", {
+  nut_na <- tibble::tibble(
+    item_cbs = c("Pigs", NA_character_),
+    n_kg_per_kg = c(0.025, 0.05)
+  )
+  testthat::expect_error(
+    whep::check_live_animal_n_retention(
+      weight_gain_kg = 100,
+      n_intake_kg = 10,
+      item_cbs = NA_character_,
+      nutrients = nut_na
+    ),
+    class = "whep_error_invalid_argument"
+  )
+
+  # Even if an internal nutrient table carried an NA key, join uses na_matches = "never".
+  testthat::local_mocked_bindings(
+    .prepare_nutrient_override = function(nutrients) {
+      tibble::tibble(
+        item_cbs = c("Pigs", NA_character_),
+        item_cbs_code = c(1049L, 9999L),
+        n_kg_per_kg = c(0.025, 0.05),
+        coverage_status = c("sourced", "sourced"),
+        gut_contents_included = c(TRUE, TRUE)
+      )
+    }
+  )
+  res_na <- whep::check_live_animal_n_retention(
+    weight_gain_kg = c(100, 100),
+    n_intake_kg = c(10, 10),
+    item_cbs = c("Pigs", NA_character_)
+  )
+  testthat::expect_equal(res_na$retained_n_kg[1L], 2.5)
+  testthat::expect_true(is.na(res_na$n_kg_per_kg[2L]))
+  testthat::expect_true(is.na(res_na$retained_n_kg[2L]))
+  testthat::expect_true(is.na(res_na$item_cbs_code[2L]))
+})
+
+testthat::test_that("check_live_animal_n_retention rejects NaN inputs and invalid nutrient overrides", {
+  testthat::expect_error(
+    whep::check_live_animal_n_retention(NaN, 5, "Pigs"),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_live_animal_n_retention(10, NaN, "Pigs"),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_live_animal_n_retention(c(10, NaN), c(5, 5), c("Pigs", "Pigs")),
+    class = "whep_error_invalid_argument"
+  )
+
+  for (bad_n in c(-0.01, 1.01, Inf, -Inf, NaN)) {
+    testthat::expect_error(
+      whep::check_live_animal_n_retention(
+        10,
+        5,
+        "Pigs",
+        nutrients = tibble::tibble(item_cbs = "Pigs", n_kg_per_kg = bad_n)
+      ),
+      class = "whep_error_invalid_argument"
+    )
+  }
+
+  # Boundary values 0, 1, and genuine NA_real_ remain valid.
+  bnd_nut <- tibble::tibble(
+    item_cbs = c("Pigs", "Sheep", "Buffaloes"),
+    n_kg_per_kg = c(0, 1, NA_real_)
+  )
+  res_bnd <- whep::check_live_animal_n_retention(
+    weight_gain_kg = c(10, 10, 10),
+    n_intake_kg = c(5, 5, 5),
+    item_cbs = c("Pigs", "Sheep", "Buffaloes"),
+    nutrients = bnd_nut
+  )
+  testthat::expect_equal(res_bnd$retained_n_kg[1:2], c(0, 10))
+  testthat::expect_true(is.na(res_bnd$retained_n_kg[3L]))
+})
+
+testthat::test_that(".validate_live_animal_tbl rejects NA codes, duplicates, and extra rows", {
+  base_tbl <- whep::get_live_animal_nutrients()
+
+  na_code <- base_tbl
+  na_code$item_cbs_code[1L] <- NA_integer_
+  testthat::expect_error(
+    whep:::.validate_live_animal_tbl(na_code),
+    class = "whep_error_live_animal_schema"
+  )
+
+  dup_tbl <- dplyr::bind_rows(base_tbl, base_tbl[1L, ])
+  testthat::expect_error(
+    whep:::.validate_live_animal_tbl(dup_tbl),
+    class = "whep_error_live_animal_schema"
+  )
+
+  extra_row <- base_tbl[1L, ]
+  extra_row$item_cbs <- "Unicorns"
+  extra_tbl <- dplyr::bind_rows(base_tbl, extra_row)
+  testthat::expect_error(
+    whep:::.validate_live_animal_tbl(extra_tbl),
+    class = "whep_error_live_animal_schema"
+  )
+
+  na_item <- base_tbl[1L, ]
+  na_item$item_cbs <- NA_character_
+  testthat::expect_error(
+    whep:::.validate_live_animal_tbl(dplyr::bind_rows(base_tbl, na_item)),
+    class = "whep_error_live_animal_schema"
+  )
+})
