@@ -173,10 +173,16 @@ create_typologies_grafs_spain <- function(
   out_col = "name_clean",
   drop_balears = FALSE
 ) {
-  province_col <- intersect(
-    c("NAME_1", "name", "NAME", "province"),
-    colnames(sf_provinces)
-  )[1L]
+  expected_cols <- c("NAME_1", "name", "NAME", "province")
+  province_col <- intersect(expected_cols, colnames(sf_provinces))[1L]
+  if (is.na(province_col)) {
+    cli::cli_abort(
+      paste0(
+        "{.arg sf_provinces} must contain one of the province name columns: ",
+        "{.field {expected_cols}}."
+      )
+    )
+  }
 
   cleaned <- stringi::stri_trans_general(
     sf_provinces[[province_col]],
@@ -454,7 +460,7 @@ create_typologies_grafs_spain <- function(
   data.table::set(
     joined,
     j = "Livestock_density",
-    value = joined[["LU_total"]] / joined[["Area_ha"]]
+    value = .typo_safe_div(joined[["LU_total"]], joined[["Area_ha"]])
   )
   data.table::setcolorder(
     joined,
@@ -494,7 +500,11 @@ create_typologies_grafs_spain <- function(
   data.table::set(
     agg,
     j = "Productivity_kgN_ha",
-    value = agg[["Prod_MgN_total"]] / agg[["Area_ha_cropland"]] * 1000
+    value = .typo_safe_div(
+      agg[["Prod_MgN_total"]],
+      agg[["Area_ha_cropland"]]
+    ) *
+      1000
   )
   data.table::setorderv(agg, c("Year", "Province_name"))
   .typo_dt_to_tbl(agg, npp_df)
@@ -621,7 +631,10 @@ create_typologies_grafs_spain <- function(
   data.table::set(
     agg,
     j = "Semi_nat_share",
-    value = agg[["Semi_nat_feed_MgN"]] / agg[["Total_feed_MgN"]]
+    value = .typo_safe_div(
+      agg[["Semi_nat_feed_MgN"]],
+      agg[["Total_feed_MgN"]]
+    )
   )
   data.table::setorderv(agg, c("Year", "Province_name"))
   .typo_dt_to_tbl(agg, df)
@@ -692,7 +705,7 @@ create_typologies_grafs_spain <- function(
   yr_vec <- lu_dt[["Year"]]
   m_lu <- match(yr_vec, lu_yr[["Year"]])
   m_imp <- match(yr_vec, f_agg[["Year"]])
-  lu_share <- lu_dt[["LU_total"]] / lu_yr[["LU_total"]][m_lu]
+  lu_share <- .typo_safe_div(lu_dt[["LU_total"]], lu_yr[["LU_total"]][m_lu])
   feed_imp <- lu_share * f_agg[["Value_destiny"]][m_imp]
 
   out <- tibble::new_tibble(
@@ -734,8 +747,7 @@ create_typologies_grafs_spain <- function(
   )
   joined <- .typo_dt_left_join(x_dt, y_dt, by_cols)
   tot <- joined[["Domestic_feed_MgN"]] + joined[["Feed_import_MgN"]]
-  share <- joined[["Feed_import_MgN"]] / tot
-  share[is.nan(share)] <- NA_real_
+  share <- .typo_safe_div(joined[["Feed_import_MgN"]], tot)
 
   out <- tibble::new_tibble(
     list(
@@ -776,7 +788,13 @@ create_typologies_grafs_spain <- function(
   joined_all <- livestock_density |>
     dplyr::inner_join(productivity, by = c("Year", "Province_name")) |>
     dplyr::inner_join(semi_nat_share, by = c("Year", "Province_name")) |>
-    dplyr::inner_join(imported_feed_share, by = c("Year", "Province_name"))
+    dplyr::inner_join(imported_feed_share, by = c("Year", "Province_name")) |>
+    whep_carry_access(
+      livestock_density,
+      productivity,
+      semi_nat_share,
+      imported_feed_share
+    )
 
   ld <- joined_all[["Livestock_density"]]
   prod <- joined_all[["Productivity_kgN_ha"]]
@@ -895,23 +913,39 @@ create_typologies_grafs_spain <- function(
   .typo_dt_to_tbl(agg, df)
 }
 
+.typo_safe_div <- function(num, den) {
+  out <- as.double(num) / as.double(den)
+  out[!is.na(den) & den == 0] <- NA_real_
+  out
+}
+
 .typo_dt_left_join <- function(x_dt, y_dt, by_cols) {
+  x_work <- data.table::copy(x_dt)
+  y_work <- data.table::copy(y_dt)
   for (k in by_cols) {
-    tx <- typeof(x_dt[[k]])
-    ty <- typeof(y_dt[[k]])
-    if (tx != ty && is.numeric(x_dt[[k]]) && is.numeric(y_dt[[k]])) {
-      data.table::set(x_dt, j = k, value = as.double(x_dt[[k]]))
-      data.table::set(y_dt, j = k, value = as.double(y_dt[[k]]))
+    tx <- typeof(x_work[[k]])
+    ty <- typeof(y_work[[k]])
+    if (tx != ty && is.numeric(x_work[[k]]) && is.numeric(y_work[[k]])) {
+      data.table::set(x_work, j = k, value = as.double(x_work[[k]]))
+      data.table::set(y_work, j = k, value = as.double(y_work[[k]]))
     }
   }
-  y_cols <- setdiff(names(y_dt), by_cols)
-  if (anyDuplicated(y_dt, by = by_cols) == 0L) {
-    idx <- y_dt[x_dt[, by_cols, with = FALSE], on = by_cols, which = TRUE]
-    out <- data.table::copy(x_dt)
+  y_cols <- setdiff(names(y_work), by_cols)
+  out_cols <- c(names(x_work), setdiff(y_cols, names(x_work)))
+  if (anyDuplicated(y_work, by = by_cols) == 0L) {
+    idx <- y_work[x_work[, by_cols, with = FALSE], on = by_cols, which = TRUE]
     for (col in y_cols) {
-      data.table::set(out, j = col, value = y_dt[[col]][idx])
+      data.table::set(x_work, j = col, value = y_work[[col]][idx])
     }
-    return(out)
+    return(x_work)
   }
-  y_dt[x_dt, on = by_cols, allow.cartesian = TRUE]
+  overlap <- intersect(setdiff(names(x_work), by_cols), y_cols)
+  x_join <- if (length(overlap) > 0L) {
+    x_work[, setdiff(names(x_work), overlap), with = FALSE]
+  } else {
+    x_work
+  }
+  out <- y_work[x_join, on = by_cols, allow.cartesian = TRUE]
+  data.table::setcolorder(out, out_cols)
+  out
 }

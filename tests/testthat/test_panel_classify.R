@@ -746,3 +746,135 @@ testthat::test_that("classify_panel_cells restricted dt & all abort branches", {
     )
   )
 })
+
+# Regression tests for PC-1, PC-2, PC-3 ---------------------------------------
+
+testthat::test_that("PC-1: duplicate timestamps at a break keep one segment & row-order invariance", {
+  # Mid-series break with duplicate timestamps at 2005
+  p_a <- tibble::tribble(
+    ~polity, ~year, ~value,
+    "ESP",   2000L, 10,
+    "ESP",   2005L, 20,
+    "ESP",   2005L, NA_real_,
+    "ESP",   2006L, 30
+  )
+  p_b <- p_a[c(1L, 3L, 2L, 4L), ]
+  brks <- tibble::tibble(year = 2005L)
+
+  res_a <- whep::classify_panel_cells(
+    p_a,
+    value,
+    .by = "polity",
+    options = list(breaks = brks)
+  )
+  res_b <- whep::classify_panel_cells(
+    p_b,
+    value,
+    .by = "polity",
+    options = list(breaks = brks)
+  )
+
+  testthat::expect_equal(res_a$segment_id, c(1L, 2L, 2L, 2L))
+  testthat::expect_equal(res_b$segment_id, c(1L, 2L, 2L, 2L))
+
+  # Geometry of the NA row at 2005 is invariant to permutation of duplicates
+  na_a <- res_a[res_a$status == "missing", ]
+  na_b <- res_b[res_b$status == "missing", ]
+  testthat::expect_identical(na_a$gap_position, "interior")
+  testthat::expect_identical(na_b$gap_position, "interior")
+  testthat::expect_identical(na_a$distance, 0L)
+  testthat::expect_identical(na_b$distance, 0L)
+  testthat::expect_identical(na_a$gap_length, 1L)
+  testthat::expect_identical(na_b$gap_length, 1L)
+
+  # Group-start break with duplicate timestamps stays in segment 1L
+  p_start <- tibble::tribble(
+    ~polity, ~year, ~value,
+    "ESP",   2005L, 20,
+    "ESP",   2005L, NA_real_,
+    "ESP",   2005L, 25,
+    "ESP",   2006L, 30
+  )
+  res_start <- whep::classify_panel_cells(
+    p_start,
+    value,
+    .by = "polity",
+    options = list(breaks = brks)
+  )
+  testthat::expect_equal(res_start$segment_id, c(1L, 1L, 1L, 1L))
+})
+
+testthat::test_that("PC-2: non-numeric value_col aborts cleanly without coercion warning", {
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::classify_panel_cells(
+        tibble::tibble(year = c(2000L, 2001L), value = c("10", "bad")),
+        value
+      ),
+      regexp = "numeric"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::classify_panel_cells(
+        tibble::tibble(year = integer(0), value = character(0)),
+        value
+      ),
+      regexp = "numeric"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::classify_panel_cells(
+        tibble::tibble(year = c(2000L, 2001L), value = c(TRUE, FALSE)),
+        value
+      ),
+      regexp = "numeric"
+    )
+  )
+
+  # All-NA logical value_col (and 0-row logical) remain valid numeric outputs
+  res_na <- whep::classify_panel_cells(
+    tibble::tibble(year = c(2000L, 2001L), value = c(NA, NA)),
+    value
+  )
+  testthat::expect_equal(res_na$status, c("missing", "missing"))
+  testthat::expect_true(is.numeric(res_na$value))
+
+  res_l0 <- whep::classify_panel_cells(
+    tibble::tibble(year = integer(0), value = logical(0)),
+    value
+  )
+  testthat::expect_equal(nrow(res_l0), 0L)
+  testthat::expect_true(is.numeric(res_l0$value))
+})
+
+testthat::test_that("PC-3: carry_forward_min > integer max aborts cleanly", {
+  df <- tibble::tibble(year = 2000L:2002L, value = c(10, 10, 10))
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::classify_panel_cells(
+        df,
+        value,
+        options = list(carry_forward_min = 1e12)
+      ),
+      regexp = "carry_forward_min"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::classify_panel_cells(
+        df,
+        value,
+        options = list(carry_forward_min = .Machine$integer.max + 1)
+      ),
+      regexp = "carry_forward_min"
+    )
+  )
+  res_max <- whep::classify_panel_cells(
+    df,
+    value,
+    options = list(carry_forward_min = .Machine$integer.max)
+  )
+  testthat::expect_true(all(!res_max$weak_obs))
+})

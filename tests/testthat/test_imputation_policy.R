@@ -1427,3 +1427,240 @@ testthat::test_that("diagnose_headline_policy invariants, edge cases & access", 
     )
   )
 })
+
+# Regression tests for IP-1, IP-2, IP-3 ---------------------------------------
+
+testthat::test_that("IP-1: restricted provenance carries from scores & reliability", {
+  mk_r <- function(x) {
+    whep::whep_carry_access(dplyr::mutate(x, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+
+  # compute_aggregate_flags carries restricted access from reliability (non-empty & 0-row)
+  rel_r <- mk_r(tibble::tribble(
+    ~flag, ~obs_sd_log, ~tier,
+    "A",   0.03,        "official",
+    "E",   0.15,        "estimated"
+  ))
+  tbl_pub <- tibble::tibble(
+    region = c("EU", "EU"),
+    year = c(2020L, 2020L),
+    value = c(100, 50),
+    flag = c("A", "E")
+  )
+  for (rl in c("estimated_share", "weakest_flag", "fao_two_thirds")) {
+    out_r <- whep::compute_aggregate_flags(
+      tbl_pub,
+      c("region", "year"),
+      rule = rl,
+      reliability = rel_r
+    )
+    testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+    testthat::expect_s3_class(out_r, "whep_restricted_tbl")
+  }
+  out_r0 <- whep::compute_aggregate_flags(
+    tbl_pub[0L, ],
+    c("region", "year"),
+    reliability = rel_r
+  )
+  testthat::expect_identical(whep::whep_data_access(out_r0), "restricted")
+  testthat::expect_s3_class(out_r0, "whep_restricted_tbl")
+
+  # diagnose_headline_policy carries restricted access from options$scores
+  yrs <- 2010L:2015L
+  pm <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", length(yrs)),
+    year = yrs,
+    value = c(100, NA_real_, 120, NA_real_, 140, 150)
+  )
+  cands <- whep::impute_series(
+    pm,
+    value,
+    methods = c("ssm_local", "linear"),
+    include_uncertainty = TRUE
+  )
+  sc_r <- mk_r(tibble::tibble(
+    candidate = c("ssm_local", "linear"),
+    weight = c(0.6, 0.4)
+  ))
+  dg_sc <- whep::diagnose_headline_policy(cands, value, scores = sc_r)
+  testthat::expect_identical(
+    whep::whep_data_access(dg_sc$summary),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(dg_sc$pairwise),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(dg_sc$flag_shifts),
+    "restricted"
+  )
+  for (hl in dg_sc$headlines) {
+    testthat::expect_identical(whep::whep_data_access(hl), "restricted")
+  }
+
+  # Also propagates from a restricted whep_panel_benchmark list in options$scores
+  bench_r <- structure(
+    list(
+      cell_errors = mk_r(tibble::tribble(
+        ~method,     ~gap_position, ~abs_log_err,
+        "ssm_local", "interior",    0.05,
+        "linear",    "interior",    0.10
+      ))
+    ),
+    class = "whep_panel_benchmark"
+  )
+  dg_bm <- whep::diagnose_headline_policy(cands, value, scores = bench_r)
+  testthat::expect_identical(
+    whep::whep_data_access(dg_bm$summary),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(dg_bm$pairwise),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(dg_bm$flag_shifts),
+    "restricted"
+  )
+})
+
+testthat::test_that("IP-2: .imp_composite_key distinguishes NA from literal 'NA'", {
+  df_k <- tibble::tibble(
+    polity = c("NA", NA_character_, "N", "\x01NA", "a\x1fb", "a"),
+    grp = c("x", "x", "x", "x", "c", "b\x1fc"),
+    year = rep(2020L, 6L)
+  )
+  keys <- whep:::.imp_composite_key(df_k, c("polity", "grp", "year"))
+  testthat::expect_equal(anyDuplicated(keys), 0L)
+  testthat::expect_false(anyNA(keys))
+  testthat::expect_equal(
+    length(whep:::.imp_composite_key(df_k[0L, ], c("polity", "year"))),
+    0L
+  )
+
+  # End-to-end: truth resolution, upstream beyond_cap & leave_open synthesis
+  cands_na <- tibble::tribble(
+    ~polity_code,    ~grp,          ~year, ~value, ~candidate,  ~cell_status, ~gap_position, ~distance, ~gap_length, ~imputation_status,
+    "ESP-1800-2025", "NA",          2019L, 100,    "ssm_local", "observed",   "observed",    0L,        NA_integer_, "observed",
+    "ESP-1800-2025", "NA",          2020L, 110,    "ssm_local", "missing",    "forward",     1L,        NA_integer_, "imputed",
+    "ESP-1800-2025", NA_character_, 2019L, 200,    "ssm_local", "observed",   "observed",    0L,        NA_integer_, "observed",
+    "ESP-1800-2025", NA_character_, 2020L, 220,    "ssm_local", "missing",    "forward",     1L,        NA_integer_, "beyond_cap"
+  )
+  truth_na <- tibble::tribble(
+    ~polity_code,    ~grp,          ~year, ~truth,
+    "ESP-1800-2025", "NA",          2019L, 100,
+    "ESP-1800-2025", "NA",          2020L, 115,
+    "ESP-1800-2025", NA_character_, 2019L, 200,
+    "ESP-1800-2025", NA_character_, 2020L, 230
+  )
+
+  lo_out <- whep:::.imp_ensure_leave_open(
+    cands_na,
+    "value",
+    c("polity_code", "grp", "year")
+  )
+  testthat::expect_equal(nrow(lo_out), 8L)
+
+  dg <- whep::diagnose_headline_policy(
+    cands_na,
+    value,
+    options = list(.by = "grp", strategies = "tree"),
+    truth = truth_na
+  )
+  hl_flag <- dg$headlines$tree__flag
+  r_lit <- hl_flag[!is.na(hl_flag$grp) & hl_flag$year == 2020L, ]
+  r_na <- hl_flag[is.na(hl_flag$grp) & hl_flag$year == 2020L, ]
+  testthat::expect_identical(r_lit$imputation_status, "imputed")
+  testthat::expect_identical(r_na$imputation_status, "beyond_cap")
+
+  hl_lo <- dg$headlines$tree__leave_open
+  r_lit_lo <- hl_lo[!is.na(hl_lo$grp) & hl_lo$year == 2020L, ]
+  r_na_lo <- hl_lo[is.na(hl_lo$grp) & hl_lo$year == 2020L, ]
+  testthat::expect_equal(r_lit_lo$value, 110)
+  testthat::expect_identical(r_lit_lo$imputation_status, "imputed")
+  testthat::expect_true(is.na(r_na_lo$value))
+  testthat::expect_identical(r_na_lo$imputation_status, "left_open")
+
+  sm_flag <- dg$summary[dg$summary$policy == "tree__flag", ]
+  testthat::expect_equal(sm_flag$n_truth_eval, 2L)
+  testthat::expect_equal(
+    sm_flag$rmse,
+    sqrt(mean(c((110 - 115)^2, (220 - 230)^2))),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("IP-3: .imp_resolve_reliability rejects NaN & non-numeric obs_sd_log", {
+  ok_df <- tibble::tibble(grp = "EU", value = 100, flag = "A")
+
+  # NaN obs_sd_log aborts cleanly
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::compute_aggregate_flags(
+        ok_df,
+        "grp",
+        reliability = tibble::tibble(
+          flag = c("A", "E"),
+          obs_sd_log = c(0.03, NaN),
+          tier = c("official", "estimated")
+        )
+      ),
+      regexp = "NaN"
+    )
+  )
+
+  # Character obs_sd_log (invalid and numeric-looking and 0-row) aborts with no warning
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::compute_aggregate_flags(
+        ok_df,
+        "grp",
+        reliability = tibble::tibble(
+          flag = c("A", "E"),
+          obs_sd_log = c("0.03", "bad"),
+          tier = c("official", "estimated")
+        )
+      ),
+      regexp = "numeric"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::compute_aggregate_flags(
+        ok_df,
+        "grp",
+        reliability = tibble::tibble(
+          flag = c("A", "E"),
+          obs_sd_log = c("0.03", "0.15"),
+          tier = c("official", "estimated")
+        )
+      ),
+      regexp = "numeric"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::compute_aggregate_flags(
+        ok_df,
+        "grp",
+        official_flags = "A",
+        reliability = tibble::tibble(
+          flag = character(0),
+          obs_sd_log = character(0)
+        )
+      ),
+      regexp = "numeric"
+    )
+  )
+
+  # Legitimate NA_real_ and all-NA logical obs_sd_log remain accepted
+  res_na_rel <- whep::compute_aggregate_flags(
+    ok_df,
+    "grp",
+    official_flags = "A",
+    reliability = tibble::tibble(flag = "M", obs_sd_log = NA)
+  )
+  testthat::expect_identical(res_na_rel$aggregate_flag, "A")
+})
