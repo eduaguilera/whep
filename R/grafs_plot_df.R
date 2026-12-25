@@ -839,6 +839,20 @@ create_grafs_plot_df <- function(
   dplyr::bind_rows(df_area, df_crop_type_n)
 }
 
+# Retained legacy consumer adapter: a no-op once the curated
+# grafs_crop_categories pin carries Chicory roots (which it now does), kept so
+# an older pin lacking that row still completes. Production code no longer
+# calls it; test_grafs_crop_categories.R pins it as a no-op on the built pin.
+.complete_grafs_crop_types <- function(crop_lookup) {
+  if ("Chicory roots" %in% crop_lookup$Name_biomass) {
+    return(crop_lookup)
+  }
+  dplyr::bind_rows(
+    crop_lookup,
+    tibble::tibble(Name_biomass = "Chicory roots", crop_type = "non_permanent")
+  )
+}
+
 .biomass_of_type <- function(crop_lookup, type) {
   crop_lookup |>
     dplyr::filter(crop_type == type) |>
