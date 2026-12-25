@@ -53,6 +53,7 @@ reference:
   - read_imputation_catalogue
   - read_flag_reliability
   - read_structural_zeros
+  - diagnose_zero_fills
   - validate_imputation_registries
   - default_flag_reliability
   - estimate_source_reliability
