@@ -2880,7 +2880,7 @@ build_food_protein_destiny <- function(
 
 #' @title Replace the shared wood residue nitrogen cell by tissue
 #' @description For `wood_n_method = "tissue"`, overwrite `Residue_kgN_kgDM`
-#' on `Wood` and `Firewood` rows with [.wood_tissue_n()]; `"single"` leaves
+#' on `Wood` and `Firewood` rows with `.wood_tissue_n()`; `"single"` leaves
 #' the shared `Average wood` cell of [biomass_coefs] in place.
 #'
 #' @param df A tibble with `Item` and `Residue_kgN_kgDM` columns.
