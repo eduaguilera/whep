@@ -639,3 +639,484 @@ testthat::test_that("RothC affine annual march matches explicit monthly substeps
     )
   )
 })
+
+testthat::test_that("LPJmL SOC model matches analytical equilibrium, stationarity, and edge cases", {
+  atm <- whep:::.soc_param("lpjml", "litter", "atmosphere_fraction")
+  f_fast <- whep:::.soc_param("lpjml", "soil", "fast_fraction")
+  k_fast <- whep:::.soc_param("lpjml", "fast", "decomposition_rate")
+  k_slow <- whep:::.soc_param("lpjml", "slow", "decomposition_rate")
+
+  c_in <- 2
+  soil_in <- c_in * (1 - atm)
+  fast_ss <- soil_in * f_fast / k_fast
+  slow_ss <- soil_in * (1 - f_fast) / k_slow
+  eq_total <- fast_ss + slow_ss
+
+  # Seeded exactly at equilibrium: trajectory is flat for both pools
+  stat <- whep::calculate_soc_lpjml(eq_total, c_in, years = 100)
+  testthat::expect_named(stat, c("year", "fast", "slow", "soc_total"))
+  testthat::expect_identical(nrow(stat), 101L)
+  testthat::expect_null(attr(stat, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(stat$soc_total, stat$fast + stat$slow)
+  testthat::expect_equal(stat$fast, rep(fast_ss, 101L), tolerance = 1e-10)
+  testthat::expect_equal(stat$slow, rep(slow_ss, 101L), tolerance = 1e-10)
+
+  # Monotone relaxation from above and below toward analytical equilibrium
+  above <- whep::calculate_soc_lpjml(200, c_in, years = 8000)
+  below <- whep::calculate_soc_lpjml(5, c_in, years = 8000)
+  testthat::expect_true(all(diff(above$soc_total) <= 0))
+  testthat::expect_true(all(diff(below$soc_total) >= 0))
+  testthat::expect_equal(
+    utils::tail(above$soc_total, 1L),
+    eq_total,
+    tolerance = 0.05
+  )
+  testthat::expect_equal(
+    utils::tail(below$soc_total, 1L),
+    eq_total,
+    tolerance = 0.05
+  )
+
+  # Matches carbon_balance closed-form equilibrium and scales inversely with cm
+  combos <- tibble::tibble(
+    c_input_mgc_ha_yr = c_in,
+    humified_fraction = 0.3,
+    climate_modifier = 2,
+    clay_pct = 25
+  )
+  eq_cm2 <- whep:::.cb_closed_form_equilibrium("lpjml", combos)
+  testthat::expect_equal(eq_cm2, eq_total / 2, tolerance = 1e-10)
+  stat_cm2 <- whep::calculate_soc_lpjml(
+    eq_cm2,
+    c_in,
+    years = 50,
+    climate_modifier = 2
+  )
+  testthat::expect_equal(
+    stat_cm2$soc_total,
+    rep(eq_cm2, 51L),
+    tolerance = 1e-10
+  )
+
+  # Zero decomposition: linear accumulation of soil-bound input (after atm loss)
+  zero_cm <- whep::calculate_soc_lpjml(
+    50,
+    c_in,
+    years = 5,
+    climate_modifier = 0
+  )
+  testthat::expect_equal(zero_cm$soc_total, 50 + soil_in * seq.int(0L, 5L))
+
+  # Zero carbon input: 100% opens in slow pool, fast stays 0, slow decays
+  zero_in <- whep::calculate_soc_lpjml(50, 0, years = 10, climate_modifier = 1)
+  testthat::expect_true(all(zero_in$fast == 0))
+  testthat::expect_equal(
+    zero_in$slow,
+    50 * (1 - k_slow)^seq.int(0L, 10L),
+    tolerance = 1e-12
+  )
+
+  # years = 0 and clay invariance
+  yr0 <- whep::calculate_soc_lpjml(42, c_in, years = 0)
+  testthat::expect_identical(nrow(yr0), 1L)
+  testthat::expect_equal(yr0$soc_total, 42)
+  testthat::expect_identical(
+    whep::calculate_soc_lpjml(50, c_in, years = 10, clay_pct = 5),
+    whep::calculate_soc_lpjml(50, c_in, years = 10, clay_pct = 60)
+  )
+})
+
+testthat::test_that("all six SOC models conserve carbon at climate_modifier = 0 and decay at input = 0", {
+  testthat::skip_if_not_installed("deSolve")
+
+  t_seq <- seq.int(0L, 5L)
+  # Zero-decomposition conservation
+  hsoc_z <- whep::calculate_soc_hsoc(
+    50,
+    2,
+    5,
+    clay_pct = 20,
+    climate_modifier = 0
+  )
+  roth_z <- whep::calculate_soc_rothc(
+    50,
+    2,
+    5,
+    clay_pct = 20,
+    climate_modifier = 0
+  )
+  icbm_z <- whep::calculate_soc_icbm(
+    50,
+    2,
+    5,
+    clay_pct = 20,
+    climate_modifier = 0
+  )
+  amg_z <- whep::calculate_soc_amg(
+    50,
+    2,
+    5,
+    clay_pct = 20,
+    climate_modifier = 0
+  )
+  cent_z <- whep::calculate_soc_century(
+    50,
+    2,
+    5,
+    clay_pct = 20,
+    climate_modifier = 0
+  )
+  lpj_z <- whep::calculate_soc_lpjml(
+    50,
+    2,
+    5,
+    clay_pct = 20,
+    climate_modifier = 0
+  )
+
+  testthat::expect_equal(hsoc_z$soc_total, 50 + 2 * t_seq, tolerance = 1e-10)
+  testthat::expect_equal(roth_z$soc_total, 50 + 2 * t_seq, tolerance = 1e-10)
+  testthat::expect_equal(icbm_z$soc_total, 50 + 2 * t_seq, tolerance = 1e-10)
+  testthat::expect_equal(
+    amg_z$soc_total,
+    50 + 0.15 * 2 * t_seq,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(cent_z$soc_total, 50 + 2 * t_seq, tolerance = 1e-10)
+  testthat::expect_equal(
+    lpj_z$soc_total,
+    50 + 0.5 * 2 * t_seq,
+    tolerance = 1e-10
+  )
+
+  # Zero-input decay monotonicity and non-negativity across all 6 models
+  models <- list(
+    hsoc = whep::calculate_soc_hsoc,
+    rothc = whep::calculate_soc_rothc,
+    icbm = whep::calculate_soc_icbm,
+    amg = whep::calculate_soc_amg,
+    century = whep::calculate_soc_century,
+    lpjml = whep::calculate_soc_lpjml
+  )
+  iom50 <- 0.049 * 50^1.139
+  for (nm in names(models)) {
+    fn <- models[[nm]]
+    dec <- fn(50, 0, years = 30, clay_pct = 20, climate_modifier = 1)
+    testthat::expect_true(all(dec$soc_total >= 0), label = paste(nm, "nonneg"))
+    testthat::expect_true(
+      all(diff(dec$soc_total) <= 1e-12),
+      label = paste(nm, "monotone decay")
+    )
+    if (nm %in% c("hsoc", "rothc")) {
+      testthat::expect_true(all(dec$soc_total >= iom50 - 1e-12))
+    }
+    if (nm == "amg") {
+      testthat::expect_true(all(dec$soc_total >= 0.65 * 50 - 1e-12))
+    }
+  }
+})
+
+testthat::test_that("all six SOC models are monotone in carbon input, climate modifier, and zero-seed growth", {
+  testthat::skip_if_not_installed("deSolve")
+  models <- list(
+    hsoc = whep::calculate_soc_hsoc,
+    rothc = whep::calculate_soc_rothc,
+    icbm = whep::calculate_soc_icbm,
+    amg = whep::calculate_soc_amg,
+    century = whep::calculate_soc_century,
+    lpjml = whep::calculate_soc_lpjml
+  )
+
+  for (nm in names(models)) {
+    fn <- models[[nm]]
+
+    # Higher C input strictly increases final SOC
+    in_finals <- vapply(
+      c(1, 3, 6),
+      \(ci) utils::tail(fn(50, ci, years = 40, clay_pct = 20)$soc_total, 1L),
+      numeric(1L)
+    )
+    testthat::expect_true(
+      all(diff(in_finals) > 0),
+      label = paste(nm, "input monotonicity")
+    )
+
+    # Higher climate modifier strictly decreases final SOC (within HSOC stability)
+    cm_finals <- vapply(
+      c(0.5, 1, 1.8),
+      \(cm) {
+        utils::tail(
+          fn(50, 2, years = 40, clay_pct = 20, climate_modifier = cm)$soc_total,
+          1L
+        )
+      },
+      numeric(1L)
+    )
+    testthat::expect_true(
+      all(diff(cm_finals) < 0),
+      label = paste(nm, "climate monotonicity")
+    )
+
+    # Zero initial stock grows monotonically from 0 under positive C input
+    from0 <- fn(0, 2, years = 10, clay_pct = 20)
+    testthat::expect_equal(from0$soc_total[1L], 0, tolerance = 1e-12)
+    testthat::expect_true(all(from0$soc_total >= -1e-12))
+    testthat::expect_true(all(diff(from0$soc_total) > 0))
+  }
+
+  # years = 0 returns single year-0 row for all non-ODE models
+  for (nm in c("hsoc", "rothc", "icbm", "amg", "lpjml")) {
+    yr0 <- models[[nm]](37.5, 2, years = 0, clay_pct = 20)
+    testthat::expect_identical(nrow(yr0), 1L, label = paste(nm, "years=0"))
+    testthat::expect_equal(yr0$year, 0)
+    testthat::expect_equal(yr0$soc_total, 37.5, tolerance = 1e-10)
+  }
+
+  # Texture sensitivity: RothC & Century increase with clay; ICBM & AMG invariant
+  for (nm in c("rothc", "century")) {
+    clay_finals <- vapply(
+      c(5, 20, 60),
+      \(cl) {
+        utils::tail(
+          models[[nm]](50, 2, years = 200, clay_pct = cl)$soc_total,
+          1L
+        )
+      },
+      numeric(1L)
+    )
+    testthat::expect_true(
+      all(diff(clay_finals) > 0),
+      label = paste(nm, "clay monotonicity")
+    )
+  }
+  for (nm in c("icbm", "amg")) {
+    testthat::expect_identical(
+      models[[nm]](50, 2, years = 15, clay_pct = 5),
+      models[[nm]](50, 2, years = 15, clay_pct = 60)
+    )
+  }
+})
+
+testthat::test_that("ICBM degenerate k_y == k_o branch is continuous and satisfies its ODE", {
+  k <- 0.4
+  h <- 0.13
+  c_in <- 2
+  soc0 <- 50
+
+  deg <- whep:::.icbm_trajectory(
+    soc0,
+    c_in,
+    years = 30,
+    k_y = k,
+    k_o = k,
+    h = h
+  )
+  near <- whep:::.icbm_trajectory(
+    soc0,
+    c_in,
+    years = 30,
+    k_y = k,
+    k_o = k + 1e-6,
+    h = h
+  )
+
+  testthat::expect_true(all(is.finite(deg$soc_total)))
+  testthat::expect_true(all(deg$y >= 0 & deg$o >= 0))
+  testthat::expect_equal(deg$soc_total, deg$y + deg$o)
+  testthat::expect_equal(deg$soc_total[1L], soc0, tolerance = 1e-12)
+  # Continuity as k_o -> k_y
+  testthat::expect_equal(deg$o, near$o, tolerance = 1e-4)
+
+  # Converges to analytical steady state (1 + h) * c_in / k
+  long_deg <- whep:::.icbm_trajectory(
+    soc0,
+    c_in,
+    years = 200,
+    k_y = k,
+    k_o = k,
+    h = h
+  )
+  testthat::expect_equal(
+    utils::tail(long_deg$soc_total, 1L),
+    (1 + h) * c_in / k,
+    tolerance = 1e-8
+  )
+
+  # Derivative check at t = 3 on degenerate branch: dO/dt = h * k * Y(t) - k * O(t)
+  y_ss <- c_in / k
+  o_ss <- h * c_in / k
+  y_0 <- soc0 / (1 + h)
+  o_0 <- soc0 - y_0
+  dt <- 1e-6
+  t0 <- 3
+  o_pair <- whep:::.icbm_old_series(
+    c(t0, t0 + dt),
+    o_ss,
+    o_0,
+    y_ss,
+    y_0,
+    k,
+    k,
+    h
+  )
+  y_t0 <- y_ss + (y_0 - y_ss) * exp(-k * t0)
+  testthat::expect_equal(
+    (o_pair[2L] - o_pair[1L]) / dt,
+    h * k * y_t0 - k * o_pair[1L],
+    tolerance = 1e-5
+  )
+})
+
+testthat::test_that("AMG pattern precedence, exact trajectory, steady_state at cm=0, and f_iom guard work", {
+  # Every row in whep::amg_h_by_input_type obeys documented precedence
+  testthat::expect_equal(whep:::.amg_h("green manure"), 0.20)
+  testthat::expect_equal(whep:::.amg_h("mineral + manure"), 0.30)
+  testthat::expect_equal(whep:::.amg_h("manure and mineral"), 0.30)
+  testthat::expect_equal(whep:::.amg_h("no_straw_no_fym"), 0.10)
+  testthat::expect_equal(whep:::.amg_h("FYM"), 0.40)
+  testthat::expect_equal(whep:::.amg_h("Compost"), 0.40)
+  testthat::expect_equal(whep:::.amg_h("slurry"), 0.40)
+  testthat::expect_equal(whep:::.amg_h("straw_returned"), 0.13)
+  testthat::expect_equal(whep:::.amg_h("mineral"), 0.13)
+  testthat::expect_equal(whep:::.amg_h("unrecognised_woodchips"), 0.15)
+  testthat::expect_equal(whep:::.amg_h(NULL), 0.15)
+  testthat::expect_equal(whep:::.amg_h(NA_character_), 0.15)
+
+  # .amg_init aborts when f_iom >= 1 under steady_state
+  testthat::expect_error(
+    whep:::.amg_init(50, 10, 1, "steady_state"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.amg_init(50, 10, 1.2, "steady_state"),
+    class = "rlang_error"
+  )
+
+  # steady_state with climate_modifier = 0 starts at 0 and accumulates h * input * t
+  ss_cm0 <- whep::calculate_soc_amg(
+    50,
+    2,
+    years = 5,
+    climate_modifier = 0,
+    init_mode = "steady_state"
+  )
+  testthat::expect_true(all(ss_cm0$cs == 0))
+  testthat::expect_equal(ss_cm0$ca, 0.15 * 2 * seq.int(0L, 5L))
+})
+
+testthat::test_that("HSOC clamping, recurrence identity, RothC operators, and Century ODE equilibrium hold", {
+  testthat::skip_if_not_installed("deSolve")
+
+  # HSOC humification_fraction > 1 clamped to 1 => fresh_in == 0, fresh == 0
+  hf_hi <- whep::calculate_soc_hsoc(
+    50,
+    2,
+    years = 10,
+    humification_fraction = 1.5
+  )
+  testthat::expect_true(all(hf_hi$fresh == 0))
+  testthat::expect_true(all(hf_hi$humus > 0))
+  # humification_fraction == 0 => humus == 0
+  hf_lo <- whep::calculate_soc_hsoc(
+    50,
+    2,
+    years = 10,
+    humification_fraction = 0
+  )
+  testthat::expect_true(all(hf_lo$humus == 0))
+  testthat::expect_true(all(hf_lo$fresh > 0))
+  # Exact annual linear recurrence on both pools
+  tr <- whep::calculate_soc_hsoc(50, 2, years = 10, humification_fraction = 0.3)
+  k_f <- whep:::.soc_param("hsoc", "fresh", "decomposition_rate")
+  k_h <- whep:::.soc_param("hsoc", "humus", "decomposition_rate")
+  testthat::expect_equal(
+    tr$fresh[-1L],
+    tr$fresh[-11L] * (1 - k_f) + 2 * 0.7,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    tr$humus[-1L],
+    tr$humus[-11L] * (1 - k_h) + 2 * 0.3,
+    tolerance = 1e-12
+  )
+
+  # RothC splits satisfy mass-partition and BIO:HUM = 46:54 invariants across clays
+  for (cl in c(0, 10, 23.4, 50, 100)) {
+    sp <- whep:::.rothc_splits(cl)
+    testthat::expect_equal(sp$frac_dpm + sp$frac_rpm, 1)
+    testthat::expect_equal(
+      sp$frac_bio / sp$frac_hum,
+      46 / 54,
+      tolerance = 1e-12
+    )
+    testthat::expect_gt(sp$frac_bio + sp$frac_hum, 0)
+    testthat::expect_lt(sp$frac_bio + sp$frac_hum, 1)
+  }
+
+  # RothC active-pool equilibrium is independent of initial stock seed
+  rc_lo <- whep::calculate_soc_rothc(10, 2, years = 2000, clay_pct = 20)
+  rc_hi <- whep::calculate_soc_rothc(200, 2, years = 2000, clay_pct = 20)
+  act_lo <- utils::tail(rc_lo$dpm + rc_lo$rpm + rc_lo$bio + rc_lo$hum, 1L)
+  act_hi <- utils::tail(rc_hi$dpm + rc_hi$rpm + rc_hi$bio + rc_hi$hum, 1L)
+  testthat::expect_equal(act_lo, act_hi, tolerance = 1e-6)
+
+  # .rothc_affine_power: 0 steps gives identity; 7 steps matches explicit iteration
+  mat <- diag(c(0.5, 0.8, 0.9, 0.99))
+  vec <- c(1, 2, 0, 0)
+  p0 <- whep:::.rothc_affine_power(mat, vec, 0L)
+  testthat::expect_equal(p0$mat, diag(4))
+  testthat::expect_equal(p0$vec, numeric(4L))
+  p7 <- whep:::.rothc_affine_power(mat, vec, 7L)
+  s <- c(10, 20, 5, 30)
+  s_ref <- s
+  for (i in seq_len(7L)) {
+    s_ref <- as.numeric(mat %*% s_ref) + vec
+  }
+  testthat::expect_equal(
+    as.numeric(p7$mat %*% s) + p7$vec,
+    s_ref,
+    tolerance = 1e-12
+  )
+
+  # Century texture clamping on out-of-range clay/silt and ODE convergence to closed form
+  tx_neg <- whep:::.century_texture(-10, -5, ls = 0.5, ln = 40)
+  tx_zero <- whep:::.century_texture(0, 0, ls = 0.5, ln = 40)
+  testthat::expect_equal(tx_neg, tx_zero)
+  tx_hi <- whep:::.century_texture(120, 0, ls = 0.5, ln = 40)
+  tx_100 <- whep:::.century_texture(100, 0, ls = 0.5, ln = 40)
+  testthat::expect_equal(tx_hi, tx_100)
+
+  cent_long <- whep::calculate_soc_century(
+    50,
+    2,
+    years = 5000,
+    clay_pct = 25,
+    silt_pct = 28.2,
+    climate_modifier = 1
+  )
+  cent_eq <- whep:::.cb_century_equilibrium(2, 1, 25, 28.2)
+  testthat::expect_equal(
+    utils::tail(cent_long$soc_total, 1L),
+    cent_eq,
+    tolerance = 1e-8
+  )
+  # Century stays positive and bounded under aggressive climate modifiers
+  for (cm in c(5, 10)) {
+    c_aggr <- whep::calculate_soc_century(
+      60,
+      3,
+      years = 50,
+      clay_pct = 20,
+      climate_modifier = cm
+    )
+    testthat::expect_true(all(is.finite(c_aggr$soc_total)))
+    testthat::expect_true(all(c_aggr$soc_total > 0))
+    testthat::expect_true(all(c_aggr$soc_total < 60 + 3 * 50))
+  }
+
+  # Unknown parameter lookup returns empty named vector
+  testthat::expect_identical(
+    whep:::.soc_rates_named("nonexistent", "x"),
+    stats::setNames(numeric(0L), character(0L))
+  )
+})

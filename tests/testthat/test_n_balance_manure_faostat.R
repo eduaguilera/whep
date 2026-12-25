@@ -880,3 +880,430 @@ testthat::test_that(".ni_spread_country_to_crops accepts legacy area_code shares
   testthat::expect_false("polity_code" %in% names(out))
   testthat::expect_equal(out$n_input_t[order(out$item_cbs_code)], c(60, 40))
 })
+
+testthat::test_that("manure method, stream, and input guards enforce contracts", {
+  testthat::expect_identical(
+    whep:::.ni_manure_methods(),
+    c("livestock_intake", "faostat")
+  )
+  testthat::expect_identical(
+    whep:::.ni_manure_method(list()),
+    "livestock_intake"
+  )
+  testthat::expect_identical(
+    whep:::.ni_manure_method(list(manure_method = "faostat")),
+    "faostat"
+  )
+  testthat::expect_error(
+    whep:::.ni_manure_method(list(manure_method = "unknown")),
+    class = "rlang_error"
+  )
+  testthat::expect_identical(
+    whep:::.ni_manure_stream_inputs("livestock_intake"),
+    "livestock_intake"
+  )
+  testthat::expect_identical(
+    whep:::.ni_manure_stream_inputs("faostat"),
+    c("manure", "livestock_intake")
+  )
+
+  # Missing primary_prod aborts with whep_manure_faostat_input
+  d <- .nmf_polity_data()
+  d$primary_prod <- NULL
+  testthat::expect_error(
+    whep:::.ni_check_faostat_inputs(d),
+    regexp = "primary_prod",
+    class = "whep_manure_faostat_input"
+  )
+})
+
+testthat::test_that(".ni_split_applied conserves applied N mass across edge shares and access", {
+  totals <- tibble::tribble(
+    ~year, ~polity_code,    ~manure_applied_n_t,
+    2010L, "AUS-1901-2025", 100,
+    2010L, "ESP-1800-2025", 50,
+    2010L, "FRA-1919-2025", 40,
+    2010L, "DEU-1990-2025", 25,
+    2010L, "ITA-1947-2025", 0,
+    2010L, "PRT-1800-2025", -5,
+    2010L, "BEL-1830-2025", NA_real_
+  )
+  shares <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~solid_share,
+      2010L, "AUS-1901-2025", 0.35,
+      2010L, "ESP-1800-2025", 0,
+      2010L, "FRA-1919-2025", 1
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+
+  testthat::expect_warning(
+    split_out <- whep:::.ni_split_applied(totals, shares),
+    class = "whep_manure_faostat_all_solid"
+  )
+  testthat::expect_identical(whep::whep_data_access(split_out), "restricted")
+  testthat::expect_null(attr(split_out, ".internal.selfref", exact = TRUE))
+
+  # Positive-total polities conserved to machine precision; <=0 / NA dropped
+  by_pol <- split_out |>
+    dplyr::summarise(n_sum = sum(.data$n_t), .by = c("year", "polity_code")) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    by_pol$polity_code,
+    c("AUS-1901-2025", "DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025")
+  )
+  testthat::expect_equal(by_pol$n_sum, c(100, 25, 50, 40), tolerance = 1e-12)
+
+  # Boundary shares: solid_share = 0 puts 100% in liquid; solid_share = 1 in solid
+  esp <- dplyr::filter(split_out, .data$polity_code == "ESP-1800-2025")
+  testthat::expect_equal(esp$n_t[esp$fert_type == "manure_solid"], 0)
+  testthat::expect_equal(esp$n_t[esp$fert_type == "manure_liquid"], 50)
+  fra <- dplyr::filter(split_out, .data$polity_code == "FRA-1919-2025")
+  testthat::expect_equal(fra$n_t[fra$fert_type == "manure_solid"], 40)
+  testthat::expect_equal(fra$n_t[fra$fert_type == "manure_liquid"], 0)
+
+  # Unsplit polity (DEU) is wholly solid with faostat_all_solid provenance
+  deu <- dplyr::filter(split_out, .data$polity_code == "DEU-1990-2025")
+  testthat::expect_identical(deu$fert_type, "manure_solid")
+  testthat::expect_identical(deu$method_manure, "faostat_all_solid")
+  testthat::expect_equal(deu$n_t, 25)
+
+  # 0-row shares books every positive polity as faostat_all_solid
+  empty_sh <- shares[0L, ]
+  testthat::expect_warning(
+    all_sol <- whep:::.ni_split_applied(totals[1L:2L, ], empty_sh),
+    class = "whep_manure_faostat_all_solid"
+  )
+  testthat::expect_true(all(all_sol$fert_type == "manure_solid"))
+  testthat::expect_true(all(all_sol$method_manure == "faostat_all_solid"))
+  testthat::expect_equal(sum(all_sol$n_t), 150)
+
+  # All non-positive / NA totals return 0-row tibble preserving restricted access
+  nonpos <- totals[5L:7L, ]
+  out_empty <- whep:::.ni_split_applied(nonpos, shares)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
+})
+
+testthat::test_that(".ni_pasture_by_species enforces leaf-sum conservation and filters edge rows", {
+  pasture <- "Manure left on pasture (N content)"
+  pin_dt <- data.table::as.data.table(dplyr::bind_rows(
+    # AUS 2010: cattle + sheep + all 8 aggregates present, leaves sum to 4000
+    .nmf_row(960L, "Cattle, dairy", pasture, 3000, area = 10L),
+    .nmf_row(976L, "Sheep", pasture, 1000, area = 10L),
+    .nmf_row(1757L, "Cattle", pasture, 3000, area = 10L),
+    .nmf_row(1749L, "Sheep and Goats", pasture, 1000, area = 10L),
+    .nmf_row(1054L, "Chickens", pasture, 0, area = 10L),
+    .nmf_row(2029L, "Poultry Birds", pasture, 0, area = 10L),
+    .nmf_row(1048L, "Swine", pasture, 0, area = 10L),
+    .nmf_row(1759L, "Mules and Asses", pasture, 0, area = 10L),
+    .nmf_row(1760L, "Camels and Llamas", pasture, 0, area = 10L),
+    .nmf_row(1755L, "All Animals", pasture, 4000, area = 10L),
+    # ESP 2010: negative and NA leaf values filtered out; positive leaves match All Animals
+    .nmf_row(976L, "Sheep", pasture, 2500, area = 203L),
+    .nmf_row(1016L, "Goats", pasture, NA_real_, area = 203L),
+    .nmf_row(1052L, "Chickens, layers", pasture, -100, area = 203L),
+    .nmf_row(1755L, "All Animals", pasture, 2500, area = 203L),
+    # Non-kg UNFCCC row outside keep must NOT trigger false unit abort
+    dplyr::mutate(
+      .nmf_row(
+        1755L,
+        "All Animals",
+        pasture,
+        999,
+        area = 10L,
+        source = "UNFCCC"
+      ),
+      Unit = "t"
+    ),
+    # World (5000) rollup ignored
+    .nmf_row(960L, "Cattle, dairy", pasture, 5e6, area = 5000L)
+  ))
+  snap <- serialize(pin_dt, NULL)
+  leaves <- whep:::.ni_pasture_by_species(pin_dt)
+  testthat::expect_identical(serialize(pin_dt, NULL), snap)
+  testthat::expect_null(attr(leaves, ".internal.selfref", exact = TRUE))
+  testthat::expect_false(any(
+    leaves$item_code %in% whep:::.ni_faostat_aggregate_items()
+  ))
+  by_pol <- leaves |>
+    dplyr::summarise(n_t = sum(.data$n_t), .by = "polity_code") |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    by_pol$polity_code,
+    c("AUS-1901-2025", "ESP-1800-2025")
+  )
+  testthat::expect_equal(by_pol$n_t, c(4, 2.5), tolerance = 1e-12)
+
+  # Lowercase native polity_code schema works identically
+  lower_pin <- tibble::tribble(
+    ~year, ~polity_code,    ~item_code, ~item,           ~Element, ~Source,      ~Unit, ~Value,
+    2010L, "AUS-1901-2025", 960L,       "Cattle, dairy", pasture,  "FAO TIER 1", "kg",  3000,
+    2010L, "AUS-1901-2025", 1755L,      "All Animals",   pasture,  "FAO TIER 1", "kg",  3000
+  )
+  low_out <- whep:::.ni_pasture_by_species(lower_pin)
+  testthat::expect_equal(low_out$n_t, 3)
+
+  # Rounding difference within 1e-6 tolerance passes
+  tol_rows <- tibble::tribble(
+    ~year, ~polity_code,    ~item_code, ~item,           ~n_t,
+    2010L, "AUS-1901-2025", 960L,       "Cattle, dairy", 100,
+    2010L, "AUS-1901-2025", 1755L,      "All Animals",   100 + 5e-5
+  )
+  testthat::expect_equal(whep:::.ni_check_pasture_leaves(tol_rows)$n_t, 100)
+
+  # UNFCCC-only pasture table returns 0 rows preserving restricted access
+  unfccc <- whep::whep_carry_access(
+    .nmf_row(1755L, "All Animals", pasture, 3000, source = "UNFCCC"),
+    tibble::tibble(data_access = "restricted")
+  )
+  empty_sp <- whep:::.ni_pasture_by_species(unfccc)
+  testthat::expect_identical(nrow(empty_sp), 0L)
+  testthat::expect_identical(whep::whep_data_access(empty_sp), "restricted")
+})
+
+testthat::test_that(".ni_livestock_mapping and .ni_pasture_species_groups guard proxies and empty inputs", {
+  # Unique species_proxy override deduplicates identical pairs cleanly
+  override <- tibble::tribble(
+    ~species_group, ~spatial_proxy,
+    "cattle_dairy", "cropland",
+    "cattle_dairy", "cropland",
+    "sheep_goats",  "pasture"
+  )
+  mp <- whep:::.ni_livestock_mapping(list(
+    livestock_spatial = list(species_proxy = override)
+  ))
+  testthat::expect_true(all(
+    mp$spatial_proxy[mp$species_group == "cattle_dairy"] == "cropland"
+  ))
+  testthat::expect_true(all(is.na(mp$spatial_proxy[
+    mp$species_group == "pigs"
+  ])))
+
+  # Present species group whose spatial_proxy is NA aborts cleanly
+  sp_pig <- tibble::tribble(
+    ~year, ~polity_code,    ~item_code, ~item,            ~n_t,
+    2010L, "AUS-1901-2025", 1049L,      "Swine, market",  4
+  )
+  testthat::expect_error(
+    whep:::.ni_pasture_species_groups(sp_pig, mp),
+    regexp = "No spatial proxy"
+  )
+
+  # 0-row and all-unmapped species return 0 rows and preserve restricted access
+  base_mp <- whep:::.ni_livestock_mapping(list())
+  sp_empty <- whep::whep_carry_access(
+    sp_pig[0L, ],
+    tibble::tibble(data_access = "restricted")
+  )
+  g0 <- whep:::.ni_pasture_species_groups(sp_empty, base_mp)
+  testthat::expect_identical(nrow(g0), 0L)
+  testthat::expect_identical(whep::whep_data_access(g0), "restricted")
+
+  sp_unmapped <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_code, ~item,    ~n_t,
+      2010L, "AUS-1901-2025", 1177L,      "Llamas", 2.5
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::expect_warning(
+    g_un <- whep:::.ni_pasture_species_groups(sp_unmapped, base_mp),
+    class = "whep_manure_faostat_unmapped"
+  )
+  testthat::expect_identical(nrow(g_un), 0L)
+  testthat::expect_identical(whep::whep_data_access(g_un), "restricted")
+})
+
+testthat::test_that("pasture polity/grid helpers preserve bounds, empty schemas, and access", {
+  # CPP share bounds: 100% CPP = 1, 100% SO = 0, mixed in (0, 1)
+  sp_mix <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~pasture_n_t,
+    2010L, "AUS-1901-2025", "cattle_dairy", 8,
+    2010L, "ESP-1800-2025", "sheep_goats",  5,
+    2010L, "FRA-1919-2025", "cattle_dairy", 3,
+    2010L, "FRA-1919-2025", "sheep_goats",  1
+  )
+  pol <- whep:::.ni_pasture_polity(sp_mix) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(pol$n_input_t, c(8, 5, 4))
+  testthat::expect_equal(pol$excreta_cpp_share, c(1, 0, 0.75))
+  testthat::expect_true(all(
+    pol$excreta_cpp_share >= 0 & pol$excreta_cpp_share <= 1
+  ))
+
+  # 0-row species on polity & grid returns 0-row schema without warning
+  sp0 <- whep::whep_carry_access(
+    sp_mix[0L, ],
+    tibble::tibble(data_access = "restricted")
+  )
+  pol0 <- whep:::.ni_pasture_polity(sp0)
+  testthat::expect_identical(nrow(pol0), 0L)
+  testthat::expect_identical(whep::whep_data_access(pol0), "restricted")
+
+  grid_d <- .nmf_grid_data()
+  gr0 <- testthat::expect_no_warning(whep:::.ni_pasture_grid(sp0, grid_d))
+  testthat::expect_identical(nrow(gr0), 0L)
+  testthat::expect_identical(whep::whep_data_access(gr0), "restricted")
+
+  # Non-overlapping cell_polity warns whep_manure_faostat_unplaced and returns 0 rows
+  sp_res <- whep::whep_carry_access(
+    sp_mix[2L, ],
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::expect_warning(
+    gr_unp <- whep:::.ni_pasture_grid(sp_res, grid_d),
+    class = "whep_manure_faostat_unplaced"
+  )
+  testthat::expect_identical(nrow(gr_unp), 0L)
+  testthat::expect_identical(whep::whep_data_access(gr_unp), "restricted")
+
+  # .ni_faostat_applied with UNFCCC-only applied rows returns 0-row schema + access
+  d_empty <- .nmf_polity_data()
+  d_empty$manure <- whep::whep_carry_access(
+    .nmf_row(
+      1755L,
+      "All Animals",
+      "Manure applied to soils (N content)",
+      20000,
+      source = "UNFCCC"
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  app0 <- .nmf_quiet(whep:::.ni_faostat_applied(d_empty))
+  testthat::expect_identical(nrow(app0), 0L)
+  testthat::expect_identical(whep::whep_data_access(app0), "restricted")
+})
+
+testthat::test_that(".ni_read_livestock_spatial filters pasture/cropland to requested years offline", {
+  testthat::local_mocked_bindings(
+    .read_spatial_input = function(path, filename, alias) {
+      if (filename == "gridded_pasture.parquet") {
+        tibble::tibble(
+          lon = 0.25,
+          lat = 50.25,
+          year = c(2009L, 2010L, 2011L),
+          pasture_ha = c(10, 20, 30),
+          rangeland_ha = c(5, 10, 15)
+        )
+      } else if (filename == "gridded_cropland.parquet") {
+        tibble::tibble(
+          lon = 0.25,
+          lat = 50.25,
+          year = c(2009L, 2010L, 2011L),
+          cropland_ha = c(100, 200, 300)
+        )
+      } else {
+        tibble::tibble(lon = 0.25, lat = 50.25, weight = 1)
+      }
+    },
+    .package = "whep"
+  )
+
+  sp <- whep:::.ni_read_livestock_spatial(c(2010L, 2011L))
+  testthat::expect_named(
+    sp,
+    c("gridded_pasture", "gridded_cropland", "manure_pattern")
+  )
+  testthat::expect_identical(sp$gridded_pasture$year, c(2010L, 2011L))
+  testthat::expect_identical(sp$gridded_cropland$year, c(2010L, 2011L))
+  testthat::expect_identical(nrow(sp$manure_pattern), 1L)
+})
+
+testthat::test_that(".n_drop_uncelled_manure reconciles multi-year shares, empty inputs, and actions", {
+  applied <- "Manure applied to soils (N content)"
+  pin_multi <- tibble::tribble(
+    ~polity_code,    ~`Item Code`, ~Item,         ~Element, ~Year, ~Source,      ~Unit, ~Value,
+    "AUS-1901-2025", 1755L,        "All Animals", applied,  2010L, "FAO TIER 1", "kg",  60000,
+    "ESP-1800-2025", 1755L,        "All Animals", applied,  2010L, "FAO TIER 1", "kg",  30000,
+    "FRA-1919-2025", 1755L,        "All Animals", applied,  2010L, "FAO TIER 1", "kg",  10000,
+    "AUS-1901-2025", 1755L,        "All Animals", applied,  2011L, "FAO TIER 1", "kg",  20000,
+    "ESP-1800-2025", 1755L,        "All Animals", applied,  2011L, "FAO TIER 1", "kg",  80000
+  )
+  pin_res <- whep::whep_carry_access(
+    pin_multi,
+    tibble::tibble(data_access = "restricted")
+  )
+  sup <- tibble::tribble(
+    ~year, ~polity_code,
+    2010L, "AUS-1901-2025",
+    2011L, "AUS-1901-2025"
+  )
+
+  res <- whep:::.n_drop_uncelled_manure(pin_res, sup, action = "drop")
+  testthat::expect_identical(whep::whep_data_access(res$manure), "restricted")
+  testthat::expect_identical(whep::whep_data_access(res$removed), "restricted")
+  testthat::expect_identical(res$removed$year, c(2010L, 2010L, 2011L))
+  # Sorted descending by tonnage within each year
+  testthat::expect_identical(
+    res$removed$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025", "ESP-1800-2025")
+  )
+  testthat::expect_equal(res$removed$global_applied_n_t, c(100, 100, 100))
+  testthat::expect_equal(res$removed$share_of_global, c(0.3, 0.1, 0.8))
+  testthat::expect_true(all(res$removed$method_unsupported_manure == "drop"))
+
+  # Per-year mass conservation: kept + removed == original
+  kept_sum <- sum(res$manure$Value) / 1000
+  rem_sum <- sum(res$removed$manure_applied_n_t)
+  testthat::expect_equal(kept_sum + rem_sum, sum(pin_multi$Value) / 1000)
+
+  # Invalid action aborts
+  testthat::expect_error(
+    whep:::.n_drop_uncelled_manure(pin_multi, sup, action = "ignore"),
+    class = "rlang_error"
+  )
+
+  # UNFCCC-only applied rows yield 0 removed rows and unchanged manure
+  unfccc_app <- dplyr::mutate(pin_res[1L, ], Source = "UNFCCC")
+  res_none <- whep:::.n_drop_uncelled_manure(unfccc_app, sup, action = "abort")
+  testthat::expect_identical(nrow(res_none$removed), 0L)
+  testthat::expect_identical(nrow(res_none$manure), 1L)
+  testthat::expect_identical(
+    whep::whep_data_access(res_none$removed),
+    "restricted"
+  )
+})
+
+testthat::test_that(".nmf aggregation and key-match helpers handle empty, unique, and duplicate keys", {
+  # 0-row inputs
+  s2_empty <- whep:::.nmf_sum_by_2(
+    integer(),
+    character(),
+    matrix(numeric(), nrow = 0L, ncol = 2L)
+  )
+  testthat::expect_identical(length(s2_empty$k1), 0L)
+  testthat::expect_identical(dim(s2_empty$sums), c(0L, 2L))
+  testthat::expect_identical(
+    whep:::.nmf_match_2(integer(), character(), 2010L, "A"),
+    integer()
+  )
+  testthat::expect_identical(
+    whep:::.nmf_match_2(2010L, "A", integer(), character()),
+    NA_integer_
+  )
+  s3_empty <- whep:::.nmf_sum_by_3(
+    integer(),
+    character(),
+    character(),
+    numeric()
+  )
+  testthat::expect_identical(length(s3_empty$sum), 0L)
+
+  # Unique fast path vs duplicate aggregation path
+  s2_dup <- whep:::.nmf_sum_by_2(
+    c(2010L, 2010L, 2011L),
+    c("A", "A", "B"),
+    cbind(c(1, 2, 5), c(10, 20, 50))
+  )
+  testthat::expect_equal(s2_dup$sums, cbind(c(3, 5), c(30, 50)))
+
+  s3_dup <- whep:::.nmf_sum_by_3(
+    c(2010L, 2010L, 2010L),
+    c("A", "A", "A"),
+    c("cattle", "cattle", "sheep"),
+    c(2, 3, 4)
+  )
+  testthat::expect_equal(s3_dup$sum, c(5, 4))
+})
