@@ -570,9 +570,15 @@ testthat::test_that("build_cbs_prices residue_price_factor scales prices", {
     price = c(0.5)
   )
 
+  straw_code <- whep::items_full |>
+    dplyr::filter(.data$item_cbs == "Straw") |>
+    dplyr::pull("item_cbs_code") |>
+    unique()
+
   cbs <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code,
-    2020L, 2, 2511
+    2020L, 2,          2511,
+    2020L, 2,          straw_code
   )
 
   result_low <- build_cbs_prices(
@@ -586,21 +592,16 @@ testthat::test_that("build_cbs_prices residue_price_factor scales prices", {
     residue_price_factor = 0.5
   )
 
-  straw_code <- whep::items_full |>
-    dplyr::filter(item_cbs == "Straw") |>
-    dplyr::pull(item_cbs_code) |>
-    unique()
+  straw_low <- result_low |>
+    dplyr::filter(.data$item_cbs_code == straw_code, .data$element == "export")
+  straw_high <- result_high |>
+    dplyr::filter(.data$item_cbs_code == straw_code, .data$element == "export")
 
-  if (length(straw_code) > 0) {
-    straw_low <- result_low |>
-      dplyr::filter(item_cbs_code == straw_code, element == "export")
-    straw_high <- result_high |>
-      dplyr::filter(item_cbs_code == straw_code, element == "export")
-
-    if (nrow(straw_low) > 0 && nrow(straw_high) > 0) {
-      testthat::expect_true(straw_high$price > straw_low$price)
-    }
-  }
+  testthat::expect_equal(nrow(straw_low), 1L)
+  testthat::expect_equal(nrow(straw_high), 1L)
+  testthat::expect_equal(straw_low$price, 0.05)
+  testthat::expect_equal(straw_high$price, 0.25)
+  testthat::expect_true(straw_high$price > straw_low$price)
 })
 
 testthat::test_that("build_cbs_prices adds proxy prices for missing items", {
@@ -1830,4 +1831,818 @@ testthat::test_that("price builders preserve caller immutability, provenance, an
   testthat::expect_false(data.table::is.data.table(cbs_tbl))
   testthat::expect_true(inherits(res_cbs, "whep_restricted_tbl"))
   testthat::expect_null(attr(res_cbs, ".internal.selfref"))
+})
+
+# Invariant audit and mechanical regression suite ------------------------------
+
+testthat::test_that("build_trade_prices sums mixed USD unit aliases without dcast length fallback", {
+  raw <- tibble::tibble(
+    year = rep(2020L, 4L),
+    item_trade = rep("Wheat", 4L),
+    item_code_trade = rep(15, 4L),
+    unit = c("1000 USD", "1000 US$", "kdollars", "tonnes"),
+    element = rep("export", 4L),
+    value = c(200, 300, 100, 1000)
+  )
+
+  res <- testthat::expect_no_warning(
+    suppressMessages(whep::build_trade_prices(raw_trade = raw))
+  )
+  testthat::expect_identical(nrow(res), 1L)
+  testthat::expect_equal(res$kdollars, 600)
+  testthat::expect_equal(res$tonnes, 1000)
+  testthat::expect_equal(res$price, 0.6)
+})
+
+testthat::test_that("price sums avoid 32-bit integer overflow warnings", {
+  raw_int <- tibble::tibble(
+    year = rep(2020L, 4L),
+    item_trade = rep("Wheat", 4L),
+    item_code_trade = rep(15, 4L),
+    unit = c("kdollars", "kdollars", "tonnes", "tonnes"),
+    element = rep("export", 4L),
+    value = c(2000000000L, 2000000000L, 2000000000L, 2000000000L)
+  )
+  tp_res <- testthat::expect_no_warning(
+    suppressMessages(whep::build_trade_prices(raw_trade = raw_int))
+  )
+  testthat::expect_equal(tp_res$kdollars, 4e9)
+  testthat::expect_equal(tp_res$tonnes, 4e9)
+  testthat::expect_equal(tp_res$price, 1)
+
+  pp_int <- tibble::tibble(
+    year = c(2020L, 2020L),
+    polity_code = c("ESP-1939-2025", "FRA-1945-2025"),
+    item_prod_code = c("15", "15"),
+    unit = c("tonnes", "tonnes"),
+    value = c(2000000000L, 2000000000L)
+  )
+  vop_int <- tibble::tibble(
+    item_prod_code = c("15", "15"),
+    polity_code = c("ESP-1939-2025", "FRA-1945-2025"),
+    element = rep(
+      "Gross Production Value (constant 2014-2016 thousand US$)",
+      2L
+    ),
+    unit = rep("1000 US$", 2L),
+    year = c(2020L, 2020L),
+    value = c(1000000000L, 1000000000L)
+  )
+  empty_tp <- tibble::tibble(
+    year = integer(),
+    item_trade = character(),
+    item_code_trade = numeric(),
+    element = character(),
+    kdollars = numeric(),
+    tonnes = numeric(),
+    price = numeric()
+  )
+  pp_res <- testthat::expect_no_warning(
+    suppressMessages(whep::build_primary_prices(
+      primary_prod = pp_int,
+      value_of_production = vop_int,
+      trade_prices = empty_tp
+    ))
+  )
+  testthat::expect_equal(pp_res$price, 0.5)
+
+  res_dt <- data.table::data.table(
+    year = c(2020L, 2020L),
+    element = c("export", "export"),
+    item_cbs = c("Wheat and products", "Barley and products"),
+    item_cbs_code = c(2511, 2513),
+    tonnes = c(2000000000L, 2000000000L),
+    kdollars = c(1000000000L, 1000000000L),
+    price = c(0.5, 0.5)
+  )
+  res_out <- testthat::expect_no_warning(
+    suppressMessages(whep:::.add_residue_prices(res_dt, 0.1))
+  )
+  straw <- res_out[res_out$item_cbs == "Straw", ]
+  testthat::expect_equal(straw$tonnes, 4e9)
+  testthat::expect_equal(straw$price, 0.05)
+})
+
+testthat::test_that("build_trade_prices rejects Inf, NaN, and negative/zero denominator rows", {
+  raw_bad <- tibble::tribble(
+    ~year, ~item_trade, ~item_code_trade, ~unit,      ~element, ~value,
+    2020L, "Wheat",     15,               "kdollars", "export", 500,
+    2020L, "Wheat",     15,               "tonnes",   "export", Inf,
+    2020L, "Barley",    44,               "kdollars", "export", -500,
+    2020L, "Barley",    44,               "tonnes",   "export", 1000,
+    2020L, "Maize",     56,               "kdollars", "export", 500,
+    2020L, "Maize",     56,               "tonnes",   "export", -1000,
+    2020L, "Oats",      75,               "kdollars", "export", Inf,
+    2020L, "Oats",      75,               "tonnes",   "export", 1000,
+    2020L, "Rice",      27,               "kdollars", "export", 300,
+    2020L, "Rice",      27,               "tonnes",   "export", 600
+  )
+
+  res <- suppressMessages(whep::build_trade_prices(raw_trade = raw_bad))
+  testthat::expect_identical(nrow(res), 1L)
+  testthat::expect_identical(res$item_trade, "Rice")
+  testthat::expect_true(all(is.finite(res$price) & res$price > 0))
+  testthat::expect_equal(res$price, res$kdollars / res$tonnes)
+})
+
+testthat::test_that("build_primary_prices guards Inf/NaN/negative trade, production, and VoP values", {
+  pp <- tibble::tibble(
+    year = c(2019L, 2020L, 2021L),
+    polity_code = rep("ESP-1939-2025", 3L),
+    item_prod_code = rep("15", 3L),
+    unit = rep("tonnes", 3L),
+    value = c(5000, Inf, 5000)
+  )
+  tp_inf <- tibble::tibble(
+    year = c(2019L, 2020L),
+    item_trade = c("Wheat", "Wheat"),
+    item_code_trade = c(15, 15),
+    element = c("export", "export"),
+    kdollars = c(500, -100),
+    tonnes = c(0, 100),
+    price = c(Inf, -1)
+  )
+  vop <- tibble::tibble(
+    item_prod_code = rep("15", 3L),
+    polity_code = rep("ESP-1939-2025", 3L),
+    element = rep(
+      "Gross Production Value (constant 2014-2016 thousand US$)",
+      3L
+    ),
+    unit = rep("1000 US$", 3L),
+    year = c(2019L, 2020L, 2021L),
+    value = c(2500, 3000, Inf)
+  )
+
+  res <- suppressMessages(whep::build_primary_prices(
+    primary_prod = pp,
+    value_of_production = vop,
+    trade_prices = tp_inf
+  ))
+  testthat::expect_true(all(is.finite(res$price) & res$price >= 0))
+  # 2019 falls back cleanly from Inf trade price to VoP = 2500 / 5000 = 0.5
+  # 2020 (Inf production) and 2021 (Inf VoP) are carried forward from 2019
+  res <- dplyr::arrange(res, .data$year)
+  testthat::expect_equal(res$price, c(0.5, 0.5, 0.5))
+})
+
+testthat::test_that("build_cbs_prices handles NaN, Inf, NA, and negative trade inputs across all methods", {
+  tp_bad <- tibble::tribble(
+    ~year, ~item_trade, ~item_code_trade, ~element, ~kdollars, ~tonnes, ~price,
+    2018L, "Wheat",     15,               "export", 0,         0,       NaN,
+    2019L, "Wheat",     15,               "export", NA_real_,  NA_real_, NA_real_,
+    2020L, "Wheat",     15,               "export", 500,       1000,    0.5,
+    2020L, "Barley",    44,               "export", 500,       Inf,     0,
+    2020L, "Maize",     56,               "export", -500,      1000,    -0.5
+  )
+  cbs <- tibble::tibble(
+    year = c(2018L, 2019L, 2020L, 2020L, 2020L),
+    polity_code = rep("ESP-1939-2025", 5L),
+    item_cbs_code = c(2511L, 2511L, 2511L, 2513L, 2514L)
+  )
+
+  for (m in c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer")) {
+    res <- suppressMessages(whep::build_cbs_prices(
+      cbs = cbs,
+      trade_prices = tp_bad,
+      imputation_method = m
+    ))
+    testthat::expect_false(any(is.nan(res$price) | is.infinite(res$price)))
+    testthat::expect_false(any(res$item_cbs_code %in% c(2513L, 2514L)))
+    wheat <- dplyr::arrange(
+      dplyr::filter(res, .data$item_cbs_code == 2511L),
+      .data$year
+    )
+    testthat::expect_equal(wheat$price, c(0.5, 0.5, 0.5))
+  }
+})
+
+testthat::test_that("palm kernel estimation guards zero/NA palm oil and NaN prices across all methods", {
+  pk_zero <- data.table::data.table(
+    year = c(2018L, 2019L, 2020L, 2019L, 2020L),
+    item_cbs = c(rep("Palm Oil", 3L), rep("Palm kernels", 2L)),
+    item_cbs_code = c(rep(2577L, 3L), rep(2562L, 2L)),
+    element = rep("export", 5L),
+    tonnes = rep(1000, 5L),
+    kdollars = c(500, 0, 550, 300, 275),
+    price = c(0.50, 0, 0.55, 0.30, 0.275)
+  )
+
+  for (m in c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer")) {
+    out <- suppressMessages(whep:::.estimate_missing_prices(
+      data.table::copy(pk_zero),
+      gap_opts = list(
+        method = m,
+        max_gap = Inf,
+        max_jump = Inf,
+        breaks = NULL,
+        include_uncertainty = FALSE
+      )
+    ))
+    testthat::expect_true(all(is.finite(out$price)))
+    pk18 <- out[out$item_cbs_code == 2562L & out$year == 2018L, ]
+    pk19 <- out[out$item_cbs_code == 2562L & out$year == 2019L, ]
+    testthat::expect_identical(nrow(pk18), 1L)
+    testthat::expect_equal(pk18$price, 0.25, tolerance = 1e-6)
+    testthat::expect_identical(nrow(pk19), 1L)
+    testthat::expect_equal(pk19$price, 0.30)
+  }
+
+  # NA palm oil price in 2018 must not inject an NA row for 2562
+  pk_na <- data.table::data.table(
+    year = c(2018L, 2019L, 2020L, 2019L, 2020L),
+    item_cbs = c(rep("Palm Oil", 3L), rep("Palm kernels", 2L)),
+    item_cbs_code = c(rep(2577L, 3L), rep(2562L, 2L)),
+    element = rep("export", 5L),
+    tonnes = rep(1000, 5L),
+    kdollars = c(NA_real_, 600, 550, 300, 275),
+    price = c(NA_real_, 0.60, 0.55, 0.30, 0.275)
+  )
+  out_na <- suppressMessages(whep:::.estimate_missing_prices(pk_na))
+  testthat::expect_true(all(is.finite(out_na$price)))
+  testthat::expect_false(any(
+    out_na$item_cbs_code == 2562L & out_na$year == 2018L
+  ))
+
+  # Zero tonnes in .add_residue_prices yields NA_real_, never NaN
+  dt_z <- data.table::data.table(
+    item_cbs = "Wheat and products",
+    year = 2020L,
+    element = "export",
+    tonnes = 0,
+    kdollars = 0,
+    price = 0.5,
+    item_cbs_code = 2511
+  )
+  rz <- suppressMessages(whep:::.add_residue_prices(dt_z, 0.1))
+  testthat::expect_false(any(is.nan(rz$price) | is.infinite(rz$price)))
+  testthat::expect_true(all(is.na(rz$price)))
+})
+
+testthat::test_that("price builders preserve restricted provenance when loading bilateral trade via whep_read_file", {
+  raw_bi <- whep::whep_carry_access(
+    tibble::tibble(
+      Year = c(2020L, 2020L),
+      Item = c("Wheat", "Wheat"),
+      `Item Code` = c(15, 15),
+      Unit = c("1000 US$", "tonnes"),
+      Element = c("Export Value", "Export Quantity"),
+      Value = c(500, 1000),
+      data_access = "restricted"
+    )
+  )
+  pp <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1939-2025",
+    item_prod_code = "15",
+    unit = "tonnes",
+    value = 5000
+  )
+  cbs <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1939-2025",
+    item_cbs_code = 2511L
+  )
+
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) raw_bi,
+    .package = "whep"
+  )
+
+  tp_out <- suppressMessages(whep::build_trade_prices(raw_trade = NULL))
+  pp_out <- suppressMessages(whep::build_primary_prices(
+    primary_prod = pp,
+    trade_prices = NULL
+  ))
+  cbs_out <- suppressMessages(whep::build_cbs_prices(
+    cbs = cbs,
+    trade_prices = NULL
+  ))
+
+  testthat::expect_true(inherits(tp_out, "whep_restricted_tbl"))
+  testthat::expect_true(inherits(pp_out, "whep_restricted_tbl"))
+  testthat::expect_true(inherits(cbs_out, "whep_restricted_tbl"))
+  for (obj in list(tp_out, pp_out, cbs_out)) {
+    testthat::expect_null(attr(obj, ".internal.selfref"))
+    testthat::expect_null(attr(obj, "sorted"))
+    testthat::expect_null(attr(obj, "index"))
+  }
+})
+
+testthat::test_that("price builders never match NA keys to lookup table NA rows or leak NA/Inf years", {
+  # item_code_trade = NA must not match Marine Fish, Other (2764) in cbs_trade_codes
+  tp_na_code <- tibble::tibble(
+    year = 2020L,
+    item_trade = "Bogus",
+    item_code_trade = NA_real_,
+    element = "export",
+    kdollars = 500,
+    tonnes = 1000,
+    price = 0.5
+  )
+  raw_cbs <- suppressMessages(whep:::.compute_cbs_prices_raw(tp_na_code))
+  testthat::expect_identical(nrow(raw_cbs), 0L)
+
+  # item_trade = NA must not match 2105/2106/2107 in items_prod_full
+  pp_res <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1939-2025",
+    item_prod_code = c("2105", "2106", "2107"),
+    unit = rep("tonnes", 3L),
+    value = c(100, 200, 300)
+  )
+  tp_na_name <- tibble::tibble(
+    year = 2020L,
+    item_trade = NA_character_,
+    item_code_trade = 99999,
+    element = "export",
+    kdollars = 99900,
+    tonnes = 100,
+    price = 999
+  )
+  out_pp_na <- suppressMessages(whep::build_primary_prices(
+    primary_prod = pp_res,
+    trade_prices = tp_na_name
+  ))
+  testthat::expect_identical(nrow(out_pp_na), 0L)
+
+  # .px_peer_group maps NA codes to "__global__" rather than Ethanol / NA row
+  testthat::expect_identical(
+    whep:::.px_peer_group(
+      data.table::data.table(item_cbs_code = NA_integer_),
+      "cbs"
+    ),
+    "__global__"
+  )
+  testthat::expect_identical(
+    whep:::.px_peer_group(
+      data.table::data.table(item_prod_code = NA_character_),
+      "prod"
+    ),
+    "__global__"
+  )
+  testthat::expect_identical(
+    whep:::.px_peer_group(
+      data.table::data.table(item_cbs_code = integer(0L)),
+      "cbs"
+    ),
+    character(0L)
+  )
+
+  # NA and Inf years in raw_trade, primary_prod, and cbs are excluded cleanly
+  raw_na_yr <- tibble::tibble(
+    year = c(2020L, 2020L, NA_integer_, NA_integer_),
+    item_trade = rep("Wheat", 4L),
+    item_code_trade = rep(15, 4L),
+    unit = c("kdollars", "tonnes", "kdollars", "tonnes"),
+    element = rep("export", 4L),
+    value = c(500, 1000, 300, 600)
+  )
+  tp_clean <- suppressMessages(whep::build_trade_prices(raw_trade = raw_na_yr))
+  testthat::expect_identical(tp_clean$year, 2020L)
+
+  pp_bad_yr <- tibble::tibble(
+    year = c(2020, NA_real_, Inf, 2020),
+    polity_code = rep("ESP-1939-2025", 4L),
+    item_prod_code = c("15", "15", "15", NA_character_),
+    unit = rep("tonnes", 4L),
+    value = rep(5000, 4L)
+  )
+  cbs_bad_yr <- tibble::tibble(
+    year = c(2020, NA_real_, Inf, 2020),
+    polity_code = rep("ESP-1939-2025", 4L),
+    item_cbs_code = c(2511L, 2511L, 2511L, NA_integer_)
+  )
+  for (m in c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer")) {
+    p_m <- suppressMessages(whep::build_primary_prices(
+      primary_prod = pp_bad_yr,
+      trade_prices = tp_clean,
+      imputation_method = m
+    ))
+    c_m <- suppressMessages(whep::build_cbs_prices(
+      cbs = cbs_bad_yr,
+      trade_prices = tp_clean,
+      imputation_method = m
+    ))
+    testthat::expect_identical(p_m$year, 2020L)
+    testthat::expect_identical(c_m$year, 2020L)
+  }
+})
+
+testthat::test_that("build_primary_prices supports item_code_prod VoP and avoids all-NA zero prices", {
+  pp <- tibble::tibble(
+    year = c(2019L, 2020L, 2021L),
+    polity_code = rep("AFG-1919-2025", 3L),
+    item_prod_code = rep("15", 3L),
+    unit = rep("tonnes", 3L),
+    value = rep(5000, 3L)
+  )
+  empty_tp <- tibble::tibble(
+    year = integer(),
+    item_trade = character(),
+    item_code_trade = numeric(),
+    element = character(),
+    kdollars = numeric(),
+    tonnes = numeric(),
+    price = numeric()
+  )
+
+  # Documented item_code_prod column name works
+  vop_doc <- tibble::tibble(
+    item_code_prod = "15",
+    polity_code = "AFG-1919-2025",
+    element = "Gross Production Value (constant 2014-2016 thousand US$)",
+    unit = "1000 US$",
+    year = 2020L,
+    value = 2500
+  )
+  res_doc <- suppressMessages(whep::build_primary_prices(
+    primary_prod = pp[2L, ],
+    value_of_production = vop_doc,
+    trade_prices = empty_tp
+  ))
+  testthat::expect_identical(nrow(res_doc), 1L)
+  testthat::expect_equal(res_doc$price, 0.5)
+
+  # All-NA VoP in 2020 stays NA (interpolated to 0.6), not fabricated 0
+  vop_pol_na <- tibble::tibble(
+    item_prod_code = rep("15", 3L),
+    polity_code = rep("AFG-1919-2025", 3L),
+    element = rep(
+      "Gross Production Value (constant 2014-2016 thousand US$)",
+      3L
+    ),
+    unit = rep("1000 US$", 3L),
+    year = c(2019L, 2020L, 2021L),
+    value = c(2500, NA_real_, 3500)
+  )
+  res_pol <- dplyr::arrange(
+    suppressMessages(whep::build_primary_prices(
+      primary_prod = pp,
+      value_of_production = vop_pol_na,
+      trade_prices = empty_tp
+    )),
+    .data$year
+  )
+  testthat::expect_equal(res_pol$price, c(0.5, 0.6, 0.7))
+
+  vop_area_na <- tibble::tibble(
+    Item.Code = rep("15", 3L),
+    Area.Code = rep(2L, 3L),
+    Element = rep(
+      "Gross Production Value (constant 2014-2016 thousand US$)",
+      3L
+    ),
+    Unit = rep("1000 US$", 3L),
+    Year = c(2019L, 2020L, 2021L),
+    Value = c(2500, NA_real_, 3500)
+  )
+  res_area <- dplyr::arrange(
+    suppressMessages(whep::build_primary_prices(
+      primary_prod = pp,
+      value_of_production = vop_area_na,
+      trade_prices = empty_tp
+    )),
+    .data$year
+  )
+  testthat::expect_equal(res_area$price, c(0.5, 0.6, 0.7))
+})
+
+testthat::test_that("price builders handle integer item_prod_code and character numeric item_cbs_code", {
+  tp <- .fake_trade_prices()
+
+  pp_int <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1939-2025",
+    item_prod_code = 15L,
+    unit = "tonnes",
+    value = 5000
+  )
+  res_pp <- suppressMessages(whep::build_primary_prices(
+    primary_prod = pp_int,
+    trade_prices = tp
+  ))
+  testthat::expect_identical(res_pp$item_prod_code, "15")
+  testthat::expect_equal(res_pp$price, 0.5)
+
+  cbs_chr <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1939-2025",
+    item_cbs_code = "2511"
+  )
+  res_cbs <- suppressMessages(whep::build_cbs_prices(
+    cbs = cbs_chr,
+    trade_prices = tp
+  ))
+  testthat::expect_equal(nrow(res_cbs), 2L)
+  testthat::expect_true(all(res_cbs$item_cbs_code == 2511))
+  testthat::expect_true(all(res_cbs$price == 0.5))
+
+  cbs_bad_chr <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1939-2025",
+    item_cbs_code = "not_a_code"
+  )
+  testthat::expect_error(
+    suppressMessages(whep::build_cbs_prices(
+      cbs = cbs_bad_chr,
+      trade_prices = tp
+    )),
+    "item_cbs_code"
+  )
+})
+
+testthat::test_that("duplicate keys in trade_prices and palm kernel inputs do not explode or corrupt prices", {
+  pp <- tibble::tibble(
+    year = c(2019L, 2020L, 2021L),
+    polity_code = rep("ESP-1939-2025", 3L),
+    item_prod_code = rep("15", 3L),
+    unit = rep("tonnes", 3L),
+    value = rep(5000, 3L)
+  )
+  tp_dup <- data.table::data.table(
+    year = c(2019L, 2019L, 2021L),
+    item_trade = rep("Wheat", 3L),
+    item_code_trade = rep(15, 3L),
+    element = rep("export", 3L),
+    kdollars = c(300, 700, 1000),
+    tonnes = c(600, 1400, 1000),
+    price = c(0.5, 0.5, 1.0)
+  )
+
+  for (m in c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer")) {
+    res <- testthat::expect_no_warning(
+      suppressMessages(whep::build_primary_prices(
+        primary_prod = pp,
+        trade_prices = tp_dup,
+        imputation_method = m
+      ))
+    )
+    testthat::expect_identical(nrow(res), 3L)
+    testthat::expect_identical(
+      anyDuplicated(res[, c("year", "item_prod_code")]),
+      0L
+    )
+  }
+
+  # Duplicate palm-oil rows must not cause dcast to default to length()
+  pk_dup <- data.table::data.table(
+    year = c(2018L, 2018L, 2019L, 2020L, 2019L, 2020L),
+    item_cbs = c(rep("Palm Oil", 4L), rep("Palm kernels", 2L)),
+    item_cbs_code = c(rep(2577L, 4L), rep(2562L, 2L)),
+    element = rep("export", 6L),
+    tonnes = rep(1000, 6L),
+    kdollars = c(500, 500, 600, 550, 300, 275),
+    price = c(0.50, 0.50, 0.60, 0.55, 0.30, 0.275)
+  )
+  est_out <- testthat::expect_no_warning(
+    suppressMessages(whep:::.estimate_missing_prices(pk_dup))
+  )
+  pk18 <- est_out[est_out$item_cbs_code == 2562L & est_out$year == 2018L, ]
+  testthat::expect_identical(nrow(pk18), 1L)
+  testthat::expect_equal(pk18$price, 0.25)
+})
+
+testthat::test_that(".add_proxy_prices prefers finite original over NA source and Inf original", {
+  dt_na_src <- data.table::data.table(
+    year = c(2020L, 2020L),
+    element = c("export", "export"),
+    item_cbs = c("Brans", "Brans"),
+    item_cbs_code = c(2111, 2111),
+    price = c(0.5, 0.1),
+    source = c("original", NA_character_)
+  )
+  out_src <- suppressMessages(whep:::.add_proxy_prices(dt_na_src))
+  testthat::expect_equal(out_src$price, 0.5)
+
+  dt_inf <- data.table::data.table(
+    year = c(2020L, 2020L),
+    element = c("export", "export"),
+    item_cbs = c("Brans", "Brans"),
+    item_cbs_code = c(2111, 2111),
+    price = c(Inf, 0.1),
+    source = c("original", "estimated")
+  )
+  out_inf <- suppressMessages(whep:::.add_proxy_prices(dt_inf))
+  testthat::expect_equal(out_inf$price, 0.1)
+})
+
+testthat::test_that("internal price helpers never mutate caller data.table via auto-indexing", {
+  dt_est <- data.table::data.table(
+    year = c(2019L, 2020L, 2019L, 2020L),
+    item_cbs = c("Palm Oil", "Palm Oil", "Palm kernels", "Palm kernels"),
+    item_cbs_code = c(2577L, 2577L, 2562L, 2562L),
+    element = rep("export", 4L),
+    tonnes = rep(1000, 4L),
+    kdollars = c(500, 600, 300, 350),
+    price = c(0.5, 0.6, 0.3, 0.35)
+  )
+  snap_est <- data.table::copy(dt_est)
+  suppressMessages(whep:::.estimate_missing_prices(dt_est))
+  testthat::expect_identical(dt_est, snap_est)
+  testthat::expect_null(attr(dt_est, "index"))
+
+  dt_prx <- data.table::data.table(
+    year = 2020L,
+    element = "export",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511,
+    price = 0.5,
+    source = "original"
+  )
+  snap_prx <- data.table::copy(dt_prx)
+  suppressMessages(whep:::.add_proxy_prices(dt_prx))
+  testthat::expect_identical(dt_prx, snap_prx)
+  testthat::expect_null(attr(dt_prx, "index"))
+})
+
+testthat::test_that("public price builders validate arguments upfront before any pin read", {
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) {
+      cli::cli_abort("Unexpected pin read during invalid-argument test.")
+    },
+    .package = "whep"
+  )
+
+  # build_trade_prices validation
+  testthat::expect_error(
+    whep::build_trade_prices(example = NA),
+    "example"
+  )
+  testthat::expect_error(
+    whep::build_trade_prices(raw_trade = 1:3),
+    "raw_trade"
+  )
+  testthat::expect_error(
+    whep::build_trade_prices(raw_trade = tibble::tibble(year = 2020L)),
+    "raw_trade"
+  )
+
+  # build_primary_prices validation fires before trade_prices = NULL read
+  testthat::expect_error(
+    whep::build_primary_prices(primary_prod = 1:3),
+    "primary_prod"
+  )
+  testthat::expect_error(
+    whep::build_primary_prices(
+      primary_prod = tibble::tibble(
+        year = 2020L,
+        item_prod_code = "15",
+        value = 100
+      )
+    ),
+    "unit"
+  )
+  testthat::expect_error(
+    whep::build_primary_prices(
+      primary_prod = tibble::tibble(
+        year = 2020L,
+        item_prod_code = "15",
+        unit = "tonnes",
+        value = 100
+      ),
+      trade_prices = 1:3
+    ),
+    "trade_prices"
+  )
+  testthat::expect_error(
+    whep::build_primary_prices(
+      primary_prod = tibble::tibble(
+        year = 2020L,
+        item_prod_code = "15",
+        unit = "tonnes",
+        value = 100
+      ),
+      value_of_production = tibble::tibble(year = 2020L, value = 100)
+    ),
+    "value_of_production"
+  )
+  testthat::expect_error(
+    whep::build_primary_prices(
+      primary_prod = tibble::tibble(
+        year = 2020L,
+        item_prod_code = "15",
+        unit = "tonnes",
+        value = 100
+      ),
+      example = "yes"
+    ),
+    "example"
+  )
+
+  # build_cbs_prices validation fires before trade_prices = NULL read
+  valid_cbs <- tibble::tibble(year = 2020L, item_cbs_code = 2511L)
+  testthat::expect_error(
+    whep::build_cbs_prices(cbs = 1:3),
+    "cbs"
+  )
+  testthat::expect_error(
+    whep::build_cbs_prices(cbs = tibble::tibble(year = 2020L)),
+    "item_cbs_code"
+  )
+  testthat::expect_error(
+    whep::build_cbs_prices(cbs = valid_cbs, trade_prices = 1:3),
+    "trade_prices"
+  )
+  testthat::expect_error(
+    whep::build_cbs_prices(cbs = valid_cbs, example = NA),
+    "example"
+  )
+  for (bad_fac in list(
+    -0.1,
+    NA_real_,
+    NaN,
+    Inf,
+    "0.1",
+    c(0.1, 0.2),
+    numeric()
+  )) {
+    testthat::expect_error(
+      whep::build_cbs_prices(cbs = valid_cbs, residue_price_factor = bad_fac),
+      "residue_price_factor"
+    )
+  }
+})
+
+testthat::test_that(".read_bilateral_for_prices handles dotted columns and lowercase element names", {
+  bi_dot <- tibble::tibble(
+    Year = c(2020L, 2020L, 2020L, 2020L),
+    Item = rep("Wheat", 4L),
+    Item.Code = rep(15, 4L),
+    Unit = c("1000 US$", "tonnes", "1000 US$", "tonnes"),
+    Element = c(
+      "export value",
+      "export quantity",
+      "import value",
+      "import quantity"
+    ),
+    Value = c(500, 1000, 600, 1000)
+  )
+
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) bi_dot,
+    .package = "whep"
+  )
+
+  res <- suppressMessages(whep::build_trade_prices(raw_trade = NULL))
+  testthat::expect_identical(nrow(res), 2L)
+  testthat::expect_setequal(res$element, c("export", "import"))
+  testthat::expect_equal(res$price[res$element == "export"], 0.5)
+  testthat::expect_equal(res$price[res$element == "import"], 0.6)
+})
+
+testthat::test_that("price builders satisfy structural invariants across tibble and keyed data.table inputs", {
+  raw_tbl <- tibble::tribble(
+    ~year, ~item_trade, ~item_code_trade, ~unit,      ~element, ~value,
+    2019L, "Wheat",     15,               "1000 US$", "export", 500,
+    2019L, "Wheat",     15,               "tonnes",   "export", 1000,
+    2020L, "Wheat",     15,               "1000 US$", "export", 600,
+    2020L, "Wheat",     15,               "tonnes",   "export", 1000,
+    2020L, "Wheat",     15,               "1000 US$", "import", 700,
+    2020L, "Wheat",     15,               "tonnes",   "import", 1000
+  )
+  raw_dt <- data.table::as.data.table(raw_tbl)
+  data.table::setkey(raw_dt, year, item_code_trade)
+  raw_dt_snap <- data.table::copy(raw_dt)
+
+  tp_tbl <- suppressMessages(whep::build_trade_prices(raw_trade = raw_tbl))
+  tp_dt <- suppressMessages(whep::build_trade_prices(raw_trade = raw_dt))
+  testthat::expect_identical(raw_dt, raw_dt_snap)
+  testthat::expect_identical(tp_tbl, tp_dt)
+  testthat::expect_identical(
+    anyDuplicated(tp_tbl[, c(
+      "year",
+      "item_trade",
+      "item_code_trade",
+      "element"
+    )]),
+    0L
+  )
+  testthat::expect_equal(tp_tbl$price, tp_tbl$kdollars / tp_tbl$tonnes)
+
+  cbs_tbl <- tibble::tibble(
+    year = c(2019L, 2020L, 2019L, 2020L),
+    polity_code = rep("ESP-1939-2025", 4L),
+    item_cbs_code = c(2511L, 2511L, 2105L, 2105L)
+  )
+  cbs_dt <- data.table::as.data.table(cbs_tbl)
+  data.table::setkey(cbs_dt, year, item_cbs_code)
+
+  cbs_res_tbl <- suppressMessages(whep::build_cbs_prices(
+    cbs = cbs_tbl,
+    trade_prices = tp_tbl,
+    residue_price_factor = 0
+  ))
+  cbs_res_dt <- suppressMessages(whep::build_cbs_prices(
+    cbs = cbs_dt,
+    trade_prices = data.table::as.data.table(tp_tbl),
+    residue_price_factor = 0
+  ))
+  testthat::expect_identical(cbs_res_tbl, cbs_res_dt)
+  testthat::expect_identical(
+    anyDuplicated(cbs_res_tbl[, c("year", "element", "item_cbs_code")]),
+    0L
+  )
+  straw_zero <- cbs_res_tbl[cbs_res_tbl$item_cbs_code == 2105L, ]
+  testthat::expect_true(all(straw_zero$price == 0))
 })
