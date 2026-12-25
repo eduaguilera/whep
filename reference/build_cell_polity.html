@@ -68,7 +68,8 @@ expects as a required input.</p>
 <span>  version <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  year <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  reporting_areas <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  reporting_areas <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  containment_overlap <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"abort"</span>, <span class="st">"carve_children"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -105,15 +106,37 @@ returns the year-aware support described in <em>Year-aware support</em>.</p></dd
 
 
 <dt id="arg-reporting-areas">reporting_areas<a class="anchor" aria-label="anchor" href="#arg-reporting-areas"></a></dt>
-<dd><p>Required with <code>year</code>: the area codes carrying national
-data in <code>year</code>, in the code space <code>area_key</code> selects.</p></dd>
+<dd><p>Required with <code>year</code>: the area codes (or character
+polity codes) carrying national data in <code>year</code>, in the code space
+<code>area_key</code> selects.</p></dd>
+
+
+<dt id="arg-containment-overlap">containment_overlap<a class="anchor" aria-label="anchor" href="#arg-containment-overlap"></a></dt>
+<dd><p>How year-aware builds handle active
+<a href="polity_containment.html">polity_containment</a> overlaps in <code>reporting_areas</code>:</p><ul><li><p><code>"abort"</code> (default): enforces the Policy 13 containment conflict guard
+bit-for-bit, aborting with class <code>whep_error_containment_overlap</code> in
+polity-native mode whenever both a container and an active descendant
+appear in <code>year</code>.</p></li>
+<li><p><code>"carve_children"</code>: opt-in mass-conserving carving. Keeps full child
+territory on shared cells, subtracts active contained children's land
+and territory from overlapping parents (transitively reduced per cell,
+clamped at zero), emits a typed warning of class
+<code>whep_containment_overlap_carved</code> naming carved pairs whenever overlaps
+are active, stamps <code>method_containment_overlap = "carve_children"</code> on
+the output, and attaches the per-pair summary in the
+<code>"containment_carved"</code> attribute. Requires <code>year</code>. Use
+<code><a href="diagnose_containment_overlap.html">diagnose_containment_overlap()</a></code> to inspect active collisions offline.</p></li>
+</ul></dd>
 
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>polity_frac</code> and
-<code>cell_area_ha</code>. With <code>year</code> it also carries <code>cell_area_frac</code>,
-<code>polity_rule</code> and <code>method_cell_polity</code> (<code>"year_aware"</code>).</p>
+    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>area_code</code> (or <code>polity_code</code> when
+<code>reporting_areas</code> is character), <code>polity_frac</code> and <code>cell_area_ha</code>. With
+<code>year</code> it also carries <code>cell_area_frac</code>, <code>polity_rule</code> and
+<code>method_cell_polity</code> (<code>"year_aware"</code>). Under
+<code>containment_overlap = "carve_children"</code>, also includes
+<code>method_containment_overlap</code> (<code>"carve_children"</code>).</p>
     </div>
     <div class="section level2">
     <h2 id="which-area-code-the-grid-is-keyed-on">Which area code the grid is keyed on<a class="anchor" aria-label="anchor" href="#which-area-code-the-grid-is-keyed-on"></a></h2>
@@ -211,6 +234,11 @@ with the same value), rather than the crosswalk's subcell count. The land of
 a polity with no area code stays in the denominator, so it is never handed
 to a neighbour. <code>cell_area_ha</code> keeps the latitude formula of the
 year-invariant path.</p>
+    </div>
+    <div class="section level2">
+    <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
+    <div class="dont-index"><p><code><a href="diagnose_containment_overlap.html">diagnose_containment_overlap()</a></code> for auditing active containment
+overlaps offline.</p></div>
     </div>
 
     <div class="section level2">

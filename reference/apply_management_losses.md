@@ -72,13 +72,14 @@ apply_management_losses(split, options = list())
   edition of
   [ipcc_manure_ef3](https://eduaguilera.github.io/whep/reference/ipcc_manure_ef3.md)
   the direct N2O of each stored stream is read from: `"ipcc_2019"`
-  (default; Vol 4, Ch 10, Table 10.21 (Updated) of the 2019 Refinement)
-  or `"as_shipped"` (the mixed table read before whep#601). It moves
-  `n2o_direct_n` and `n2_n`, and so `applied_n`, of the collected
-  streams; the grazing stream carries no management N2O either way.
-  `slurry_crust` sets the liquid-slurry crust share under the 2019
-  edition: `"half"` (default, EF3 0.0025), `"none"` (0) or `"all"`
-  (0.005); see
+  (default; Vol 4, Ch 10, Table 10.21 (Updated) of the 2019 Refinement),
+  `"ipcc_2019_refinement"` (reading the verified CSV
+  `get_ipcc_2019_refinement_coefs("n2o_ef3")`), or `"as_shipped"` (the
+  mixed table read before whep#601). It moves `n2o_direct_n` and `n2_n`,
+  and so `applied_n`, of the collected streams; the grazing stream
+  carries no management N2O either way. `slurry_crust` sets the
+  liquid-slurry crust share under the 2019 edition: `"half"` (default,
+  EF3 0.0025), `"none"` (0) or `"all"` (0.005); see
   [ipcc_manure_ef3](https://eduaguilera.github.io/whep/reference/ipcc_manure_ef3.md).
   `method_direct_n2o` records the choice (e.g.
   `"ipcc_2019; slurry_crust_half"`).

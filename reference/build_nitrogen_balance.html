@@ -78,7 +78,8 @@ reconstruction.</p>
 <span>  polity_validity <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"keep"</span>, <span class="st">"flag"</span>, <span class="st">"drop"</span><span class="op">)</span>,</span>
 <span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  gwp <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ar6"</span>, <span class="st">"ar5"</span>, <span class="st">"ar4"</span><span class="op">)</span>,</span>
-<span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
+<span>  example <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  som_seq_allocation <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"legacy_na"</span>, <span class="st">"mirror_unattributed"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -280,6 +281,25 @@ matches a single multi-year call. Ignored under other leaching methods.</p></li>
 <dd><p>If <code>TRUE</code>, return a small fixture instead of assembling
 real data. Defaults to <code>FALSE</code>.</p></dd>
 
+
+<dt id="arg-som-seq-allocation">som_seq_allocation<a class="anchor" aria-label="anchor" href="#arg-som-seq-allocation"></a></dt>
+<dd><p>How cropland soil organic-matter (SOM)
+sequestration from <code>data$carbon_balance</code> is keyed onto balance rows
+(whep#1983). <code>"legacy_na"</code> (default, preserved under Policy 18 until
+maintainer review) attaches cropland SOM sequestration onto
+<code>item_cbs_code = NA</code> cell rows, where <code>.nb_cap_som()</code> zeroes it whenever
+all N inputs were allocated onto crop rows (emitting a
+<code>whep_som_seq_legacy_na_zeroed</code> diagnostic message when sequestration is
+zeroed on zero-input <code>NA</code>-item rows). <code>"mirror_unattributed"</code> allocates
+positive cropland SOM sequestration onto non-<code>NA</code> crop rows using the
+same area weights <code><a href="build_n_inputs.html">build_n_inputs()</a></code> uses for SOM mineralization
+(cropland support under <code>"cropland_area"</code>, cropland plus grassland CBS
+3000 under <code>"agricultural_area"</code>, falling back to cell-level
+<code>item_cbs_code = NA</code> rows only when a cell has zero support area), so
+N-limitation capping evaluates against real crop-row inputs and zero-mass
+<code>NA</code>-item ghost rows are not created. Recorded in
+<code>method_som_seq_allocation</code> when <code>"mirror_unattributed"</code> is selected.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -336,7 +356,10 @@ per-hectare values on the part's area: no part yield, or
 <code>"area_split"</code>) or <code>"yield_share"</code> (the production share, for shares
 supplied without production items), <code>NA</code> on a row with no residue
 term, and <code>method_residue_anchor</code> (<code>"ensemble"</code> or <code>"cbs_anchored"</code>,
-when the regime split ran), plus the polity columns below. When the
+when the regime split ran), plus <code>method_som_seq_allocation</code>
+(<code>"mirror_unattributed"</code> or <code>"mirror_unattributed_cell_fallback"</code>,
+present when <code>som_seq_allocation = "mirror_unattributed"</code>), and the
+polity columns below. When the
 supplied <code>n_inputs</code> carry them, the
 <code>method_recycling_n</code>, <code>method_synthetic</code>, <code>method_deposition</code>,
 <code>method_deposition_scope</code>, <code>method_human_population</code>,

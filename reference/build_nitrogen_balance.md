@@ -25,7 +25,8 @@ build_nitrogen_balance(
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
   gwp = c("ar6", "ar5", "ar4"),
-  example = FALSE
+  example = FALSE,
+  som_seq_allocation = c("legacy_na", "mirror_unattributed")
 )
 ```
 
@@ -277,6 +278,25 @@ build_nitrogen_balance(
   If `TRUE`, return a small fixture instead of assembling real data.
   Defaults to `FALSE`.
 
+- som_seq_allocation:
+
+  How cropland soil organic-matter (SOM) sequestration from
+  `data$carbon_balance` is keyed onto balance rows (whep#1983).
+  `"legacy_na"` (default, preserved under Policy 18 until maintainer
+  review) attaches cropland SOM sequestration onto `item_cbs_code = NA`
+  cell rows, where `.nb_cap_som()` zeroes it whenever all N inputs were
+  allocated onto crop rows (emitting a `whep_som_seq_legacy_na_zeroed`
+  diagnostic message when sequestration is zeroed on zero-input
+  `NA`-item rows). `"mirror_unattributed"` allocates positive cropland
+  SOM sequestration onto non-`NA` crop rows using the same area weights
+  [`build_n_inputs()`](https://eduaguilera.github.io/whep/reference/build_n_inputs.md)
+  uses for SOM mineralization (cropland support under `"cropland_area"`,
+  cropland plus grassland CBS 3000 under `"agricultural_area"`, falling
+  back to cell-level `item_cbs_code = NA` rows only when a cell has zero
+  support area), so N-limitation capping evaluates against real crop-row
+  inputs and zero-mass `NA`-item ghost rows are not created. Recorded in
+  `method_som_seq_allocation` when `"mirror_unattributed"` is selected.
+
 ## Value
 
 A tibble keyed by `year`/`polity_code`/`item_cbs_code` (plus `lon`/`lat`
@@ -330,11 +350,14 @@ per-hectare values on the part's area: no part yield, or `"area_split"`)
 or `"yield_share"` (the production share, for shares supplied without
 production items), `NA` on a row with no residue term, and
 `method_residue_anchor` (`"ensemble"` or `"cbs_anchored"`, when the
-regime split ran), plus the polity columns below. When the supplied
-`n_inputs` carry them, the `method_recycling_n`, `method_synthetic`,
-`method_deposition`, `method_deposition_scope`,
-`method_human_population`, `method_human_kgn_cap`, `method_unsupported`,
-`method_manure` and `method_unattributed` stamps from
+regime split ran), plus `method_som_seq_allocation`
+(`"mirror_unattributed"` or `"mirror_unattributed_cell_fallback"`,
+present when `som_seq_allocation = "mirror_unattributed"`), and the
+polity columns below. When the supplied `n_inputs` carry them, the
+`method_recycling_n`, `method_synthetic`, `method_deposition`,
+`method_deposition_scope`, `method_human_population`,
+`method_human_kgn_cap`, `method_unsupported`, `method_manure` and
+`method_unattributed` stamps from
 [`build_n_inputs()`](https://eduaguilera.github.io/whep/reference/build_n_inputs.md)
 are carried through as well, so a balance names the input conventions
 that produced it. Gains `reporting_polity_out_of_span` when

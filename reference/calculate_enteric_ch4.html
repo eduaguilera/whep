@@ -143,17 +143,30 @@ system the Table 10.10 footnote assigns the region (high in North
 America, Europe and Oceania, low elsewhere). A row the edition prices
 at nothing keeps the as-shipped factor, stamped
 <code>enteric_ef_as_shipped_fallback</code>.</p></li>
+<li><p><code>"ipcc_2019_refinement"</code>: reads the same verified 2019 Refinement Tier 1
+factors directly from the versioned CSV
+<code>get_ipcc_2019_refinement_coefs("enteric_ef")</code> and stamps
+<code>enteric_ef_ipcc_2019_refinement</code>.</p></li>
 <li><p><code>"as_shipped"</code>: <a href="ipcc_2019_enteric_ef_cattle.html">ipcc_2019_enteric_ef_cattle</a> and
 <a href="ipcc_2019_enteric_ef_other.html">ipcc_2019_enteric_ef_other</a>, the 2006 Guidelines' factors with four
 cells in neither edition, read before whep#601. Kept so earlier figures
 stay reproducible.</p></li>
-</ul><p><code>method_enteric</code> records which (<code>enteric_ef_ipcc_2019</code> or
-<code>enteric_ef_as_shipped</code>). On FAOSTAT 2020 heads the default raises Tier 1
-enteric CH4 from 110.8 to 125.3 Tg. Taking high productivity everywhere
-instead would give 134.2 Tg, low everywhere 124.2 Tg.</p>
+</ul><p><code>method_enteric</code> records which (<code>enteric_ef_ipcc_2019</code>,
+<code>enteric_ef_ipcc_2019_refinement</code>, or <code>enteric_ef_as_shipped</code>). On
+FAOSTAT 2020 heads the default raises Tier 1 enteric CH4 from 110.8 to
+125.3 Tg. Taking high productivity everywhere instead would give
+134.2 Tg, low everywhere 124.2 Tg.</p>
 <p><code>ef3_source</code> selects the direct manure N2O emission factors, at both
-tiers: <code>"ipcc_2019"</code> (default) or <code>"as_shipped"</code>, the two editions of
-<a href="ipcc_manure_ef3.html">ipcc_manure_ef3</a>.</p>
+tiers: <code>"ipcc_2019"</code> (default), <code>"ipcc_2019_refinement"</code> (reading the
+verified CSV <code>get_ipcc_2019_refinement_coefs("n2o_ef3")</code>), or
+<code>"as_shipped"</code>, the legacy edition of <a href="ipcc_manure_ef3.html">ipcc_manure_ef3</a>.</p>
+<p><code>ef_edition</code> is an opt-in paired switch for Tier 1 enteric CH4 and direct
+manure N2O emission factors (<code>NULL</code> by default, leaving
+<code>enteric_ef_source</code> and <code>ef3_source</code> at their existing defaults). Setting
+<code>ef_edition = "legacy"</code> selects <code>"as_shipped"</code> for both, and
+<code>ef_edition = "ipcc_2019_refinement"</code> selects <code>"ipcc_2019_refinement"</code>
+for both; conflicting explicit <code>enteric_ef_source</code> or <code>ef3_source</code> values
+abort with class <code>whep_manure_options</code>.</p>
 <p><code>slurry_crust</code> sets the share of liquid slurry with a natural crust,
 which mixes the 2019 Table 10.21 (Updated) EF3 with a crust (0.005) and
 without one (0) into the engine's single <code>"Liquid/Slurry"</code> label:
@@ -161,13 +174,18 @@ without one (0) into the engine's single <code>"Liquid/Slurry"</code> label:
 chicken slurry, extended to the other species), <code>"none"</code> (0) or <code>"all"</code>
 (0.005). It has no effect under <code>ef3_source = "as_shipped"</code>, whose
 0.002 is a single row.</p>
-<p><code>method_manure_n2o</code> records the EF3 choice (<code>ef3_ipcc_2019; slurry_crust_half</code> or <code>ef3_as_shipped</code>). On FAOSTAT 2020 heads the
-default lowers Tier 1 direct manure N2O from 1.523 to 1.178 Tg.</p>
+<p><code>method_manure_n2o</code> records the EF3 choice (<code>ef3_ipcc_2019; slurry_crust_half</code>, <code>ef3_ipcc_2019_refinement; slurry_crust_half</code>, or
+<code>ef3_as_shipped</code>). On FAOSTAT 2020 heads the default lowers Tier 1 direct
+manure N2O from 1.523 to 1.178 Tg.</p>
 <p><code>nex_source</code> selects the Tier 1 N excretion per head, which both Tier 1
 manure N2O terms scale with:</p><ul><li><p><code>"ipcc_2019"</code> (default): <a href="ipcc_n_excretion_tier1.html">ipcc_n_excretion_tier1</a>, the 2019
 Refinement's Equation 10.30 (Updated) over the Table 10.19 (Updated)
 rate and the Table 10A.5 (New) typical animal mass, by IPCC region. A
 missing coefficient aborts by default; see <code>nex_missing</code> below.</p></li>
+<li><p><code>"ipcc_2019_refinement"</code>: reads the same verified 2019 Refinement
+Equation 10.30 derivation directly from the versioned CSV
+<code>get_ipcc_2019_refinement_coefs("n_excretion")</code>, with explicit <code>NA</code> rows
+for North America and Oceania buffalo obeying <code>nex_missing</code>.</p></li>
 <li><p><code>"ipcc_2006"</code>: <code>whep_coef_table("ipcc_2006_n_excretion_tier1")</code>, the
 2006 Guidelines' Equation 10.30 (Vol. 4, Ch. 10, p. 10.57) over Table
 10.19 rates (p. 10.59; 8 regions, with Indian Subcontinent taking the
@@ -181,18 +199,19 @@ follow <code>nex_missing</code>.</p></li>
 publishes, read before whep#601. Kept so earlier figures stay
 reproducible.</p></li>
 </ul><p><code>nex_missing</code> selects what happens when the selected IPCC table
-(<code>"ipcc_2019"</code> or <code>"ipcc_2006"</code>) has no coefficient for a species and
-region:</p><ul><li><p><code>"error"</code> (default): abort with class <code>whep_missing_nex</code>; the condition's
+(<code>"ipcc_2019"</code>, <code>"ipcc_2019_refinement"</code>, or <code>"ipcc_2006"</code>) has no
+coefficient for a species and region:</p><ul><li><p><code>"error"</code> (default): abort with class <code>whep_missing_nex</code>; the condition's
 <code>missing_coefficients</code> tibble identifies input rows, species, region,
 category and available population context. No partial result is returned.</p></li>
 <li><p><code>"as_shipped"</code>: explicitly request the legacy coefficient for missing
 rows, stamped <code>nex_as_shipped_fallback</code>. This is a hybrid estimate,
 not a pure IPCC-edition result. Rows absent from both tables still abort.</p></li>
-</ul><p><code>method_manure_n2o</code> records which (<code>nex_ipcc_2019</code>, <code>nex_ipcc_2006</code> or
-<code>nex_as_shipped</code>). On FAOSTAT 2020 heads the 2019 hybrid lowers Tier 1 N
-excretion from 144.9 to 126.3 Tg N and Tier 1 manure N2O from 2.151 to
-1.962 Tg when <code>nex_missing = "as_shipped"</code> explicitly permits the
-missing geese and regional buffalo coefficients in that population.</p>
+</ul><p><code>method_manure_n2o</code> records which (<code>nex_ipcc_2019</code>,
+<code>nex_ipcc_2019_refinement</code>, <code>nex_ipcc_2006</code> or <code>nex_as_shipped</code>). On
+FAOSTAT 2020 heads the 2019 hybrid lowers Tier 1 N excretion from 144.9
+to 126.3 Tg N and Tier 1 manure N2O from 2.151 to 1.962 Tg when
+<code>nex_missing = "as_shipped"</code> explicitly permits the missing geese and
+regional buffalo coefficients in that population.</p>
 <p><code>mms_shares</code> selects which half of <a href="regional_mms_distribution.html">regional_mms_distribution</a> the
 split is read from: <code>"gleam_2_0"</code> (default) is the GLEAM 2.0 Supplement
 S1 Tab. 4.2-4.11 ingest, <code>"placeholder"</code> the unsourced table it replaced

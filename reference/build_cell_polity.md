@@ -20,7 +20,8 @@ build_cell_polity(
   version = NULL,
   example = FALSE,
   year = NULL,
-  reporting_areas = NULL
+  reporting_areas = NULL,
+  containment_overlap = c("abort", "carve_children")
 )
 ```
 
@@ -60,14 +61,41 @@ build_cell_polity(
 
 - reporting_areas:
 
-  Required with `year`: the area codes carrying national data in `year`,
-  in the code space `area_key` selects.
+  Required with `year`: the area codes (or character polity codes)
+  carrying national data in `year`, in the code space `area_key`
+  selects.
+
+- containment_overlap:
+
+  How year-aware builds handle active
+  [polity_containment](https://eduaguilera.github.io/whep/reference/polity_containment.md)
+  overlaps in `reporting_areas`:
+
+  - `"abort"` (default): enforces the Policy 13 containment conflict
+    guard bit-for-bit, aborting with class
+    `whep_error_containment_overlap` in polity-native mode whenever both
+    a container and an active descendant appear in `year`.
+
+  - `"carve_children"`: opt-in mass-conserving carving. Keeps full child
+    territory on shared cells, subtracts active contained children's
+    land and territory from overlapping parents (transitively reduced
+    per cell, clamped at zero), emits a typed warning of class
+    `whep_containment_overlap_carved` naming carved pairs whenever
+    overlaps are active, stamps
+    `method_containment_overlap = "carve_children"` on the output, and
+    attaches the per-pair summary in the `"containment_carved"`
+    attribute. Requires `year`. Use
+    [`diagnose_containment_overlap()`](https://eduaguilera.github.io/whep/reference/diagnose_containment_overlap.md)
+    to inspect active collisions offline.
 
 ## Value
 
-A tibble with `lon`, `lat`, `area_code`, `polity_frac` and
-`cell_area_ha`. With `year` it also carries `cell_area_frac`,
-`polity_rule` and `method_cell_polity` (`"year_aware"`).
+A tibble with `lon`, `lat`, `area_code` (or `polity_code` when
+`reporting_areas` is character), `polity_frac` and `cell_area_ha`. With
+`year` it also carries `cell_area_frac`, `polity_rule` and
+`method_cell_polity` (`"year_aware"`). Under
+`containment_overlap = "carve_children"`, also includes
+`method_containment_overlap` (`"carve_children"`).
 
 ## Which area code the grid is keyed on
 
@@ -178,6 +206,11 @@ carried too, with the same value), rather than the crosswalk's subcell
 count. The land of a polity with no area code stays in the denominator,
 so it is never handed to a neighbour. `cell_area_ha` keeps the latitude
 formula of the year-invariant path.
+
+## See also
+
+[`diagnose_containment_overlap()`](https://eduaguilera.github.io/whep/reference/diagnose_containment_overlap.md)
+for auditing active containment overlaps offline.
 
 ## Examples
 

@@ -58,6 +58,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/balance_ras.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/benchmark_driver_candidates.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/benchmark_panel_model.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/benchmark_trade_mirror.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/biomass_coefs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_ag_land_support.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_allocation_layer.html</loc></url>
@@ -185,6 +186,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/cft_mapping.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_arable_composition.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_crop_area_coverage.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/check_excretion_faostat_floor.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_extent_jumps.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_fodder_land_share.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_footprint_conservation.html</loc></url>
@@ -245,14 +247,19 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_admin_livestock_drops.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_balance_truncation.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_containment_overlap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_french_dom_crop_gap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_grass_shortage.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_grid_polity_shift.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_ipcc_2019_divergence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_irrig_rf_coverage.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_other_birds_gap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_regime_ratio_divergence.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_soc_depth_profile.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_zero_fills.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_zero_stock_effect.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/disaggregate_benchmark_series.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/disaggregate_ussr.html</loc></url>
@@ -284,6 +291,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/get_carcass_dressing_pct.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_crop_land_extension.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_feed_intake.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/get_ipcc_2019_refinement_coefs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_live_animal_nutrients.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_livestock_cbs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_polity_geometries.html</loc></url>
@@ -513,6 +521,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/splice_panel_sources.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/split_manure_management.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/split_regime_yield.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/split_soc_inputs_by_depth.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/stamp_inputs_supplied.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/subsoil_no3_reduction.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/summarise_conservation.html</loc></url>

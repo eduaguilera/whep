@@ -58,6 +58,9 @@ calibration, and exact bounded Stone-Byron balance reconciliation.
   : Read the canonical flag-reliability prior registry
 - [`read_structural_zeros()`](https://eduaguilera.github.io/whep/reference/read_structural_zeros.md)
   : Read the documented structural-zero and not-applicable domain rules
+- [`diagnose_zero_fills()`](https://eduaguilera.github.io/whep/reference/diagnose_zero_fills.md)
+  : Diagnose structural zeros and undocumented zero-fills in panel
+  tables
 - [`validate_imputation_registries()`](https://eduaguilera.github.io/whep/reference/validate_imputation_registries.md)
   : Validate cross-registry integrity of the WHEP imputation registries
 - [`default_flag_reliability()`](https://eduaguilera.github.io/whep/reference/default_flag_reliability.md)
@@ -102,6 +105,8 @@ calibration, and exact bounded Stone-Byron balance reconciliation.
   sheets.
 - [`reconcile_trade_matrix()`](https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.md)
   : Reconcile bilateral trade mirrors and world trade balances
+- [`benchmark_trade_mirror()`](https://eduaguilera.github.io/whep/reference/benchmark_trade_mirror.md)
+  : Benchmark bilateral trade mirror reconciliation on masked flows
 
 ## Spatialization
 
@@ -128,6 +133,9 @@ comparison.
   : Map irrigated-to-rainfed CFT ratios onto crop items
 - [`diagnose_irrig_rf_coverage()`](https://eduaguilera.github.io/whep/reference/diagnose_irrig_rf_coverage.md)
   : Diagnose irrigated-to-rainfed ratio coverage across crop items
+- [`diagnose_grid_polity_shift()`](https://eduaguilera.github.io/whep/reference/diagnose_grid_polity_shift.md)
+  : Diagnose area shifts and polity coverage between centroid and
+  fraction grids
 - [`read_glw_density()`](https://eduaguilera.github.io/whep/reference/read_glw_density.md)
   : Read GLW3 gridded livestock counts on WHEP's 0.5-degree grid
 - [`admin_shares_prototype()`](https://eduaguilera.github.io/whep/reference/admin_shares_prototype.md)
@@ -647,6 +655,10 @@ its observational benchmark.
 
 - [`build_carbon_balance()`](https://eduaguilera.github.io/whep/reference/build_carbon_balance.md)
   : Build the historical gridded soil-organic-carbon balance.
+- [`split_soc_inputs_by_depth()`](https://eduaguilera.github.io/whep/reference/split_soc_inputs_by_depth.md)
+  : Partition soil carbon inputs across depth horizons.
+- [`diagnose_soc_depth_profile()`](https://eduaguilera.github.io/whep/reference/diagnose_soc_depth_profile.md)
+  : Diagnose topsoil-fraction and subsoil-depth SOC sensitivity.
 - [`read_luh2_landuse()`](https://eduaguilera.github.io/whep/reference/read_luh2_landuse.md)
   : Read gridded yearly LUH2 land-use-class fractions and areas.
 - [`read_lpjml_crop_cover()`](https://eduaguilera.github.io/whep/reference/read_lpjml_crop_cover.md)
@@ -825,6 +837,9 @@ Add name columns in dataframes from their codes or viceversa.
   : Find rows attributed to a polity not live in the row's year
 - [`polity_mapping_provenance()`](https://eduaguilera.github.io/whep/reference/polity_mapping_provenance.md)
   : Report which authority a row's territorial identity rests on
+- [`diagnose_containment_overlap()`](https://eduaguilera.github.io/whep/reference/diagnose_containment_overlap.md)
+  : Diagnose active territorial containment overlaps in reporting polity
+  sets
 - [`add_area_code()`](https://eduaguilera.github.io/whep/reference/add_area_code.md)
   : Get area codes from area names
 - [`add_area_name()`](https://eduaguilera.github.io/whep/reference/add_area_name.md)
@@ -1343,62 +1358,103 @@ methods for enteric methane, manure methane, and manure nitrous oxide.
 
 - [`prepare_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/prepare_livestock_emissions.md)
   : Prepare production data for livestock emission calculations.
+
 - [`get_carcass_dressing_pct()`](https://eduaguilera.github.io/whep/reference/get_carcass_dressing_pct.md)
   : Retrieve carcass dressing percentages by species and polity.
+
 - [`calculate_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_livestock_emissions.md)
   : Calculate all livestock emissions.
+
 - [`build_gridded_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/build_gridded_livestock_emissions.md)
   : Build per-cell livestock greenhouse-gas emissions.
+
 - [`build_cell_climate_zone()`](https://eduaguilera.github.io/whep/reference/build_cell_climate_zone.md)
   : Build the per-cell IPCC climate zone from CRU mean annual
   temperature.
+
 - [`build_cell_moisture_regime()`](https://eduaguilera.github.io/whep/reference/build_cell_moisture_regime.md)
   : Build the IPCC 2019 wet/dry moisture regime of WHEP's crop land.
+
 - [`livestock_emissions_to_kt()`](https://eduaguilera.github.io/whep/reference/livestock_emissions_to_kt.md)
   : Convert IPCC per-animal livestock emissions from kilograms to
   kilotonnes.
+
 - [`calculate_enteric_ch4()`](https://eduaguilera.github.io/whep/reference/calculate_enteric_ch4.md)
   : Calculate enteric methane emissions.
+
 - [`calculate_manure_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_manure_emissions.md)
   : Calculate manure emissions (CH4 + N2O).
+
 - [`manure_engine_options`](https://eduaguilera.github.io/whep/reference/manure_engine_options.md)
   : Manure engine options
+
 - [`get_typical_animal_mass()`](https://eduaguilera.github.io/whep/reference/get_typical_animal_mass.md)
   : Get typical animal mass by live-animal item and IPCC region.
+
 - [`estimate_n_excretion()`](https://eduaguilera.github.io/whep/reference/estimate_n_excretion.md)
   : Estimate livestock nitrogen, carbon and volatile-solids excretion.
+
+- [`get_ipcc_2019_refinement_coefs()`](https://eduaguilera.github.io/whep/reference/get_ipcc_2019_refinement_coefs.md)
+  : Return verified IPCC 2019 Refinement Tier 1 livestock coefficients
+
+- [`diagnose_ipcc_2019_divergence()`](https://eduaguilera.github.io/whep/reference/diagnose_ipcc_2019_divergence.md)
+  :
+
+  Diagnose divergence between legacy `ipcc_2019_*` datasets and 2019
+  Refinement
+
+- [`check_excretion_faostat_floor()`](https://eduaguilera.github.io/whep/reference/check_excretion_faostat_floor.md)
+  : Check WHEP N excretion against FAOSTAT element 72538 and
+  pasture-residual floor
+
 - [`get_live_animal_nutrients()`](https://eduaguilera.github.io/whep/reference/get_live_animal_nutrients.md)
   : Return live-animal whole-body nutrient composition
+
 - [`check_live_animal_n_retention()`](https://eduaguilera.github.io/whep/reference/check_live_animal_n_retention.md)
   : Cross-check live-animal nitrogen retention by mass balance
+
 - [`get_reindeer_ipcc_coefs()`](https://eduaguilera.github.io/whep/reference/get_reindeer_ipcc_coefs.md)
   : Return IPCC default coefficients for domesticated reindeer
+
 - [`check_reindeer_item1171_overlap()`](https://eduaguilera.github.io/whep/reference/check_reindeer_item1171_overlap.md)
   : Check reindeer herd counts for overlap with FAOSTAT item 1171
+
 - [`diagnose_other_birds_gap()`](https://eduaguilera.github.io/whep/reference/diagnose_other_birds_gap.md)
   : Diagnose omitted FAOSTAT "Other birds" (item 1083) livestock gap
+
 - [`split_manure_management()`](https://eduaguilera.github.io/whep/reference/split_manure_management.md)
   : Split livestock excretion across manure-management systems.
+
 - [`add_manure_bedding()`](https://eduaguilera.github.io/whep/reference/add_manure_bedding.md)
   : Add bedding carbon and nitrogen to the housed manure streams.
+
 - [`apply_management_losses()`](https://eduaguilera.github.io/whep/reference/apply_management_losses.md)
   : Apply IPCC manure-management losses to the collected manure streams.
+
 - [`build_livestock_nutrient_flows()`](https://eduaguilera.github.io/whep/reference/build_livestock_nutrient_flows.md)
   : Build livestock nutrient flows from realised feed intake.
+
 - [`allocate_manure_to_land()`](https://eduaguilera.github.io/whep/reference/allocate_manure_to_land.md)
   : Allocate field-available manure to cropland and grassland by crop.
+
 - [`summarize_manure_fates()`](https://eduaguilera.github.io/whep/reference/summarize_manure_fates.md)
   : Summarize manure allocation fates and reconcile total mass.
+
 - [`allocate_manure_transport()`](https://eduaguilera.github.io/whep/reference/allocate_manure_transport.md)
   : Spill surplus manure to neighbouring cells with spare capacity.
+
 - [`estimate_energy_demand()`](https://eduaguilera.github.io/whep/reference/estimate_energy_demand.md)
   : Estimate energy demand (Gross Energy) - Tier 2
+
 - [`calculate_cohorts_systems()`](https://eduaguilera.github.io/whep/reference/calculate_cohorts_systems.md)
   : Calculate cohort and production system distribution.
+
 - [`calculate_uncertainty_bounds()`](https://eduaguilera.github.io/whep/reference/calculate_uncertainty_bounds.md)
   : Calculate uncertainty bounds for livestock emissions.
+
 - [`build_animal_mass_index()`](https://eduaguilera.github.io/whep/reference/build_animal_mass_index.md)
   : Build a time-varying animal-mass index from carcass-weight series
+
 - [`scale_animal_mass_by_year()`](https://eduaguilera.github.io/whep/reference/scale_animal_mass_by_year.md)
   : Scale constant animal mass by a time-varying live-weight index
 
