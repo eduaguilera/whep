@@ -186,7 +186,31 @@ build_sjos_nitrogen <- function(
   non_fbs = c("keep", "exclude"),
   example = FALSE
 ) {
+  if (!rlang::is_bool(example)) {
+    cli::cli_abort("{.arg example} must be {.code TRUE} or {.code FALSE}.")
+  }
+  if (!rlang::is_bool(country_table)) {
+    cli::cli_abort(
+      "{.arg country_table} must be {.code TRUE} or {.code FALSE}."
+    )
+  }
+  surplus_method <- rlang::arg_match(
+    surplus_method,
+    c("harvest_removal", "full_balance")
+  )
+  boundary_land_use <- rlang::arg_match(
+    boundary_land_use,
+    c("ara", "all", "igl")
+  )
   grassland_split <- rlang::arg_match(grassland_split)
+  nh3_source <- rlang::arg_match(
+    nh3_source,
+    c("soil", "total_agricultural")
+  )
+  footprint_category <- rlang::arg_match(
+    footprint_category,
+    c("exceedance", "within_boundary", "production")
+  )
   nourishment_thresholds <- rlang::arg_match(nourishment_thresholds)
   negative_critical <- rlang::arg_match(negative_critical)
   non_fbs <- rlang::arg_match(non_fbs)
@@ -201,17 +225,13 @@ build_sjos_nitrogen <- function(
        no band to return."
     )
   }
-  data <- if (isTRUE(example)) .sjos_n_example_data() else data
+  band_opts <- .sjos_band_options(nourishment_band)
+  if (!example && (!is.list(data) || is.data.frame(data))) {
+    cli::cli_abort("{.arg data} must be a named list of input tables.")
+  }
+  data <- if (example) .sjos_n_example_data() else data
   entered <- .sjos_enter_data(data)
   data <- entered$data
-  # `[[` not `$`: `data$population` partially matches `data$population_age`
-  # when the caller left `population` out, and would divide by the age table.
-  method_population <- if (is.null(data[["population"]])) {
-    "read_population"
-  } else {
-    "supplied"
-  }
-  data$population <- data[["population"]] %||% .sjos_read_population(data)
   opts <- list(
     surplus_method = surplus_method,
     boundary_land_use = boundary_land_use,
@@ -220,17 +240,30 @@ build_sjos_nitrogen <- function(
     nh3_source = nh3_source,
     footprint_category = footprint_category,
     nourishment_thresholds = nourishment_thresholds,
-    nourishment_band = .sjos_band_options(nourishment_band),
-    country_table = isTRUE(country_table),
+    nourishment_band = band_opts,
+    country_table = country_table,
     beyond_share_cut = beyond_share_cut,
     non_fbs = non_fbs,
-    example = isTRUE(example)
+    example = example
   )
-  surplus <- calculate_n_surplus(data$balance, method = opts$surplus_method)
+  surplus <- calculate_n_surplus(
+    data[["balance"]],
+    method = opts$surplus_method
+  )
   boundary <- .sjos_boundary_surplus(surplus, data, opts)
+  # `[[` not `$`: `data$population` partially matches `data$population_age`
+  # when the caller left `population` out, and would divide by the age table.
+  method_population <- if (is.null(data[["population"]])) {
+    "read_population"
+  } else {
+    "supplied"
+  }
+  data[["population"]] <- data[["population"]] %||%
+    .sjos_read_population(data, include_scatter = "scatter" %in% include)
   axis <- .sjos_nourishment(data, opts)
   nourishment <- axis$table
-  sjos_class <- classify_sjos_n(boundary$country, nourishment)
+  sjos_class <- classify_sjos_n(boundary$country, nourishment) |>
+    whep_carry_access(boundary$country, nourishment)
   # Each optional element is built only when included, so its inputs are only
   # needed then; the order of the result stays the same either way.
   out <- list(
@@ -289,11 +322,37 @@ build_sjos_nitrogen <- function(
 
 # ---- Private helpers -------------------------------------------------------
 
+# Convert data.table inputs to plain tibbles at Boundary 1 without mutating
+# caller memory or leaking `.internal.selfref`, preserving restricted access.
+.sjos_as_tibble <- function(x) {
+  if (!data.table::is.data.table(x)) {
+    return(x)
+  }
+  tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x)) |>
+    whep_carry_access(x)
+}
+
+.sjos_normalize_tables <- function(data) {
+  if (length(data) == 0L) {
+    return(data)
+  }
+  purrr::imap(data, \(val, nm) {
+    if (data.table::is.data.table(val)) {
+      return(.sjos_as_tibble(val))
+    }
+    if (nm %in% c("critical_loads", "grassland") && is.list(val)) {
+      return(purrr::map(val, .sjos_as_tibble))
+    }
+    val
+  })
+}
+
 # Boundary-1 entry/exit normalisers for legacy `area_code` inputs (including
 # `example = TRUE` fixtures in R/toy_examples.R) so all internal SJOS-N
 # helpers operate strictly on `polity_code`.
 .sjos_enter_data <- function(data) {
-  slots <- c(
+  data <- .sjos_normalize_tables(data)
+  core_slots <- c(
     "balance",
     "cbs_food",
     "n_inputs",
@@ -306,15 +365,24 @@ build_sjos_nitrogen <- function(
     "cattle_heads",
     "ruminant_heads"
   )
+  aux_slots <- c(
+    "habitual_cv",
+    "dispersion",
+    "protein_supply",
+    "fbs_coverage"
+  )
+  slots <- c(core_slots, aux_slots)
   entered <- purrr::map(
     rlang::set_names(slots),
     \(nm) if (.nb_has_geo_key(data[[nm]])) .nb_enter_polity(data[[nm]])
   ) |>
     purrr::compact()
   data[names(entered)] <- purrr::map(entered, "data")
-  had_polity <- any(purrr::map_lgl(entered, \(e) !isTRUE(e$legacy)))
+  core_entered <- entered[intersect(names(entered), core_slots)]
+  ref_entered <- if (length(core_entered) > 0L) core_entered else entered
+  had_polity <- any(purrr::map_lgl(ref_entered, \(e) !isTRUE(e$legacy)))
   is_legacy <- !had_polity &&
-    any(purrr::map_lgl(entered, \(e) isTRUE(e$legacy)))
+    any(purrr::map_lgl(ref_entered, \(e) isTRUE(e$legacy)))
   maps <- purrr::map(entered, "map")
   list(
     data = data,
@@ -325,33 +393,36 @@ build_sjos_nitrogen <- function(
 
 .sjos_exit_tbl <- function(x, entered) {
   if (!is.data.frame(x) || !rlang::has_name(x, "polity_code")) {
-    return(x)
+    return(.sjos_as_tibble(x))
   }
-  had_rep <- rlang::has_name(x, "reporting_polity_code") &&
-    !rlang::has_name(x, "polity_area_code")
-  out <- .nb_exit_polity(x, entered)
+  x_tbl <- .sjos_as_tibble(x)
+  had_rep <- rlang::has_name(x_tbl, "reporting_polity_code") &&
+    !rlang::has_name(x_tbl, "polity_area_code")
+  out <- .nb_exit_polity(x_tbl, entered)
   if (had_rep) {
     out <- out |>
       dplyr::select(-dplyr::any_of(.reporting_polity_cols())) |>
       .add_reporting_polity_columns()
   }
-  out
+  whep_carry_access(out, x)
 }
 
 .sjos_exit_fp_col <- function(fp, pol_col, area_col, entered) {
   if (!rlang::has_name(fp, pol_col)) {
     return(fp)
   }
-  .nb_exit_polity(fp, entered, polity_col = pol_col, area_col = area_col)
+  .nb_exit_polity(fp, entered, polity_col = pol_col, area_col = area_col) |>
+    whep_carry_access(fp)
 }
 
 .sjos_exit_fp <- function(fp, entered) {
   if (!is.data.frame(fp)) {
     return(fp)
   }
-  fp |>
+  .sjos_as_tibble(fp) |>
     .sjos_exit_fp_col("target_polity_code", "target_area", entered) |>
-    .sjos_exit_fp_col("origin_polity_code", "origin_area", entered)
+    .sjos_exit_fp_col("origin_polity_code", "origin_area", entered) |>
+    whep_carry_access(fp)
 }
 
 .sjos_exit_result <- function(out, entered) {
@@ -381,12 +452,18 @@ build_sjos_nitrogen <- function(
     )
   }
   if (!is.null(out$country_table)) {
-    out$country_table$country <- .sjos_exit_tbl(
-      out$country_table$country,
-      entered
-    ) |>
-      dplyr::arrange(.data$year, .data$area_code)
-    out$country_table$grid <- .sjos_exit_tbl(out$country_table$grid, entered)
+    ctry <- .sjos_exit_tbl(out$country_table$country, entered)
+    if (is.data.frame(ctry) && rlang::has_name(ctry, "area_code")) {
+      ctry <- dplyr::arrange(ctry, .data$year, .data$area_code) |>
+        whep_carry_access(ctry)
+    }
+    out$country_table$country <- ctry
+    if (!is.null(out$country_table$grid)) {
+      out$country_table$grid <- .sjos_exit_tbl(
+        out$country_table$grid,
+        entered
+      )
+    }
   }
   if (!is.null(out$footprint)) {
     out$footprint$fp_all <- .sjos_exit_fp(out$footprint$fp_all, entered)
@@ -401,18 +478,25 @@ build_sjos_nitrogen <- function(
 # bands. `data$ag_land` is read from the land-support builder only when it is
 # not injected, like the population.
 .sjos_country_table <- function(grid, surplus, data, nourishment, opts) {
-  build_n_boundary_country(
+  ag_land <- data[["ag_land"]] %||%
+    build_ag_land_support(years = unique(surplus$year))
+  nour_keys <- dplyr::distinct(
+    nourishment,
+    .data$year,
+    .data$polity_code,
+    .data$nourish
+  ) |>
+    whep_carry_access(nourishment)
+  res <- build_n_boundary_country(
     exceedance = grid,
     surplus = surplus,
-    ag_land = data[["ag_land"]] %||%
-      build_ag_land_support(years = unique(surplus$year)),
-    nourishment = dplyr::distinct(
-      nourishment,
-      .data$year,
-      .data$polity_code,
-      .data$nourish
-    ),
+    ag_land = ag_land,
+    nourishment = nour_keys,
     beyond_share_cut = opts$beyond_share_cut
+  )
+  purrr::map(
+    res,
+    \(x) whep_carry_access(x, grid, surplus, ag_land, nourishment)
   )
 }
 
@@ -421,7 +505,9 @@ build_sjos_nitrogen <- function(
 # without it. Stamped on the returned tables only: the classification passed
 # to the footprint keeps the column set classify_sjos_n() produces.
 .sjos_stamp_critical <- function(x, opts) {
-  dplyr::mutate(x, negative_critical = .env$opts$negative_critical)
+  .sjos_as_tibble(x) |>
+    dplyr::mutate(negative_critical = .env$opts$negative_critical) |>
+    whep_carry_access(x)
 }
 
 # The one denominator both per-capita axes divide by (#484): the nourishment
@@ -430,11 +516,74 @@ build_sjos_nitrogen <- function(
 # read_population()'s own default composition rather than choosing one here,
 # so the choice of source lives in one place (#1133) and a caller who wants
 # another injects `data$population`.
-.sjos_read_population <- function(data) {
-  years <- sort(unique(c(data$cbs_food$year, data$n_inputs$year)))
-  read_population(years = years) |>
+.sjos_read_population <- function(data, include_scatter = TRUE) {
+  cbs_food <- data[["cbs_food"]]
+  n_inputs <- if (isTRUE(include_scatter)) data[["n_inputs"]] else NULL
+  cbs_years <- if (is.data.frame(cbs_food)) cbs_food[["year"]] else NULL
+  ni_years <- if (is.data.frame(n_inputs)) n_inputs[["year"]] else NULL
+  raw_years <- c(cbs_years, ni_years)
+  years <- if (is.numeric(raw_years)) {
+    sort(unique(as.integer(raw_years[is.finite(raw_years)])))
+  } else {
+    integer()
+  }
+  if (length(years) == 0L) {
+    if (!is.data.frame(cbs_food) && !is.data.frame(n_inputs)) {
+      cli::cli_abort(
+        "{.field data$cbs_food} must be a data frame to resolve population
+         years."
+      )
+    }
+    return(
+      tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        population = numeric()
+      ) |>
+        whep_carry_access(cbs_food, n_inputs)
+    )
+  }
+  pop <- read_population(years = years)
+  pop |>
     .ensure_polity_key() |>
-    dplyr::select("year", "polity_code", "population")
+    dplyr::select("year", "polity_code", "population") |>
+    whep_carry_access(pop)
+}
+
+# Validate that `surplus` resolves to one explicit finite integer year before
+# triggering any disk reads or boundary calculations.
+.sjos_actual_year <- function(surplus) {
+  raw <- if (is.data.frame(surplus)) surplus[["year"]] else NULL
+  if (is.null(raw)) {
+    cli::cli_abort(
+      "The SJOS-N driver requires one explicit actual-pressure year per run."
+    )
+  }
+  if (is.numeric(raw) && any(is.nan(raw))) {
+    cli::cli_abort(
+      "The SJOS-N driver requires finite integer actual-pressure years."
+    )
+  }
+  non_na <- raw[!is.na(raw)]
+  if (
+    !is.numeric(non_na) ||
+      any(
+        !is.finite(non_na) |
+          non_na != trunc(non_na) |
+          abs(non_na) > .Machine$integer.max
+      )
+  ) {
+    cli::cli_abort(
+      "The SJOS-N driver requires finite integer actual-pressure years."
+    )
+  }
+  years <- unique(as.integer(non_na))
+  if (length(years) != 1L) {
+    cli::cli_abort(
+      "The SJOS-N driver requires one explicit actual-pressure year per run."
+    )
+  }
+  years
 }
 
 # The surplus-mode boundary at both grid (the per-crop map table Module 4 keys
@@ -443,8 +592,15 @@ build_sjos_nitrogen <- function(
 # via `.nbx_resolve()` so both resolutions are guaranteed identical without
 # running `build_n_boundary_exceedance()` twice.
 .sjos_boundary_surplus <- function(surplus, data, opts) {
+  .sjos_actual_year(surplus)
   grassland <- .sjos_resolve_grassland(surplus, data, opts)
-  grid <- .sjos_exceedance(surplus, data, opts, "grid", grassland)
+  grid <- .sjos_exceedance(surplus, data, opts, "grid", grassland) |>
+    whep_carry_access(
+      surplus,
+      data[["critical"]],
+      data[["critical_binding"]],
+      grassland
+    )
   list(
     grid = grid,
     country = .sjos_country_from_grid(grid, surplus)
@@ -453,16 +609,17 @@ build_sjos_nitrogen <- function(
 
 .sjos_country_from_grid <- function(grid, surplus) {
   if (!is.data.frame(grid) || ncol(grid) == 0L) {
-    return(grid)
+    return(.sjos_as_tibble(grid))
   }
+  grid_tbl <- .sjos_as_tibble(grid)
   entered <- if (
-    rlang::has_name(grid, "area_code") &&
-      !rlang::has_name(grid, "polity_code") &&
-      rlang::has_name(grid, "year")
+    rlang::has_name(grid_tbl, "area_code") &&
+      !rlang::has_name(grid_tbl, "polity_code") &&
+      rlang::has_name(grid_tbl, "year")
   ) {
-    .nb_enter_polity(grid)
+    .nb_enter_polity(grid_tbl)
   } else {
-    list(data = grid, legacy = FALSE, map = NULL)
+    list(data = grid_tbl, legacy = FALSE, map = NULL)
   }
   out <- .nbx_resolve(entered$data, "country")
   out <- .nb_exit_polity(out, entered)
@@ -478,19 +635,14 @@ build_sjos_nitrogen <- function(
 # "all"`, so passing them through for `"ara"`/`"igl"` triggers no extra read
 # and changes nothing.
 .sjos_exceedance <- function(surplus, data, opts, resolution, grassland) {
-  years <- unique(surplus$year[!is.na(surplus$year)])
-  if (length(years) != 1L) {
-    cli::cli_abort(
-      "The SJOS-N driver requires one explicit actual-pressure year per run."
-    )
-  }
+  actual_year <- .sjos_actual_year(surplus)
   build_n_boundary_exceedance(
     surplus = surplus,
     critical = data[["critical"]],
     land_use = opts$boundary_land_use,
     resolution = resolution,
     metric = "surplus",
-    actual_year = as.integer(years),
+    actual_year = actual_year,
     critical_reference_year = 2010L,
     grassland_split = opts$grassland_split,
     grassland = grassland %||% list(classes = NULL, extensive_budget = NULL),
@@ -526,6 +678,21 @@ build_sjos_nitrogen <- function(
 # without data$critical there is nothing to match ara/igl to, so this aborts
 # rather than reading a default that could silently disagree with the "all"
 # layer already in use.
+.sjos_single_meta <- function(df, col) {
+  vals <- unique(df[[col]])
+  if (
+    length(vals) != 1L ||
+      !is.character(vals) ||
+      is.na(vals) ||
+      !nzchar(vals)
+  ) {
+    cli::cli_abort(
+      "{.field critical${col}} must have one single non-missing value."
+    )
+  }
+  vals
+}
+
 .sjos_grassland_inputs <- function(surplus, data) {
   critical <- data[["critical"]]
   if (is.null(critical)) {
@@ -543,16 +710,16 @@ build_sjos_nitrogen <- function(
     )
   }
   .check_columns(critical, c("critical_var", "critical_threshold"), "critical")
-  var <- unique(critical$critical_var)
-  threshold <- unique(critical$critical_threshold)
+  var <- .sjos_single_meta(critical, "critical_var")
+  threshold <- .sjos_single_meta(critical, "critical_threshold")
   # Same method as data$critical: build_n_boundary_exceedance() refuses to
   # mix a deposited and a recomputed surface in one cell (#1291).
   method <- if (rlang::has_name(critical, "method_critical_n")) {
-    unique(critical$method_critical_n)
+    .sjos_single_meta(critical, "method_critical_n")
   } else {
     "archive"
   }
-  years <- sort(unique(surplus$year[!is.na(surplus$year)]))
+  years <- .sjos_actual_year(surplus)
   root <- .critn_root_path(.resolve_critical_n_dir(NULL))
   list(
     classes = build_grassland_intensity_classes(years),
@@ -578,13 +745,20 @@ build_sjos_nitrogen <- function(
 # loss to its medium-specific critical load. The manure-management ammonia (only
 # read for nh3_source = "total_agricultural") is forwarded as a focused list.
 .sjos_boundary_pathway <- function(data, opts) {
+  bal <- data[["balance"]]
+  loads <- data[["critical_loads"]]
+  manure <- data[["manure_mgmt_nh3_n_t"]]
+  used_manure <- if (identical(opts$nh3_source, "total_agricultural")) {
+    manure
+  }
   build_n_pathway_exceedance(
-    balance = data$balance,
-    critical_loads = data$critical_loads,
+    balance = bal,
+    critical_loads = loads,
     nh3_source = opts$nh3_source,
     resolution = "grid",
-    data = list(manure_mgmt_nh3_n_t = data$manure_mgmt_nh3_n_t)
-  )
+    data = list(manure_mgmt_nh3_n_t = manure)
+  ) |>
+    whep_carry_access(bal, loads, used_manure)
 }
 
 # The nourishment "just" axis: per-capita food supply normalized to the adequacy
@@ -603,10 +777,22 @@ build_sjos_nitrogen <- function(
 #
 # Returns the normalized axis as `table` and the band it was classified
 # against as `band` (NULL under the flat pair).
+.sjos_food_data <- function(data) {
+  keys <- c(
+    "cbs_food",
+    "population",
+    "biomass_coefs",
+    "items_full",
+    "fbs_coverage",
+    "fbs_protein_density"
+  )
+  data[intersect(keys, names(data))]
+}
+
 .sjos_nourishment <- function(data, opts) {
   supply <- build_food_supply(
     method = "whep_native",
-    data = data,
+    data = .sjos_food_data(data),
     non_fbs = opts$non_fbs
   )
   if (opts$nourishment_thresholds == "flat") {
@@ -615,7 +801,8 @@ build_sjos_nitrogen <- function(
   }
   band <- .sjos_band(data, supply, opts$nourishment_band)
   list(
-    table = normalize_nourishment(supply, thresholds = band),
+    table = normalize_nourishment(supply, thresholds = band) |>
+      whep_carry_access(supply, band),
     band = band
   )
 }
@@ -626,9 +813,14 @@ build_sjos_nitrogen <- function(
 # through the SAME nutrition lookup rather than a parallel one.
 .sjos_band <- function(data, supply, band) {
   years <- sort(unique(supply$year))
-  population_age <- data$population_age %||%
+  population_age <- data[["population_age"]] %||%
     read_wpp_population(by = "age_sex", years = years)
-  protein_supply <- data$protein_supply %||% .sjos_protein_by_item(data)
+  protein_supply <- data[["protein_supply"]] %||% .sjos_protein_by_item(data)
+  dispersion <- data[["dispersion"]] %||%
+    build_intake_dispersion(
+      data = list(habitual_cv = data[["habitual_cv"]]) |> purrr::compact(),
+      years = years
+    )
   rlang::exec(
     build_nourishment_band,
     data = list(
@@ -639,17 +831,20 @@ build_sjos_nitrogen <- function(
         data = list(population_age = population_age),
         requirement = "safe"
       ),
-      dispersion = data$dispersion %||%
-        build_intake_dispersion(
-          data = list(habitual_cv = data$habitual_cv) |> purrr::compact(),
-          years = years
-        ),
+      dispersion = dispersion,
       loss_wedge = .sjos_wedge(protein_supply, band),
       quality = .sjos_quality(protein_supply, band),
       supply = supply
     ),
     !!!.sjos_opt(band, c("shortfall", "ceiling", "requirement_sd"))
-  )
+  ) |>
+    whep_carry_access(
+      supply,
+      population_age,
+      protein_supply,
+      dispersion,
+      data[["habitual_cv"]]
+    )
 }
 
 # The band's selectable options, validated by NAME only. Nothing is defaulted
@@ -660,6 +855,12 @@ build_sjos_nitrogen <- function(
 # where a silently ignored knob is worst -- the run completes, the numbers move
 # not at all, and the sweep is reported as showing insensitivity.
 .sjos_band_options <- function(band) {
+  if (!is.list(band) || is.data.frame(band)) {
+    cli::cli_abort("{.arg nourishment_band} must be a named list.")
+  }
+  if (length(band) == 0L) {
+    return(band)
+  }
   known <- c(
     "quality_method",
     "quality_variant",
@@ -669,12 +870,19 @@ build_sjos_nitrogen <- function(
     "ceiling",
     "requirement_sd"
   )
-  unknown <- setdiff(names(band) %||% rep("", length(band)), known)
+  nms <- names(band) %||% rep("", length(band))
+  unknown <- setdiff(nms, known)
   if (length(unknown) > 0L) {
     cli::cli_abort(c(
       "{.arg nourishment_band} has unknown option{?s} {.val {unknown}}.",
       i = "Known option{?s}: {.val {known}}."
     ))
+  }
+  dups <- unique(nms[duplicated(nms)])
+  if (length(dups) > 0L) {
+    cli::cli_abort(
+      "{.arg nourishment_band} has duplicate option{?s} {.val {dups}}."
+    )
   }
   band
 }
@@ -737,11 +945,23 @@ build_sjos_nitrogen <- function(
 # the wedge and the quality term are weighted on exactly the supply the band is
 # compared against.
 .sjos_protein_by_item <- function(data) {
-  joined <- data$cbs_food |>
+  cbs_food <- data[["cbs_food"]]
+  if (!is.data.frame(cbs_food)) {
+    cli::cli_abort("{.field data$cbs_food} must be a data frame.")
+  }
+  .check_columns(
+    cbs_food,
+    c("year", "polity_code", "item_cbs_code", "food_t"),
+    "data$cbs_food"
+  )
+  cbs_tbl <- .sjos_as_tibble(cbs_food)
+  items <- data[["items_full"]] %||% whep::items_full
+  coefs <- data[["biomass_coefs"]] %||% whep::biomass_coefs
+  joined <- cbs_tbl |>
     .food_join_nutrition(
       .food_nutrition_lookup(
-        data$items_full %||% whep::items_full,
-        data$biomass_coefs %||% whep::biomass_coefs,
+        .sjos_as_tibble(items),
+        .sjos_as_tibble(coefs),
         "edible_portion"
       )
     )
@@ -753,7 +973,7 @@ build_sjos_nitrogen <- function(
         item_cbs_code = joined$item_cbs_code[0L],
         protein_t = numeric()
       ) |>
-        whep_carry_access(data$cbs_food, joined)
+        whep_carry_access(cbs_food, items, coefs, joined)
     )
   }
   dt <- data.table::setDT(list(
@@ -776,19 +996,22 @@ build_sjos_nitrogen <- function(
     ),
     nrow = nrow(agg)
   ) |>
-    whep_carry_access(data$cbs_food, joined)
+    whep_carry_access(cbs_food, items, coefs, joined)
 }
 
 # The per-capita boundary-versus-nourishment scatter: country anthropogenic
 # reactive nitrogen per capita, normalized against the world per-capita
 # planetary boundary and joined to the same nourishment normalization.
 .sjos_scatter <- function(data, nourishment) {
-  data$n_inputs |>
-    build_n_percapita(population = data$population) |>
+  n_inputs <- data[["n_inputs"]]
+  population <- data[["population"]]
+  n_inputs |>
+    build_n_percapita(population = population) |>
     build_n_boundary_percapita(
       nourishment = nourishment,
-      population = data$population
-    )
+      population = population
+    ) |>
+    whep_carry_access(n_inputs, population, nourishment)
 }
 
 # The embodied-nitrogen trade footprint from the country exceedance. The
@@ -803,17 +1026,32 @@ build_sjos_nitrogen <- function(
   origin_classes,
   nourishment
 ) {
-  build_sjos_n_footprint(
+  io_model <- data[["io"]]
+  res <- build_sjos_n_footprint(
     exceedance = country_exc,
-    io = data$io,
+    io = io_model,
     category = opts$footprint_category,
     data = .sjos_fp_data(
       country_exc,
       data,
       opts,
       origin_classes,
-      dplyr::select(nourishment, "year", "polity_code", "nourish")
+      dplyr::select(nourishment, "year", "polity_code", "nourish") |>
+        whep_carry_access(nourishment)
     )
+  )
+  purrr::map(
+    res,
+    \(x) {
+      whep_carry_access(
+        x,
+        country_exc,
+        io_model,
+        data[["fp_flows"]],
+        origin_classes,
+        nourishment
+      )
+    }
   )
 }
 
@@ -832,11 +1070,11 @@ build_sjos_nitrogen <- function(
     origin_classes = origin_classes,
     target_classes = target_classes
   )
-  if (!is.null(data$io)) {
+  if (!is.null(data[["io"]])) {
     return(classes)
   }
-  if (rlang::has_name(data, "fp_flows")) {
-    return(c(list(fp_flows = data$fp_flows), classes))
+  if (!is.null(data[["fp_flows"]])) {
+    return(c(list(fp_flows = data[["fp_flows"]]), classes))
   }
   if (isTRUE(opts$example)) {
     return(c(
@@ -862,7 +1100,23 @@ build_sjos_nitrogen <- function(
 # (conservation) and the per-crop item_cbs_code survives into the footprint.
 .sjos_fp_flows_fixture <- function(country_exc, category) {
   ext <- build_n_exceedance_extension(country_exc, category = category)
-  dplyr::transmute(
+  if (
+    rlang::has_name(ext, "area_code") &&
+      !rlang::has_name(ext, "polity_code")
+  ) {
+    out <- dplyr::transmute(
+      ext,
+      year = .data$year,
+      origin_area = .data$area_code,
+      origin_item = .data$item_cbs_code,
+      target_area = .data$area_code,
+      target_fd = "food",
+      target_item = .data$item_cbs_code,
+      value = .data$impact_u
+    )
+    return(whep_carry_access(out, ext, country_exc))
+  }
+  out <- dplyr::transmute(
     ext,
     year = .data$year,
     origin_polity_code = .data$polity_code,
@@ -872,4 +1126,5 @@ build_sjos_nitrogen <- function(
     target_item = .data$item_cbs_code,
     value = .data$impact_u
   )
+  whep_carry_access(out, ext, country_exc)
 }

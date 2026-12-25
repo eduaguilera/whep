@@ -1045,3 +1045,745 @@ testthat::test_that(".sjos_boundary_surplus and .sjos_protein_by_item preserve p
   testthat::expect_identical(nrow(prot_r), 1L)
   testthat::expect_gt(prot_r$protein_t, 0)
 })
+
+# ---- Invariant audit & regression tests ------------------------------------
+
+.sjos_mark_restricted <- function(df) {
+  out <- whep::whep_carry_access(
+    dplyr::mutate(df, data_access = "restricted")
+  )
+  dplyr::select(out, -"data_access")
+}
+
+.sjos_native_fixture <- function() {
+  ex <- whep:::.sjos_n_example_data()
+  c(
+    ex,
+    list(
+      fp_flows = tibble::tribble(
+        ~year, ~origin_polity_code, ~origin_item, ~target_polity_code,
+        ~target_item, ~target_fd, ~value,
+        2010L, "ARM-1991-2025",     2511L,        "ARM-1991-2025",
+        2511L,        "food",     10,
+        2010L, "AFG-1919-2025",     2511L,        "AFG-1919-2025",
+        2511L,        "food",     5
+      ),
+      manure_mgmt_nh3_n_t = tibble::tribble(
+        ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year,
+        ~manure_mgmt_nh3_n_t,
+        0.25, 0.25, "ARM-1991-2025", 2511L,          2010L, 1.5
+      ),
+      fbs_coverage = tibble::tibble(
+        year = 2010L,
+        polity_code = c("ARM-1991-2025", "AFG-1919-2025")
+      )
+    )
+  )
+}
+
+testthat::test_that("invalid arguments fail fast offline without network hits", {
+  testthat::local_mocked_bindings(
+    read_population = function(...) {
+      testthat::fail("read_population() reached on invalid arguments")
+    },
+    read_wpp_population = function(...) {
+      testthat::fail("read_wpp_population() reached on invalid arguments")
+    },
+    read_habitual_cv = function(...) {
+      testthat::fail("read_habitual_cv() reached on invalid arguments")
+    }
+  )
+  d_ok <- .sjos_native_fixture()
+  d_nopop <- d_ok[setdiff(names(d_ok), "population")]
+
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(data = NULL),
+    "named list|list"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(data = "bad"),
+    "named list|list"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(data = tibble::tibble()),
+    "named list|list"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(data = list()),
+    "balance|Missing"
+  )
+
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(data = d_ok, example = NA),
+    "TRUE|FALSE|logical|bool"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(data = d_ok, example = "yes"),
+    "TRUE|FALSE|logical|bool"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(example = TRUE, country_table = NA),
+    "TRUE|FALSE|logical|bool"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(example = TRUE, country_table = "yes"),
+    "TRUE|FALSE|logical|bool"
+  )
+
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      example = TRUE,
+      boundary_land_use = c("ara", "all")
+    ),
+    "single string|must be"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      example = TRUE,
+      boundary_land_use = NA_character_
+    ),
+    "single string|must be|NA"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      example = TRUE,
+      nh3_source = "bogus",
+      include = character()
+    ),
+    "must be one of|bogus"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      example = TRUE,
+      footprint_category = "bogus",
+      include = character()
+    ),
+    "must be one of|bogus"
+  )
+
+  # Invalid options or missing balance abort before read_population() runs.
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      data = d_nopop,
+      nourishment_band = list(bad_knob = 1)
+    ),
+    "unknown option"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(data = d_nopop, surplus_method = "bogus"),
+    "must be one of|bogus"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(data = d_nopop, boundary_land_use = "bogus"),
+    "must be one of|bogus"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      data = d_nopop[setdiff(names(d_nopop), "balance")]
+    ),
+    "balance|Missing"
+  )
+})
+
+testthat::test_that(".sjos_band_options rejects non-lists and duplicate keys", {
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(example = TRUE, nourishment_band = NULL),
+    "list"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(example = TRUE, nourishment_band = 42),
+    "list"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(example = TRUE, nourishment_band = character(0)),
+    "list"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      example = TRUE,
+      nourishment_band = c(shortfall = 0.05)
+    ),
+    "list"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      example = TRUE,
+      nourishment_band = tibble::tibble(shortfall = 0.05)
+    ),
+    "list"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      example = TRUE,
+      nourishment_band = list(shortfall = 0.05, shortfall = 0.10)
+    ),
+    "duplicate"
+  )
+})
+
+testthat::test_that("exact list indexing prevents partial matching and NULL fp_flows", {
+  ex <- whep:::.sjos_n_example_data()
+
+  # `io_meta` must never match `data$io`, and explicit `fp_flows = NULL`
+  # must abort with the missing-footprint message.
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      data = c(ex, list(io_meta = list(note = "not_io")))
+    ),
+    "IO model or pre-traced flows"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(data = c(ex, list(fp_flows = NULL))),
+    "IO model or pre-traced flows"
+  )
+
+  # Sibling `*_extra` slots must never match optional `dispersion`,
+  # `protein_supply`, `items_full`, or `biomass_coefs`.
+  d_extra <- c(
+    .sjos_native_fixture(),
+    list(
+      dispersion_extra = "not_a_df",
+      protein_supply_extra = "not_a_df"
+    )
+  )
+  out_extra <- whep::build_sjos_nitrogen(
+    data = d_extra,
+    include = c("band", "footprint")
+  )
+  testthat::expect_gt(nrow(out_extra$nourishment_band), 0L)
+
+  d_items <- .sjos_native_fixture()
+  d_items$items_full <- NULL
+  d_items$items_full_extra <- "not_a_df"
+  out_items <- suppressWarnings(whep::build_sjos_nitrogen(
+    data = d_items,
+    include = character()
+  ))
+  testthat::expect_gt(nrow(out_items$nourishment), 0L)
+})
+
+testthat::test_that("data.table inputs run safely without mutation or selfref leaks", {
+  to_dt <- function(d) {
+    lapply(d, function(x) {
+      if (is.data.frame(x)) {
+        data.table::as.data.table(x)
+      } else if (is.list(x)) {
+        lapply(x, function(y) {
+          if (is.data.frame(y)) data.table::as.data.table(y) else y
+        })
+      } else {
+        x
+      }
+    })
+  }
+  snap_dt <- function(d) {
+    lapply(d, function(x) {
+      if (data.table::is.data.table(x)) {
+        data.table::copy(x)
+      } else if (is.list(x)) {
+        lapply(x, function(y) {
+          if (data.table::is.data.table(y)) data.table::copy(y) else y
+        })
+      } else {
+        x
+      }
+    })
+  }
+  assert_no_dt <- function(obj) {
+    if (is.data.frame(obj)) {
+      testthat::expect_s3_class(obj, "tbl_df")
+      testthat::expect_false(data.table::is.data.table(obj))
+      testthat::expect_null(attr(obj, ".internal.selfref"))
+    } else if (is.list(obj)) {
+      lapply(obj, assert_no_dt)
+    }
+  }
+
+  # Native polity_code with every input table as a data.table.
+  d_nat <- .sjos_native_fixture()
+  ref_nat <- suppressMessages(suppressWarnings(whep::build_sjos_nitrogen(
+    data = d_nat,
+    nh3_source = "total_agricultural",
+    country_table = TRUE,
+    include = c("pathway", "scatter", "footprint", "band")
+  )))
+  d_nat_dt <- to_dt(d_nat)
+  d_nat_snap <- snap_dt(d_nat_dt)
+  got_nat <- suppressMessages(suppressWarnings(whep::build_sjos_nitrogen(
+    data = d_nat_dt,
+    nh3_source = "total_agricultural",
+    country_table = TRUE,
+    include = c("pathway", "scatter", "footprint", "band")
+  )))
+  testthat::expect_identical(got_nat, ref_nat)
+  assert_no_dt(got_nat)
+  for (nm in names(d_nat_dt)) {
+    if (data.table::is.data.table(d_nat_dt[[nm]])) {
+      testthat::expect_identical(d_nat_dt[[nm]], d_nat_snap[[nm]])
+    }
+  }
+
+  # Legacy area_code with data.table inputs.
+  d_leg <- .sjos_nitrogen_test_data()
+  d_leg$ag_land <- tibble::tibble(area_code = 1L, year = 2010L, area_ha = 150)
+  ref_leg <- suppressMessages(suppressWarnings(whep::build_sjos_nitrogen(
+    data = d_leg,
+    country_table = TRUE,
+    include = c("pathway", "scatter", "footprint", "band")
+  )))
+  d_leg_dt <- to_dt(d_leg)
+  d_leg_snap <- snap_dt(d_leg_dt)
+  got_leg <- suppressMessages(suppressWarnings(whep::build_sjos_nitrogen(
+    data = d_leg_dt,
+    country_table = TRUE,
+    include = c("pathway", "scatter", "footprint", "band")
+  )))
+  testthat::expect_identical(got_leg, ref_leg)
+  assert_no_dt(got_leg)
+  for (nm in names(d_leg_dt)) {
+    if (data.table::is.data.table(d_leg_dt[[nm]])) {
+      testthat::expect_identical(d_leg_dt[[nm]], d_leg_snap[[nm]])
+    }
+  }
+
+  # Direct .sjos_country_from_grid() with a data.table grid.
+  grid_dt <- data.table::as.data.table(ref_nat$boundary_surplus$grid)
+  grid_snap <- data.table::copy(grid_dt)
+  ctry_dt <- whep:::.sjos_country_from_grid(grid_dt, ref_nat$surplus)
+  testthat::expect_identical(ctry_dt, ref_nat$boundary_surplus$country)
+  testthat::expect_identical(grid_dt, grid_snap)
+  assert_no_dt(ctry_dt)
+})
+
+testthat::test_that("restricted provenance propagates across all SJOS-N boundaries", {
+  d_base <- .sjos_native_fixture()
+  run_all <- function(d, nh3 = "soil", thr = "composed", inc = NULL) {
+    if (is.null(inc)) {
+      inc <- if (thr == "flat") {
+        c("pathway", "scatter", "footprint")
+      } else {
+        c("pathway", "scatter", "footprint", "band")
+      }
+    }
+    suppressMessages(suppressWarnings(whep::build_sjos_nitrogen(
+      data = d,
+      nh3_source = nh3,
+      nourishment_thresholds = thr,
+      country_table = TRUE,
+      include = inc
+    )))
+  }
+
+  # Public inputs remain unmarked ("unknown").
+  pub <- run_all(d_base)
+  testthat::expect_identical(whep::whep_data_access(pub), "unknown")
+
+  # Balance / critical -> surplus/boundary, sjos_class, footprint, country_table
+  for (slot in c("balance", "critical")) {
+    d <- d_base
+    d[[slot]] <- .sjos_mark_restricted(d[[slot]])
+    out <- run_all(d)
+    for (tbl in list(
+      out$boundary_surplus$grid,
+      out$boundary_surplus$country,
+      out$sjos_class,
+      out$footprint$fp_all,
+      out$footprint$fp_food,
+      out$footprint$target_class_diag,
+      out$country_table$country,
+      out$country_table$diagnostics
+    )) {
+      testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+    }
+  }
+
+  # Pathway-specific restricted inputs: critical_loads & manure_mgmt_nh3_n_t
+  d_cl <- d_base
+  d_cl$critical_loads$crit_nh3_emission <- .sjos_mark_restricted(
+    d_cl$critical_loads$crit_nh3_emission
+  )
+  out_cl <- run_all(d_cl)
+  testthat::expect_identical(
+    whep::whep_data_access(out_cl$boundary_pathway),
+    "restricted"
+  )
+
+  d_mm <- d_base
+  d_mm$manure_mgmt_nh3_n_t <- .sjos_mark_restricted(d_mm$manure_mgmt_nh3_n_t)
+  out_mm <- run_all(d_mm, nh3 = "total_agricultural")
+  testthat::expect_identical(
+    whep::whep_data_access(out_mm$boundary_pathway),
+    "restricted"
+  )
+
+  # Nourishment inputs -> nourishment, band, scatter, sjos_class, footprint,
+  # and both country_table tables (composed AND flat modes).
+  nour_slots <- c(
+    "cbs_food",
+    "population",
+    "population_age",
+    "habitual_cv",
+    "biomass_coefs",
+    "items_full",
+    "fbs_coverage"
+  )
+  for (slot in nour_slots) {
+    d <- d_base
+    d[[slot]] <- .sjos_mark_restricted(d[[slot]])
+    out <- run_all(d)
+    for (tbl in list(
+      out$nourishment,
+      out$nourishment_band,
+      out$scatter,
+      out$sjos_class,
+      out$footprint$fp_all,
+      out$footprint$fp_food,
+      out$footprint$target_class_diag,
+      out$country_table$country,
+      out$country_table$diagnostics
+    )) {
+      testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+    }
+  }
+
+  # Flat mode nourishment restricted propagation
+  d_flat <- d_base
+  d_flat$cbs_food <- .sjos_mark_restricted(d_flat$cbs_food)
+  out_flat <- run_all(d_flat, thr = "flat")
+  for (tbl in list(
+    out_flat$nourishment,
+    out_flat$scatter,
+    out_flat$sjos_class,
+    out_flat$footprint$fp_all,
+    out_flat$country_table$country,
+    out_flat$country_table$diagnostics
+  )) {
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+  }
+
+  # ag_land restricted -> country_table$country & diagnostics
+  d_ag <- d_base
+  d_ag$ag_land <- .sjos_mark_restricted(d_ag$ag_land)
+  out_ag <- run_all(d_ag)
+  testthat::expect_identical(
+    whep::whep_data_access(out_ag$country_table$country),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(out_ag$country_table$diagnostics),
+    "restricted"
+  )
+
+  # Legacy area_code exit preserves restricted provenance
+  d_leg <- .sjos_nitrogen_test_data()
+  d_leg$ag_land <- tibble::tibble(area_code = 1L, year = 2010L, area_ha = 150)
+  d_leg$cbs_food <- .sjos_mark_restricted(d_leg$cbs_food)
+  out_leg <- run_all(d_leg)
+  for (tbl in list(
+    out_leg$nourishment,
+    out_leg$nourishment_band,
+    out_leg$scatter,
+    out_leg$sjos_class,
+    out_leg$footprint$fp_all,
+    out_leg$country_table$country,
+    out_leg$country_table$diagnostics
+  )) {
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+  }
+})
+
+testthat::test_that(".sjos_enter_data normalizes habitual_cv and fbs_coverage on legacy area_code", {
+  ex <- whep:::.sjos_n_example_data()
+  to_unmapped <- function(df) {
+    df |>
+      dplyr::filter(.data$polity_code == "ARM-1991-2025") |>
+      dplyr::mutate(area_code = 99999L) |>
+      dplyr::select(-"polity_code")
+  }
+  d_unm <- list(
+    balance = to_unmapped(ex$balance),
+    critical = ex$critical,
+    critical_loads = ex$critical_loads,
+    cbs_food = to_unmapped(ex$cbs_food),
+    population = to_unmapped(ex$population),
+    population_age = to_unmapped(ex$population_age),
+    habitual_cv = to_unmapped(ex$habitual_cv),
+    n_inputs = to_unmapped(ex$n_inputs),
+    ag_land = to_unmapped(ex$ag_land),
+    biomass_coefs = ex$biomass_coefs,
+    items_full = ex$items_full,
+    fbs_coverage = tibble::tibble(year = 2010L, area_code = 99999L),
+    fp_flows = tibble::tribble(
+      ~year, ~origin_area, ~origin_item, ~target_area, ~target_item,
+      ~target_fd, ~value,
+      2010L, 99999L,       2511L,        99999L,       2511L,
+      "food",     10
+    )
+  )
+  out <- suppressMessages(whep::build_sjos_nitrogen(
+    data = d_unm,
+    country_table = TRUE,
+    include = c("pathway", "scatter", "footprint", "band")
+  ))
+  testthat::expect_identical(nrow(out$nourishment_band), 1L)
+  testthat::expect_true(is.finite(out$nourishment_band$floor_g_cap_day))
+  testthat::expect_false(anyNA(out$nourishment$nourish))
+  testthat::expect_identical(
+    out$nourishment$food_balance_source,
+    "fbs_anchored"
+  )
+})
+
+testthat::test_that("year and grassland-critical validation fails fast without warnings or disk reads", {
+  ex <- whep:::.sjos_n_example_data()
+  surp <- whep::calculate_n_surplus(ex$balance)
+  opts <- list(
+    boundary_land_use = "ara",
+    grassland_split = "none",
+    negative_critical = "keep"
+  )
+
+  for (bad_yr in list(Inf, -Inf, NaN, 2010.5, 1e12, "abc")) {
+    s_bad <- dplyr::mutate(surp, year = bad_yr)
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.sjos_exceedance(s_bad, ex, opts, "grid", NULL),
+        "actual-pressure year"
+      )
+    )
+  }
+
+  # Multi-year surplus & invalid critical metadata abort before any disk read.
+  testthat::local_mocked_bindings(
+    .resolve_critical_n_dir = function(...) {
+      testthat::fail(".resolve_critical_n_dir() reached on invalid input")
+    },
+    build_grassland_intensity_classes = function(...) {
+      testthat::fail(
+        "build_grassland_intensity_classes() reached on invalid input"
+      )
+    }
+  )
+  s_2yr <- surp
+  s_2yr$year[1L] <- 2011L
+  d_all <- ex
+  d_all$critical$critical_land_use <- "all"
+  testthat::expect_error(
+    whep:::.sjos_boundary_surplus(
+      s_2yr,
+      d_all,
+      list(
+        boundary_land_use = "all",
+        grassland_split = "image_density",
+        negative_critical = "keep"
+      )
+    ),
+    "one explicit actual-pressure year"
+  )
+
+  d_crit0 <- ex
+  d_crit0$critical <- ex$critical[0L, ]
+  testthat::expect_error(
+    whep:::.sjos_grassland_inputs(surp, d_crit0),
+    "critical_var|single"
+  )
+
+  d_crit2 <- ex
+  d_crit2$critical$critical_var[1L] <- "other_var"
+  testthat::expect_error(
+    whep:::.sjos_grassland_inputs(surp, d_crit2),
+    "critical_var|single"
+  )
+
+  d_crit_na <- ex
+  d_crit_na$critical$critical_threshold[1L] <- NA_character_
+  testthat::expect_error(
+    whep:::.sjos_grassland_inputs(surp, d_crit_na),
+    "critical_threshold|single"
+  )
+})
+
+testthat::test_that(".sjos_protein_by_item validates cbs_food schema cleanly", {
+  ex <- whep:::.sjos_n_example_data()
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.sjos_protein_by_item(list()),
+      "cbs_food|data frame"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.sjos_protein_by_item(list(
+        cbs_food = tibble::tibble(
+          year = 2010L,
+          area_code = 1L,
+          item_cbs_code = 2511L,
+          food_t = 100
+        ),
+        items_full = ex$items_full,
+        biomass_coefs = ex$biomass_coefs
+      )),
+      "polity_code"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.sjos_protein_by_item(list(
+        cbs_food = tibble::tibble(
+          year = integer(),
+          area_code = integer(),
+          item_cbs_code = integer(),
+          food_t = numeric()
+        ),
+        items_full = ex$items_full,
+        biomass_coefs = ex$biomass_coefs
+      )),
+      "polity_code"
+    )
+  )
+})
+
+testthat::test_that(".sjos_read_population respects include and skips network on 0-row cbs_food", {
+  ex <- whep:::.sjos_n_example_data()
+  rec <- new.env(parent = emptyenv())
+  rec$calls <- 0L
+  rec$years <- NULL
+  testthat::local_mocked_bindings(
+    read_population = function(years = NULL, ...) {
+      rec$calls <- rec$calls + 1L
+      rec$years <- years
+      ex$population
+    }
+  )
+
+  # Excluding scatter must not pull n_inputs years into read_population().
+  d_no_scat <- ex
+  d_no_scat$population <- NULL
+  d_no_scat$n_inputs <- dplyr::bind_rows(
+    ex$n_inputs,
+    dplyr::mutate(ex$n_inputs, year = 1995L)
+  )
+  out_ns <- whep::build_sjos_nitrogen(data = d_no_scat, include = character())
+  testthat::expect_identical(rec$calls, 1L)
+  testthat::expect_identical(rec$years, 2010L)
+  testthat::expect_gt(nrow(out_ns$nourishment), 0L)
+
+  # 0-row cbs_food with scatter excluded must never call read_population().
+  rec$calls <- 0L
+  d_empty <- ex
+  d_empty$population <- NULL
+  d_empty$cbs_food <- ex$cbs_food[0L, ]
+  d_empty$n_inputs <- NULL
+  out_empty <- whep::build_sjos_nitrogen(
+    data = d_empty,
+    nourishment_thresholds = "flat",
+    include = character()
+  )
+  testthat::expect_identical(rec$calls, 0L)
+  testthat::expect_identical(nrow(out_empty$nourishment), 0L)
+})
+
+testthat::test_that(".sjos_fp_flows_fixture handles legacy area_code and restricted provenance", {
+  ex_out <- .sjos_example()
+  leg_exc <- ex_out$boundary_surplus$country |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$polity_code == "ARM-1991-2025",
+        1L,
+        2L
+      )
+    ) |>
+    dplyr::select(-"polity_code") |>
+    .sjos_mark_restricted()
+
+  flows <- whep:::.sjos_fp_flows_fixture(leg_exc, "exceedance")
+  testthat::expect_true(all(c("origin_area", "target_area") %in% names(flows)))
+  testthat::expect_equal(sum(flows$value), sum(leg_exc$exceedance_n_t))
+  testthat::expect_identical(whep::whep_data_access(flows), "restricted")
+})
+
+testthat::test_that("SJOS-N accounting and conservation invariants hold across modes", {
+  for (sm in c("harvest_removal", "full_balance")) {
+    for (nc in c("keep", "clamp")) {
+      out <- suppressMessages(suppressWarnings(whep::build_sjos_nitrogen(
+        example = TRUE,
+        surplus_method = sm,
+        negative_critical = nc,
+        country_table = TRUE,
+        include = c("pathway", "scatter", "footprint", "band")
+      )))
+      g <- out$boundary_surplus$grid
+      c_tbl <- out$boundary_surplus$country
+      ct <- out$country_table$country
+
+      # Exact grid-to-country conservation & decomposition identity.
+      testthat::expect_equal(sum(g$actual_n_t), sum(c_tbl$actual_n_t))
+      testthat::expect_equal(sum(g$exceedance_n_t), sum(c_tbl$exceedance_n_t))
+      testthat::expect_equal(
+        sum(g$within_boundary_n_t),
+        sum(c_tbl$within_boundary_n_t)
+      )
+      testthat::expect_equal(
+        g$exceedance_n_t + g$within_boundary_n_t,
+        g$actual_n_t
+      )
+      testthat::expect_equal(
+        c_tbl$exceedance_n_t + c_tbl$within_boundary_n_t,
+        c_tbl$actual_n_t
+      )
+      testthat::expect_equal(sum(ct$exceedance_n_t), sum(c_tbl$exceedance_n_t))
+
+      # Classification matches country rows 1-to-1 and agrees with nourish axis.
+      testthat::expect_identical(nrow(out$sjos_class), nrow(c_tbl))
+      testthat::expect_identical(
+        as.character(out$sjos_class$sjos_class),
+        paste(out$sjos_class$boundary_side, out$sjos_class$nourish)
+      )
+
+      # Footprint conservation and food subset invariant.
+      testthat::expect_equal(
+        sum(out$footprint$fp_all$impact_u),
+        sum(c_tbl$exceedance_n_t)
+      )
+      testthat::expect_identical(
+        out$footprint$fp_food,
+        dplyr::filter(out$footprint$fp_all, .data$target_fd == "food")
+      )
+
+      # Protein-by-item conservation against per-capita food supply.
+      ex <- whep:::.sjos_n_example_data()
+      prot_item <- whep:::.sjos_protein_by_item(ex) |>
+        dplyr::summarise(
+          prot_t = sum(.data$protein_t),
+          .by = c("year", "polity_code")
+        )
+      chk <- dplyr::inner_join(
+        out$nourishment,
+        prot_item,
+        by = c("year", "polity_code")
+      )
+      testthat::expect_equal(
+        chk$protein_g_cap_day * chk$population * 365 / 1e6,
+        chk$prot_t
+      )
+    }
+  }
+
+  # Footprint category conservation for within_boundary and production.
+  for (cat_nm in c("within_boundary", "production")) {
+    out_c <- whep::build_sjos_nitrogen(
+      example = TRUE,
+      footprint_category = cat_nm,
+      include = "footprint"
+    )
+    col_nm <- if (cat_nm == "production") {
+      "production_n_t"
+    } else {
+      "within_boundary_n_t"
+    }
+    testthat::expect_equal(
+      sum(out_c$footprint$fp_all$impact_u),
+      sum(out_c$boundary_surplus$country[[col_nm]])
+    )
+  }
+})
