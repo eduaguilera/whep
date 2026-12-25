@@ -826,3 +826,604 @@ testthat::test_that("diagnose_int_yield_seam_jumps preserves whep_restricted_tbl
     )
   }
 })
+
+testthat::test_that(".iyd helpers enforce pow10 symmetry, jump bounds, and threshold overrides", {
+  # Invalid / non-positive / non-finite ratios return NA info and FALSE.
+  for (bad_r in c(0, -10, NA_real_, Inf, -Inf, NaN)) {
+    info <- whep:::.iyd_pow10_info(bad_r, 0.18)
+    testthat::expect_true(is.na(info$nearest))
+    testthat::expect_true(is.na(info$dex_err))
+    testthat::expect_false(info$is_pow10)
+  }
+
+  # Unit ratio has k = 0 -> is_pow10 must be FALSE even though dex_err == 0.
+  u_info <- whep:::.iyd_pow10_info(1, 0.18)
+  testthat::expect_equal(u_info$nearest, 1)
+  testthat::expect_equal(u_info$dex_err, 0)
+  testthat::expect_false(u_info$is_pow10)
+
+  # Reciprocal symmetry invariant across scales.
+  for (r in c(2, 10, 14.5, 100, 1000)) {
+    fwd <- whep:::.iyd_pow10_info(r, 0.18)
+    rev <- whep:::.iyd_pow10_info(1 / r, 0.18)
+    testthat::expect_equal(fwd$nearest, rev$nearest)
+    testthat::expect_equal(fwd$dex_err, rev$dex_err, tolerance = 1e-12)
+    testthat::expect_identical(fwd$is_pow10, rev$is_pow10)
+  }
+
+  # Exact dex tolerance boundary around 10^1.
+  testthat::expect_true(whep:::.iyd_pow10_info(10^1.17, 0.18)$is_pow10)
+  testthat::expect_false(whep:::.iyd_pow10_info(10^1.19, 0.18)$is_pow10)
+
+  # Consecutive jump helper handles < 2 rows, non-consecutive years, and both signs.
+  testthat::expect_equal(whep:::.iyd_max_consec_jump(integer(), numeric()), 1)
+  testthat::expect_equal(whep:::.iyd_max_consec_jump(1950L, 5), 1)
+  testthat::expect_equal(
+    whep:::.iyd_max_consec_jump(c(1950L, 1952L, 1955L), c(1, 50, 0.5)),
+    1
+  )
+  testthat::expect_equal(
+    whep:::.iyd_max_consec_jump(c(1950L, 1951L, 1952L), c(4, 1, 2)),
+    4
+  )
+
+  # Valid threshold overrides merge cleanly without disturbing other defaults.
+  thr <- whep:::.iyd_thresholds(list(step_ratio = 4, min_stretch_len = 3L))
+  testthat::expect_equal(thr$step_ratio, 4)
+  testthat::expect_identical(thr$min_stretch_len, 3L)
+  testthat::expect_equal(thr$low_ratio, 0.2)
+  testthat::expect_equal(thr$yield_cap, 100)
+})
+
+testthat::test_that(".check_int_yields_pin classifies every stretch class and splits gaps accurately", {
+  # 1. pow10_scale_break WITHOUT a consecutive seam (gap 1951-1960, 100x low)
+  p10_gap <- tibble::tibble(
+    area_code = 10L,
+    item_code = 15L,
+    year = c(seq.int(1945L, 1950L), seq.int(1961L, 1965L)),
+    yield = c(rep(0.02, 6L), rep(2.0, 5L))
+  )
+
+  # 2. discontinuous_scale_break via high side with NO seam (gap 1951-1960, 6x high)
+  hi_gap <- tibble::tibble(
+    area_code = 11L,
+    item_code = 15L,
+    year = c(seq.int(1945L, 1950L), seq.int(1961L, 1965L)),
+    yield = c(rep(12.0, 6L), rep(2.0, 5L))
+  )
+
+  # 3. discontinuous_scale_break via non-pow10 persistent seam (5.5x step,
+  #    dex_err = |log10(5.5) - 1| = 0.26 > 0.18)
+  non_p10_seam <- tibble::tibble(
+    area_code = 12L,
+    item_code = 15L,
+    year = seq.int(1955L, 1965L),
+    yield = c(rep(1.0, 5L), rep(5.5, 6L))
+  )
+
+  # 4. discontinuous_scale_break via edge jump >= step_ratio without persistent seam
+  edge_jump <- tibble::tibble(
+    area_code = 13L,
+    item_code = 15L,
+    year = c(seq.int(1950L, 1953L), 1954L, seq.int(1961L, 1965L)),
+    yield = c(0.3, 0.3, 0.3, 0.3, 1.5, rep(2.0, 5L))
+  )
+
+  # 5. bio_scale_outlier: smooth low stretch (no seam, max_jump < 3) below
+  #    bio_low_mult * crop_p50 while peers sit at 20 t/ha
+  bio_low_smooth <- tibble::tibble(
+    area_code = 14L,
+    item_code = 568L,
+    year = seq.int(1955L, 1965L),
+    yield = c(0.10, 0.12, 0.14, 0.16, 0.20, 0.40, rep(0.80, 5L))
+  )
+  peers_568 <- tibble::tibble(
+    area_code = rep(seq.int(100L, 109L), each = 5L),
+    item_code = 568L,
+    year = rep(seq.int(1961L, 1965L), times = 10L),
+    yield = rep(20.0, 50L)
+  )
+
+  # 6. Gap splitting vs bridging:
+  #    - 1945-1946 low, 1947-1948 normal (gap = 2 <= max_gap_years -> bridged)
+  #    - 1949-1950 low, 1951-1953 normal (gap = 3 > max_gap_years -> split!)
+  #    - 1954-1955 low
+  gap_series <- tibble::tibble(
+    area_code = 15L,
+    item_code = 15L,
+    year = c(seq.int(1945L, 1955L), seq.int(1961L, 1965L)),
+    yield = c(
+      0.3,
+      0.3,
+      1.8,
+      1.8,
+      0.3,
+      0.3,
+      1.8,
+      1.8,
+      1.8,
+      0.3,
+      0.3,
+      rep(2.0, 5L)
+    )
+  )
+
+  # 7. Single-year low outlier (< min_stretch_len = 2) -> must NOT produce stretch
+  single_low <- tibble::tibble(
+    area_code = 16L,
+    item_code = 15L,
+    year = c(1955L, 1956L, 1957L, seq.int(1961L, 1965L)),
+    yield = c(2.0, 0.2, 2.0, rep(2.0, 5L))
+  )
+
+  raw <- dplyr::bind_rows(
+    p10_gap,
+    hi_gap,
+    non_p10_seam,
+    edge_jump,
+    bio_low_smooth,
+    peers_568,
+    gap_series,
+    single_low
+  )
+  res <- whep:::.check_int_yields_pin(raw)
+  st <- res$sustained_stretches
+
+  testthat::expect_false(res$ok)
+
+  cls_of <- function(ac) {
+    st$stretch_class[st$area_code == ac]
+  }
+  testthat::expect_identical(cls_of(10L), "pow10_scale_break")
+  testthat::expect_identical(cls_of(11L), "discontinuous_scale_break")
+  testthat::expect_identical(cls_of(12L), "discontinuous_scale_break")
+  testthat::expect_identical(cls_of(13L), "discontinuous_scale_break")
+  testthat::expect_identical(cls_of(14L), "bio_scale_outlier")
+  testthat::expect_length(cls_of(16L), 0L)
+
+  # Area 15 splits into exactly 2 stretches: 1945-1950 (2 bridged) and 1954-1955
+  g15 <- dplyr::filter(st, .data$area_code == 15L) |>
+    dplyr::arrange(.data$start_year)
+  testthat::expect_equal(nrow(g15), 2L)
+  testthat::expect_identical(g15$start_year, c(1945L, 1954L))
+  testthat::expect_identical(g15$end_year, c(1950L, 1955L))
+  testthat::expect_identical(g15$n_bridged, c(2L, 0L))
+  testthat::expect_identical(g15$bridged_years, c("1947,1948", ""))
+})
+
+testthat::test_that(".check_int_yields_pin handles post-1961-only, unanchored, bio_high, duplicates, and spike prefilter non-hits", {
+  # Post-1961-only input -> ok = TRUE, all diagnostic tables 0 rows.
+  post_only <- tibble::tibble(
+    area_code = 1L,
+    item_code = 15L,
+    year = seq.int(1962L, 1966L),
+    yield = c(2.0, 2.1, 2.2, 2.3, 2.4)
+  )
+  res_post <- whep:::.check_int_yields_pin(post_only)
+  testthat::expect_true(res_post$ok)
+  testthat::expect_equal(nrow(res_post$sustained_stretches), 0L)
+  testthat::expect_equal(nrow(res_post$bio_outliers), 0L)
+  testthat::expect_equal(nrow(res_post$spike_guard_audit), 0L)
+  testthat::expect_equal(nrow(res_post$dropped_high_yield), 0L)
+
+  # Pre-1962-only input (no anchor, no post-1960 envelope):
+  # - isolated spike is stamped "unanchored" (not an inversion -> ok stays TRUE)
+  # - >= 100 t/ha series appears in dropped_high_yield with is_scale_break = FALSE
+  pre_only <- dplyr::bind_rows(
+    tibble::tibble(
+      area_code = 2L,
+      item_code = 15L,
+      year = seq.int(1950L, 1956L),
+      yield = c(1.0, 1.1, 1.0, 12.0, 1.0, 1.1, 1.0)
+    ),
+    tibble::tibble(
+      area_code = 3L,
+      item_code = 449L,
+      year = seq.int(1955L, 1958L),
+      yield = c(120, 125, 130, 128)
+    )
+  )
+  res_pre <- whep:::.check_int_yields_pin(pre_only)
+  testthat::expect_true(res_pre$ok)
+  testthat::expect_equal(nrow(res_pre$bio_outliers), 0L)
+  testthat::expect_equal(nrow(res_pre$spike_inversions), 0L)
+  testthat::expect_equal(nrow(res_pre$spike_guard_audit), 1L)
+  testthat::expect_identical(res_pre$spike_guard_audit$verdict, "unanchored")
+  testthat::expect_true(is.na(res_pre$spike_guard_audit$anchor_yield))
+  testthat::expect_equal(nrow(res_pre$dropped_high_yield), 1L)
+  testthat::expect_false(res_pre$dropped_high_yield$is_scale_break)
+  testthat::expect_true(is.na(res_pre$dropped_high_yield$crop_max))
+
+  # bio_high outlier (sustained pre-1962 stretch above global crop_max) vs
+  # single-year bio_high (< min_stretch_len -> ignored).
+  bio_hi_raw <- dplyr::bind_rows(
+    tibble::tibble(
+      area_code = rep(seq.int(1L, 5L), each = 5L),
+      item_code = 15L,
+      year = rep(seq.int(1961L, 1965L), times = 5L),
+      yield = rep(5.0, 25L)
+    ),
+    tibble::tibble(
+      area_code = 20L,
+      item_code = 15L,
+      year = seq.int(1955L, 1957L),
+      yield = c(8.0, 9.0, 8.5)
+    ),
+    tibble::tibble(
+      area_code = 21L,
+      item_code = 15L,
+      year = c(1955L, 1956L, 1957L),
+      yield = c(3.0, 9.0, 3.0)
+    )
+  )
+  res_bh <- whep:::.check_int_yields_pin(bio_hi_raw)
+  testthat::expect_false(res_bh$ok)
+  testthat::expect_equal(nrow(res_bh$bio_outliers), 1L)
+  testthat::expect_identical(res_bh$bio_outliers$area_code, 20L)
+  testthat::expect_identical(res_bh$bio_outliers$side, "bio_high")
+
+  # Duplicate (area_code, item_code, year) rows are averaged by .iyd_parse_raw().
+  dup_raw <- tibble::tibble(
+    area_code = 30L,
+    item_code = 15L,
+    year = c(1958L, 1958L, 1959L, 1960L, seq.int(1961L, 1965L)),
+    yield = c(2.0, 6.0, 4.0, 4.0, rep(4.0, 5L))
+  )
+  res_dup <- whep:::.check_int_yields_pin(dup_raw)
+  testthat::expect_true(res_dup$ok)
+
+  # Spike prefilter non-hit: one low year (0.1) puts neighbors (2.0) above
+  # 5 * min_win = 0.5, yet exact window median is 2.0 -> 0 spike hits!
+  prefilter_raw <- tibble::tibble(
+    area_code = 40L,
+    item_code = 15L,
+    year = seq.int(1950L, 1965L),
+    yield = c(2.0, 2.0, 2.0, 0.1, rep(2.0, 12L))
+  )
+  res_pf <- whep:::.check_int_yields_pin(prefilter_raw)
+  testthat::expect_equal(nrow(res_pf$spike_guard_audit), 0L)
+
+  # All yields >= yield_cap: spike audit returns empty cleanly.
+  all_cap <- tibble::tibble(
+    area_code = 50L,
+    item_code = 449L,
+    year = seq.int(1955L, 1965L),
+    yield = rep(200, 11L)
+  )
+  res_cap <- whep:::.check_int_yields_pin(all_cap)
+  testthat::expect_equal(nrow(res_cap$spike_guard_audit), 0L)
+  testthat::expect_equal(nrow(res_cap$dropped_high_yield), 1L)
+  testthat::expect_false(res_cap$dropped_high_yield$is_scale_break)
+
+  # Persistent seam exclusions: non-consecutive jump, < 2 post obs, post-1962 seam.
+  non_seams <- dplyr::bind_rows(
+    tibble::tibble(
+      area_code = 60L,
+      item_code = 15L,
+      year = c(1957L, 1958L, 1960L, 1961L, 1962L),
+      yield = c(1.0, 1.0, 10.0, 10.0, 10.0)
+    ),
+    tibble::tibble(
+      area_code = 61L,
+      item_code = 15L,
+      year = c(1958L, 1959L, 1960L),
+      yield = c(1.0, 1.0, 10.0)
+    ),
+    tibble::tibble(
+      area_code = 62L,
+      item_code = 15L,
+      year = seq.int(1960L, 1966L),
+      yield = c(1.0, 1.0, 1.0, 10.0, 10.0, 10.0, 10.0)
+    )
+  )
+  res_ns <- whep:::.check_int_yields_pin(non_seams)
+  testthat::expect_equal(nrow(res_ns$persistent_seams), 0L)
+})
+
+testthat::test_that("diagnose_int_yield_seam_jumps satisfies scale invariance and accounting identities", {
+  cane <- .make_cane_seam_fixture()
+  scale_c <- 7.3
+  cane_scaled <- dplyr::mutate(cane, yield = .data$yield * scale_c)
+
+  res1 <- whep::diagnose_int_yield_seam_jumps(
+    cane,
+    treatment = "rebase_to_post1960"
+  )
+  res2 <- whep::diagnose_int_yield_seam_jumps(
+    cane_scaled,
+    treatment = "rebase_to_post1960"
+  )
+
+  # Scale invariance: every dimensionless ratio and classification is identical.
+  testthat::expect_identical(res1$events$polity_code, res2$events$polity_code)
+  testthat::expect_identical(res1$events$seam_year, res2$events$seam_year)
+  testthat::expect_identical(res1$events$jump_class, res2$events$jump_class)
+  testthat::expect_identical(
+    res1$events$has_internal_reversal,
+    res2$events$has_internal_reversal
+  )
+  testthat::expect_equal(
+    res1$events$step_ratio,
+    res2$events$step_ratio,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res1$events$window_ratio,
+    res2$events$window_ratio,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res1$events$rebase_factor,
+    res2$events$rebase_factor,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res2$events$pre_prod_legacy_t,
+    res1$events$pre_prod_legacy_t * scale_c,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    res2$events$delta_pre_prod_t,
+    res1$events$delta_pre_prod_t * scale_c,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    res2$events$max_yield_rebased,
+    res1$events$max_yield_rebased * scale_c,
+    tolerance = 1e-10
+  )
+
+  # Summary / rows / events accounting identities across all treatments.
+  for (trt in c("legacy", "flag_only", "rebase_to_post1960")) {
+    out <- whep::diagnose_int_yield_seam_jumps(cane, treatment = trt)
+    s <- out$summary
+    testthat::expect_identical(s$n_events, s$n_events_up + s$n_events_down)
+    testthat::expect_identical(
+      s$n_events,
+      s$n_events_pow10 + s$n_events_non_pow10
+    )
+    testthat::expect_identical(s$n_rows_scanned, nrow(out$rows))
+    testthat::expect_identical(s$n_rows_flagged, sum(out$rows$is_flagged))
+    testthat::expect_identical(s$n_rows_adjusted, sum(out$rows$adjusted))
+
+    unflg <- dplyr::filter(out$rows, !.data$is_flagged)
+    testthat::expect_true(all(unflg$rebase_factor == 1))
+    testthat::expect_equal(unflg$yield_adjusted, unflg$yield_legacy)
+    testthat::expect_false(any(unflg$adjusted))
+    testthat::expect_true(all(is.na(unflg$direction)))
+  }
+
+  testthat::expect_equal(
+    sum(res1$events$delta_pre_prod_t),
+    res1$summary$delta_pre_prod_t,
+    tolerance = 1e-6
+  )
+})
+
+testthat::test_that("diagnose_int_yield_seam_jumps handles downward reversals, seam tie-breaks, and rebase_factor == 1", {
+  # 1. Downward 1960 seam with TWO pre-seam upward reversals (1951 & 1954):
+  #    must report the latest reversal (1954L) and preserve pre-seam growth.
+  dn_rev <- tibble::tibble(
+    polity_code = "CHN-1949-2025",
+    item_prod_code = 156L,
+    year = seq.int(1950L, 1962L),
+    yield = c(
+      10,
+      25,
+      24,
+      15,
+      45,
+      50,
+      52,
+      54,
+      53,
+      55,
+      20,
+      21,
+      19
+    ),
+    ha = rep(1000, 13L)
+  )
+  res_dn <- whep::diagnose_int_yield_seam_jumps(
+    dn_rev,
+    treatment = "rebase_to_post1960"
+  )
+  testthat::expect_equal(nrow(res_dn$events), 1L)
+  testthat::expect_identical(res_dn$events$direction, "down")
+  testthat::expect_true(res_dn$events$has_internal_reversal)
+  testthat::expect_identical(res_dn$events$internal_break_year, 1954L)
+  testthat::expect_lt(res_dn$events$delta_pre_prod_t, 0)
+  dn_pre <- dplyr::filter(res_dn$rows, .data$year < 1960L)
+  testthat::expect_equal(
+    dn_pre$yield_adjusted[dn_pre$year == 1959L],
+    20,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    dn_pre$yield_adjusted[-1L] / dn_pre$yield_adjusted[-nrow(dn_pre)],
+    dn_pre$yield_legacy[-1L] / dn_pre$yield_legacy[-nrow(dn_pre)],
+    tolerance = 1e-10
+  )
+
+  # 2. Non-consecutive pre-seam years yield no internal reversal.
+  non_consec <- tibble::tibble(
+    polity_code = "BRA-1889-2025",
+    item_prod_code = 156L,
+    year = c(1955L, 1957L, 1959L, 1960L, 1961L, 1962L),
+    yield = c(40, 10, 10, 40, 40, 40)
+  )
+  res_nc <- whep::diagnose_int_yield_seam_jumps(non_consec)
+  testthat::expect_equal(nrow(res_nc$events), 1L)
+  testthat::expect_false(res_nc$events$has_internal_reversal)
+  testthat::expect_true(is.na(res_nc$events$internal_break_year))
+
+  # 3. Exact min_fold tie between candidate seams 1960 and 1961:
+  #    earliest seam_year (1960) wins even when seam_years passed unsorted.
+  #    1960: pre_med=1, pre_edge=1, post_edge=2, post_anc=4 -> step=2, win=4 -> min_fold=2
+  #    1961: pre_med=1, pre_edge=2, post_edge=4, post_anc=4 -> step=2, win=4 -> min_fold=2
+  tie_ser <- tibble::tibble(
+    polity_code = "ESP-1939-2025",
+    item_prod_code = 156L,
+    year = seq.int(1956L, 1963L),
+    yield = c(1, 1, 1, 1, 2, 4, 4, 4)
+  )
+  res_tie <- whep::diagnose_int_yield_seam_jumps(
+    tie_ser,
+    thresholds = list(seam_years = c(1961L, 1960L))
+  )
+  testthat::expect_equal(nrow(res_tie$events), 1L)
+  testthat::expect_identical(res_tie$events$seam_year, 1960L)
+
+  # 4. rebase_factor == 1 edge case: flagged, yet adjusted == FALSE and delta == 0.
+  unit_rb <- tibble::tibble(
+    polity_code = "MEX-1917-2025",
+    item_prod_code = 156L,
+    year = seq.int(1957L, 1962L),
+    yield = c(2, 2, 5, 12, 5, 5),
+    ha = rep(500, 6L)
+  )
+  res_u <- whep::diagnose_int_yield_seam_jumps(
+    unit_rb,
+    treatment = "rebase_to_post1960"
+  )
+  testthat::expect_equal(nrow(res_u$events), 1L)
+  testthat::expect_equal(res_u$events$rebase_factor, 1)
+  testthat::expect_identical(res_u$summary$n_rows_flagged, 3L)
+  testthat::expect_identical(res_u$summary$n_rows_adjusted, 0L)
+  testthat::expect_equal(res_u$summary$delta_pre_prod_t, 0)
+
+  # 5. window_ratio = 1 boundary is valid, and yield == yield_cap is excluded.
+  cap_ser <- tibble::tibble(
+    polity_code = "CUB-1902-2025",
+    item_prod_code = 156L,
+    year = seq.int(1957L, 1962L),
+    yield = c(10, 10, 10, 50, 50, 50)
+  )
+  res_w1 <- whep::diagnose_int_yield_seam_jumps(
+    cap_ser,
+    thresholds = list(window_ratio = 1, yield_cap = 50)
+  )
+  testthat::expect_equal(nrow(res_w1$events), 0L)
+  testthat::expect_identical(res_w1$summary$n_rows_scanned, 3L)
+})
+
+testthat::test_that("diagnose_int_yield_seam_jumps covers key fallbacks, ha edge cases, and extra threshold guards", {
+  # 1. Key fallback chain:
+  #    - NA/blank polity_code -> reporting_polity_code
+  #    - both blank -> area_code in crosswalk NOT covering 1961 (area 1, Armenia)
+  #    - both blank -> unknown area_code 999999 -> "AREA-999999"
+  #    - whitespace-only polity_code with no fallback -> cleanly dropped
+  fb_df <- tibble::tribble(
+    ~polity_code, ~reporting_polity_code, ~area_code, ~item_prod_code, ~year, ~yield, ~ha,
+    NA_character_, "ARG-1902-2025", NA_integer_, 156L, 1958L, 10, 100,
+    "",            "ARG-1902-2025", NA_integer_, 156L, 1959L, 10, 100,
+    NA_character_, "ARG-1902-2025", NA_integer_, 156L, 1960L, 40, 100,
+    NA_character_, "ARG-1902-2025", NA_integer_, 156L, 1961L, 40, 100,
+    NA_character_, NA_character_,   1L,          156L, 1958L, 10, 0,
+    NA_character_, NA_character_,   1L,          156L, 1959L, 10, 0,
+    NA_character_, NA_character_,   1L,          156L, 1960L, 40, 0,
+    NA_character_, NA_character_,   1L,          156L, 1961L, 40, 0,
+    NA_character_, NA_character_,   999999L,     156L, 1958L, 10, -5,
+    NA_character_, NA_character_,   999999L,     156L, 1959L, 10, Inf,
+    NA_character_, NA_character_,   999999L,     156L, 1960L, 40, 10,
+    NA_character_, NA_character_,   999999L,     156L, 1961L, 40, 10,
+    "   ",         NA_character_,   NA_integer_, 156L, 1959L, 10, 10
+  )
+  res_fb <- whep::diagnose_int_yield_seam_jumps(
+    fb_df,
+    treatment = "rebase_to_post1960"
+  )
+  testthat::expect_equal(nrow(res_fb$events), 3L)
+  testthat::expect_identical(res_fb$summary$n_rows_scanned, 12L)
+  testthat::expect_true("ARG-1902-2025" %in% res_fb$events$polity_code)
+  testthat::expect_true("AREA-999999" %in% res_fb$events$polity_code)
+  arm_ev <- dplyr::filter(res_fb$events, .data$area_code == 1L)
+  testthat::expect_equal(nrow(arm_ev), 1L)
+  testthat::expect_true(nzchar(arm_ev$polity_code))
+  testthat::expect_false(startsWith(arm_ev$polity_code, "AREA-"))
+  # All-zero ha on area 1 gives 0 production and keeps implied_prod_ratio == rebase_factor
+  testthat::expect_equal(arm_ev$pre_prod_legacy_t, 0)
+  testthat::expect_equal(arm_ev$pre_prod_rebased_t, 0)
+  testthat::expect_equal(arm_ev$implied_prod_ratio, 4)
+  # Negative/Inf ha on AREA-999999 sanitized to NA -> pre_prod_legacy_t is NA
+  unk_ev <- dplyr::filter(res_fb$events, .data$polity_code == "AREA-999999")
+  testthat::expect_true(is.na(unk_ev$pre_prod_legacy_t))
+
+  # 2. All-zero ha across entire dataset: summary/comparison pre_prod_ratio is NA (not NaN)
+  zero_ha <- dplyr::filter(fb_df, .data$area_code == 1L)
+  res_z <- whep::diagnose_int_yield_seam_jumps(
+    zero_ha,
+    treatment = "rebase_to_post1960"
+  )
+  testthat::expect_true(is.na(res_z$summary$pre_prod_ratio))
+  testthat::expect_false(is.nan(res_z$summary$pre_prod_ratio))
+  testthat::expect_true(all(is.na(res_z$treatment_comparison$pre_prod_ratio)))
+
+  # 3. harvested_area edge cases:
+  #    - duplicate ha rows are summed
+  #    - cross-key match (data on area_code, harvested_area on polity_code)
+  #    - 0-row and all-invalid harvested_area preserve inline data$ha
+  ac_data <- tibble::tibble(
+    area_code = 100L,
+    item_code = 156L,
+    year = seq.int(1958L, 1961L),
+    yield = c(10, 10, 40, 40),
+    ha = c(50, 50, 50, 50)
+  )
+  pol_100 <- whep:::.iys_resolve_polity_anchor(100L, 1961L)
+  ha_dup <- tibble::tibble(
+    polity_code = pol_100,
+    item_prod_code = 156L,
+    year = c(1958L, 1958L, 1959L, 1960L, 1961L),
+    ha = c(200, 300, 500, 500, 500)
+  )
+  res_hdup <- whep::diagnose_int_yield_seam_jumps(
+    ac_data,
+    harvested_area = ha_dup,
+    treatment = "rebase_to_post1960"
+  )
+  testthat::expect_equal(res_hdup$events$pre_prod_legacy_t, (500 + 500) * 10)
+
+  res_h0 <- whep::diagnose_int_yield_seam_jumps(
+    ac_data,
+    harvested_area = ha_dup[0L, ]
+  )
+  testthat::expect_equal(res_h0$events$pre_prod_legacy_t, (50 + 50) * 10)
+
+  ha_bad <- dplyr::mutate(ha_dup, ha = -1)
+  res_hbad <- whep::diagnose_int_yield_seam_jumps(
+    ac_data,
+    harvested_area = ha_bad
+  )
+  testthat::expect_equal(res_hbad$events$pre_prod_legacy_t, (50 + 50) * 10)
+
+  # 4. Data with no candidate seam years returns 0 events without crashing.
+  no_seam_yrs <- tibble::tibble(
+    polity_code = "FRA-1945-2025",
+    item_prod_code = 15L,
+    year = seq.int(1970L, 1975L),
+    yield = c(3, 3, 3, 4, 4, 4)
+  )
+  res_nsy <- whep::diagnose_int_yield_seam_jumps(no_seam_yrs)
+  testthat::expect_equal(nrow(res_nsy$events), 0L)
+  testthat::expect_identical(res_nsy$summary$n_rows_scanned, 6L)
+
+  # 5. Additional threshold validation arms.
+  bad_thrs <- list(
+    list(post_window = 0L),
+    list(min_pre_obs = 1.5),
+    list(min_post_obs = NA_integer_),
+    list(step_ratio = Inf),
+    list(window_ratio = NA_real_),
+    list(seam_years = 1960.5),
+    list(yield_cap = 0),
+    list(pow10_dex_tol = Inf),
+    list(step_ratio = 3, 2)
+  )
+  for (bt in bad_thrs) {
+    testthat::expect_error(
+      whep::diagnose_int_yield_seam_jumps(ac_data, thresholds = bt),
+      class = "whep_iys_invalid_arg"
+    )
+  }
+})
