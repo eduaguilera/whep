@@ -99,7 +99,13 @@
 #'   own densities on both parts and stamps `method_regime_split = "no_ratio"`.
 #'   `"abort"` aborts loudly (`whep_regime_ratio_uncovered`) naming the
 #'   uncovered `(polity_code, item_prod_code, year, lon, lat)` keys. Ignored
-#'   when `regime = "area_split"` or `method = "none"`.
+#'   when `regime = "area_split"` or `method = "none"`. `residue_anchor`: how
+#'   sugar cane (`156`) and oil palm fruit (`254`) residues are priced in both
+#'   the default [build_soil_carbon_inputs()] build and the regime split's
+#'   per-part residue and root re-evaluation: `"ensemble"` (default, keeps the
+#'   existing ensemble unchanged) or `"cbs_anchored"` (uses the
+#'   commodity-balance field-measurement anchors of [get_primary_residues()];
+#'   whep#1653). Recorded on cropland rows in `method_residue_anchor`.
 #'
 #'   **Inputs the default needs.** Unless `data$regime_ratio` and
 #'   `data$regime_production` are supplied, `"yield_split"` builds the ratio
@@ -143,10 +149,10 @@
 #' @return A tibble keyed by `(lon, lat, area_code, year, land_use)` at `"grid"`
 #'   resolution (or `(area_code, year, land_use)` at `"polity"`), with
 #'   `c_input_mgc_ha_yr`, `humified_fraction`, `method_c_input`, and
-#'   `method_unspatialized`, `method_input_cn`, `method_crop_weights` and
-#'   `method_manure_placement` (all `NA` on the grassland and natural
-#'   classes, which are neither spatialized from polity-crop totals nor
-#'   collapsed from crops), for `land_use` in
+#'   `method_unspatialized`, `method_input_cn`, `method_crop_weights`,
+#'   `method_manure_placement` and `method_residue_anchor` (all `NA` on the
+#'   grassland and natural classes, which are neither spatialized from
+#'   polity-crop totals nor collapsed from crops), for `land_use` in
 #'   `"cropland"`, `"grassland"` and `"natural"`, plus the polity columns
 #'   below. Cropland groups also carry the regime split, `NA` on the single
 #'   `"cropland"` class and on grassland and natural:
@@ -316,6 +322,7 @@ build_carbon_inputs <- function(
   spatial = list(unspatialized = "fodder_pattern", weights = "spatialized"),
   method_input_cn = "known_crops"
 ) {
+  anchor <- cfg$residue_anchor %||% "ensemble"
   regime <- if (identical(cfg$method, "rotation_groups")) {
     .ci_regime_context(data, years, cfg)
   }
@@ -329,8 +336,10 @@ build_carbon_inputs <- function(
     share_cache = new.env(parent = emptyenv())
   )
   if (!is.null(data$cropland)) {
+    .ci_check_cropland_anchor(data$cropland, cfg)
     return(.ci_collapse_cropland(data$cropland, ctx))
   }
+  .sci_check_residue_anchor(data, anchor)
   .sci_build(
     "grid",
     data,
@@ -340,8 +349,40 @@ build_carbon_inputs <- function(
     },
     method = spatial$unspatialized,
     weights = spatial$weights,
-    manure = spatial$manure %||% "livestock"
+    manure = spatial$manure %||% "livestock",
+    residue_anchor = anchor
   )
+}
+
+.ci_check_cropland_anchor <- function(cropland, cfg) {
+  if (!rlang::has_name(cropland, "method_residue_anchor")) {
+    return(invisible(NULL))
+  }
+  anchor <- cfg$residue_anchor %||% "ensemble"
+  explicit <- unique(as.character(cropland$method_residue_anchor))
+  explicit <- explicit[explicit %in% c("ensemble", "cbs_anchored")]
+  if (length(explicit) == 0L) {
+    return(invisible(NULL))
+  }
+  yield_split <- identical(cfg$method, "rotation_groups") &&
+    identical(cfg$regime, "yield_split")
+  mismatch <- setdiff(explicit, anchor)
+  if (
+    length(mismatch) > 0L &&
+      (yield_split || !identical(anchor, "ensemble"))
+  ) {
+    cli::cli_abort(
+      c(
+        "{.code data$cropland} carries {.field method_residue_anchor} =
+         {.val {mismatch}}, which conflicts with
+         {.code crop_groups$residue_anchor} = {.val {anchor}}.",
+        i = "Pass matching {.code crop_groups$residue_anchor} or rebuild
+             {.code data$cropland} with {.code residue_anchor = {.val {anchor}}}."
+      ),
+      class = "whep_ci_residue_anchor_conflict"
+    )
+  }
+  invisible(NULL)
 }
 
 .ci_collapse_cropland <- function(cropland, ctx, year_layer = NULL) {
@@ -358,7 +399,8 @@ build_carbon_inputs <- function(
     shares,
     ctx$basis,
     ctx$method_input_cn,
-    ctx$regime
+    ctx$regime,
+    residue_anchor = ctx$cfg$residue_anchor %||% "ensemble"
   )
 }
 
@@ -368,7 +410,8 @@ build_carbon_inputs <- function(
   shares = NULL,
   basis = "renormalised",
   method_input_cn = "known_crops",
-  regime = NULL
+  regime = NULL,
+  residue_anchor = NULL
 ) {
   joined <- .ci_weighted_cropland(cropland, crop_area, basis)
   if (is.null(shares)) {
@@ -389,8 +432,16 @@ build_carbon_inputs <- function(
       method_regime_split = character(),
       method_residue_regime = character(),
       method_regime_cn = character(),
-      method_manure_placement = character()
+      method_manure_placement = character(),
+      method_residue_anchor = character()
     ))
+  anchor_stamp <- residue_anchor %||% regime$residue_anchor
+  if (!is.null(anchor_stamp)) {
+    joined$method_residue_anchor <- dplyr::coalesce(
+      joined$method_residue_anchor,
+      anchor_stamp
+    )
+  }
   .ci_collapse_class_dt(joined, basis, method_input_cn)
 }
 
@@ -477,6 +528,11 @@ build_carbon_inputs <- function(
 
   means <- .ci_collapse_means(dt, agg, keys, req_all)
   n_out <- nrow(agg)
+  m_ra <- if (rlang::has_name(joined, "method_residue_anchor")) {
+    as.character(joined$method_residue_anchor)
+  } else {
+    rep(NA_character_, nrow(joined))
+  }
   tibble::tibble(
     lon = agg$lon,
     lat = agg$lat,
@@ -521,8 +577,29 @@ build_carbon_inputs <- function(
       agg$.lo_cn,
       agg$.hi_cn
     ),
-    method_manure_placement = agg$.m_man
+    method_manure_placement = agg$.m_man,
+    method_residue_anchor = .ci_first_by_group(m_ra, joined, n_out)
   )
+}
+
+.ci_first_by_group <- function(vals, joined, n_out) {
+  u <- unique(vals)
+  if (length(u) == 1L) {
+    return(rep(u, n_out))
+  }
+  dt <- data.table::data.table(
+    lon = joined$lon,
+    lat = joined$lat,
+    polity_code = joined$polity_code,
+    year = joined$year,
+    land_use = joined$land_use,
+    .val = vals
+  )
+  dt[,
+    lapply(.SD, `[`, 1L),
+    by = c("lon", "lat", "polity_code", "year", "land_use"),
+    .SDcols = ".val"
+  ][[".val"]]
 }
 
 .ci_empty_class_tibble <- function() {
@@ -546,7 +623,8 @@ build_carbon_inputs <- function(
     method_regime_split = character(),
     method_residue_regime = character(),
     method_regime_cn = character(),
-    method_manure_placement = character()
+    method_manure_placement = character(),
+    method_residue_anchor = character()
   )
 }
 
@@ -838,14 +916,18 @@ build_carbon_inputs <- function(
     rows$method_regime_split[todo] <- bounded$method_regime_split
   }
   .ci_inform_unsplit(rows)
-  .ci_part_factors(rows)
+  .ci_part_factors(rows, residue_anchor = regime$residue_anchor %||% "ensemble")
 }
 
 # The part yields and the residue and root factors of both parts of every
 # crop row. A part is re-evaluated where its yield is known (the rules of
 # .rr_reevaluated_rules()) and it has area; every other part keeps factor 1,
 # the crop's own densities.
-.ci_part_factors <- function(rows) {
+.ci_part_factors <- function(
+  rows,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   reevaluate <- rows$method_regime_split %in% .rr_reevaluated_rules()
   yields <- .rr_part_yields(
     rows$yield_mean,
@@ -880,7 +962,7 @@ build_carbon_inputs <- function(
       yield_part = c(rows$yield_rainfed[eval_r], rows$yield_irrigated[eval_i]),
       water_regime = c(rep("rainfed", n_r), rep("irrigated", n_i))
     )
-    factors <- .rr_part_factors(part_tbl)
+    factors <- .rr_part_factors(part_tbl, residue_anchor = residue_anchor)
     if (n_r > 0L) {
       r_pos <- seq_len(n_r)
       res_r[eval_r] <- factors$residue_factor[r_pos]
@@ -1210,7 +1292,13 @@ build_carbon_inputs <- function(
 # their default; unknown names or values abort, so a typo cannot silently
 # select the single-class path.
 .ci_group_config <- function(crop_groups = list()) {
-  known <- c("method", "irrigation", "regime", "uncovered_ratio")
+  known <- c(
+    "method",
+    "irrigation",
+    "regime",
+    "uncovered_ratio",
+    "residue_anchor"
+  )
   extra <- setdiff(names(crop_groups), known)
   if (length(extra) > 0L) {
     cli::cli_abort(
@@ -1237,6 +1325,11 @@ build_carbon_inputs <- function(
       crop_groups$uncovered_ratio %||% "area_split",
       c("area_split", "abort"),
       arg_nm = "crop_groups$uncovered_ratio"
+    ),
+    residue_anchor = rlang::arg_match0(
+      crop_groups$residue_anchor %||% "ensemble",
+      c("ensemble", "cbs_anchored"),
+      arg_nm = "crop_groups$residue_anchor"
     )
   )
 }
@@ -1329,6 +1422,7 @@ build_carbon_inputs <- function(
   list(
     method = cfg$regime,
     uncovered_ratio = cfg$uncovered_ratio %||% "area_split",
+    residue_anchor = cfg$residue_anchor %||% "ensemble",
     ratio = data$regime_ratio,
     ratio_by_year = ratio_by_year,
     production = data$regime_production,
@@ -1424,7 +1518,8 @@ build_carbon_inputs <- function(
       yield_split_c_share = numeric(),
       method_residue_regime = character(),
       method_regime_cn = character(),
-      method_manure_placement = character()
+      method_manure_placement = character(),
+      method_residue_anchor = character()
     )
   )
   drop_cols <- c("class_area_ha")
@@ -1469,7 +1564,8 @@ build_carbon_inputs <- function(
           "method_unspatialized",
           "method_crop_weights",
           "method_regime",
-          "method_manure_placement"
+          "method_manure_placement",
+          "method_residue_anchor"
         )),
         \(x) x[1]
       ),

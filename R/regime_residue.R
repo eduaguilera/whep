@@ -45,11 +45,25 @@
 # the model gives the crop no residue (root) at its mean yield: there is
 # nothing to scale, and the crop's own density is then zero on the default
 # chains.
-.rr_part_factors <- function(parts) {
+.rr_part_factors <- function(
+  parts,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   .rr_check_model_labels()
   base <- .rr_model_rows(parts)
-  mean <- .rr_model_at(base, "yield_mean", with_regime = FALSE)
-  part <- .rr_model_at(base, "yield_part", with_regime = TRUE)
+  mean <- .rr_model_at(
+    base,
+    "yield_mean",
+    with_regime = FALSE,
+    residue_anchor = residue_anchor
+  )
+  part <- .rr_model_at(
+    base,
+    "yield_part",
+    with_regime = TRUE,
+    residue_anchor = residue_anchor
+  )
   tibble::tibble(
     residue_factor = .rr_ratio(part$residue_dm_t, mean$residue_dm_t),
     root_factor = .rr_ratio(part$root_dm_t, mean$root_dm_t)
@@ -86,9 +100,16 @@
 # with the part's regime or with none (the crop's own evaluation). Each
 # distinct row is evaluated once and joined back, through the soil chain's
 # own `.sci_crop_npp()` (cereals and the IPCC-lined non-cereals on the CBS's
-# residue methods, rice on a paddy basis; whep#1519, whep#1609), so the
+# residue methods, rice on a paddy basis, plus opt-in `residue_anchor` for
+# sugar cane and oil palm; whep#1519, whep#1609, whep#1653), so the
 # denominator is the evaluation the crop's own residue and root come from.
-.rr_model_at <- function(base, yield_col, with_regime) {
+.rr_model_at <- function(
+  base,
+  yield_col,
+  with_regime,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   covariates <- c("item_prod_code", "year", "region_hanpp")
   if (with_regime) {
     covariates <- c(covariates, "water_regime")
@@ -99,7 +120,10 @@
   distinct_dt <- unique(rows_dt)
   distinct_dt[, `:=`(production_t = yield_t_ha, area_ha = 1)]
   data.table::setDF(distinct_dt)
-  evaluated <- .sci_crop_npp(tibble::as_tibble(distinct_dt))
+  evaluated <- .sci_crop_npp(
+    tibble::as_tibble(distinct_dt),
+    residue_anchor = residue_anchor
+  )
   ev_dt <- data.table::as.data.table(
     evaluated[, c(join_cols, "residue_dm_t", "root_dm_t"), drop = FALSE]
   )
