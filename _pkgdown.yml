@@ -32,6 +32,7 @@ reference:
   - build_historical_land_areas
   - build_commodity_balances
   - cbs_options
+  - carve_cereal_bran
   - build_processing_coefs
   - build_detailed_trade
   - build_trade_prices
@@ -758,6 +759,7 @@ reference:
   - check_supply_use_balance
   - diagnose_fbs_trade_mechanisms
   - diagnose_tobacco_manufacturing
+  - diagnose_cereal_bran
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps
