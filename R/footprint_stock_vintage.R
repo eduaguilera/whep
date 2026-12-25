@@ -259,7 +259,8 @@ diagnose_stock_vintage_footprint <- function(
   bad <- !is.numeric(vals) ||
     anyNA(vals) ||
     any(!is.finite(vals)) ||
-    any(vals != trunc(vals))
+    any(vals != trunc(vals)) ||
+    any(abs(vals) > .Machine$integer.max)
   if (bad) {
     cli::cli_abort(
       "Column {.field {col}} in {.arg stock_panel} must be finite integers.",

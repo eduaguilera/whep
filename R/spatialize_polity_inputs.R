@@ -1,3 +1,11 @@
+.polity_as_tibble <- function(x) {
+  if (tibble::is_tibble(x)) {
+    return(x)
+  }
+  out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+  whep_carry_access(out, x)
+}
+
 # Physical cells remain independent of source reporting codes. Shares come
 # from the complete partition before any requested polity is selected.
 .polity_luh2_totals <- function(
@@ -6,7 +14,8 @@
   required_types,
   polity_codes = NULL
 ) {
-  cells <- tibble::as_tibble(cells)
+  orig_cells <- cells
+  cells <- .polity_as_tibble(cells)
   keys <- c("year", "lon", "lat", "luh2_type")
   .check_polity_cells(cells, keys, c("crop_ha", "irrig_ha"))
   .check_polity_input_years(cells$year)
@@ -28,7 +37,12 @@
       )
   }) |>
     dplyr::bind_rows()
-  .select_input_polities(totals, polity_codes)
+  whep_carry_access(
+    .select_input_polities(totals, polity_codes),
+    orig_cells,
+    grid,
+    support
+  )
 }
 
 .polity_mirca_totals <- function(
@@ -37,7 +51,8 @@
   years,
   polity_codes = NULL
 ) {
-  patterns <- tibble::as_tibble(patterns)
+  orig_patterns <- patterns
+  patterns <- .polity_as_tibble(patterns)
   keys <- c("lon", "lat", "item_prod_code")
   .check_polity_cells(patterns, keys, c("irrig_ha", "rainfed_ha"))
   .check_polity_input_years(years)
@@ -67,8 +82,13 @@
   }) |>
     dplyr::bind_rows()
   list(
-    patterns = patterns,
-    totals = .select_input_polities(totals, polity_codes)
+    patterns = whep_carry_access(patterns, orig_patterns),
+    totals = whep_carry_access(
+      .select_input_polities(totals, polity_codes),
+      orig_patterns,
+      grid,
+      support
+    )
   )
 }
 
@@ -89,7 +109,7 @@
 .check_polity_cells <- function(cells, keys, measures) {
   .check_columns(cells, c(keys, measures), "cells")
   valid <- vapply(
-    cells[c("lon", "lat", measures)],
+    .subset(cells, c("lon", "lat", measures)),
     function(x) {
       is.numeric(x) && all(is.finite(x))
     },
@@ -98,20 +118,25 @@
   if (
     nrow(cells) == 0L ||
       !all(valid) ||
-      any(vapply(cells[measures], function(x) any(x < 0), logical(1)))
+      any(vapply(
+        .subset(cells, measures),
+        function(x) any(x < 0),
+        logical(1)
+      ))
   ) {
     cli::cli_abort(
       "Physical cells require supplied finite, nonnegative hectare measures.",
       class = "whep_polity_input_measure"
     )
   }
-  if (anyNA(cells[keys])) {
+  key_tbl <- tibble::new_tibble(.subset(cells, keys), nrow = nrow(cells))
+  if (anyNA(key_tbl)) {
     cli::cli_abort(
       "Physical cell keys cannot be missing.",
       class = "whep_polity_input_class"
     )
   }
-  if (anyDuplicated(cells[keys])) {
+  if (anyDuplicated(key_tbl)) {
     cli::cli_abort(
       "Physical inputs repeat a cell and class key.",
       class = "whep_polity_input_duplicate"
@@ -146,6 +171,10 @@
 }
 
 .polity_weight_cells <- function(cells, grid, year) {
+  orig_cells <- cells
+  orig_grid <- grid
+  cells <- .polity_as_tibble(cells)
+  grid <- .polity_as_tibble(grid)
   # Strict half-open periods also guard the final support endpoint.
   live <- dplyr::filter(
     grid,
@@ -165,12 +194,13 @@
       class = "whep_polity_input_support"
     )
   }
-  dplyr::inner_join(
+  out <- dplyr::inner_join(
     cells,
     dplyr::select(live, "lon", "lat", "polity_code", "cell_area_frac"),
     by = c("lon", "lat"),
     relationship = "many-to-many"
   )
+  whep_carry_access(out, orig_cells, orig_grid)
 }
 
 .select_input_polities <- function(totals, polity_codes) {

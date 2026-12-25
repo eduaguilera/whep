@@ -102,6 +102,15 @@ prepare_polity_crop_inputs <- function(
   } else {
     .prepare_polity_mirca(data)
   }
+  targets <- whep_carry_access(
+    targets,
+    data$production,
+    data$mapping,
+    data$type_mapping,
+    data$support,
+    data$luh2,
+    if (method == "mirca") data$mirca
+  )
   inputs <- .prepared_polity_tables(data, targets, method)
   inputs$manifest$source_format <- source_format
   if (!is.null(output_dir)) {
@@ -326,13 +335,14 @@ prepare_polity_crop_inputs <- function(
 }
 
 .prepared_polity_tables <- function(data, targets, method) {
+  crop_patterns <- .polity_as_tibble(data$crop_patterns)
   .check_polity_cells(
-    data$crop_patterns,
+    crop_patterns,
     c("lon", "lat", "item_prod_code"),
     "harvest_fraction"
   )
   grid <- .polity_grid_year_aware(data$support)
-  .check_polity_pattern_coverage(targets, grid, data$crop_patterns)
+  .check_polity_pattern_coverage(targets, grid, crop_patterns)
   luh2 <- data$luh2
   luh2_dt <- data.table::data.table(
     year = luh2[["year"]],
@@ -371,7 +381,7 @@ prepare_polity_crop_inputs <- function(
   list(
     country_areas = .native_target_metadata(targets),
     country_grid = grid,
-    crop_patterns = data$crop_patterns,
+    crop_patterns = crop_patterns,
     gridded_cropland = gridded_cropland,
     type_cropland = type_cropland,
     manifest = list(
@@ -385,9 +395,11 @@ prepare_polity_crop_inputs <- function(
 }
 
 .native_target_metadata <- function(targets) {
+  orig <- targets
+  targets <- .polity_as_tibble(targets)
   columns <- intersect(c("area_code", "polity_area_code"), names(targets))
   if (length(columns) == 0L) {
-    return(targets)
+    return(whep_carry_access(targets, orig))
   }
   renamed <- paste0("input_", columns)
   if (any(renamed %in% names(targets))) {
@@ -396,7 +408,10 @@ prepare_polity_crop_inputs <- function(
       class = "whep_polity_preparation"
     )
   }
-  dplyr::rename(targets, !!!stats::setNames(columns, renamed))
+  whep_carry_access(
+    dplyr::rename(targets, !!!stats::setNames(columns, renamed)),
+    orig
+  )
 }
 
 .write_polity_crop_inputs <- function(inputs, output_dir) {

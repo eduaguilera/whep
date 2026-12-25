@@ -15,6 +15,10 @@
 }
 
 .attach_polity_crop_type <- function(targets, mapping) {
+  orig_targets <- targets
+  orig_mapping <- mapping
+  targets <- .polity_as_tibble(targets)
+  mapping <- .polity_as_tibble(mapping)
   .check_columns(mapping, c("item_prod_code", "luh2_type"), "type_mapping")
   if (
     anyNA(mapping$item_prod_code) ||
@@ -27,15 +31,20 @@
     )
   }
   .check_source_target_strings(mapping, "luh2_type")
-  dplyr::left_join(
+  out <- dplyr::left_join(
     targets,
     dplyr::select(mapping, "item_prod_code", "luh2_type"),
     by = "item_prod_code",
     relationship = "many-to-one"
   )
+  whep_carry_access(out, orig_targets, orig_mapping)
 }
 
 .allocate_polity_irrigation <- function(targets, totals) {
+  orig_targets <- targets
+  orig_totals <- totals
+  targets <- .polity_as_tibble(targets)
+  totals <- .polity_as_tibble(totals)
   targets <- dplyr::left_join(
     targets,
     totals,
@@ -51,7 +60,7 @@
   # Same LUH2-proportional method as prepare_country_areas(), now grouped on
   # the reporting polity. Zero harvested area explicitly requests no crop;
   # missing physical inputs have already failed, rather than become zeros.
-  targets |>
+  out <- targets |>
     dplyr::mutate(
       .crop_total = sum(.data$harvested_area_ha),
       irrigated_area_ha = dplyr::if_else(
@@ -66,9 +75,14 @@
       .by = c("year", "polity_code", "luh2_type")
     ) |>
     dplyr::select(-dplyr::all_of(c(".crop_total", "crop_ha", "irrig_ha")))
+  whep_carry_access(out, orig_targets, orig_totals)
 }
 
 .polity_source_targets <- function(production, mapping) {
+  orig_prod <- production
+  orig_map <- mapping
+  production <- .polity_as_tibble(production)
+  mapping <- .polity_as_tibble(mapping)
   .check_source_target_inputs(production, mapping)
   resolved <- production |>
     dplyr::mutate(.source_row = dplyr::row_number()) |>
@@ -89,13 +103,19 @@
     )
   }
   keys <- c("year", "polity_code", "item_prod_code")
-  if (anyDuplicated(resolved[keys])) {
+  if (
+    anyDuplicated(tibble::new_tibble(
+      .subset(resolved, keys),
+      nrow = nrow(resolved)
+    ))
+  ) {
     cli::cli_abort(
       "Several observations claim the same polity, year and crop.",
       class = "whep_source_territory"
     )
   }
-  dplyr::select(resolved, -dplyr::all_of(".source_row"))
+  out <- dplyr::select(resolved, -dplyr::all_of(".source_row"))
+  whep_carry_access(out, orig_prod, orig_map)
 }
 
 .check_source_target_inputs <- function(production, mapping) {
@@ -147,7 +167,7 @@
 
 .check_source_target_strings <- function(data, columns) {
   valid <- vapply(
-    data[columns],
+    .subset(data, columns),
     function(x) {
       is.character(x) && !anyNA(x) && all(nzchar(trimws(x)))
     },
