@@ -633,3 +633,361 @@ test_that("fast schema checks match edge cases and preserve restricted class", {
   expect_true(inherits(out, "whep_restricted_tbl"))
   expect_identical(out, r_tbl)
 })
+
+test_that("assert_table_schema warns then aborts on mixed severities and formats tallies and long values", {
+  schema <- list(
+    columns = list(
+      list(
+        name = "src",
+        type = "character",
+        allowed = "ok",
+        severity = "warning"
+      ),
+      list(name = "val", type = "double", min = 0)
+    ),
+    allow_empty = FALSE
+  )
+  long_bad <- paste(rep("x", 60L), collapse = "")
+  data <- tibble::tibble(
+    src = c(long_bad, "ok", "ok", "ok", "ok"),
+    val = c(-1, -2, -3, -4, -5)
+  )
+
+  # Long value is truncated cleanly to 40 characters in diagnostics.
+  diags <- whep::check_table_schema(data, schema)
+  expect_lte(nchar(diags$value[diags$column == "src"]), 40L)
+
+  # Mixed warning + error emits the warning and then aborts with exact tally.
+  expect_warning(
+    expect_error(
+      whep::assert_table_schema(data, schema, arg = "tbl_mix"),
+      class = "whep_error_schema_violation",
+      regexp = "below_min x5"
+    ),
+    "not_allowed x1"
+  )
+
+  # Table-scope violation formats column as <table> without row suffix.
+  empty_err <- tryCatch(
+    whep::assert_table_schema(data[0L, ], schema, arg = "tbl_empty"),
+    error = identity
+  )
+  expect_s3_class(empty_err, "whep_error_schema_violation")
+  expect_match(conditionMessage(empty_err), "<table>: empty_table")
+})
+
+test_that("type-specific rules cover Date, logical, double, integer, list, any, optional strict order, and keys", {
+  # Date: below_min, above_max, allowed (with NA allowed), unique, type_mismatch.
+  date_schema <- list(
+    columns = list(
+      list(
+        name = "d",
+        type = "Date",
+        min = as.Date("2020-01-01"),
+        max = as.Date("2020-12-31"),
+        allowed = as.Date(c("2020-01-01", "2020-06-01")),
+        unique = TRUE
+      )
+    )
+  )
+  date_tbl <- tibble::tibble(
+    d = as.Date(c(
+      "2019-12-31",
+      "2020-01-01",
+      "2020-01-01",
+      "2021-01-01",
+      NA,
+      NA
+    ))
+  )
+  d_diags <- whep::check_table_schema(date_tbl, date_schema)
+  expect_equal(d_diags$row[d_diags$rule == "below_min"], 1L)
+  expect_equal(d_diags$row[d_diags$rule == "above_max"], 4L)
+  expect_equal(d_diags$row[d_diags$rule == "not_allowed"], c(1L, 4L))
+  expect_equal(
+    d_diags$row[d_diags$rule == "duplicate_value"],
+    c(2L, 3L, 5L, 6L)
+  )
+  expect_equal(
+    whep::check_table_schema(
+      tibble::tibble(d = "2020-01-01"),
+      date_schema
+    )$rule,
+    "type_mismatch"
+  )
+
+  # logical: allowed, unique, allow_missing, type_mismatch.
+  lgl_schema <- list(
+    columns = list(
+      list(
+        name = "ok",
+        type = "logical",
+        allowed = TRUE,
+        unique = TRUE,
+        allow_missing = FALSE
+      )
+    )
+  )
+  lgl_diags <- whep::check_table_schema(
+    tibble::tibble(ok = c(TRUE, FALSE, NA, TRUE)),
+    lgl_schema
+  )
+  expect_equal(lgl_diags$row[lgl_diags$rule == "not_allowed"], 2L)
+  expect_equal(lgl_diags$row[lgl_diags$rule == "missing_value"], 3L)
+  expect_equal(lgl_diags$row[lgl_diags$rule == "duplicate_value"], c(1L, 4L))
+  expect_equal(
+    whep::check_table_schema(tibble::tibble(ok = 1L), lgl_schema)$rule,
+    "type_mismatch"
+  )
+
+  # double: unique (vctrs branch), allowed with NaN/NA, allow_missing catches NaN,
+  # inclusive bounds, and min = -Inf / max = Inf with all-NA.
+  dbl_schema <- list(
+    columns = list(
+      list(
+        name = "x",
+        type = "double",
+        min = 0,
+        max = 10,
+        allowed = c(0, 5, 10),
+        unique = TRUE,
+        allow_missing = FALSE
+      )
+    )
+  )
+  expect_equal(
+    nrow(whep::check_table_schema(tibble::tibble(x = c(0, 10)), dbl_schema)),
+    0L
+  )
+  dbl_diags <- whep::check_table_schema(
+    tibble::tibble(x = c(5, 5, NaN, 3)),
+    dbl_schema
+  )
+  expect_equal(dbl_diags$row[dbl_diags$rule == "duplicate_value"], c(1L, 2L))
+  expect_equal(dbl_diags$row[dbl_diags$rule == "missing_value"], 3L)
+  expect_equal(dbl_diags$row[dbl_diags$rule == "not_allowed"], 4L)
+
+  inf_schema <- list(
+    columns = list(list(name = "x", type = "double", min = -Inf, max = Inf))
+  )
+  expect_no_warning(
+    inf_diags <- whep::check_table_schema(
+      tibble::tibble(x = c(NA_real_, NaN)),
+      inf_schema
+    )
+  )
+  expect_equal(nrow(inf_diags), 0L)
+
+  # integer single-row unique skips duplicate scan; duplicate NAs are flagged.
+  int_u_sch <- list(
+    columns = list(list(name = "id", type = "integer", unique = TRUE))
+  )
+  expect_equal(
+    nrow(whep::check_table_schema(tibble::tibble(id = 1L), int_u_sch)),
+    0L
+  )
+  expect_equal(
+    whep::check_table_schema(
+      tibble::tibble(id = c(NA_integer_, NA_integer_)),
+      int_u_sch
+    )$rule,
+    c("duplicate_value", "duplicate_value")
+  )
+
+  # list and any columns.
+  la_schema <- list(
+    columns = list(
+      list(name = "items", type = "list"),
+      list(name = "free", type = "any")
+    )
+  )
+  expect_equal(
+    nrow(whep::check_table_schema(
+      tibble::tibble(items = list(1:2, "a"), free = factor(c("x", "y"))),
+      la_schema
+    )),
+    0L
+  )
+  expect_equal(
+    whep::check_table_schema(
+      tibble::tibble(items = 1:2, free = list(1, 2)),
+      la_schema
+    )$rule,
+    "type_mismatch"
+  )
+
+  # Strict column order with absent optional column; missing key column;
+  # zero-length key; single-column key label; contradictory min > max ordering.
+  opt_order <- list(
+    columns = list(
+      list(name = "a", type = "integer"),
+      list(name = "b", type = "integer", required = FALSE),
+      list(name = "c", type = "integer")
+    ),
+    column_order = "strict",
+    key = c("a", "b")
+  )
+  expect_equal(
+    nrow(whep::check_table_schema(
+      tibble::tibble(a = c(1L, 1L), c = c(2L, 3L)),
+      opt_order
+    )),
+    0L
+  )
+  expect_equal(
+    whep::check_table_schema(
+      tibble::tibble(c = 2L, a = 1L),
+      opt_order
+    )$rule,
+    "column_order"
+  )
+
+  zero_key_sch <- list(
+    columns = list(list(name = "a", type = "integer")),
+    key = character(0L)
+  )
+  expect_equal(
+    nrow(whep::check_table_schema(tibble::tibble(a = c(1L, 1L)), zero_key_sch)),
+    0L
+  )
+
+  one_key_sch <- list(
+    columns = list(list(name = "a", type = "integer")),
+    key = "a"
+  )
+  one_k_diags <- whep::check_table_schema(
+    tibble::tibble(a = c(7L, 7L)),
+    one_key_sch
+  )
+  expect_identical(one_k_diags$value, c("7", "7"))
+
+  inv_bounds <- list(
+    columns = list(list(name = "x", type = "double", min = 10, max = 5))
+  )
+  inv_diags <- whep::check_table_schema(tibble::tibble(x = 7), inv_bounds)
+  expect_identical(inv_diags$rule, c("above_max", "below_min"))
+})
+
+test_that("additional malformed schema specs abort with whep_error_schema_spec", {
+  malformed <- list(
+    df_as_schema = tibble::tibble(columns = 1L),
+    unnamed_top = list(list(), columns = list()),
+    unnamed_col_field = list(
+      columns = list(list("a", name = "a", type = "integer"))
+    ),
+    non_list_col = list(columns = list("a")),
+    na_name = list(
+      columns = list(list(name = NA_character_, type = "integer"))
+    ),
+    num_name = list(columns = list(list(name = 1, type = "integer"))),
+    no_missing_on_list = list(
+      columns = list(list(name = "x", type = "list", allow_missing = FALSE))
+    ),
+    no_missing_on_any = list(
+      columns = list(list(name = "x", type = "any", allow_missing = FALSE))
+    ),
+    unique_on_list = list(
+      columns = list(list(name = "x", type = "list", unique = TRUE))
+    ),
+    unique_on_any = list(
+      columns = list(list(name = "x", type = "any", unique = TRUE))
+    ),
+    min_on_logical = list(
+      columns = list(list(name = "x", type = "logical", min = FALSE))
+    ),
+    uncastable_allowed = list(
+      columns = list(list(name = "x", type = "integer", allowed = "bad"))
+    ),
+    na_in_key = list(
+      columns = list(list(name = "a", type = "integer")),
+      key = c("a", NA_character_)
+    ),
+    bad_col_order = list(columns = list(), column_order = "loose"),
+    bad_allow_empty = list(columns = list(), allow_empty = NA)
+  )
+
+  purrr::iwalk(malformed, function(schema, label) {
+    expect_error(
+      whep::check_table_schema(data_fixture(), schema),
+      class = "whep_error_schema_spec",
+      label = label
+    )
+  })
+})
+
+test_that("data.table immutability, .seam_schema() types, and empty_table_from_schema() round-trip hold", {
+  # data.table input is never mutated by check_table_schema or assert_table_schema.
+  dt_clean <- data.table::data.table(
+    year = c(2000L, 2001L),
+    area_code = c(4L, 4L),
+    source = c("FAOSTAT_prod", "LUH2"),
+    value = c(1, 2)
+  )
+  snap_clean <- serialize(dt_clean, NULL)
+  d_clean <- whep::check_table_schema(dt_clean, schema_fixture())
+  ret_dt <- whep::assert_table_schema(dt_clean, schema_fixture())
+  expect_identical(serialize(dt_clean, NULL), snap_clean)
+  expect_equal(nrow(d_clean), 0L)
+  expect_true(data.table::is.data.table(ret_dt))
+  expect_identical(ret_dt, dt_clean)
+
+  dt_dirty <- data.table::data.table(
+    year = c(2000L, 2000L),
+    area_code = c(4L, 4L),
+    source = c("FAOSTAT_prod", "LUH2"),
+    value = c(-1, 2)
+  )
+  snap_dirty <- serialize(dt_dirty, NULL)
+  d_dirty <- whep::check_table_schema(dt_dirty, schema_fixture())
+  expect_identical(serialize(dt_dirty, NULL), snap_dirty)
+  expect_null(attr(d_dirty, ".internal.selfref", exact = TRUE))
+  expect_equal(
+    d_dirty$rule,
+    c("below_min", "duplicate_key", "duplicate_key")
+  )
+
+  # .seam_schema() handles Date, atomic, list, and absent columns.
+  seam_df <- tibble::tibble(
+    d = as.Date(c("2020-01-01", NA)),
+    s = c("ok", NA_character_),
+    l = c(TRUE, FALSE),
+    lst = list(1L, NULL)
+  )
+  seam_sch <- whep:::.seam_schema(
+    seam_df,
+    required = c("d", "s", "l", "lst", "gone"),
+    complete = c("d", "s", "l", "lst", "gone")
+  )
+  expect_identical(
+    purrr::map_chr(seam_sch$columns, "type"),
+    c("Date", "character", "logical", "any", "any")
+  )
+  seam_diags <- whep::check_table_schema(seam_df, seam_sch)
+  expect_equal(seam_diags$column, c("d", "s", "gone"))
+  expect_equal(
+    seam_diags$rule,
+    c("missing_value", "missing_value", "missing_column")
+  )
+
+  # End-to-end invariant: empty_table_from_schema -> ensure_columns ->
+  # assert_table_schema across all 7 types with strict order & no extras.
+  full_schema <- list(
+    columns = list(
+      list(name = "flag", type = "logical"),
+      list(name = "year", type = "integer", min = 1900L),
+      list(name = "value", type = "double", min = 0),
+      list(name = "label", type = "character"),
+      list(name = "built_at", type = "Date"),
+      list(name = "meta", type = "list"),
+      list(name = "flex", type = "any")
+    ),
+    extra_columns = "forbid",
+    column_order = "strict"
+  )
+  proto <- whep::empty_table_from_schema(full_schema)
+  filled <- whep::ensure_columns(
+    tibble::tibble(year = 2020L, value = 42.5),
+    proto
+  )
+  expect_silent(whep::assert_table_schema(filled, full_schema))
+})

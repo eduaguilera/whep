@@ -775,3 +775,441 @@ testthat::test_that("cbs_bran preserves restricted provenance and never leaks sc
   data.table::setorderv(dt_has_bran, "year")
   testthat::expect_identical(serialize(out_hb, NULL), snap_out_hb)
 })
+
+testthat::test_that("carve_cereal_bran handles partial Brans, NA existing values, rice-only, and boundary rates", {
+  # Existing NA processing and partial Brans (production present as NA,
+  # domestic_supply and feed absent) must coalesce NA to 0 and create missing rows.
+  cbs_partial <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_cbs,            ~element,          ~value,  ~fao_flag,
+    2010L, "ESP-1800-2025", 2511L,          "Wheat and products", "production",      1000,    "A",
+    2010L, "ESP-1800-2025", 2511L,          "Wheat and products", "domestic_supply", 1000,    "A",
+    2010L, "ESP-1800-2025", 2511L,          "Wheat and products", "food",            1000,    "A",
+    2010L, "ESP-1800-2025", 2511L,          "Wheat and products", "processing",      NA_real_, "E",
+    2010L, "ESP-1800-2025", 2111L,          "Brans",              "production",      NA_real_, "E"
+  )
+  carved_p <- whep::carve_cereal_bran(cbs_partial, method = "milling_rates")
+
+  proc_row <- carved_p[
+    carved_p$item_cbs_code == 2511L & carved_p$element == "processing",
+  ]
+  testthat::expect_equal(proc_row$value, 180, tolerance = 1e-12)
+  testthat::expect_true(is.na(proc_row$fao_flag))
+
+  bran_rows <- carved_p[carved_p$item_cbs_code == 2111L, ]
+  testthat::expect_setequal(
+    bran_rows$element,
+    c("production", "domestic_supply", "feed")
+  )
+  testthat::expect_equal(bran_rows$value, c(180, 180, 180), tolerance = 1e-12)
+  testthat::expect_true(all(is.na(bran_rows$fao_flag)))
+
+  # Rice-only CBS: include_rice_bran = TRUE creates Brans without touching food;
+  # include_rice_bran = FALSE leaves input rows unchanged.
+  cbs_rice <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,
+    2010L, "ESP-1800-2025", 2807L,          "production",       670,
+    2010L, "ESP-1800-2025", 2807L,          "domestic_supply",  670,
+    2010L, "ESP-1800-2025", 2807L,          "food",             670
+  )
+  carved_r_yes <- whep::carve_cereal_bran(
+    cbs_rice,
+    method = "milling_rates",
+    include_rice_bran = TRUE
+  )
+  testthat::expect_equal(nrow(carved_r_yes), 6L)
+  testthat::expect_equal(
+    carved_r_yes$value[
+      carved_r_yes$item_cbs_code == 2807L & carved_r_yes$element == "food"
+    ],
+    670
+  )
+  testthat::expect_equal(
+    carved_r_yes$value[
+      carved_r_yes$item_cbs_code == 2111L & carved_r_yes$element == "feed"
+    ],
+    80,
+    tolerance = 1e-12
+  )
+
+  carved_r_no <- whep::carve_cereal_bran(
+    cbs_rice,
+    method = "milling_rates",
+    include_rice_bran = FALSE
+  )
+  testthat::expect_equal(nrow(carved_r_no), 3L)
+  testthat::expect_false(2111L %in% carved_r_no$item_cbs_code)
+
+  # Boundary bran_fraction = 0 produces no carving; bran_fraction = 1 moves
+  # 100% of cereal food to processing and Brans while conserving mass.
+  cbs_w <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,
+    2010L, "ESP-1800-2025", 2511L,          "domestic_supply", 500,
+    2010L, "ESP-1800-2025", 2511L,          "food",            500
+  )
+  r_zero <- tibble::tibble(item_cbs_code = 2511L, bran_fraction = 0)
+  r_one <- tibble::tibble(item_cbs_code = 2511L, bran_fraction = 1)
+  out_zero <- whep::carve_cereal_bran(
+    cbs_w,
+    method = "milling_rates",
+    bran_rates = r_zero
+  )
+  testthat::expect_equal(nrow(out_zero), 2L)
+  testthat::expect_equal(out_zero$value[out_zero$element == "food"], 500)
+
+  out_one <- whep::carve_cereal_bran(
+    cbs_w,
+    method = "milling_rates",
+    bran_rates = r_one
+  )
+  testthat::expect_equal(
+    out_one$value[out_one$item_cbs_code == 2511L & out_one$element == "food"],
+    0
+  )
+  testthat::expect_equal(
+    out_one$value[
+      out_one$item_cbs_code == 2511L & out_one$element == "processing"
+    ],
+    500
+  )
+  testthat::expect_equal(
+    out_one$value[out_one$item_cbs_code == 2111L & out_one$element == "feed"],
+    500
+  )
+
+  # method = "none" coalesces NA entries in existing method_cereal_bran column.
+  cbs_na_meth <- dplyr::mutate(
+    cbs_w,
+    method_cereal_bran = c(NA_character_, "none")
+  )
+  out_none_coal <- whep::carve_cereal_bran(cbs_na_meth, method = "none")
+  testthat::expect_identical(
+    out_none_coal$method_cereal_bran,
+    c("none", "none")
+  )
+})
+
+testthat::test_that("carve_cereal_bran preserves geo metadata, unit, factor/custom cols, and reporting_polity_code", {
+  # reporting_polity_code-only key works in both carve and diagnose.
+  cbs_rpc <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element, ~value,
+    2010L, "ESP-1800-2025",        2511L,          "food",   1000
+  )
+  diag_rpc <- whep::diagnose_cereal_bran(cbs_rpc)
+  testthat::expect_identical(diag_rpc$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(diag_rpc$implied_non_rice_bran, 180, tolerance = 1e-12)
+
+  carved_rpc <- whep::carve_cereal_bran(cbs_rpc, method = "milling_rates")
+  testthat::expect_true("reporting_polity_code" %in% names(carved_rpc))
+  testthat::expect_true(all(
+    carved_rpc$reporting_polity_code == "ESP-1800-2025"
+  ))
+  testthat::expect_equal(
+    carved_rpc$value[
+      carved_rpc$item_cbs_code == 2111L & carved_rpc$element == "feed"
+    ],
+    180,
+    tolerance = 1e-12
+  )
+
+  # Extra geo_meta columns, unit, factor, and custom columns propagate onto
+  # newly created processing and Brans rows.
+  cbs_rich <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    area = "Spain",
+    reporting_polity_name = "Spain",
+    reporting_polity_start_year = 1800L,
+    reporting_polity_end_year = 2025L,
+    reporting_polity_status = "valid",
+    item_cbs_code = 2511L,
+    item_cbs = "Wheat and products",
+    element = "food",
+    value = 1000,
+    unit = "tonnes",
+    note = "obs",
+    grp = factor("A", levels = c("A", "B"))
+  )
+  carved_rich <- whep::carve_cereal_bran(cbs_rich, method = "milling_rates")
+  new_rows <- carved_rich[carved_rich$element != "food", ]
+  testthat::expect_equal(nrow(new_rows), 4L)
+  testthat::expect_true(all(new_rows$area == "Spain"))
+  testthat::expect_true(all(new_rows$reporting_polity_name == "Spain"))
+  testthat::expect_true(all(new_rows$reporting_polity_start_year == 1800L))
+  testthat::expect_true(all(new_rows$unit == "tonnes"))
+  testthat::expect_true(all(is.na(new_rows$note)))
+  testthat::expect_true(is.factor(carved_rich$grp))
+  testthat::expect_true(all(is.na(new_rows$grp)))
+
+  # All-NA unit column defaults unit of created rows to "tonnes".
+  cbs_na_u <- dplyr::mutate(cbs_rpc, unit = NA_character_)
+  carved_na_u <- whep::carve_cereal_bran(cbs_na_u, method = "milling_rates")
+  testthat::expect_true(all(
+    carved_na_u$unit[carved_na_u$element != "food"] == "tonnes"
+  ))
+})
+
+testthat::test_that("diagnose_cereal_bran handles multi-year FAOSTAT gaps, Brans-only CBS, and cross-consistency", {
+  cbs_multi <- tibble::tribble(
+    ~year,       ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2010L,       "ESP-1800-2025", 2511L,          "food",       1000,
+    2010L,       "ESP-1800-2025", 2807L,          "food",        670,
+    2010L,       "FRA-1919-2025", 2514L,          "food",       1000,
+    2011L,       "ESP-1800-2025", 2511L,          "food",        500,
+    NA_integer_, "ESP-1800-2025", 2511L,          "food",       9999
+  )
+  # Year 2010 has FAOSTAT data (ESP prod > 0 with NA feed, FRA prod == 0);
+  # year 2011 has none; no item_cbs_code column; unit in "1000 t".
+  fao_multi <- tibble::tribble(
+    ~year, ~polity_code,    ~element,     ~unit,    ~value,
+    2010L, "ESP-1800-2025", "production", "1000 t", 0.3,
+    2010L, "ESP-1800-2025", "feed",       "1000 t", NA_real_,
+    2010L, "FRA-1919-2025", "production", "1000 t", 0
+  )
+  diag_m <- whep::diagnose_cereal_bran(cbs_multi, faostat_brans = fao_multi)
+  testthat::expect_equal(nrow(diag_m), 3L)
+  testthat::expect_false(anyNA(diag_m$year))
+
+  esp10 <- diag_m[
+    diag_m$year == 2010L & diag_m$polity_code == "ESP-1800-2025",
+  ]
+  fra10 <- diag_m[
+    diag_m$year == 2010L & diag_m$polity_code == "FRA-1919-2025",
+  ]
+  esp11 <- diag_m[diag_m$year == 2011L, ]
+  testthat::expect_equal(esp10$faostat_bran_prod, 300, tolerance = 1e-12)
+  testthat::expect_true(is.na(esp10$faostat_bran_feed))
+  testthat::expect_equal(fra10$faostat_bran_prod, 0)
+  testthat::expect_true(is.na(fra10$implied_vs_faostat_ratio))
+  testthat::expect_true(is.na(esp11$faostat_bran_prod))
+
+  # Global summary invariant: sum of per-polity totals equals global_summary.
+  glob <- attr(diag_m, "global_summary")
+  testthat::expect_identical(glob$year, c(2010L, 2011L))
+  testthat::expect_identical(glob$n_polities, c(2L, 1L))
+  testthat::expect_identical(glob$n_faostat_polities, c(2L, 0L))
+  testthat::expect_equal(
+    glob$implied_total_bran,
+    c(
+      esp10$implied_total_bran + fra10$implied_total_bran,
+      esp11$implied_total_bran
+    ),
+    tolerance = 1e-12
+  )
+  testthat::expect_true(is.na(glob$faostat_bran_prod[[2L]]))
+  testthat::expect_true(is.na(glob$faostat_bran_feed[[1L]]))
+
+  # Cross-consistency invariant: diagnose implied bran equals exact carve delta.
+  cbs_clean <- dplyr::filter(cbs_multi, !is.na(.data$year))
+  carved_all <- whep::carve_cereal_bran(
+    cbs_clean,
+    method = "milling_rates",
+    include_rice_bran = TRUE
+  )
+  carved_nr <- whep::carve_cereal_bran(
+    cbs_clean,
+    method = "milling_rates",
+    include_rice_bran = FALSE
+  )
+  bran_all <- carved_all |>
+    dplyr::filter(
+      .data$item_cbs_code == 2111L,
+      .data$element == "production"
+    ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  bran_nr <- carved_nr |>
+    dplyr::filter(
+      .data$item_cbs_code == 2111L,
+      .data$element == "production"
+    ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  testthat::expect_equal(
+    bran_all$value,
+    diag_m$implied_total_bran,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    bran_nr$value,
+    diag_m$implied_non_rice_bran,
+    tolerance = 1e-12
+  )
+
+  # Brans-only CBS has empty by_cereal attribute and populated existing_brans.
+  cbs_bran_only <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2010L, "ESP-1800-2025", 2111L,          "production", 25,
+    2010L, "ESP-1800-2025", 2111L,          "feed",       20
+  )
+  diag_bo <- whep::diagnose_cereal_bran(cbs_bran_only)
+  testthat::expect_equal(diag_bo$existing_brans_prod, 25)
+  testthat::expect_equal(diag_bo$existing_brans_feed, 20)
+  testthat::expect_equal(nrow(attr(diag_bo, "by_cereal")), 0L)
+
+  # 0-row faostat_brans and irrelevant-element-only faostat_brans succeed cleanly.
+  fao_empty <- fao_multi[0L, ]
+  fao_irrel <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "ESP-1800-2025", 2600L,          "export", 100
+  )
+  testthat::expect_true(all(is.na(
+    whep::diagnose_cereal_bran(
+      cbs_clean,
+      faostat_brans = fao_empty
+    )$faostat_bran_prod
+  )))
+  testthat::expect_true(all(is.na(
+    whep::diagnose_cereal_bran(
+      cbs_clean,
+      faostat_brans = fao_irrel
+    )$faostat_bran_prod
+  )))
+})
+
+testthat::test_that("bran_rates and faostat_brans edge validation, data.table new rows, and restricted provenance", {
+  cbs <- .make_bran_cbs_fixture()
+
+  # Malformed faostat_brans still aborts even when cbs has no cereal rows.
+  cbs_no_cer <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "ESP-1800-2025", 2531L,          "food",   400
+  )
+  testthat::expect_error(
+    whep::diagnose_cereal_bran(cbs_no_cer, faostat_brans = "bad"),
+    class = "whep_error_cereal_bran_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_cereal_bran(
+      cbs,
+      faostat_brans = tibble::tibble(
+        year = 2010L,
+        polity_code = "ESP-1800-2025"
+      )
+    ),
+    class = "whep_error_cereal_bran_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_cereal_bran(
+      cbs,
+      faostat_brans = tibble::tibble(
+        year = 2010L,
+        element = "production",
+        value = 100
+      )
+    ),
+    class = "whep_error_cereal_bran_input"
+  )
+
+  # Malformed bran_rates edge cases abort with whep_error_cereal_bran_rates.
+  bad_rates <- list(
+    non_df = "rates",
+    empty_df = tibble::tibble(
+      item_cbs_code = integer(),
+      bran_fraction = double()
+    ),
+    frac_code = tibble::tibble(item_cbs_code = 2511.5, bran_fraction = 0.2),
+    na_code = tibble::tibble(item_cbs_code = NA_integer_, bran_fraction = 0.2),
+    char_frac = tibble::tibble(item_cbs_code = 2511L, bran_fraction = "0.2"),
+    neg_frac = tibble::tibble(item_cbs_code = 2511L, bran_fraction = -0.1),
+    inf_frac = tibble::tibble(item_cbs_code = 2511L, bran_fraction = Inf)
+  )
+  purrr::iwalk(bad_rates, function(br, lbl) {
+    testthat::expect_error(
+      whep::diagnose_cereal_bran(cbs, bran_rates = br),
+      class = "whep_error_cereal_bran_rates",
+      label = lbl
+    )
+  })
+
+  # Unknown item_cbs_code in custom bran_rates auto-labels as "Item <code>".
+  cbs_unk <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "ESP-1800-2025", 9999L,          "food",   200
+  )
+  custom_unk <- tibble::tibble(item_cbs_code = 9999L, bran_fraction = 0.15)
+  diag_unk <- whep::diagnose_cereal_bran(cbs_unk, bran_rates = custom_unk)
+  by_cer_unk <- attr(diag_unk, "by_cereal")
+  testthat::expect_identical(by_cer_unk$item_cbs, "Item 9999")
+  testthat::expect_identical(by_cer_unk$source_status, "user_supplied")
+  testthat::expect_equal(by_cer_unk$implied_bran, 30, tolerance = 1e-12)
+
+  # data.table inputs remain immutable when carving creates new rows and
+  # during diagnose_cereal_bran().
+  dt_new <- data.table::data.table(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    element = "food",
+    value = 1000
+  )
+  fao_dt <- data.table::data.table(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2600L,
+    element = "production",
+    unit = "t",
+    value = 200
+  )
+  snap_dt <- serialize(list(dt_new, fao_dt), NULL)
+  carved_dt <- whep::carve_cereal_bran(dt_new, method = "milling_rates")
+  diag_dt <- whep::diagnose_cereal_bran(dt_new, faostat_brans = fao_dt)
+  testthat::expect_identical(serialize(list(dt_new, fao_dt), NULL), snap_dt)
+  testthat::expect_equal(nrow(carved_dt), 5L)
+  testthat::expect_null(attr(carved_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(diag_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(
+    attr(attr(diag_dt, "global_summary"), ".internal.selfref", exact = TRUE)
+  )
+  testthat::expect_null(
+    attr(attr(diag_dt, "by_cereal"), ".internal.selfref", exact = TRUE)
+  )
+
+  # Restricted provenance propagates from faostat_brans and bran_rates even
+  # when cbs is public (both populated and empty-cereal paths).
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  fao_res <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+      2010L, "ESP-1800-2025", 2600L,          "production", 200
+    ),
+    tag
+  )
+  rates_res <- whep::whep_carry_access(
+    tibble::tibble(item_cbs_code = 2511L, bran_fraction = 0.18),
+    tag
+  )
+
+  d_from_fao <- whep::diagnose_cereal_bran(cbs, faostat_brans = fao_res)
+  d_emp_fao <- whep::diagnose_cereal_bran(cbs_no_cer, faostat_brans = fao_res)
+  d_from_r <- whep::diagnose_cereal_bran(cbs, bran_rates = rates_res)
+  c_from_r <- whep::carve_cereal_bran(
+    cbs,
+    method = "milling_rates",
+    bran_rates = rates_res
+  )
+  c_none_r <- whep::carve_cereal_bran(
+    cbs,
+    method = "none",
+    bran_rates = rates_res
+  )
+  c_zero_r <- whep::carve_cereal_bran(
+    cbs_no_cer,
+    method = "milling_rates",
+    bran_rates = rates_res
+  )
+  for (tbl in list(
+    d_from_fao,
+    attr(d_from_fao, "global_summary"),
+    attr(d_from_fao, "by_cereal"),
+    d_emp_fao,
+    attr(d_emp_fao, "global_summary"),
+    attr(d_emp_fao, "by_cereal"),
+    d_from_r,
+    c_from_r,
+    c_none_r,
+    c_zero_r
+  )) {
+    testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+  }
+})

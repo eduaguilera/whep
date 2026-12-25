@@ -1071,3 +1071,647 @@ testthat::test_that("build_total_population_grid caches brackets with exact cons
     dplyr::left_join(wpp, by = c("year", "polity_code"))
   testthat::expect_equal(sums$total, sums$population, tolerance = 1e-12)
 })
+
+testthat::test_that("input guards abort on bad years, missing inputs, NA keys, and empty hyde_dir", {
+  cp_pol <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    -3.75, 40.25, "ESP-1800-2025", 1.0
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 2000L, 1000
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "ESP-1800-2025", 4e7
+  )
+
+  # Empty, NA, and non-numeric years abort cleanly.
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = integer(0L),
+      data = list(cell_polity = cp_pol, hyde = hyde, wpp = wpp)
+    ),
+    "years"
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = c(2000L, NA_integer_),
+      data = list(cell_polity = cp_pol, hyde = hyde, wpp = wpp)
+    ),
+    "whole"
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = "2000",
+      data = list(cell_polity = cp_pol, hyde = hyde, wpp = wpp)
+    ),
+    "whole"
+  )
+
+  # Duplicate and unsorted years are deduplicated and sorted.
+  out_dup_yr <- whep::build_total_population_grid(
+    years = c(2010L, 2000L, 2010L),
+    data = list(
+      cell_polity = cp_pol,
+      hyde = dplyr::bind_rows(
+        hyde,
+        dplyr::mutate(hyde, year = 2010L)
+      ),
+      wpp = dplyr::bind_rows(
+        wpp,
+        dplyr::mutate(wpp, year = 2010L, population = 4.6e7)
+      )
+    )
+  )
+  testthat::expect_identical(out_dup_yr$year, c(2000L, 2010L))
+
+  # Missing cell_polity aborts.
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 2000L,
+      data = list(hyde = hyde, wpp = wpp)
+    ),
+    "cell_polity"
+  )
+
+  # NA keys in polity_code (all-NA and partial-NA) or area_code abort loudly.
+  cp_all_na <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,
+    -3.75, 40.25, NA_character_
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 2000L,
+      data = list(cell_polity = cp_all_na, hyde = hyde, wpp = wpp)
+    ),
+    class = "whep_missing_polity_key"
+  )
+  cp_part_na <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,
+    -3.75, 40.25, "ESP-1800-2025",
+    -0.25, 42.75, NA_character_
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 2000L,
+      data = list(cell_polity = cp_part_na, hyde = hyde, wpp = wpp)
+    ),
+    "missing value"
+  )
+  cp_na_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code,
+    -3.75, 40.25, NA_integer_
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 2000L,
+      data = list(cell_polity = cp_na_area, hyde = hyde, wpp = wpp)
+    ),
+    "missing value"
+  )
+
+  # Empty hyde_dir without archives aborts.
+  empty_dir <- withr::local_tempdir()
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 2000L,
+      hyde_dir = empty_dir,
+      data = list(cell_polity = cp_pol, wpp = wpp)
+    ),
+    "No HYDE"
+  )
+
+  # Missing required columns in data$hyde, data$wpp, and data$population abort.
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 2000L,
+      data = list(
+        cell_polity = cp_pol,
+        hyde = dplyr::select(hyde, -"popc"),
+        wpp = wpp
+      )
+    ),
+    "popc"
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 2000L,
+      data = list(
+        cell_polity = cp_pol,
+        hyde = hyde,
+        wpp = dplyr::select(wpp, -"population")
+      )
+    ),
+    "population"
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 1940L,
+      pop_source = "historical_panel",
+      data = list(
+        cell_polity = cp_pol,
+        hyde = dplyr::mutate(hyde, year = 1940L),
+        population = tibble::tibble(year = 1940L, polity_code = "ESP-1800-2025")
+      )
+    ),
+    "population"
+  )
+})
+
+testthat::test_that("uncovered_polities = 'abort' covers unplaced-only, both-gaps, and clean pass", {
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    -3.75, 40.25, "ESP-1800-2025", 1.0,
+    2.25,  46.25, "FRA-1919-2025", 1.0
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 2000L, 3000,
+    2.25,  46.25, 2000L, 5000
+  )
+  wpp_clean <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "ESP-1800-2025", 4e7,
+    2000L, "FRA-1919-2025", 6e7
+  )
+
+  # Clean match passes without error under uncovered_polities = "abort".
+  ok <- whep::build_total_population_grid(
+    years = 2000L,
+    uncovered_polities = "abort",
+    data = list(cell_polity = cp, hyde = hyde, wpp = wpp_clean)
+  )
+  testthat::expect_equal(sum(ok$population), 1e8, tolerance = 1e-12)
+
+  # Unplaced-only gap aborts with classed error.
+  wpp_extra <- dplyr::bind_rows(
+    wpp_clean,
+    tibble::tibble(
+      year = 2000L,
+      polity_code = "MDV-1800-2025",
+      population = 3e5
+    )
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 2000L,
+      uncovered_polities = "abort",
+      data = list(cell_polity = cp, hyde = hyde, wpp = wpp_extra)
+    ),
+    class = "whep_total_population_uncovered_polities"
+  )
+
+  # Both unplaced and unmatched_hyde present aborts and mentions both.
+  wpp_both <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "ESP-1800-2025", 4e7,
+    2000L, "MDV-1800-2025", 3e5
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 2000L,
+      uncovered_polities = "abort",
+      data = list(cell_polity = cp, hyde = hyde, wpp = wpp_both)
+    ),
+    class = "whep_total_population_uncovered_polities"
+  )
+})
+
+testthat::test_that("mocked readers drive default wpp, historical_panel, and modern support offline", {
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,
+    -3.75, 40.25, "ESP-1800-2025",
+    -0.25, 42.75, "ESP-1800-2025"
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 1940L, 3000,
+    -0.25, 42.75, 1940L, 1000,
+    -3.75, 40.25, 1950L, 2000,
+    -0.25, 42.75, 1950L, 2000
+  )
+  mock_wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1950L, "ESP-1800-2025", 28e6
+  )
+  mock_hist <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1940L, "ESP-1800-2025", 25.9e6
+  )
+
+  testthat::local_mocked_bindings(
+    read_wpp_population = function(years, by = "total") mock_wpp,
+    read_population = function(years) mock_hist,
+    .package = "whep"
+  )
+
+  # Default wpp path omits data$wpp and invokes read_wpp_population().
+  out_wpp <- whep::build_total_population_grid(
+    years = 1950L,
+    data = list(cell_polity = cp, hyde = hyde)
+  )
+  testthat::expect_equal(sum(out_wpp$population), 28e6, tolerance = 1e-12)
+  testthat::expect_true(all(out_wpp$method_population == "wpp"))
+
+  # historical_panel crossing 1940 -> 1950 invokes both mocked readers.
+  out_panel <- suppressMessages(whep::build_total_population_grid(
+    years = c(1940L, 1950L),
+    pop_source = "historical_panel",
+    data = list(cell_polity = cp, hyde = hyde)
+  ))
+  by_yr <- dplyr::summarise(
+    out_panel,
+    pop = sum(.data$population),
+    .by = c("year", "method_population")
+  ) |>
+    dplyr::arrange(.data$year)
+  testthat::expect_equal(by_yr$pop, c(25.9e6, 28e6), tolerance = 1e-12)
+  testthat::expect_identical(
+    by_yr$method_population,
+    c("historical_panel", "wpp")
+  )
+  testthat::expect_match(
+    attr(out_panel, "coverage")$level_source,
+    "read_population\\(\\).*read_wpp_population"
+  )
+
+  # historical_panel on 1950+ only must NOT call read_population().
+  testthat::local_mocked_bindings(
+    read_population = function(years) {
+      cli::cli_abort("should not call read_population for 1950+")
+    },
+    .package = "whep"
+  )
+  out_post <- whep::build_total_population_grid(
+    years = 1950L,
+    pop_source = "historical_panel",
+    data = list(cell_polity = cp, hyde = hyde)
+  )
+  testthat::expect_true(all(out_post$method_population == "wpp"))
+  testthat::expect_null(attr(out_post, "coverage")$source_transition)
+  testthat::expect_match(
+    attr(out_post, "coverage")$level_source,
+    "UN WPP 2024"
+  )
+
+  # .tp_read_modern_support() uses read_polycell_support() when hyde is NULL
+  # and returns NULL cleanly if the reader errors.
+  toy_sup <- tibble::tibble(lon = 1, lat = 2, polity_code = "ESP-1800-2025")
+  testthat::local_mocked_bindings(
+    read_polycell_support = function() toy_sup,
+    .package = "whep"
+  )
+  testthat::expect_identical(
+    whep:::.tp_read_modern_support(list(wpp = mock_wpp)),
+    toy_sup
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function() cli::cli_abort("offline"),
+    .package = "whep"
+  )
+  testthat::expect_null(
+    whep:::.tp_read_modern_support(list(wpp = mock_wpp))
+  )
+})
+
+testthat::test_that("data.table inputs are never mutated and duplicate cells/empty edge cases behave cleanly", {
+  cp_dt <- data.table::data.table(
+    lon = c(-3.75, -0.25),
+    lat = c(40.25, 42.75),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    polity_frac = c(1.0, 1.0)
+  )
+  hyde_dt <- data.table::data.table(
+    lon = c(-3.75, -0.25),
+    lat = c(40.25, 42.75),
+    year = c(2000L, 2000L),
+    popc = c(3000, 1000)
+  )
+  wpp_dt <- data.table::data.table(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    population = 4e7
+  )
+  snap_in <- serialize(list(cp_dt, hyde_dt, wpp_dt), NULL)
+
+  out_dt <- whep::build_total_population_grid(
+    years = 2000L,
+    data = list(cell_polity = cp_dt, hyde = hyde_dt, wpp = wpp_dt)
+  )
+  testthat::expect_identical(
+    serialize(list(cp_dt, hyde_dt, wpp_dt), NULL),
+    snap_in
+  )
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(out_dt$population, c(3e7, 1e7), tolerance = 1e-12)
+
+  # Duplicate (lon, lat, polity_code) rows sum polity_frac cleanly.
+  cp_dup <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    -3.75, 40.25, "ESP-1800-2025", 0.3,
+    -3.75, 40.25, "ESP-1800-2025", 0.7,
+    -0.25, 42.75, "ESP-1800-2025", 1.0
+  )
+  out_dup <- whep::build_total_population_grid(
+    years = 2000L,
+    data = list(cell_polity = cp_dup, hyde = hyde_dt, wpp = wpp_dt)
+  )
+  testthat::expect_equal(nrow(out_dup), 2L)
+  testthat::expect_equal(out_dup$population, c(3e7, 1e7), tolerance = 1e-12)
+
+  # 0-row cell_polity warns unplaced and returns schema-complete 0-row tibble.
+  cp_zero <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    polity_frac = numeric()
+  )
+  testthat::expect_warning(
+    out_zero_cp <- whep::build_total_population_grid(
+      years = 2000L,
+      data = list(cell_polity = cp_zero, hyde = hyde_dt, wpp = wpp_dt)
+    ),
+    "no HYDE population pattern"
+  )
+  testthat::expect_equal(nrow(out_zero_cp), 0L)
+  cov_z <- attr(out_zero_cp, "coverage")
+  testthat::expect_equal(cov_z$by_year_coverage$placed_population, 0)
+  testthat::expect_identical(cov_z$by_year_coverage$n_unplaced_polities, 1L)
+
+  # All-zero HYDE popc yields 0 rows and reports WPP total as unplaced.
+  hyde_zero <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 2000L, 0,
+    -0.25, 42.75, 2000L, 0
+  )
+  testthat::expect_warning(
+    out_zero_h <- whep::build_total_population_grid(
+      years = 2000L,
+      data = list(cell_polity = cp_dt, hyde = hyde_zero, wpp = wpp_dt)
+    ),
+    "no HYDE population pattern"
+  )
+  testthat::expect_equal(nrow(out_zero_h), 0L)
+
+  # Zero WPP population produces 0 rows without spurious unplaced warning.
+  wpp_zero <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "ESP-1800-2025", 0
+  )
+  testthat::expect_silent(
+    out_zero_w <- whep::build_total_population_grid(
+      years = 2000L,
+      data = list(cell_polity = cp_dt, hyde = hyde_dt, wpp = wpp_zero)
+    )
+  )
+  testthat::expect_equal(nrow(out_zero_w), 0L)
+  testthat::expect_equal(nrow(attr(out_zero_w, "coverage")$unplaced), 0L)
+
+  # Helper 0-row contracts: .tp_interpolate_shares() and .tp_snapshot_shares().
+  empty_plan <- tibble::tibble(
+    year = integer(),
+    lower = integer(),
+    upper = integer(),
+    weight = numeric(),
+    status = character()
+  )
+  res_empty_int <- whep:::.tp_interpolate_shares(empty_plan, list())
+  testthat::expect_equal(nrow(res_empty_int$shares), 0L)
+  testthat::expect_equal(nrow(res_empty_int$gaps), 0L)
+  res_no_ov <- whep:::.tp_snapshot_shares(
+    tibble::tibble(lon = 90.25, lat = 10.25, year = 2000L, pop = 100),
+    tibble::tibble(
+      lon = -3.75,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      polity_frac = 1
+    )
+  )
+  testthat::expect_equal(nrow(res_no_ov), 0L)
+})
+
+testthat::test_that("mixed modern/fallback union placement, direct+union merge, and modern share gaps conserve mass", {
+  # USSR (F228-1945-1991) receives:
+  # - RUS-1991-2014 via modern_territory (present at 1960 snapshot only -> share gap)
+  # - UKR-1991-2014 via union_pool (absent from modern_cell_polity)
+  # - direct F228-1945-1991 row in WPP (merged with union rows in .tp_merge_placed)
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~polity_frac,
+    37.75, 55.75, "F228-1945-1991", 1.0,
+    30.75, 50.25, "F228-1945-1991", 1.0
+  )
+  mod_flat <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,
+    37.75, 55.75, "RUS-1991-2014"
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    37.75, 55.75, 1960L, 600,
+    30.75, 50.25, 1960L, 400,
+    37.75, 55.75, 1970L, 0,
+    30.75, 50.25, 1970L, 1000
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,     ~population,
+    1965L, "RUS-1991-2014",  120e6,
+    1965L, "UKR-1991-2014",   40e6,
+    1965L, "F228-1945-1991",  10e6
+  )
+
+  testthat::expect_warning(
+    out <- whep::build_total_population_grid(
+      years = 1965L,
+      data = list(
+        cell_polity = cp,
+        modern_cell_polity = mod_flat,
+        wpp = wpp,
+        hyde = hyde
+      )
+    ),
+    "renormalised"
+  )
+
+  # Total USSR mass equals exact sum of RUS + UKR + direct USSR WPP totals.
+  testthat::expect_equal(sum(out$population), 170e6, tolerance = 1e-12)
+  testthat::expect_equal(nrow(out), 2L)
+  cov <- attr(out, "coverage")
+  testthat::expect_equal(nrow(cov$unplaced), 0L)
+  testthat::expect_setequal(
+    cov$lineage_placed$placement_method,
+    c("modern_territory", "union_pool")
+  )
+  testthat::expect_true("RUS-1991-2014" %in% cov$share_gaps$polity_code)
+
+  # Direct helper checks for .tp_map_modern_one() multi-step successor and
+  # routed-part edge selection (with and without end_yrs).
+  pol_tbl <- whep:::.tp_polities_table()
+  rpe <- whep:::.routed_part_edges()
+  testthat::expect_identical(
+    whep:::.tp_map_modern_one(
+      "AFG-1800-1893",
+      avail = c("AFG-1919-2025"),
+      end_yrs = c(2025L),
+      pol_tbl = pol_tbl,
+      rpe = rpe
+    ),
+    "AFG-1919-2025"
+  )
+  testthat::expect_identical(
+    whep:::.tp_map_modern_one(
+      "ISR-RA-1967-2025",
+      avail = c("ISR-1967-1979", "ISR-1979-2025"),
+      end_yrs = c(1979L, 2025L),
+      pol_tbl = pol_tbl,
+      rpe = rpe
+    ),
+    "ISR-1979-2025"
+  )
+  testthat::expect_identical(
+    whep:::.tp_map_modern_one(
+      "ISR-RA-1967-2025",
+      avail = c("ISR-1967-1979", "ISR-1979-2025"),
+      end_yrs = NULL,
+      pol_tbl = pol_tbl,
+      rpe = rpe
+    ),
+    "ISR-1979-2025"
+  )
+  testthat::expect_true(is.na(whep:::.tp_map_modern_one(
+    "NONEXISTENT-1900-2000",
+    avail = c("ESP-1800-2025"),
+    end_yrs = c(2025L),
+    pol_tbl = pol_tbl,
+    rpe = rpe
+  )))
+
+  # .tp_modern_from_intervals() edge cases: empty raw, no match, zero land area.
+  empty_int <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    start_year = integer(),
+    end_year = integer(),
+    land_area_ha = numeric()
+  )
+  testthat::expect_null(
+    whep:::.tp_modern_from_intervals(empty_int, "RUS-1991-2014", pol_tbl)
+  )
+  zero_land <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~land_area_ha,
+    37.75, 55.75, "RUS-1991-2014", 1991L,       2014L,     0
+  )
+  testthat::expect_equal(
+    nrow(whep:::.tp_modern_from_intervals(zero_land, "RUS-1991-2014", pol_tbl)),
+    0L
+  )
+})
+
+testthat::test_that("polity_validity modes and restricted provenance propagate across every injected input", {
+  # polity_validity = "flag" and "drop" on legacy area_code out-of-span pair:
+  # South Sudan (277L -> SSD-2011-2025) did not exist in 2000, while Spain
+  # (203L -> ESP-1800-2025) did.
+  cp_leg <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac,
+    -3.75, 40.25, 203L,       1.0,
+    31.25, 7.25,  277L,       1.0
+  )
+  hyde_2000 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 2000L, 3000,
+    31.25, 7.25,  2000L, 1000
+  )
+  wpp_2000_leg <- tibble::tribble(
+    ~year, ~area_code, ~population,
+    2000L, 203L,       4e7,
+    2000L, 277L,       6e6
+  )
+
+  testthat::expect_warning(
+    out_flag <- whep::build_total_population_grid(
+      years = 2000L,
+      polity_validity = "flag",
+      data = list(cell_polity = cp_leg, hyde = hyde_2000, wpp = wpp_2000_leg)
+    ),
+    "reporting_polity_out_of_span"
+  )
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(out_flag))
+  testthat::expect_false(
+    out_flag$reporting_polity_out_of_span[out_flag$area_code == 203L]
+  )
+  testthat::expect_true(
+    out_flag$reporting_polity_out_of_span[out_flag$area_code == 277L]
+  )
+
+  testthat::expect_warning(
+    out_drop <- whep::build_total_population_grid(
+      years = 2000L,
+      polity_validity = "drop",
+      data = list(cell_polity = cp_leg, hyde = hyde_2000, wpp = wpp_2000_leg)
+    ),
+    "dropped"
+  )
+  testthat::expect_identical(out_drop$area_code, 203L)
+
+  # Restricted provenance propagates from each injected input slot.
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  cp_esp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    -3.75, 40.25, "ESP-1800-2025", 1.0
+  )
+  hyde_esp <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 2000L, 3000
+  )
+  hyde_1900 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 1900L, 3000
+  )
+  wpp_esp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "ESP-1800-2025", 4e7
+  )
+  pop_res <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~population,
+      1900L, "ESP-1800-2025", 18.6e6
+    ),
+    tag
+  )
+  cp_res <- whep::whep_carry_access(cp_esp, tag)
+  hyde_res <- whep::whep_carry_access(hyde_esp, tag)
+  mod_res <- whep::whep_carry_access(
+    tibble::tribble(~lon, ~lat, ~polity_code, -3.75, 40.25, "ESP-1800-2025"),
+    tag
+  )
+
+  out_from_cp <- whep::build_total_population_grid(
+    2000L,
+    data = list(cell_polity = cp_res, hyde = hyde_esp, wpp = wpp_esp)
+  )
+  out_from_hyde <- whep::build_total_population_grid(
+    2000L,
+    data = list(cell_polity = cp_esp, hyde = hyde_res, wpp = wpp_esp)
+  )
+  out_from_pop <- whep::build_total_population_grid(
+    1900L,
+    pop_source = "historical_panel",
+    data = list(cell_polity = cp_esp, hyde = hyde_1900, population = pop_res)
+  )
+  out_from_mod <- whep::build_total_population_grid(
+    2000L,
+    data = list(
+      cell_polity = cp_esp,
+      hyde = hyde_esp,
+      wpp = wpp_esp,
+      modern_cell_polity = mod_res
+    )
+  )
+  for (tbl in list(out_from_cp, out_from_hyde, out_from_pop, out_from_mod)) {
+    testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+  }
+})
