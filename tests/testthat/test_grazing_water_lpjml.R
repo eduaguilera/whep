@@ -732,7 +732,7 @@ testthat::test_that("edge cases: bounds, 0-row, mixed types, provenance slots, a
   nan_pos$green$value[1L] <- NaN
   testthat::expect_error(
     whep::build_grazing_water_lpjml(data = nan_pos),
-    class = "whep_grazing_water_coverage"
+    class = "whep_grazing_water_input"
   )
   testthat::expect_error(
     whep::build_grazing_water_lpjml(data = inp, years = 2010.5),
@@ -901,6 +901,24 @@ testthat::test_that("NetCDF and config edges: 1-yr 365_day, unsorted years, bad 
   ncdf4::nc_close(nc_sf)
   testthat::expect_error(
     whep::build_grazing_water_lpjml(run1, years = 2000L, config = cfg1),
+    class = "whep_grazing_water_input"
+  )
+})
+
+testthat::test_that("NaN water_mm on zero-area stand aborts cleanly", {
+  inp <- .gwlp_test_inputs()
+
+  nan_green <- inp
+  nan_green$green$value[2L] <- NaN
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = nan_green),
+    class = "whep_grazing_water_input"
+  )
+
+  nan_blue <- inp
+  nan_blue$blue$value[2L] <- NaN
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = nan_blue),
     class = "whep_grazing_water_input"
   )
 })

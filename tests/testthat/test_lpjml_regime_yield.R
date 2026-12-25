@@ -819,3 +819,114 @@ testthat::test_that("single-year NetCDF run auto-discovers its single year via e
   testthat::expect_true(all(out$yield_irrigated == 220))
   testthat::expect_true(all(out$method_regime_yield == "lpjml_band_harvest"))
 })
+
+testthat::test_that("empty years on run_dir returns typed 0-row tibble", {
+  dir <- withr::local_tempdir()
+  file.create(file.path(dir, c("pft_harvestc.nc", "cftfrac.nc")))
+  out <- testthat::expect_no_warning(
+    whep::read_lpjml_regime_yield(years = integer(0), run_dir = dir)
+  )
+  testthat::expect_identical(nrow(out), 0L)
+  testthat::expect_identical(
+    vapply(out, typeof, character(1L)),
+    c(
+      lon = "double",
+      lat = "double",
+      year = "integer",
+      item_prod_code = "integer",
+      item_cbs_code = "integer",
+      lpjml_crop = "character",
+      yield_rainfed = "double",
+      yield_irrigated = "double",
+      method_regime_yield = "character"
+    )
+  )
+})
+
+testthat::test_that("duplicate active keys abort cleanly", {
+  inp_h <- .lrg_inputs(
+    harvest = c("rainfed maize" = 100),
+    frac = c("rainfed maize" = 0.3)
+  )
+  dup_h <- dplyr::mutate(
+    inp_h$harvestc[inp_h$harvestc$name_pft == "rainfed maize", ],
+    value = 200
+  )
+  inp_h$harvestc <- dplyr::bind_rows(inp_h$harvestc, dup_h)
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.lrg_crop_yield(data = inp_h),
+      class = "whep_lpjml_regime_yield_dups"
+    )
+  )
+
+  inp_s <- .lrg_inputs(
+    harvest = c("rainfed maize" = 100),
+    frac = c("rainfed maize" = 0.3)
+  )
+  dup_s <- inp_s$stand_frac[inp_s$stand_frac$band_name == "rainfed maize", ]
+  inp_s$stand_frac <- dplyr::bind_rows(inp_s$stand_frac, dup_s)
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.lrg_crop_yield(data = inp_s),
+      class = "whep_lpjml_regime_yield_dups"
+    )
+  )
+})
+
+testthat::test_that("missing value column in harvestc or stand_frac aborts", {
+  inp <- .lrg_inputs(
+    harvest = c("rainfed maize" = 100),
+    frac = c("rainfed maize" = 0.3)
+  )
+  no_hv <- inp
+  no_hv$harvestc <- dplyr::select(inp$harvestc, -"value")
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.lrg_crop_yield(data = no_hv),
+      "value"
+    )
+  )
+
+  no_sv <- inp
+  no_sv$stand_frac <- dplyr::select(inp$stand_frac, -"value")
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.lrg_crop_yield(data = no_sv),
+      "value"
+    )
+  )
+})
+
+testthat::test_that("multi-year run_dir preserves restricted provenance", {
+  dir <- withr::local_tempdir()
+  file.create(file.path(dir, c("pft_harvestc.nc", "cftfrac.nc")))
+  testthat::local_mocked_bindings(
+    read_lpjml_npp = function(var, years, run_dir, ...) {
+      tbl <- .lrg_inputs(
+        harvest = c("rainfed maize" = 90),
+        frac = c("rainfed maize" = 0.4),
+        year = years
+      )$harvestc
+      if (identical(as.integer(years), 2010L)) {
+        tbl <- whep::whep_carry_access(
+          dplyr::mutate(tbl, data_access = "restricted")
+        ) |>
+          dplyr::select(-"data_access")
+      }
+      tbl
+    },
+    read_lpjml_hydrology = function(var, run_dir, years, ...) {
+      .lrg_inputs(
+        harvest = c("rainfed maize" = 90),
+        frac = c("rainfed maize" = 0.4),
+        year = years
+      )$stand_frac
+    },
+    .package = "whep"
+  )
+  out <- whep::read_lpjml_regime_yield(years = c(2009L, 2010L), run_dir = dir)
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_s3_class(out, "whep_restricted_tbl")
+  testthat::expect_setequal(out$year, c(2009L, 2010L))
+})

@@ -100,7 +100,8 @@ build_crop_water_consumption <- function(
     return(grid)
   }
   .cwc_aggregate_polity(grid, data$cell_polity) |>
-    .balance_polity_tail()
+    .balance_polity_tail() |>
+    whep_carry_access(grid, data$cell_polity)
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -166,7 +167,13 @@ build_crop_water_consumption <- function(
   grid |>
     .cwc_complete_columns(cubes) |>
     .cwc_drop_unsimulated(cubes) |>
-    .cwc_label_bands()
+    .cwc_label_bands() |>
+    whep_carry_access(
+      data$cft_consump_water_b,
+      data$cft_consump_water_g,
+      data$cft_nir,
+      data$stand_frac
+    )
 }
 
 .cnwp_rainfed_sum <- function(raw) {
@@ -175,7 +182,7 @@ build_crop_water_consumption <- function(
   }
   bn <- raw[["band_name"]]
   u <- unique(bn)
-  rf <- u[!is.na(u) & startsWith(u, "rainfed")]
+  rf <- u[!is.na(u) & startsWith(as.character(u), "rainfed")]
   if (length(rf) == 0L) {
     return(NULL)
   }
@@ -286,7 +293,12 @@ build_crop_water_consumption <- function(
     out_list[["band"]] <- first[["band"]]
   }
   if (rlang::has_name(first, "band_name")) {
-    out_list[["band_name"]] <- first[["band_name"]]
+    bn_first <- first[["band_name"]]
+    out_list[["band_name"]] <- if (is.factor(bn_first)) {
+      as.character(bn_first)
+    } else {
+      bn_first
+    }
   }
   out_list[["stand_frac"]] <- sf_clean
   for (var in names(raws)) {
@@ -333,12 +345,26 @@ build_crop_water_consumption <- function(
         year = sf[["year"]],
         stand_frac = as.double(sf[["value"]])
       )
-      data.table::set(sf_dt, j = key, value = sf[[key]])
+      sf_k <- sf[[key]]
+      if (identical(key, "band_name") && is.factor(sf_k)) {
+        sf_k <- as.character(sf_k)
+      }
+      data.table::set(sf_dt, j = key, value = sf_k)
       data.table::setkeyv(sf_dt, c("lon", "lat", "year", key))
       sf_cache[[key]] <- sf_dt
     }
     sf_dt <- sf_cache[[key]]
     r_dt <- data.table::setDT(as.list(r))
+    if (
+      rlang::has_name(r_dt, "band_name") &&
+        is.factor(r_dt[["band_name"]])
+    ) {
+      data.table::set(
+        r_dt,
+        j = "band_name",
+        value = as.character(r_dt[["band_name"]])
+      )
+    }
     if (!is.double(r_dt[["lon"]])) {
       data.table::set(r_dt, j = "lon", value = as.double(r_dt[["lon"]]))
     }
@@ -387,6 +413,16 @@ build_crop_water_consumption <- function(
         c("lon", "lat", "year", "band", "band_name"),
         intersect(names(res), names(y))
       )
+      if (!any(c("band", "band_name") %in% jkey)) {
+        cli::cli_abort(
+          c(
+            "Cannot join per-CFT cubes without a shared band key.",
+            i = "Supplied per-CFT cubes must share {.field band_name} or
+                 {.field band}."
+          ),
+          class = "whep_cwc_band_key"
+        )
+      }
       data.table::setkeyv(res, jkey)
       data.table::setkeyv(y, jkey)
       res <- merge(
@@ -408,8 +444,7 @@ build_crop_water_consumption <- function(
       data.table::set(res, j = "stand_frac.y", value = NULL)
     }
   }
-  data.table::setDF(res)
-  tibble::as_tibble(res)
+  tibble::new_tibble(.subset(res, seq_along(res)), nrow = nrow(res))
 }
 
 # Drop band rows where every term is NA: the cubes span the full 720 x 277
@@ -475,6 +510,7 @@ build_crop_water_consumption <- function(
 # Aggregate the per-band depths to per-polity volumes: mm over a cell times
 # its polity-allocated hectares, times 10 (1 mm over 1 ha is 10 m3).
 .cwc_aggregate_polity <- function(grid, crosswalk) {
+  cw_in <- crosswalk
   crosswalk <- .wb_normalize_cell_polity(
     crosswalk,
     c("polity_frac", "cell_area_ha")
@@ -511,9 +547,9 @@ build_crop_water_consumption <- function(
       entered <- .nb_enter_polity(
         dplyr::inner_join(grid, cw_use, by = c("lon", "lat"))
       )
-      return(.nb_exit_polity(out, entered))
+      return(whep_carry_access(.nb_exit_polity(out, entered), grid, cw_in))
     }
-    return(out)
+    return(whep_carry_access(out, grid, cw_in))
   }
   g_dt <- data.table::setDT(as.list(grid))
   cw_dt <- data.table::setDT(as.list(cw_use))
@@ -571,6 +607,7 @@ build_crop_water_consumption <- function(
   nir_d <- as.double(joined[["cft_nir_mm"]])
 
   has_sa_na <- anyNA(sa_cell)
+  has_w_na <- anyNA(w_ha)
   agg_dt <- data.table::data.table(
     year = joined[["year"]],
     polity_code = joined[["polity_code"]]
@@ -602,6 +639,14 @@ build_crop_water_consumption <- function(
     )
     sd_cols <- c(sd_cols, "..cnwp_nsa")
   }
+  if (has_w_na) {
+    data.table::set(
+      agg_dt,
+      j = "..cnwp_nw",
+      value = as.integer(is.na(w_ha))
+    )
+    sd_cols <- c(sd_cols, "..cnwp_nw")
+  }
   grp_cols <- c("year", "polity_code", keys)
   res <- agg_dt[,
     lapply(.SD, sum, na.rm = TRUE),
@@ -618,6 +663,12 @@ build_crop_water_consumption <- function(
   g_out[res[["..cnwp_ng"]] == 0L] <- NA_real_
   n_out <- res[["..cnwp_n"]]
   n_out[res[["..cnwp_nn"]] == 0L] <- NA_real_
+  if (has_w_na) {
+    w_na_grp <- res[["..cnwp_nw"]] > 0L
+    b_out[w_na_grp] <- NA_real_
+    g_out[w_na_grp] <- NA_real_
+    n_out[w_na_grp] <- NA_real_
+  }
 
   out_list <- list(
     year = res[["year"]],
@@ -631,7 +682,8 @@ build_crop_water_consumption <- function(
   out_list[["green_consump_m3"]] <- g_out
   out_list[["cft_nir_m3"]] <- n_out
   out <- tibble::new_tibble(out_list, nrow = nrow(res))
-  .nb_exit_polity(out, entered)
+  .nb_exit_polity(out, entered) |>
+    whep_carry_access(grid, cw_in)
 }
 
 # A crosswalk on shifted coordinates silently empties the inner join, while an
