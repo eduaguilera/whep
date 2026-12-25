@@ -602,20 +602,42 @@
 # build_gridded_livestock() warns about countries it could not place but counts
 # heads, not nitrogen; this says how much pasture N that cost.
 .ni_warn_pasture_unplaced <- function(species, gridded) {
-  national <- sum(species$pasture_n_t)
-  placed <- sum(gridded$pasture_n_t)
+  national <- sum(species$pasture_n_t, na.rm = TRUE)
+  placed <- sum(gridded$pasture_n_t, na.rm = TRUE)
+  placed_keys <- dplyr::distinct(
+    gridded,
+    .data$year,
+    .data$polity_code,
+    .data$species_group
+  )
   lost <- species |>
     dplyr::anti_join(
-      dplyr::distinct(gridded, .data$year, .data$polity_code),
-      by = c("year", "polity_code")
-    )
-  if (national - placed <= 1e-9 * max(national, 1)) {
+      placed_keys,
+      by = c("year", "polity_code", "species_group")
+    ) |>
+    dplyr::filter(!is.na(.data$pasture_n_t), .data$pasture_n_t != 0)
+  placed_national <- species |>
+    dplyr::semi_join(
+      placed_keys,
+      by = c("year", "polity_code", "species_group")
+    ) |>
+    dplyr::pull("pasture_n_t") |>
+    sum(na.rm = TRUE)
+  has_lost_mass <- nrow(lost) > 0L
+  placed_reconciles <- placed_national - placed <=
+    1e-9 * max(placed_national, 1)
+  if (!has_lost_mass && placed_reconciles) {
     return(invisible(NULL))
+  }
+  unplaced_mass <- if (has_lost_mass && placed_reconciles) {
+    sum(lost$pasture_n_t, na.rm = TRUE)
+  } else {
+    national - placed
   }
   codes <- sort(unique(lost$polity_code))
   cli::cli_warn(
     c(
-      "{signif(national - placed, 6)} t of {signif(national, 6)} t FAOSTAT
+      "{signif(unplaced_mass, 6)} t of {signif(national, 6)} t FAOSTAT
        pasture manure N found no proxy cell and is not in the balance.",
       i = "{cli::qty(length(codes))}Unplaced {.field polity_code}{?s}:
            {.val {codes}}."

@@ -2302,12 +2302,29 @@ build_n_inputs <- function(
 # term arriving over more years than the support covers, which is what a marched
 # carbon balance handed to a single-year balance does.
 .ni_check_unallocated <- function(sourced, placement, support, method) {
+  is_placed <- sourced$.source_row %in% placement$placed
+  lost <- sourced[
+    !is_placed & !is.na(sourced$n_input_t) & sourced$n_input_t != 0,
+    ,
+    drop = FALSE
+  ]
+  has_unplaced_mass <- nrow(lost) > 0L
   source_mass <- sum(sourced$n_input_t, na.rm = TRUE)
+  placed_source_mass <- sum(sourced$n_input_t[is_placed], na.rm = TRUE)
   allocated_mass <- sum(placement$rows$n_input_t, na.rm = TRUE)
-  if (isTRUE(all.equal(source_mass, allocated_mass, tolerance = 1e-8))) {
+  placed_reconciles <- isTRUE(all.equal(
+    placed_source_mass,
+    allocated_mass,
+    tolerance = 1e-8
+  ))
+  if (!has_unplaced_mass && placed_reconciles) {
     return(invisible(NULL))
   }
-  lost <- dplyr::filter(sourced, !.data$.source_row %in% placement$placed)
+  unallocated_mass <- if (has_unplaced_mass && placed_reconciles) {
+    sum(lost$n_input_t, na.rm = TRUE)
+  } else {
+    source_mass - allocated_mass
+  }
   by_source <- .ni_stream_masses(sourced)
   by_lost <- .ni_stream_masses(lost)
   off_span <- sort(setdiff(unique(lost$year), unique(support$year)))
@@ -2316,7 +2333,7 @@ build_n_inputs <- function(
     c(
       "Could not allocate all non-item nitrogen over agricultural support.",
       i = "Source: {source_mass} t N; allocated: {allocated_mass} t N;
-           unallocated: {source_mass - allocated_mass} t N.",
+           unallocated: {unallocated_mass} t N.",
       i = "Source by stream: {.val {by_source}}.",
       i = "Unallocated by stream: {.val {by_lost}}.",
       i = "{nrow(lost)} source row{?s} sit{?s/} on a cell-year with no {land}
