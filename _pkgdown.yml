@@ -28,6 +28,7 @@ reference:
     and balance validation.
   contents:
   - build_primary_production
+  - supplement_french_dom_crops
   - build_crop_residues
   - build_historical_land_areas
   - build_commodity_balances
@@ -99,6 +100,8 @@ reference:
   - read_admin_stats_sidra
   - read_admin_family
   - read_admin_shares
+  - assemble_admin_livestock
+  - diagnose_admin_livestock_drops
   - resolve_admin_units
   - resolve_admin_shares
   - read_level_country_grid
@@ -767,8 +770,10 @@ reference:
   - check_supply_use_balance
   - diagnose_fbs_trade_mechanisms
   - diagnose_meat_nes_backcast
+  - diagnose_zero_stock_effect
   - diagnose_tobacco_manufacturing
   - diagnose_cereal_bran
+  - diagnose_french_dom_crop_gap
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps
@@ -837,6 +842,8 @@ reference:
   - estimate_n_excretion
   - get_live_animal_nutrients
   - check_live_animal_n_retention
+  - get_reindeer_ipcc_coefs
+  - check_reindeer_item1171_overlap
   - split_manure_management
   - add_manure_bedding
   - apply_management_losses
