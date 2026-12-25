@@ -614,6 +614,11 @@ apply_management_losses <- function(split, options = list()) {
   n_st <- as.numeric(sp_in$n_stream)
   bad_n <- !is.na(n_st) & (!is.finite(n_st) | n_st < 0)
   if (any(bad_n)) {
+    err_cls <- if (any(!is.na(n_st) & !is.finite(n_st))) {
+      c("whep_manure_invalid_stream", "whep_manure_applied_non_finite")
+    } else {
+      "whep_manure_invalid_stream"
+    }
     cli::cli_abort(
       c(
         "{.arg split} contains {sum(bad_n)} invalid {.field n_stream}
@@ -622,7 +627,7 @@ apply_management_losses <- function(split, options = list()) {
         "i" = "Negative or infinite nitrogen streams break management mass
                conservation."
       ),
-      class = "whep_manure_invalid_stream"
+      class = err_cls
     )
   }
   n_st_col <- n_st
