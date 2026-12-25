@@ -136,8 +136,22 @@ calculate_crop_residues <- function(
 #'   doi:10.3389/fpls.2022.1085409; Seidel et al. 2024,
 #'   doi:10.1016/j.scitotenv.2024.176738), implying an irrigated factor of
 #'   about 0.70 to 0.88 (whep#1536).
-#' @return The input tibble with `root_dm_t` and `method_root`, plus
-#'   `method_root_irrigation` when `x` has `water_regime`.
+#' @param unmapped_root_n How crops absent from `ipcc_crop_mapping` (or whose
+#'   `crop_group` is absent from `crop_rs_n_response`) are treated when `x`
+#'   has `n_input_kg_ha`: `"wheat_reference"` (default; assumed, unverified,
+#'   fills missing `rs_n_sensitivity` with 1, the Wheat reference maximum in
+#'   `crop_rs_n_response`, keeping existing outputs unchanged pending
+#'   maintainer decision on whep#1663) or `"uncorrected"` (fills missing
+#'   `rs_n_sensitivity` with 0, applying no nitrogen root:shoot adjustment,
+#'   matching [calculate_crop_residues()]). Recorded per row in
+#'   `method_root_n_group`.
+#' @return The input tibble with `root_dm_t`, `method_root` and
+#'   `method_root_n_group`, plus `method_root_irrigation` when `x` has
+#'   `water_regime`. `method_root_n_group` is `"not_applied"` when `x` has no
+#'   `n_input_kg_ha`, `"ipcc_group"` when `n_input_kg_ha` is present and the
+#'   item maps to `crop_rs_n_response`, and `"unmapped_wheat_reference"` or
+#'   `"unmapped_uncorrected"` for an unmapped item according to
+#'   `unmapped_root_n`.
 #' @export
 #' @examples
 #' calculate_crop_roots(
@@ -152,10 +166,12 @@ calculate_crop_roots <- function(
   x,
   method = c("ensemble", "root_shoot", "reference"),
   weights = list(w_ref = 0.5),
-  irrigation = c("except_paddy", "all_crops", "none")
+  irrigation = c("except_paddy", "all_crops", "none"),
+  unmapped_root_n = c("wheat_reference", "uncorrected")
 ) {
   method <- rlang::arg_match(method)
   irrigation <- rlang::arg_match(irrigation)
+  unmapped_root_n <- rlang::arg_match(unmapped_root_n)
   .crop_npp_validate(
     x,
     c("item_prod_code", "product_dm_t", "residue_dm_t", "area_ha"),
@@ -164,7 +180,7 @@ calculate_crop_roots <- function(
   w_ref <- .root_weight(weights)
   x |>
     .root_coefs_join() |>
-    .root_n_factor() |>
+    .root_n_factor(unmapped_root_n) |>
     .root_irrigation_factor(irrigation) |>
     .root_estimates() |>
     .root_combine(method, w_ref) |>
@@ -188,9 +204,12 @@ calculate_crop_roots <- function(
 #'   [calculate_crop_roots()] as `irrigation`.
 #' @param residue_anchor Residue anchor option passed to
 #'   [calculate_crop_residues()]: `"ensemble"` (default) or `"cbs_anchored"`.
+#' @param unmapped_root_n Unmapped-crop root nitrogen-response option passed
+#'   to [calculate_crop_roots()]: `"wheat_reference"` (default) or
+#'   `"uncorrected"`.
 #' @return The input tibble with `product_dm_t`, `yield_dm_t_ha`, `residue_dm_t`,
-#'   `root_dm_t`, `crop_npp_dm_t`, `method_residue`, `method_residue_anchor` and
-#'   `method_root`.
+#'   `root_dm_t`, `crop_npp_dm_t`, `method_residue`, `method_residue_anchor`,
+#'   `method_residue_group`, `method_root` and `method_root_n_group`.
 #' @export
 #' @examples
 #' calculate_crop_npp(
@@ -202,9 +221,11 @@ calculate_crop_npp <- function(
   root_method = "ensemble",
   weights = list(w_ipcc = 0.5, w_ref = 0.5),
   root_irrigation = "except_paddy",
-  residue_anchor = c("ensemble", "cbs_anchored")
+  residue_anchor = c("ensemble", "cbs_anchored"),
+  unmapped_root_n = c("wheat_reference", "uncorrected")
 ) {
   residue_anchor <- rlang::arg_match(residue_anchor)
+  unmapped_root_n <- rlang::arg_match(unmapped_root_n)
   x |>
     calculate_crop_residues(
       method = residue_method,
@@ -214,7 +235,8 @@ calculate_crop_npp <- function(
     calculate_crop_roots(
       method = root_method,
       weights = weights,
-      irrigation = root_irrigation
+      irrigation = root_irrigation,
+      unmapped_root_n = unmapped_root_n
     ) |>
     dplyr::mutate(crop_npp_dm_t = product_dm_t + residue_dm_t + root_dm_t)
 }
@@ -815,26 +837,43 @@ calculate_npp_carbon_nitrogen <- function(x) {
   x
 }
 
-.root_n_factor <- function(x) {
+# Provenance of the unmapped-crop fill for root:shoot N response (whep#1663).
+# Items absent from `ipcc_crop_mapping` (or whose `crop_group` is absent from
+# `crop_rs_n_response`) have no group-specific `rs_n_sensitivity`.
+# - `"wheat_reference"` (default; assumed, unverified, kept unchanged pending
+#   maintainer decision on whep#1663): fills missing `rs_n_sensitivity` with
+#   1 (the Wheat reference maximum in `crop_rs_n_response`, Poorter & Nagel
+#   2000).
+# - `"uncorrected"`: fills missing `rs_n_sensitivity` with 0 (no N root:shoot
+#   response, matching `.residue_irrigation_factor()` and
+#   `.stamp_residue_group()` on the residue side).
+.root_n_factor <- function(x, unmapped_root_n = "wheat_reference") {
   if (!rlang::has_name(x, "n_input_kg_ha")) {
-    return(dplyr::mutate(x, n_rs_factor = 1))
+    x$n_rs_factor <- rep(1, nrow(x))
+    x$method_root_n_group <- rep("not_applied", nrow(x))
+    return(x)
   }
   adj <- whep::whep_coef_table("n_input_rs_adj")
-  resp <- whep::whep_coef_table("crop_rs_n_response") |>
-    dplyr::select(crop_group, rs_n_sensitivity)
-  x |>
-    dplyr::mutate(
-      n_rs_idx = findInterval(n_input_kg_ha, vec = adj$n_input_min),
-      # clamp into the valid N-input class range; out-of-range inputs (incl.
-      # any negative) fall back to the nearest class rather than erroring.
-      n_rs_idx = pmax(1L, pmin(n_rs_idx, nrow(adj))),
-      n_rs_factor_raw = adj$rs_adjustment[n_rs_idx]
-    ) |>
-    dplyr::left_join(resp, by = "crop_group") |>
-    dplyr::mutate(
-      rs_n_sensitivity = tidyr::replace_na(rs_n_sensitivity, 1),
-      n_rs_factor = 1 + (n_rs_factor_raw - 1) * rs_n_sensitivity
-    )
+  resp <- whep::whep_coef_table("crop_rs_n_response")
+  n_rs_idx <- findInterval(x$n_input_kg_ha, vec = adj$n_input_min)
+  # Clamp into the valid N-input class range; out-of-range inputs (incl.
+  # any negative) fall back to the nearest class rather than erroring.
+  n_rs_idx <- pmax(1L, pmin(n_rs_idx, nrow(adj)))
+  n_rs_factor_raw <- adj$rs_adjustment[n_rs_idx]
+  s_val <- resp$rs_n_sensitivity[match(x$crop_group, resp$crop_group)]
+  unmapped <- is.na(s_val)
+  fill_val <- if (identical(unmapped_root_n, "uncorrected")) 0 else 1
+  s_val[unmapped] <- fill_val
+  x$n_rs_idx <- n_rs_idx
+  x$n_rs_factor_raw <- n_rs_factor_raw
+  x$rs_n_sensitivity <- s_val
+  x$n_rs_factor <- 1 + (n_rs_factor_raw - 1) * s_val
+  x$method_root_n_group <- dplyr::if_else(
+    unmapped,
+    paste0("unmapped_", unmapped_root_n),
+    "ipcc_group"
+  )
+  x
 }
 
 # Every irrigated crop takes the root:shoot factor except paddy rice

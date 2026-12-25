@@ -722,3 +722,189 @@ test_that("calculate_crop_roots reads ipcc_root_coefs cleanly for all crops", {
   testthat::expect_equal(got$got_rs, got$rs_default)
   testthat::expect_equal(got$got_bg, got$bg_ref_dm_t_ha)
 })
+
+# whep#1663: unmapped crops (absent from ipcc_crop_mapping) previously took the
+# Wheat maximum rs_n_sensitivity = 1 silently whenever n_input_kg_ha was present.
+# Default numeric behavior stays unchanged ("wheat_reference") while every row
+# is stamped in method_root_n_group and "uncorrected" (sensitivity = 0, matching
+# the residue side) is explicitly opt-in.
+
+test_that("mapped crops keep IPCC N root:shoot response regardless of unmapped_root_n (#1663)", {
+  x <- tibble::tibble(
+    item_prod_code = c("15", "15", "236", "236", "56", "56"),
+    product_dm_t = 50,
+    residue_dm_t = 60,
+    area_ha = 10,
+    n_input_kg_ha = c(0, 200, 0, 200, 0, 200)
+  )
+  def <- whep::calculate_crop_roots(x, method = "root_shoot")
+  wheat <- whep::calculate_crop_roots(
+    x,
+    method = "root_shoot",
+    unmapped_root_n = "wheat_reference"
+  )
+  uncorr <- whep::calculate_crop_roots(
+    x,
+    method = "root_shoot",
+    unmapped_root_n = "uncorrected"
+  )
+
+  testthat::expect_identical(def, wheat)
+  testthat::expect_identical(def, uncorr)
+  testthat::expect_equal(def$method_root_n_group, rep("ipcc_group", nrow(x)))
+
+  mp <- whep::whep_coef_table("ipcc_crop_mapping")
+  rk <- whep::whep_coef_table("ipcc_root_coefs")
+  resp <- whep::whep_coef_table("crop_rs_n_response")
+  cg <- mp$crop_group[match(x$item_prod_code, mp$item_prod_code)]
+  ic <- mp$ipcc_crop[match(x$item_prod_code, mp$item_prod_code)]
+  rs <- rk$rs_default[match(ic, rk$ipcc_crop)]
+  sens <- resp$rs_n_sensitivity[match(cg, resp$crop_group)]
+  raw_f <- rep(c(1.2, 0.8), 3)
+  testthat::expect_equal(def$root_dm_t, 110 * rs * (1 + (raw_f - 1) * sens))
+})
+
+test_that("unmapped crop 711 stamps provenance and switches wheat_reference vs uncorrected (#1663)", {
+  mp <- whep::whep_coef_table("ipcc_crop_mapping")
+  testthat::expect_false("711" %in% mp$item_prod_code[!is.na(mp$crop_group)])
+  bio <- whep::whep_coef_table("bio_coefs")
+  rs_711 <- bio$root_shoot_ratio[bio$item_prod_code == "711"]
+
+  x <- tibble::tibble(
+    item_prod_code = c("711", "711"),
+    product_dm_t = c(50, 50),
+    residue_dm_t = c(60, 60),
+    area_ha = c(10, 10),
+    n_input_kg_ha = c(0, 200)
+  )
+  def <- whep::calculate_crop_roots(x)
+  wheat <- whep::calculate_crop_roots(x, unmapped_root_n = "wheat_reference")
+  uncorr <- whep::calculate_crop_roots(x, unmapped_root_n = "uncorrected")
+  bare <- whep::calculate_crop_roots(dplyr::select(x, -n_input_kg_ha))
+
+  testthat::expect_identical(def, wheat)
+  testthat::expect_equal(
+    def$method_root_n_group,
+    c("unmapped_wheat_reference", "unmapped_wheat_reference")
+  )
+  testthat::expect_equal(def$root_dm_t, 110 * rs_711 * c(1.2, 0.8))
+
+  testthat::expect_equal(
+    uncorr$method_root_n_group,
+    c("unmapped_uncorrected", "unmapped_uncorrected")
+  )
+  testthat::expect_equal(uncorr$root_dm_t, 110 * rs_711 * c(1, 1))
+  testthat::expect_equal(uncorr$root_dm_t, bare$root_dm_t)
+
+  mixed <- tibble::tibble(
+    item_prod_code = c("15", "711"),
+    product_dm_t = c(50, 50),
+    residue_dm_t = c(60, 60),
+    area_ha = c(10, 10),
+    n_input_kg_ha = c(0, 0)
+  )
+  m_def <- whep::calculate_crop_roots(mixed)
+  m_unc <- whep::calculate_crop_roots(mixed, unmapped_root_n = "uncorrected")
+  testthat::expect_equal(
+    m_def$method_root_n_group,
+    c("ipcc_group", "unmapped_wheat_reference")
+  )
+  testthat::expect_equal(
+    m_unc$method_root_n_group,
+    c("ipcc_group", "unmapped_uncorrected")
+  )
+  testthat::expect_identical(m_def$root_dm_t[[1]], m_unc$root_dm_t[[1]])
+  testthat::expect_equal(m_def$root_dm_t[[2]] / m_unc$root_dm_t[[2]], 1.2)
+})
+
+test_that("method_root_n_group stamps not_applied without n_input_kg_ha and forwards in calculate_crop_npp (#1663)", {
+  plain <- tibble::tibble(
+    item_prod_code = c("15", "711"),
+    product_dm_t = c(50, 50),
+    residue_dm_t = c(60, 60),
+    area_ha = c(10, 10)
+  )
+  r_def <- whep::calculate_crop_roots(plain)
+  r_unc <- whep::calculate_crop_roots(plain, unmapped_root_n = "uncorrected")
+  testthat::expect_identical(r_def, r_unc)
+  testthat::expect_equal(
+    r_def$method_root_n_group,
+    c("not_applied", "not_applied")
+  )
+
+  npp_in <- tibble::tibble(
+    item_prod_code = c("15", "711"),
+    production_t = c(100, 100),
+    area_ha = c(40, 40),
+    n_input_kg_ha = c(0, 0)
+  )
+  npp_def <- whep::calculate_crop_npp(npp_in)
+  npp_wh <- whep::calculate_crop_npp(
+    npp_in,
+    unmapped_root_n = "wheat_reference"
+  )
+  npp_unc <- whep::calculate_crop_npp(npp_in, unmapped_root_n = "uncorrected")
+  testthat::expect_identical(npp_def, npp_wh)
+  testthat::expect_equal(
+    npp_def$method_root_n_group,
+    c("ipcc_group", "unmapped_wheat_reference")
+  )
+  testthat::expect_equal(
+    npp_unc$method_root_n_group,
+    c("ipcc_group", "unmapped_uncorrected")
+  )
+  testthat::expect_identical(npp_def$root_dm_t[[1]], npp_unc$root_dm_t[[1]])
+  testthat::expect_equal(npp_def$root_dm_t[[2]] / npp_unc$root_dm_t[[2]], 1.2)
+  testthat::expect_equal(
+    npp_unc$crop_npp_dm_t,
+    npp_unc$product_dm_t + npp_unc$residue_dm_t + npp_unc$root_dm_t
+  )
+})
+
+test_that("calculate_crop_roots and calculate_crop_npp handle zero-row inputs and invalid unmapped_root_n (#1663)", {
+  z_roots_n <- tibble::tibble(
+    item_prod_code = character(),
+    product_dm_t = numeric(),
+    residue_dm_t = numeric(),
+    area_ha = numeric(),
+    n_input_kg_ha = numeric()
+  )
+  z_roots_plain <- dplyr::select(z_roots_n, -n_input_kg_ha)
+  for (mode in c("wheat_reference", "uncorrected")) {
+    out_n <- whep::calculate_crop_roots(z_roots_n, unmapped_root_n = mode)
+    out_p <- whep::calculate_crop_roots(z_roots_plain, unmapped_root_n = mode)
+    testthat::expect_equal(nrow(out_n), 0L)
+    testthat::expect_equal(nrow(out_p), 0L)
+    testthat::expect_identical(out_n$method_root_n_group, character())
+    testthat::expect_identical(out_p$method_root_n_group, character())
+  }
+
+  z_npp <- tibble::tibble(
+    item_prod_code = character(),
+    production_t = numeric(),
+    area_ha = numeric(),
+    n_input_kg_ha = numeric()
+  )
+  out_npp <- whep::calculate_crop_npp(z_npp, unmapped_root_n = "uncorrected")
+  testthat::expect_equal(nrow(out_npp), 0L)
+  testthat::expect_identical(out_npp$method_root_n_group, character())
+
+  x_roots <- tibble::tibble(
+    item_prod_code = "711",
+    product_dm_t = 50,
+    residue_dm_t = 60,
+    area_ha = 10,
+    n_input_kg_ha = 0
+  )
+  testthat::expect_error(
+    whep::calculate_crop_roots(x_roots, unmapped_root_n = "other"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_crop_npp(
+      tibble::tibble(item_prod_code = "711", production_t = 50, area_ha = 10),
+      unmapped_root_n = "other"
+    ),
+    class = "rlang_error"
+  )
+})
