@@ -146,7 +146,7 @@ check_live_animal_n_retention <- function(
   nut_tbl <- .prepare_nutrient_override(nutrients)
 
   if (nrow(inputs) == 0L) {
-    return(.empty_n_retention_check())
+    return(whep_carry_access(.empty_n_retention_check(), nutrients))
   }
 
   unknown <- setdiff(stats::na.omit(inputs$item_cbs), nut_tbl$item_cbs)
@@ -169,12 +169,13 @@ check_live_animal_n_retention <- function(
           ipcc_category = "category",
           ipcc_n_retention_frac = "n_retention_frac"
         ),
-      by = "ipcc_category"
+      by = "ipcc_category",
+      na_matches = "never"
     )
 
-  inputs |>
-    dplyr::left_join(nut_tbl, by = "item_cbs") |>
-    dplyr::left_join(ipcc_ref, by = "item_cbs") |>
+  out <- inputs |>
+    dplyr::left_join(nut_tbl, by = "item_cbs", na_matches = "never") |>
+    dplyr::left_join(ipcc_ref, by = "item_cbs", na_matches = "never") |>
     dplyr::mutate(
       retained_n_kg = .data$weight_gain_kg * .data$n_kg_per_kg,
       implied_n_retention_frac = dplyr::if_else(
@@ -212,6 +213,7 @@ check_live_animal_n_retention <- function(
       "coverage_status",
       "gut_contents_included"
     )
+  whep_carry_access(out, nutrients)
 }
 
 .validate_live_animal_args <- function(item_cbs, include_unsourced) {
@@ -287,6 +289,22 @@ check_live_animal_n_retention <- function(
       ref_code = as.integer(.data$item_cbs_code)
     )
 
+  if (anyNA(tbl$item_cbs)) {
+    cli::cli_abort(
+      "Live-animal nutrient table contains missing {.field item_cbs} values.",
+      class = "whep_error_live_animal_schema"
+    )
+  }
+
+  dup_items <- unique(tbl$item_cbs[duplicated(tbl$item_cbs)])
+  if (length(dup_items) > 0L) {
+    cli::cli_abort(
+      "Live-animal nutrient table contains duplicate {.field item_cbs}
+       row{?s}: {.val {dup_items}}.",
+      class = "whep_error_live_animal_schema"
+    )
+  }
+
   missing_items <- setdiff(live_ref$item_cbs, tbl$item_cbs)
   if (length(missing_items) > 0L) {
     cli::cli_abort(
@@ -296,10 +314,21 @@ check_live_animal_n_retention <- function(
     )
   }
 
+  extra_items <- setdiff(tbl$item_cbs, live_ref$item_cbs)
+  if (length(extra_items) > 0L) {
+    cli::cli_abort(
+      "Live-animal nutrient table contains unknown {.field item_cbs} row{?s}:
+       {.val {extra_items}}.",
+      class = "whep_error_live_animal_schema"
+    )
+  }
+
   joined <- tbl |>
-    dplyr::inner_join(live_ref, by = "item_cbs")
+    dplyr::inner_join(live_ref, by = "item_cbs", na_matches = "never")
   bad_codes <- joined |>
-    dplyr::filter(.data$item_cbs_code != .data$ref_code)
+    dplyr::filter(
+      is.na(.data$item_cbs_code) | .data$item_cbs_code != .data$ref_code
+    )
   if (nrow(bad_codes) > 0L) {
     cli::cli_abort(
       "Mismatched {.field item_cbs_code} in live-animal nutrient table for
@@ -371,7 +400,7 @@ check_live_animal_n_retention <- function(
 
 .check_nonneg_finite <- function(x, arg_name) {
   non_na <- x[!is.na(x)]
-  if (any(!is.finite(non_na)) || any(non_na < 0)) {
+  if (any(is.nan(x)) || any(!is.finite(non_na)) || any(non_na < 0)) {
     cli::cli_abort(
       "{.arg {arg_name}} must contain finite, non-negative values (or
        {.code NA}).",
@@ -409,9 +438,28 @@ check_live_animal_n_retention <- function(
       class = "whep_error_missing_column"
     )
   }
+  if (anyNA(nutrients$item_cbs)) {
+    cli::cli_abort(
+      "{.field item_cbs} in {.arg nutrients} must not contain {.code NA}.",
+      class = "whep_error_invalid_argument"
+    )
+  }
   if (!is.numeric(nutrients$n_kg_per_kg)) {
     cli::cli_abort(
       "{.field n_kg_per_kg} in {.arg nutrients} must be numeric.",
+      class = "whep_error_invalid_argument"
+    )
+  }
+  n_vals <- as.double(nutrients$n_kg_per_kg)
+  n_non_na <- n_vals[!is.na(n_vals)]
+  if (
+    any(is.nan(n_vals)) ||
+      any(!is.finite(n_non_na)) ||
+      any(n_non_na < 0 | n_non_na > 1)
+  ) {
+    cli::cli_abort(
+      "{.field n_kg_per_kg} in {.arg nutrients} must contain finite values in
+       [0, 1] (or {.code NA}).",
       class = "whep_error_invalid_argument"
     )
   }
@@ -422,6 +470,17 @@ check_live_animal_n_retention <- function(
     )
   }
 
+  nut_src <- if (data.table::is.data.table(nutrients)) {
+    data.table::copy(nutrients)
+  } else {
+    nutrients
+  }
+  nut_tbl <- tibble::new_tibble(
+    .subset(nut_src, seq_along(nut_src)),
+    nrow = nrow(nut_src)
+  ) |>
+    whep_carry_access(nutrients)
+
   proto <- tibble::tibble(
     item_cbs = character(),
     item_cbs_code = integer(),
@@ -429,14 +488,15 @@ check_live_animal_n_retention <- function(
     coverage_status = character(),
     gut_contents_included = logical()
   )
-  ensure_columns(nutrients, proto, extra = "drop") |>
+  ensure_columns(nut_tbl, proto, extra = "drop") |>
     dplyr::mutate(
       item_cbs = as.character(.data$item_cbs),
       item_cbs_code = as.integer(.data$item_cbs_code),
       n_kg_per_kg = as.double(.data$n_kg_per_kg),
       coverage_status = as.character(.data$coverage_status),
       gut_contents_included = as.logical(.data$gut_contents_included)
-    )
+    ) |>
+    whep_carry_access(nutrients)
 }
 
 .live_animal_ipcc_map <- function() {
