@@ -44,7 +44,10 @@
 #'
 #' @examples
 #' # Requires WHEP_LPJML_INPUT_DIR to be set; not run without it.
-#' if (nzchar(Sys.getenv("WHEP_LPJML_INPUT_DIR"))) {
+#' if (
+#'   requireNamespace("terra", quietly = TRUE) &&
+#'     nzchar(Sys.getenv("WHEP_LPJML_INPUT_DIR"))
+#' ) {
 #'   read_glwd_water()
 #' }
 read_glwd_water <- function(dir = NULL) {
@@ -93,7 +96,10 @@ read_glwd_water <- function(dir = NULL) {
 #'
 #' @examples
 #' # Requires the GLWD download; not run without it.
-#' if (nzchar(Sys.getenv("WHEP_LPJML_INPUT_DIR"))) {
+#' if (
+#'   requireNamespace("terra", quietly = TRUE) &&
+#'     nzchar(Sys.getenv("WHEP_LPJML_INPUT_DIR"))
+#' ) {
 #'   glwd_water_fraction(
 #'     file.path(Sys.getenv("WHEP_LPJML_INPUT_DIR"), "GLWD")
 #'   )
@@ -248,7 +254,11 @@ glwd_water_fraction <- function(glwd_dir, cells = NULL) {
 #'
 #' @examples
 #' # Requires WHEP_NATURALEARTH_DIR to be set; not run without it.
-#' if (nzchar(Sys.getenv("WHEP_NATURALEARTH_DIR"))) {
+#' if (
+#'   requireNamespace("sf", quietly = TRUE) &&
+#'     requireNamespace("terra", quietly = TRUE) &&
+#'     nzchar(Sys.getenv("WHEP_NATURALEARTH_DIR"))
+#' ) {
 #'   read_glaciated_areas()
 #' }
 read_glaciated_areas <- function(dir = NULL) {
@@ -291,7 +301,10 @@ read_glaciated_areas <- function(dir = NULL) {
 #'
 #' @examples
 #' # Requires WHEP_LUH2_DIR to be set; not run without it.
-#' if (nzchar(Sys.getenv("WHEP_LUH2_DIR"))) {
+#' if (
+#'   requireNamespace("ncdf4", quietly = TRUE) &&
+#'     nzchar(Sys.getenv("WHEP_LUH2_DIR"))
+#' ) {
 #'   read_luh2_terrestrial(vintage = "GCB2022")
 #' }
 read_luh2_terrestrial <- function(vintage = c("GCB2022", "v2h"), dir = NULL) {

@@ -55,26 +55,28 @@ create_finn_indicator <- function(n_prov_destiny = NULL, example = FALSE) {
 #' @export
 #'
 #' @examples
-#' # `periods` must name years present in the data.
-#' finn_data <- tibble::tribble(
-#'   ~year, ~province_name, ~finn_index,
-#'   1960, "A", 0.12,
-#'   1960, "B", 0.18,
-#'   2000, "A", 0.07,
-#'   2000, "B", 0.09
-#' )
-#' typologies <- tibble::tribble(
-#'   ~year, ~province_name, ~Typology_base,
-#'   1960, "A", "Specialized cropping systems (intensive)",
-#'   1960, "B", "Semi-natural agroecosystems",
-#'   2000, "A", "Specialized cropping systems (intensive)",
-#'   2000, "B", "Semi-natural agroecosystems"
-#' )
-#' plots <- plot_finn_circularity(
-#'   periods = c(1960, 2000),
-#'   finn_data = finn_data,
-#'   typologies = typologies
-#' )
+#' if (requireNamespace("ggplot2", quietly = TRUE)) {
+#'   # `periods` must name years present in the data.
+#'   finn_data <- tibble::tribble(
+#'     ~year, ~province_name, ~finn_index,
+#'     1960, "A", 0.12,
+#'     1960, "B", 0.18,
+#'     2000, "A", 0.07,
+#'     2000, "B", 0.09
+#'   )
+#'   typologies <- tibble::tribble(
+#'     ~year, ~province_name, ~Typology_base,
+#'     1960, "A", "Specialized cropping systems (intensive)",
+#'     1960, "B", "Semi-natural agroecosystems",
+#'     2000, "A", "Specialized cropping systems (intensive)",
+#'     2000, "B", "Semi-natural agroecosystems"
+#'   )
+#'   plots <- plot_finn_circularity(
+#'     periods = c(1960, 2000),
+#'     finn_data = finn_data,
+#'     typologies = typologies
+#'   )
+#' }
 plot_finn_circularity <- function(
   periods = c(1860, 1925, 1960, 2013),
   finn_data = NULL,
