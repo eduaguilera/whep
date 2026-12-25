@@ -77,8 +77,11 @@ estimate_energy_demand <- function(
   method = "ipcc2019",
   lactation_method = c("milk_composition", "ipcc2019")
 ) {
+  method <- rlang::arg_match(method, values = "ipcc2019")
   lactation_method <- rlang::arg_match(lactation_method)
-  data <- .as_livestock_tibble(data)
+  orig_data <- data
+  data <- .lve_as_tibble(data)
+  data <- .validate_energy_inputs(data)
   data$species_gen <- .get_general_species(data$species)
   data$subcategory <- .get_subcategory(data$species)
   data$method_energy <- rep("IPCC_2019_Tier2", nrow(data))
@@ -108,7 +111,8 @@ estimate_energy_demand <- function(
     data$ne_pregnancy
   data$ne_total_growth <- data$ne_growth + data$ne_wool
 
-  .estimate_gross_energy(data)
+  out <- .estimate_gross_energy(data)
+  whep_carry_access(out, orig_data)
 }
 
 #' NEm: IPCC Eq 10.3.
@@ -185,7 +189,7 @@ estimate_energy_demand <- function(
   }
   idx_ev <- which(ml == "ipcc2019_eq10_9_default_ev")
   if (length(idx_ev) > 0L) {
-    ev <- ifelse(data$species_gen[idx_ev] == "Sheep", 4.6, 3.0)
+    ev <- dplyr::if_else(data$species_gen[idx_ev] == "Sheep", 4.6, 3.0)
     ne_lac[idx_ev] <- milk[idx_ev] * ev
   }
   idx_10_8 <- which(ml == "ipcc2019_eq10_8")
@@ -203,7 +207,7 @@ estimate_energy_demand <- function(
 .lactation_equation <- function(milk, protein, lactose, species_gen, method) {
   n <- length(milk)
   out <- rep("none", n)
-  pos <- which(!is.na(milk) & milk != 0)
+  pos <- which(!is.na(milk) & milk > 0)
   if (length(pos) == 0L) {
     return(out)
   }
@@ -315,7 +319,7 @@ estimate_energy_demand <- function(
   if (!rlang::has_name(data, "de_percent")) {
     de <- rep(default_de, nrow(data))
   } else {
-    de <- data$de_percent
+    de <- .validate_de_pct(data$de_percent)
     na_de <- is.na(de)
     if (any(na_de)) {
       de[na_de] <- default_de
@@ -335,6 +339,156 @@ estimate_energy_demand <- function(
 
 # Private helpers ----
 
+#' Normalize input frame to an ungrouped tibble, preserving access provenance.
+#' @noRd
+.lve_as_tibble <- function(data) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort(
+      "{.arg data} must be a data frame, not {.obj_type_friendly {data}}.",
+      class = "whep_invalid_input"
+    )
+  }
+  nms <- names(data)
+  if (!is.null(nms) && anyDuplicated(nms) > 0L) {
+    dups <- unique(nms[duplicated(nms)])
+    cli::cli_abort(
+      "Column name{?s} must not be duplicated: {.val {dups}}.",
+      class = "whep_invalid_input"
+    )
+  }
+  if (
+    tibble::is_tibble(data) &&
+      !dplyr::is_grouped_df(data) &&
+      is.null(attr(data, ".internal.selfref", exact = TRUE)) &&
+      is.null(attr(data, "sorted", exact = TRUE))
+  ) {
+    return(whep_carry_access(data))
+  }
+  src <- if (data.table::is.data.table(data)) {
+    data.table::copy(data)
+  } else {
+    data
+  }
+  cols <- .subset(src, seq_along(src))
+  names(cols) <- if (is.null(nms)) character(length(cols)) else nms
+  out <- tibble::new_tibble(cols, nrow = nrow(src))
+  whep_carry_access(out, data)
+}
+
+#' Validate required columns, types, finiteness, and physical bounds.
+#' @noRd
+.validate_energy_inputs <- function(data) {
+  if (!rlang::has_name(data, "species")) {
+    cli::cli_abort(
+      "Missing required column {.field species}.",
+      class = "whep_missing_column"
+    )
+  }
+  sp <- data$species
+  valid_sp <- is.character(sp) ||
+    is.factor(sp) ||
+    (is.logical(sp) && all(is.na(sp)))
+  if (!valid_sp) {
+    cli::cli_abort(
+      "Column {.field species} must be character, not
+       {.obj_type_friendly {sp}}.",
+      class = "whep_invalid_input"
+    )
+  }
+
+  bounds <- list(
+    weight = c(0, Inf),
+    cfi = c(0, Inf),
+    milk_yield_kg_day = c(0, Inf),
+    fat_percent = c(0, 100),
+    protein_percent = c(0, 100),
+    lactose_percent = c(0, 100),
+    weight_gain_kg_day = c(0, Inf),
+    work_hours_day = c(0, 24),
+    work_coef = c(0, Inf),
+    pregnant_fraction = c(0, 1),
+    wool_production_kg_yr = c(0, Inf),
+    grazing_distance_km = c(0, Inf),
+    ndf_percent = c(0, 100),
+    de_percent = c(0, 100),
+    temperature_c = c(-Inf, Inf)
+  )
+
+  present <- intersect(names(bounds), names(data))
+  for (col in present) {
+    val <- .validate_energy_num_col(
+      data[[col]],
+      col = col,
+      lower = bounds[[col]][[1L]],
+      upper = bounds[[col]][[2L]],
+      strict_lower = identical(col, "de_percent")
+    )
+    if (is.logical(data[[col]])) {
+      data[[col]] <- val
+    }
+  }
+  data
+}
+
+#' Validate one numeric energy input column for type, finiteness, and range.
+#' @noRd
+.validate_energy_num_col <- function(
+  x,
+  col,
+  lower,
+  upper,
+  strict_lower = FALSE
+) {
+  if (is.logical(x) && all(is.na(x))) {
+    return(as.numeric(x))
+  }
+  if (!is.numeric(x)) {
+    cli::cli_abort(
+      "Column {.field {col}} must be numeric, not {.obj_type_friendly {x}}.",
+      class = "whep_invalid_energy_input"
+    )
+  }
+  if (any(is.nan(x)) || any(is.infinite(x))) {
+    cli::cli_abort(
+      "Column {.field {col}} must not contain {.val NaN} or infinite values.",
+      class = "whep_invalid_energy_input"
+    )
+  }
+  fin <- !is.na(x)
+  if (!any(fin)) {
+    return(x)
+  }
+  rng <- range(x[fin])
+  too_low <- if (strict_lower) rng[[1L]] <= lower else rng[[1L]] < lower
+  too_high <- rng[[2L]] > upper
+  if (too_low || too_high) {
+    op <- if (strict_lower) ">" else ">="
+    range_txt <- if (is.finite(upper)) {
+      paste0(op, " ", lower, " and <= ", upper)
+    } else {
+      paste0(op, " ", lower)
+    }
+    cli::cli_abort(
+      "Column {.field {col}} has out-of-range value{?s}
+       (must be {range_txt}).",
+      class = "whep_invalid_energy_input"
+    )
+  }
+  x
+}
+
+#' Validate digestible energy percentage vector against (0, 100].
+#' @noRd
+.validate_de_pct <- function(de_pct) {
+  .validate_energy_num_col(
+    de_pct,
+    col = "de_percent",
+    lower = 0,
+    upper = 100,
+    strict_lower = TRUE
+  )
+}
+
 #' Detect dairy animals without matching the "non-dairy" label.
 #'
 #' A naive case-insensitive match on "dairy" also matches "non-dairy" (e.g. the
@@ -348,7 +502,7 @@ estimate_energy_demand <- function(
   }
   u <- unique(species)
   hit <- stringr::str_detect(u, "(?i)dairy") &
-    !stringr::str_detect(u, "(?i)non[- ]?dairy")
+    !stringr::str_detect(u, "(?i)non[-_ ]?dairy")
   hit[match(species, u)]
 }
 
@@ -433,9 +587,10 @@ estimate_energy_demand <- function(
     return(character())
   }
   u <- unique(s)
+  is_cb <- stringr::str_detect(u, "(?i)Cattle|Buffalo")
   mapped <- dplyr::case_when(
-    .is_dairy(u) ~ "Dairy",
-    stringr::str_detect(u, "(?i)Cattle|Buffalo") ~ "Non-Dairy",
+    is_cb & .is_dairy(u) ~ "Dairy",
+    is_cb ~ "Non-Dairy",
     TRUE ~ "All"
   )
   mapped[match(s, u)]
@@ -458,8 +613,8 @@ estimate_energy_demand <- function(
 
   reg_wts <- gleam_animal_weights |>
     dplyr::summarise(
-      weight_kg = mean(weight_kg, na.rm = TRUE),
-      .by = c(region, species, cohort)
+      weight_kg = mean(.data$weight_kg, na.rm = TRUE),
+      .by = c("region", "species", "cohort")
     )
   global_wts <- reg_wts[reg_wts$region == "Global", , drop = FALSE]
 
@@ -481,10 +636,14 @@ estimate_energy_demand <- function(
     )
     km <- .lve_key_index(key_df, c("region", "species", "cohort"))
     k <- km$keys
-    reg_hit <- reg_wts$weight_kg[match(
-      paste(k$region, k$species, k$cohort, sep = "\r"),
-      paste(reg_wts$region, reg_wts$species, reg_wts$cohort, sep = "\r")
-    )]
+    ok_k <- !is.na(k$region) & !is.na(k$species) & !is.na(k$cohort)
+    reg_hit <- rep(NA_real_, nrow(k))
+    if (any(ok_k)) {
+      reg_hit[ok_k] <- reg_wts$weight_kg[match(
+        paste(k$region[ok_k], k$species[ok_k], k$cohort[ok_k], sep = "\r"),
+        paste(reg_wts$region, reg_wts$species, reg_wts$cohort, sep = "\r")
+      )]
+    }
     filled <- reg_hit[km$idx]
   }
   still <- is.na(filled)
@@ -493,10 +652,15 @@ estimate_energy_demand <- function(
       sp_m[still],
       co_m[still],
       function(sp, co) {
-        global_wts$weight_kg[match(
-          paste(sp, co, sep = "\r"),
-          paste(global_wts$species, global_wts$cohort, sep = "\r")
-        )]
+        ok_g <- !is.na(sp) & !is.na(co)
+        out <- rep(NA_real_, length(sp))
+        if (any(ok_g)) {
+          out[ok_g] <- global_wts$weight_kg[match(
+            paste(sp[ok_g], co[ok_g], sep = "\r"),
+            paste(global_wts$species, global_wts$cohort, sep = "\r")
+          )]
+        }
+        out
       }
     )
   }
@@ -539,10 +703,15 @@ estimate_energy_demand <- function(
     data$species_gen,
     data$subcategory,
     function(sg, sub) {
-      match(
-        paste(sg, sub, sep = "\r"),
-        paste(coefs$category, coefs$subcategory, sep = "\r")
-      )
+      ok_c <- !is.na(sg) & !is.na(sub)
+      out <- rep(NA_integer_, length(sg))
+      if (any(ok_c)) {
+        out[ok_c] <- match(
+          paste(sg[ok_c], sub[ok_c], sep = "\r"),
+          paste(coefs$category, coefs$subcategory, sep = "\r")
+        )
+      }
+      out
     }
   )
   data$cfi_mj_day_kg075 <- coefs$cfi_mj_day_kg075[idx]
@@ -556,11 +725,11 @@ estimate_energy_demand <- function(
 
 #' Ensure all optional production columns exist as NA.
 #'
-#' The single-bracket assignment below is what `[<-.data.table` refuses, for any
-#' `missing` including none at all, so this helper is only ever handed the
-#' tibble `estimate_energy_demand()` converts its input to (whep#1136).
+#' Normalizes to a plain tibble first so direct calls with a `data.table`
+#' do not crash on `[<-.data.table` or mutate the caller's table (whep#1136).
 #' @noRd
 .ensure_production_cols <- function(data) {
+  data <- .lve_as_tibble(data)
   optional <- c(
     "milk_yield_kg_day",
     "fat_percent",
@@ -574,7 +743,9 @@ estimate_energy_demand <- function(
     "wool_production_kg_yr"
   )
   missing <- setdiff(optional, names(data))
-  data[missing] <- NA_real_
+  if (length(missing) > 0L) {
+    data[missing] <- NA_real_
+  }
   data
 }
 
@@ -656,6 +827,9 @@ estimate_energy_demand <- function(
 #' Replace `NA` entries of `x` with `fallback`.
 #' @noRd
 .lve_fill_na <- function(x, fallback) {
+  if (is.logical(x) && is.numeric(fallback)) {
+    x <- as.numeric(x)
+  }
   miss <- is.na(x)
   if (any(miss)) {
     x[miss] <- fallback[miss]
@@ -831,11 +1005,18 @@ estimate_energy_demand <- function(
 #' @noRd
 .join_feed_characteristics <- function(data) {
   if (!rlang::has_name(data, "diet_quality")) {
-    cli::cli_warn(
-      "{.arg diet_quality} not provided. Using default DE%."
-    )
+    if (nrow(data) > 0L) {
+      cli::cli_warn(
+        "{.arg diet_quality} not provided. Using default DE%."
+      )
+    }
     data$diet_quality <- rep(NA_character_, nrow(data))
-    data$method_energy <- paste0(data$method_energy, "; diet_quality_MISSING")
+    data <- .stamp_assumption(
+      data,
+      "method_energy",
+      "diet_quality_MISSING",
+      TRUE
+    )
   }
   idx <- match(data$diet_quality, feed_characteristics$diet_quality)
   de_feed <- feed_characteristics$de_percent[idx]
@@ -844,7 +1025,12 @@ estimate_energy_demand <- function(
   } else {
     data$de_percent <- de_feed
   }
-  data$ndf_percent <- feed_characteristics$ndf_percent[idx]
+  ndf_feed <- feed_characteristics$ndf_percent[idx]
+  if (rlang::has_name(data, "ndf_percent")) {
+    data$ndf_percent <- .lve_fill_na(data$ndf_percent, ndf_feed)
+  } else {
+    data$ndf_percent <- ndf_feed
+  }
   data
 }
 
@@ -915,6 +1101,7 @@ estimate_energy_demand <- function(
 #' IPCC 2006 Eq 10.14.
 #' @noRd
 .calc_rem <- function(de_pct) {
+  de_pct <- .validate_de_pct(de_pct)
   rem <- 1.123 - (4.092e-3 * de_pct) + (1.126e-5 * de_pct^2) - (25.4 / de_pct)
   pmax(0.3, pmin(0.8, rem))
 }
@@ -923,6 +1110,7 @@ estimate_energy_demand <- function(
 #' IPCC 2006 Eq 10.15.
 #' @noRd
 .calc_reg <- function(de_pct) {
+  de_pct <- .validate_de_pct(de_pct)
   reg <- 1.164 - (5.160e-3 * de_pct) + (1.308e-5 * de_pct^2) - (37.4 / de_pct)
   pmax(0.2, pmin(0.6, reg))
 }
