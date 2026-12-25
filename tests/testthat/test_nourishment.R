@@ -304,3 +304,90 @@ testthat::test_that("pure polity_code unbanded warning and duplicate guard fire 
     "one row per"
   )
 })
+
+testthat::test_that("normalize_nourishment handles empty, NA bounds, data.table, and restricted", {
+  empty_x <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    protein_g_cap_day = numeric(0L)
+  )
+  band_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~floor, ~ceiling,
+    2010L, "AUS-1901-2025", 60,     90
+  )
+  out_e1 <- whep::normalize_nourishment(empty_x)
+  out_e2 <- whep::normalize_nourishment(empty_x, thresholds = band_pol)
+  testthat::expect_identical(nrow(out_e1), 0L)
+  testthat::expect_identical(nrow(out_e2), 0L)
+
+  # Partial NA bounds: below floor still scores value/floor; above ceiling
+  # still scores 1 + value/ceiling.
+  part_x <- tibble::tribble(
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 50,
+    2010L, "BWA-1966-2025", 100
+  )
+  part_b <- tibble::tribble(
+    ~year, ~polity_code,    ~floor,   ~ceiling,
+    2010L, "AUS-1901-2025", 60,       NA_real_,
+    2010L, "BWA-1966-2025", NA_real_, 85
+  )
+  out_part <- suppressWarnings(
+    whep::normalize_nourishment(part_x, thresholds = part_b)
+  )
+  testthat::expect_equal(out_part$value_norm, c(50 / 60, 1 + 100 / 85))
+  testthat::expect_identical(out_part$nourish, c("Under", "Over"))
+
+  # Caller data.table immutability on flat and data-frame thresholds.
+  dt_x <- data.table::data.table(
+    year = c(2010L, 2010L),
+    polity_code = c("AUS-1901-2025", "BWA-1966-2025"),
+    protein_g_cap_day = c(70, 30)
+  )
+  dt_b <- data.table::data.table(
+    year = c(2010L, 2010L),
+    polity_code = c("AUS-1901-2025", "BWA-1966-2025"),
+    floor = c(60, 60),
+    ceiling = c(90, 90)
+  )
+  dt_x_snap <- data.table::copy(dt_x)
+  dt_b_snap <- data.table::copy(dt_b)
+  out_flat <- whep::normalize_nourishment(dt_x)
+  out_df <- whep::normalize_nourishment(dt_x, thresholds = dt_b)
+  testthat::expect_identical(dt_x, dt_x_snap)
+  testthat::expect_identical(dt_b, dt_b_snap)
+  testthat::expect_identical(out_df$nourish, c("Adequate", "Under"))
+  testthat::expect_identical(nrow(out_flat), 2L)
+
+  # Restricted provenance propagates from either x or thresholds.
+  restr_b <- whep::whep_carry_access(
+    band_pol,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_rb <- whep::normalize_nourishment(
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "AUS-1901-2025",
+      protein_g_cap_day = 70
+    ),
+    thresholds = restr_b
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rb), "restricted")
+
+  # Boundary exit preserves dplyr many-to-one error class on duplicate maps.
+  dup_b <- list(
+    legacy = TRUE,
+    map = tibble::tribble(
+      ~year, ~polity_code,    ~area_code,
+      2010L, "AUS-1901-2025", 10L,
+      2010L, "AUS-1901-2025", 11L
+    )
+  )
+  testthat::expect_error(
+    whep:::.nourish_boundary_exit(
+      tibble::tibble(year = 2010L, polity_code = "AUS-1901-2025", v = 1),
+      dup_b
+    ),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+})

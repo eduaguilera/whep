@@ -318,3 +318,64 @@ testthat::test_that("build_protein_requirement runs on pure polity_code with par
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that("build_protein_requirement handles empty, zero-pop, data.table, and restricted", {
+  empty_pol <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    age_start = integer(0L),
+    age_span = integer(0L),
+    sex = character(0L),
+    population = numeric(0L)
+  )
+  out_empty <- whep::build_protein_requirement(
+    data = list(population_age = empty_pol)
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_null(attr(out_empty, ".internal.selfref"))
+
+  empty_leg <- tibble::tibble(
+    year = integer(0L),
+    area_code = integer(0L),
+    age_start = integer(0L),
+    age_span = integer(0L),
+    sex = character(0L),
+    population = numeric(0L)
+  )
+  out_empty_leg <- whep::build_protein_requirement(
+    data = list(population_age = empty_leg)
+  )
+  testthat::expect_identical(nrow(out_empty_leg), 0L)
+
+  pop_zero <- tibble::tribble(
+    ~year, ~polity_code,    ~age_start, ~age_span, ~sex, ~population,
+    2010L, "AUS-1901-2025", 0L,         5L,        "m",  0,
+    2010L, "AUS-1901-2025", 30L,        5L,        "m",  500,
+    2010L, "AUS-1901-2025", 30L,        5L,        "f",  500
+  )
+  dt_in <- data.table::as.data.table(pop_zero)
+  dt_snap <- data.table::copy(dt_in)
+  out_dt <- whep::build_protein_requirement(
+    data = list(population_age = dt_in)
+  )
+  testthat::expect_identical(dt_in, dt_snap)
+  testthat::expect_equal(out_dt$requirement_g_cap_day, 36.30)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  dt_leg <- data.table::as.data.table(.pr_adults())
+  dt_leg_snap <- data.table::copy(dt_leg)
+  out_leg <- whep::build_protein_requirement(
+    data = list(population_age = dt_leg)
+  )
+  testthat::expect_identical(dt_leg, dt_leg_snap)
+  testthat::expect_equal(out_leg$requirement_g_cap_day, 36.30)
+
+  restr_pop <- whep::whep_carry_access(
+    pop_zero,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_restr <- whep::build_protein_requirement(
+    data = list(population_age = restr_pop)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_restr), "restricted")
+})

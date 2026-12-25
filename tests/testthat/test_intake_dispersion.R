@@ -220,3 +220,77 @@ testthat::test_that("build_intake_dispersion runs purely on polity_code with exa
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that("intake dispersion handles empty, NA, data.table, and restricted inputs", {
+  empty_raw <- tibble::tibble(
+    `Area Code` = integer(0L),
+    `Item Code` = character(0L),
+    Year = integer(0L),
+    Value = numeric(0L)
+  )
+  out_empty_cv <- whep::read_habitual_cv(data = empty_raw)
+  testthat::expect_identical(nrow(out_empty_cv), 0L)
+  testthat::expect_null(attr(out_empty_cv, ".internal.selfref"))
+
+  raw_na <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Year,       ~Value,
+    2L,           "21058",      2010L,       0.25,
+    NA_integer_,  "21058",      2010L,       0.25,
+    2L,           "nonnum",     2010L,       0.25,
+    2L,           NA_character_, 2010L,      0.25,
+    2L,           "21058",      NA_integer_, 0.25
+  )
+  dt_raw <- data.table::as.data.table(raw_na)
+  dt_raw_snap <- data.table::copy(dt_raw)
+  out_raw <- whep::read_habitual_cv(data = dt_raw)
+  testthat::expect_identical(dt_raw, dt_raw_snap)
+  testthat::expect_identical(nrow(out_raw), 2L)
+  testthat::expect_identical(out_raw$year, c(2010L, NA_integer_))
+  testthat::expect_null(attr(out_raw, ".internal.selfref"))
+  out_raw_2010 <- whep::read_habitual_cv(years = 2010L, data = dt_raw)
+  testthat::expect_identical(nrow(out_raw_2010), 1L)
+
+  restr_raw <- whep::whep_carry_access(
+    raw_na,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_restr_cv <- whep::read_habitual_cv(data = restr_raw)
+  testthat::expect_identical(whep::whep_data_access(out_restr_cv), "restricted")
+
+  empty_pol <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    cv = numeric(0L)
+  )
+  out_empty_disp <- whep::build_intake_dispersion(
+    data = list(habitual_cv = empty_pol),
+    years = 1999:2002
+  )
+  testthat::expect_identical(nrow(out_empty_disp), 0L)
+
+  dt_cv <- data.table::as.data.table(tibble::tribble(
+    ~year, ~polity_code,    ~cv,
+    2001L, "AUS-1901-2025", 0.25,
+    2002L, "AUS-1901-2025", 0.24
+  ))
+  dt_cv_snap <- data.table::copy(dt_cv)
+  out_dt_disp <- whep::build_intake_dispersion(
+    data = list(habitual_cv = dt_cv),
+    years = 1999:2002
+  )
+  testthat::expect_identical(dt_cv, dt_cv_snap)
+  testthat::expect_null(attr(out_dt_disp, ".internal.selfref"))
+
+  restr_cv <- whep::whep_carry_access(
+    .id_cv(),
+    tibble::tibble(data_access = "restricted")
+  )
+  out_restr_disp <- whep::build_intake_dispersion(
+    data = list(habitual_cv = restr_cv),
+    years = 1999:2002
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(out_restr_disp),
+    "restricted"
+  )
+})
