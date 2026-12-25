@@ -68,6 +68,15 @@
 #   WHEP_NBD_REGIME=yield_split|area_split|none
 #                           rainfed/irrigated split of the balance rows
 #                           (default yield_split; see build_nitrogen_balance()).
+#   WHEP_NBD_LEACHING=ipcc_fracleach|meisinger_drainage|fracleach_surplus|image_gnm
+#                           leaching method (default `ipcc_fracleach`). Under
+#                           `meisinger_drainage`, each year persists its
+#                           end-of-year retained-nitrate pool atomically to
+#                           <march_root>/retained_n_pool/year_<Y>.parquet (or a
+#                           temp dir for multi-year runs without a march root)
+#                           and year <Y> reads year_<Y-1>.parquet as
+#                           `data$initial_retained_pool` (whep#1532). Under
+#                           `ipcc_fracleach`, no pool state is read or written.
 #   WHEP_NBD_UNSUPPORTED_FERTILIZER=drop|abort
 #                           what to do with synthetic N of polities that have
 #                           no cropland cell (default `drop`; see
@@ -681,10 +690,13 @@ nbd_stage <- function(label, expr, heavy = FALSE, detail = NA_character_) {
 # refuses to build drivers.
 # WHEP_NBD_REGIME selects the rainfed/irrigated split (#1233):
 # yield_split (default), area_split or none (the unsplit balance).
+# WHEP_NBD_LEACHING selects the leaching method (default ipcc_fracleach;
+# meisinger_drainage persists retained_n_pool/year_<Y>.parquet across years,
+# whep#1532).
 NBD_LOSS_METHODS <- list(
   nh3 = "ipcc",
   n2o = "ipcc2019",
-  leaching = "ipcc_fracleach",
+  leaching = whep:::.nbd_leaching_method(),
   regime = Sys.getenv("WHEP_NBD_REGIME", "yield_split")
 )
 
@@ -824,6 +836,18 @@ if (carbon_mode == "continuous") {
   } else {
     carbon_dir <- tempfile("whep_nbd_carbon_march_")
     ephemeral_carbon_dir <- TRUE
+  }
+}
+
+use_retained_pool <- identical(NBD_LOSS_METHODS$leaching, "meisinger_drainage")
+pool_root <- NULL
+ephemeral_pool_root <- FALSE
+if (use_retained_pool) {
+  if (nzchar(march_root)) {
+    pool_root <- march_root
+  } else if (multi_year) {
+    pool_root <- tempfile("whep_nbd_pool_march_")
+    ephemeral_pool_root <- TRUE
   }
 }
 
@@ -1366,6 +1390,24 @@ if (carbon_mode == "continuous") {
       series_cache$regime_production <- regime_production
     }
   }
+  initial_retained_pool <- if (
+    !is.null(n_inputs) && use_retained_pool && !is.null(pool_root)
+  ) {
+    whep:::.nbd_read_retained_pool(
+      pool_root,
+      year,
+      march_root = if (nzchar(march_root)) march_root else NULL,
+      identity = march_identity
+    )
+  } else {
+    NULL
+  }
+  if (!is.null(initial_retained_pool)) {
+    cli::cli_inform(
+      "retained_n_pool: loaded {nrow(initial_retained_pool)} key{?s} from year
+       {year - 1L}."
+    )
+  }
   balance <- if (is.null(n_inputs)) {
     NULL
   } else {
@@ -1381,7 +1423,8 @@ if (carbon_mode == "continuous") {
           nbd_data,
           n_inputs,
           regime_areas,
-          regime_production = regime_production
+          regime_production = regime_production,
+          initial_retained_pool = initial_retained_pool
         )
       )
     )
@@ -1484,8 +1527,13 @@ if (carbon_mode == "continuous") {
     cli::cli_alert_success("Saved to {.file {year_out_path}}.")
   }
   # Aborts when the balance stage failed, so a span loop stops on that year
-  # instead of moving past a year it never wrote.
+  # instead of moving past a year it never wrote. Under meisinger_drainage,
+  # persist retained_n_pool/year_<Y>.parquet atomically before updating the
+  # manifest so a manifest year never lacks its pool state (#1532).
   if (nzchar(march_root)) {
+    if (use_retained_pool && !is.null(balance)) {
+      whep:::.nbd_write_retained_pool(march_root, year, balance)
+    }
     whep:::.nbd_write_march_year(
       march_root,
       year,
@@ -1494,6 +1542,8 @@ if (carbon_mode == "continuous") {
       march_identity
     )
     cli::cli_alert_success("Wrote {year} to {.file {march_root}}.")
+  } else if (use_retained_pool && !is.null(pool_root) && !is.null(balance)) {
+    whep:::.nbd_write_retained_pool(pool_root, year, balance)
   }
   list(
     summary = tibble::tibble(
@@ -1552,6 +1602,9 @@ tryCatch(
       ephemeral_carbon_dir && !is.null(carbon_dir) && dir.exists(carbon_dir)
     ) {
       unlink(carbon_dir, recursive = TRUE)
+    }
+    if (ephemeral_pool_root && !is.null(pool_root) && dir.exists(pool_root)) {
+      unlink(pool_root, recursive = TRUE)
     }
   }
 )

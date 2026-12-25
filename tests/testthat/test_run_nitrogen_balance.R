@@ -2468,3 +2468,248 @@ testthat::test_that("prebuilt SHA-256 validation, legacy manifest, missing year 
     "whep_state"
   )
 })
+
+testthat::test_that("Meisinger march round-trips retained_n_pool through disk identically to a multi-year call (#1532)", {
+  root <- withr::local_tempdir()
+  tree <- list(
+    sha = strrep("e", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "meisinger_drainage",
+      regime = "none"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE
+  )
+  id <- whep:::.nbd_driver_march_identity(cfg, whep_state = tree)
+  rep <- whep:::.nbd_stage_row("nitrogen_balance", "ok", 0.1, 2L, NA_character_)
+
+  n_inputs <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type,     ~n_input_t,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "synthetic",    60,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "manure_solid", 40,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2011L, "synthetic",    50,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2011L, "manure_solid", 30,
+    0.25, 50.25, "ESP-1975-2025", 2513L,          2011L, "synthetic",    45,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2012L, "synthetic",    55,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2012L, "manure_solid", 35,
+    0.25, 50.25, "ESP-1975-2025", 2513L,          2012L, "synthetic",    40
+  )
+  npp <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~item_cbs_code, ~year,
+    ~area_ha, ~product_dm_t, ~residue_dm_t, ~root_dm_t, ~residue_soil_dm_t,
+    0.25, 50.25, "ESP-1975-2025", "15",            2511L,          2010L,
+    100,      400,           200,           100,        100,
+    0.25, 50.25, "ESP-1975-2025", "15",            2511L,          2011L,
+    100,      350,           180,            90,         90,
+    0.25, 50.25, "ESP-1975-2025", "44",            2513L,          2011L,
+    80,       280,           140,            70,         70,
+    0.25, 50.25, "ESP-1975-2025", "15",            2511L,          2012L,
+    100,      380,           190,            95,         95,
+    0.25, 50.25, "ESP-1975-2025", "44",            2513L,          2012L,
+    80,       260,           130,            65,         65
+  )
+  n_balance_drivers <- dplyr::distinct(
+    n_inputs,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$item_cbs_code,
+    .data$year,
+    .data$fert_type
+  ) |>
+    dplyr::mutate(
+      fert_type = whep:::.nb_loss_fert_type(.data$fert_type),
+      moisture_regime = "wet"
+    )
+  drainage <- c(`2010` = 600, `2011` = 0, `2012` = 300)
+  n_balance_leaching_drivers <- dplyr::distinct(
+    n_inputs,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$item_cbs_code,
+    .data$year
+  ) |>
+    dplyr::mutate(
+      moisture_regime = "wet",
+      climate = "ATL",
+      irrig_cat = "Rainfed",
+      land_use = "Cropland",
+      cn_input = 15,
+      tillage = "Tillage",
+      som_share = 0.03,
+      root_depth_cm = 100,
+      soil_porosity = 0.45,
+      drainage_mm = unname(drainage[as.character(.data$year)])
+    )
+  full_data <- list(
+    n_inputs = n_inputs,
+    npp_n_input = npp,
+    n_balance_drivers = n_balance_drivers,
+    n_balance_leaching_drivers = n_balance_leaching_drivers
+  )
+
+  multi <- whep::build_nitrogen_balance(
+    methods = cfg$loss_methods,
+    data = full_data
+  ) |>
+    dplyr::arrange(.data$year, .data$item_cbs_code)
+
+  marched <- purrr::map(2010L:2012L, \(yr) {
+    init_pool <- whep:::.nbd_read_retained_pool(
+      root,
+      yr,
+      march_root = root,
+      identity = id
+    )
+    if (yr == 2010L) {
+      testthat::expect_null(init_pool)
+    } else {
+      testthat::expect_s3_class(init_pool, "tbl_df")
+    }
+    yr_data <- purrr::map(full_data, \(tbl) {
+      dplyr::filter(tbl, .data$year == yr)
+    })
+    bal_data <- whep:::.nbd_balance_data(
+      yr_data[setdiff(names(yr_data), "n_inputs")],
+      n_inputs = yr_data$n_inputs,
+      initial_retained_pool = init_pool
+    )
+    bal <- whep::build_nitrogen_balance(
+      methods = cfg$loss_methods,
+      data = bal_data
+    )
+    pool_file <- whep:::.nbd_write_retained_pool(root, yr, bal)
+    testthat::expect_true(file.exists(pool_file))
+    testthat::expect_false(file.exists(paste0(pool_file, ".tmp")))
+    whep:::.nbd_write_march_year(root, yr, bal, rep, id)
+    testthat::expect_true(whep:::.nbd_driver_march_has_year(root, yr, id))
+    bal
+  }) |>
+    dplyr::bind_rows() |>
+    dplyr::arrange(.data$year, .data$item_cbs_code)
+
+  for (col in c(
+    "no3_n_t",
+    "denitrification_n_t",
+    "retained_profile_n_t",
+    "retained_carried_in_n_t",
+    "n2o_indirect_no3_n_t"
+  )) {
+    testthat::expect_equal(
+      marched[[col]],
+      multi[[col]],
+      tolerance = 1e-12,
+      info = col
+    )
+  }
+  testthat::expect_equal(
+    marched$surplus_t + marched$retained_carried_in_n_t,
+    marched$no3_n_t +
+      marched$denitrification_n_t +
+      marched$retained_profile_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(marched$method_leaching, multi$method_leaching)
+
+  # Deleting year 2010's persisted pool file invalidates year 2010 reuse and
+  # aborts loudly when year 2011 tries to read it.
+  unlink(whep:::.nbd_retained_pool_path(root, 2010L))
+  testthat::expect_false(whep:::.nbd_driver_march_has_year(root, 2010L, id))
+  testthat::expect_error(
+    whep:::.nbd_read_retained_pool(
+      root,
+      2011L,
+      march_root = root,
+      identity = id
+    ),
+    class = "whep_nbd_retained_pool_missing"
+  )
+
+  # Corrupt / invalid pool files and balances without retained_pool abort.
+  bad_root <- withr::local_tempdir()
+  testthat::expect_error(
+    whep:::.nbd_write_retained_pool(
+      bad_root,
+      2010L,
+      tibble::tibble(year = 2010L)
+    ),
+    class = "whep_nbd_retained_pool_invalid"
+  )
+  bad_path <- whep:::.nbd_retained_pool_path(bad_root, 2010L)
+  dir.create(dirname(bad_path), recursive = TRUE, showWarnings = FALSE)
+  arrow::write_parquet(
+    tibble::tibble(polity_code = "ESP-1975-2025", retained_profile_n_t = -1),
+    bad_path
+  )
+  testthat::expect_error(
+    whep:::.nbd_read_retained_pool(bad_root, 2011L),
+    class = "whep_nbd_retained_pool_invalid"
+  )
+
+  # Default leaching method is ipcc_fracleach and touches no retained_n_pool.
+  testthat::expect_identical(whep:::.nbd_leaching_method(""), "ipcc_fracleach")
+  testthat::expect_identical(
+    whep:::.nbd_leaching_method("meisinger_drainage"),
+    "meisinger_drainage"
+  )
+  testthat::expect_error(
+    whep:::.nbd_leaching_method("bogus"),
+    "WHEP_NBD_LEACHING"
+  )
+  fl_root <- withr::local_tempdir()
+  fl_cfg <- utils::modifyList(
+    cfg,
+    list(
+      loss_methods = utils::modifyList(
+        cfg$loss_methods,
+        list(leaching = "ipcc_fracleach")
+      )
+    )
+  )
+  fl_id <- whep:::.nbd_driver_march_identity(fl_cfg, whep_state = tree)
+  fl_bal <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    n_input_std_t = 10
+  )
+  whep:::.nbd_write_march_year(fl_root, 2010L, fl_bal, rep, fl_id)
+  testthat::expect_true(whep:::.nbd_driver_march_has_year(
+    fl_root,
+    2010L,
+    fl_id
+  ))
+  testthat::expect_false(dir.exists(whep:::.nbd_retained_pool_dir(fl_root)))
+})
+
+testthat::test_that("inst/scripts/run_nitrogen_balance.R wires retained_n_pool persistence cleanly (#1532)", {
+  script <- testthat::test_path(
+    "..",
+    "..",
+    "inst",
+    "scripts",
+    "run_nitrogen_balance.R"
+  )
+  testthat::skip_if_not(file.exists(script), "inst/scripts absent in tarball")
+  exprs <- parse(file = script)
+  testthat::expect_gt(length(exprs), 0L)
+  src <- paste(readLines(script, warn = FALSE), collapse = "\n")
+  testthat::expect_match(src, "WHEP_NBD_LEACHING", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_read_retained_pool", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_write_retained_pool", fixed = TRUE)
+  testthat::expect_match(src, "initial_retained_pool", fixed = TRUE)
+})

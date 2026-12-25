@@ -206,6 +206,13 @@
 #'     resolution the rainfed/irrigated split doubles the rows, so an aligned
 #'     vector only fits with `methods$regime = "none"`; otherwise supply
 #'     drainage as a column of `n_balance_leaching_drivers`.
+#'   * `initial_retained_pool`: optional tibble carrying the end-of-previous-year
+#'     retained nitrate pool into `"meisinger_drainage"`, keyed by the balance
+#'     key without `year` plus `fert_type` (the shape attached as
+#'     `attr(balance, "retained_pool")` by a prior `"meisinger_drainage"`
+#'     call) and `retained_profile_n_t` (or `retained_carried_in_n_t`).
+#'     Forwarded to [calculate_n_leaching()] so a sequence of single-year calls
+#'     matches a single multi-year call. Ignored under other leaching methods.
 #' @param gwp 100-year global warming potential standard for N2O, `"ar6"`
 #'   (default), `"ar5"` or `"ar4"`, matching [build_crop_soil_n2o_extension()].
 #' @param example If `TRUE`, return a small fixture instead of assembling
@@ -268,7 +275,12 @@
 #'   `method_unattributed` stamps from
 #'   [build_n_inputs()] are carried through as well, so a balance names the
 #'   input conventions that produced it. Gains
-#'   `reporting_polity_out_of_span` when `polity_validity = "flag"`.
+#'   `reporting_polity_out_of_span` when `polity_validity = "flag"`. Under
+#'   `methods$leaching = "meisinger_drainage"`, the returned tibble carries a
+#'   `retained_pool` attribute holding the end-of-run per-part
+#'   `retained_profile_n_t` state keyed by the balance key without `year` and
+#'   `fert_type`, ready to pass as `data$initial_retained_pool` into the next
+#'   year.
 #'
 #' @details
 #' **Rainfed/irrigated split.** At grid resolution each crop row is split
@@ -446,15 +458,21 @@ build_nitrogen_balance <- function(
   split <- .nb_split_balance(n_inputs, data, key, resolution, m$regime)
   drivers <- .nb_resolve_drivers(data, split, m)
   data[names(drivers$tables)] <- drivers$tables
-  split$x |>
+  pass2 <- split$x |>
     .nb_losses(split$n_inputs, split$key, m, data) |>
     .nb_indicators_pass1() |>
     .nb_cap_som() |>
-    .nb_indicators_pass2(m, data, split$key, gwp) |>
+    .nb_indicators_pass2(m, data, split$key, gwp)
+  retained_pool <- attr(pass2, "retained_pool")
+  out <- pass2 |>
     dplyr::mutate(method_drivers = drivers$stamp) |>
     .nb_finalise() |>
     .nb_exit_polity(entered) |>
     .balance_polity_tail(polity_validity)
+  if (!is.null(retained_pool)) {
+    attr(out, "retained_pool") <- .nb_exit_retained_pool(retained_pool, entered)
+  }
+  out
 }
 
 # Boundary-1 entry normaliser for build_nitrogen_balance(): converts `n_inputs`
@@ -506,15 +524,66 @@ build_nitrogen_balance <- function(
   intake_map <- if (isTRUE(inp$legacy)) {
     .nb_intake_legacy_map(data$livestock_intake)
   }
+  merged_map <- do.call(
+    .nb_merge_polity_maps,
+    c(list(inp$map, intake_map), slot_maps)
+  )
+  ref_year <- if (
+    is.data.frame(inp$data) &&
+      rlang::has_name(inp$data, "year") &&
+      nrow(inp$data) > 0L
+  ) {
+    min(inp$data$year, na.rm = TRUE)
+  } else {
+    NA_integer_
+  }
+  pool_entered <- .nb_enter_initial_pool(
+    data$initial_retained_pool,
+    ref_year,
+    merged_map
+  )
+  data$initial_retained_pool <- pool_entered$pool
   list(
     n_inputs = inp$data,
     data = data,
     legacy = isTRUE(inp$legacy),
-    map = do.call(
-      .nb_merge_polity_maps,
-      c(list(inp$map, intake_map), slot_maps)
-    )
+    map = .nb_merge_polity_maps(merged_map, pool_entered$map)
   )
+}
+
+.nb_enter_initial_pool <- function(pool, ref_year, map) {
+  if (
+    !is.data.frame(pool) ||
+      !rlang::has_name(pool, "area_code") ||
+      rlang::has_name(pool, "polity_code")
+  ) {
+    return(list(pool = pool, map = NULL))
+  }
+  areas <- pool$area_code
+  polities <- rep(NA_character_, length(areas))
+  if (is.data.frame(map) && nrow(map) > 0L) {
+    polities <- map$polity_code[match(areas, map$area_code)]
+  }
+  extra_map <- NULL
+  miss <- is.na(polities) & !is.na(areas)
+  if (any(miss) && !is.na(ref_year)) {
+    resolved <- tibble::tibble(
+      year = as.integer(ref_year),
+      area_code = unique(areas[miss])
+    ) |>
+      .nb_enter_polity(legacy = TRUE)
+    extra_map <- resolved$map
+    polities[miss] <- extra_map$polity_code[match(
+      areas[miss],
+      extra_map$area_code
+    )]
+  }
+  pos <- match("area_code", names(pool))
+  out <- tibble::as_tibble(pool)
+  out$polity_code <- polities
+  out <- dplyr::select(out, -"area_code") |>
+    .nb_relocate_pos("polity_code", pos)
+  list(pool = out, map = extra_map)
 }
 
 .nb_intake_legacy_map <- function(intake) {
@@ -1642,13 +1711,19 @@ build_nitrogen_balance <- function(
 # output/balance term from the capped som_sequestration_n_t, then the NUE
 # ratios and the GWP/CO2e indicator.
 .nb_indicators_pass2 <- function(x, m, data, key, gwp) {
-  x |>
+  leached <- x |>
     dplyr::mutate(n_surplus_t = .data$surplus_t) |>
-    .nb_run_leaching(m, data, key) |>
+    .nb_run_leaching(m, data, key)
+  retained_pool <- attr(leached, "retained_pool")
+  out <- leached |>
     .nb_output_aggregates() |>
     .nb_balance() |>
     .nb_nue() |>
     .nb_gwp(gwp)
+  if (!is.null(retained_pool)) {
+    attr(out, "retained_pool") <- retained_pool
+  }
+  out
 }
 
 # calculate_n_leaching() runs on the balance rows joined to
@@ -1671,7 +1746,11 @@ build_nitrogen_balance <- function(
       joined |>
         .nb_attach_drainage(data) |>
         .nb_derive_cn_input(key) |>
-        .nb_meisinger_parts(m, key)
+        .nb_meisinger_parts(
+          m,
+          key,
+          initial_retained_pool = data$initial_retained_pool
+        )
     )
   }
   # calculate_n_leaching() stamps each row with the fraction it took (for
@@ -1880,11 +1959,13 @@ build_nitrogen_balance <- function(
 # The parts' flows sum back to the key, so the key's partition closes:
 # n_surplus_t + retained_carried_in_n_t = no3_n_t + denitrification_n_t +
 # retained_profile_n_t.
-.nb_meisinger_parts <- function(joined, m, key) {
+.nb_meisinger_parts <- function(joined, m, key, initial_retained_pool = NULL) {
   .nb_check_no_fert_type(joined)
   types <- .nb_fert_type_map[names(.nb_fert_type_map) != "recycling"]
   joined$.row <- seq_len(nrow(joined))
   stay <- setdiff(key, "year")
+  part_key <- c(stay, "fert_type")
+  init_pool <- .leaching_check_initial_pool(initial_retained_pool, part_key)
   long <- joined |>
     dplyr::select(dplyr::all_of(c(
       ".row",
@@ -1898,9 +1979,7 @@ build_nitrogen_balance <- function(
       names_to = ".input",
       values_to = ".part_n_t"
     )
-  carried <- long |>
-    dplyr::filter(.data$.part_n_t > 0) |>
-    dplyr::distinct(dplyr::pick(dplyr::all_of(c(stay, ".input"))))
+  carried <- .nb_meisinger_carried_parts(long, stay, types, init_pool)
   drivers <- setdiff(
     names(joined),
     c(names(types), "n_surplus_t", "n_input_full_t", key, "fert_type")
@@ -1922,17 +2001,103 @@ build_nitrogen_balance <- function(
       by = ".row",
       relationship = "many-to-one"
     )
-  flows <- calculate_n_leaching(
+  calc_init <- .nb_meisinger_calc_init(parts, stay, init_pool)
+  leached <- calculate_n_leaching(
     parts,
     drainage_mm = "drainage_mm",
     method = "meisinger_drainage",
     transport = m$leaching_transport,
     none_class = m$leaching_none_class,
     initial_pool = m$leaching_initial_pool,
-    carry_over_by = c(stay, "fert_type")
-  ) |>
-    .nb_summarise_part_flows()
-  .nb_join_part_flows(joined, flows)
+    carry_over_by = part_key,
+    initial_retained_pool = calc_init
+  )
+  end_pool <- .nb_meisinger_end_pool(leached, part_key, init_pool)
+  out <- .nb_join_part_flows(joined, .nb_summarise_part_flows(leached))
+  attr(out, "retained_pool") <- end_pool
+  out
+}
+
+# Active (stay, .input) parts of this call unioned with parts carrying a pool
+# from initial_retained_pool so an input whose current-year flux drops to zero
+# still cascades its carried-in nitrate.
+.nb_meisinger_carried_parts <- function(long, stay, types, init_pool) {
+  active <- long |>
+    dplyr::filter(.data$.part_n_t > 0) |>
+    dplyr::distinct(dplyr::pick(dplyr::all_of(c(stay, ".input"))))
+  if (is.null(init_pool) || nrow(init_pool) == 0L) {
+    return(active)
+  }
+  inv_types <- stats::setNames(names(types), unname(types))
+  known <- init_pool$fert_type %in% names(inv_types)
+  if (!all(known)) {
+    bad <- unique(init_pool$fert_type[!known])
+    cli::cli_abort(
+      c(
+        "Unknown {.field fert_type} in {.arg initial_retained_pool}:
+         {.val {bad}}.",
+        i = "Expected one of {.val {unname(types)}}."
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  from_init <- init_pool |>
+    dplyr::transmute(
+      dplyr::across(dplyr::all_of(stay)),
+      .input = unname(inv_types[.data$fert_type])
+    )
+  dplyr::bind_rows(active, from_init) |>
+    dplyr::distinct()
+}
+
+# When an existing balance key gains a new fert_type in a later year, a single
+# multi-year build_nitrogen_balance() call ran that part at surplus = 0 in the
+# earlier year so it enters the new year with carried_in = 0 rather than a
+# fresh steady state; a brand-new balance key (absent from init_pool) still
+# initializes from initial_pool.
+.nb_meisinger_calc_init <- function(parts, stay, init_pool) {
+  if (is.null(init_pool) || nrow(init_pool) == 0L || nrow(parts) == 0L) {
+    return(init_pool)
+  }
+  part_key <- c(stay, "fert_type")
+  part_keys <- dplyr::distinct(parts, dplyr::pick(dplyr::all_of(part_key)))
+  in_init_part <- vctrs::vec_in(part_keys, init_pool[part_key])
+  in_init_stay <- vctrs::vec_in(
+    part_keys[stay],
+    dplyr::distinct(init_pool, dplyr::pick(dplyr::all_of(stay)))
+  )
+  new_part_on_old_stay <- !in_init_part & in_init_stay
+  if (!any(new_part_on_old_stay)) {
+    return(init_pool)
+  }
+  zeros <- part_keys[new_part_on_old_stay, , drop = FALSE] |>
+    dplyr::mutate(retained_profile_n_t = 0)
+  dplyr::bind_rows(init_pool, zeros)
+}
+
+# End-of-run per-part retained nitrate state: latest year's retained_profile_n_t
+# per part_key plus any untouched keys from init_pool that were absent this run.
+.nb_meisinger_end_pool <- function(leached, part_key, init_pool) {
+  if (nrow(leached) == 0L) {
+    updated <- tibble::as_tibble(
+      leached[0L, c(part_key, "retained_profile_n_t"), drop = FALSE]
+    )
+  } else {
+    ord <- order(leached$year, decreasing = TRUE)
+    ordered <- leached[ord, , drop = FALSE]
+    keep <- vctrs::vec_duplicate_id(ordered[part_key]) == seq_len(nrow(ordered))
+    updated <- tibble::as_tibble(
+      ordered[keep, c(part_key, "retained_profile_n_t"), drop = FALSE]
+    )
+  }
+  if (is.null(init_pool) || nrow(init_pool) == 0L) {
+    return(updated)
+  }
+  untouched <- !vctrs::vec_in(init_pool[part_key], updated[part_key])
+  if (!any(untouched)) {
+    return(updated)
+  }
+  dplyr::bind_rows(updated, init_pool[untouched, , drop = FALSE])
 }
 
 .nb_summarise_part_flows <- function(leached) {
@@ -2294,6 +2459,23 @@ build_nitrogen_balance <- function(
   if (!is.na(pos)) {
     out <- .nb_relocate_pos(out, area_col, pos)
   }
+  out
+}
+
+.nb_exit_retained_pool <- function(pool, entered) {
+  if (
+    is.null(pool) ||
+      !isTRUE(entered$legacy) ||
+      !rlang::has_name(pool, "polity_code")
+  ) {
+    return(pool)
+  }
+  out <- tibble::as_tibble(pool)
+  pos <- match("polity_code", names(out))
+  idx <- match(out$polity_code, entered$map$polity_code)
+  out$area_code <- entered$map$area_code[idx]
+  out <- dplyr::select(out, -"polity_code") |>
+    .nb_relocate_pos("area_code", pos)
   out
 }
 

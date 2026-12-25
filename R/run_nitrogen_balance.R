@@ -284,14 +284,15 @@
 }
 
 # Assemble the `data` list passed to build_nitrogen_balance(), forwarding the
-# already-built `regime_areas` (to both the regime split and the loss drivers)
-# and `regime_production` (to the regime split) so neither reruns upstream
-# builders (#1832).
+# already-built `regime_areas` (to both the regime split and the loss drivers),
+# `regime_production` (to the regime split), and optional Meisinger
+# `initial_retained_pool` so neither reruns upstream builders (#1832, #1532).
 .nbd_balance_data <- function(
   nbd_data,
   n_inputs,
   regime_areas = NULL,
-  regime_production = NULL
+  regime_production = NULL,
+  initial_retained_pool = NULL
 ) {
   out <- nbd_data
   out$n_inputs <- n_inputs
@@ -304,7 +305,106 @@
   if (!is.null(regime_production)) {
     out$regime_production <- .nbd_strip_cb_extracts(regime_production)
   }
+  if (!is.null(initial_retained_pool)) {
+    out$initial_retained_pool <- initial_retained_pool
+  }
   out
+}
+
+# Resolve WHEP_NBD_LEACHING for inst/scripts/run_nitrogen_balance.R. Defaults
+# to "ipcc_fracleach" so default driver runs stay bit-for-bit unchanged (#1532).
+.nbd_leaching_method <- function(env = Sys.getenv("WHEP_NBD_LEACHING", "")) {
+  raw <- trimws(as.character(env %||% ""))
+  method <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
+    raw
+  } else {
+    "ipcc_fracleach"
+  }
+  rlang::arg_match0(
+    method,
+    c(
+      "ipcc_fracleach",
+      "meisinger_drainage",
+      "fracleach_surplus",
+      "image_gnm"
+    ),
+    arg_nm = "WHEP_NBD_LEACHING"
+  )
+}
+
+# Retained-nitrate pool persistence for Meisinger year-partitioned marches
+# (<root>/retained_n_pool/year_<YYYY>.parquet, #1532). Atomic write via .tmp +
+# rename matches whep_n_balance_grid/ and carbon_march/.
+.nbd_retained_pool_dir <- function(root) {
+  file.path(root, "retained_n_pool")
+}
+
+.nbd_retained_pool_path <- function(root, year) {
+  file.path(
+    .nbd_retained_pool_dir(root),
+    paste0("year_", as.integer(year), ".parquet")
+  )
+}
+
+.nbd_check_retained_pool <- function(pool, source) {
+  if (!is.data.frame(pool) || !rlang::has_name(pool, "retained_profile_n_t")) {
+    cli::cli_abort(
+      "Retained nitrate pool from {source} must be a data frame carrying
+       {.field retained_profile_n_t}.",
+      class = "whep_nbd_retained_pool_invalid"
+    )
+  }
+  vals <- pool$retained_profile_n_t
+  if (!is.numeric(vals) || any(!is.finite(vals)) || any(vals < 0)) {
+    cli::cli_abort(
+      "{.field retained_profile_n_t} in retained nitrate pool from {source}
+       must hold finite non-negative numeric values.",
+      class = "whep_nbd_retained_pool_invalid"
+    )
+  }
+  tibble::as_tibble(pool)
+}
+
+.nbd_write_retained_pool <- function(root, year, balance) {
+  pool <- .nbd_check_retained_pool(
+    attr(balance, "retained_pool"),
+    "build_nitrogen_balance()"
+  )
+  dest <- .nbd_retained_pool_path(root, year)
+  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  tmp <- paste0(dest, ".tmp")
+  arrow::write_parquet(pool, tmp)
+  .nbd_march_install(tmp, dest)
+  invisible(dest)
+}
+
+.nbd_read_retained_pool <- function(
+  root,
+  year,
+  march_root = NULL,
+  identity = NULL
+) {
+  prev_year <- as.integer(year) - 1L
+  path <- .nbd_retained_pool_path(root, prev_year)
+  if (file.exists(path)) {
+    return(.nbd_check_retained_pool(arrow::read_parquet(path), path))
+  }
+  if (
+    !is.null(march_root) &&
+      !is.null(identity) &&
+      .nbd_march_has_year(march_root, prev_year, identity)
+  ) {
+    cli::cli_abort(
+      c(
+        "Year {prev_year} is recorded in {.file {march_root}}, but its
+         persisted Meisinger retained nitrate pool {.file {path}} is missing.",
+        i = "Rebuild {prev_year} with {.envvar WHEP_NBD_MARCH_FORCE}=1 so year
+             {year} does not silently reset to steady state."
+      ),
+      class = "whep_nbd_retained_pool_missing"
+    )
+  }
+  NULL
 }
 
 # Runtime paths pkgload::load_all(".") and inst/scripts/run_nitrogen_balance.R
@@ -499,6 +599,12 @@
 ) {
   yr <- as.integer(year)
   has <- .nbd_march_has_year(root, yr, identity)
+  if (
+    has &&
+      identical(identity$options$loss_methods$leaching, "meisinger_drainage")
+  ) {
+    has <- file.exists(.nbd_retained_pool_path(root, yr))
+  }
   if (!identical(identity$options$carbon_prebuilt_sha256, "per_year")) {
     return(has)
   }

@@ -431,7 +431,12 @@ calculate_soil_n2o <- function(
 #' steady state does. A key whose first year does not
 #' drain has no finite steady state and starts at 0 (field
 #' `initial_vadose_zero`) under either. Later rows carry the field
-#' `carried_pool`. A key absent from a year of the run keeps its pool on the
+#' `carried_pool`. When `initial_retained_pool` is supplied, each matching
+#' `carry_over_by` key starts its first year of this call from that carried-in
+#' pool (including zero-drainage deep vadose storage, which stays stored until
+#' a later year drains) and carries the field `carried_pool`, while keys absent
+#' from `initial_retained_pool` initialize from `initial_pool` as usual. A key
+#' absent from a year of the run keeps its pool on the
 #' key: the pool is neither moved to another key nor dropped, and re-enters
 #' when the key reappears. The row whose pool waits that way, the key's last
 #' row before a run year it lacks, carries the field `pool_held_absent_key`.
@@ -585,6 +590,10 @@ calculate_soil_n2o <- function(
 #'   or field capacity outside (0, 1], or a drainage at or below -0.1 mm.
 #' - `whep_leaching_carry_key`: `carry_over_by` names an absent column, `x`
 #'   has no `year`, or a key occurs twice in one year.
+#' - `whep_leaching_initial_pool`: `initial_retained_pool` is not a data frame,
+#'   is passed without `carry_over_by`, lacks a key or pool column, holds
+#'   duplicate keys, or carries a non-numeric, non-finite or negative pool
+#'   value.
 #'
 #' For `method = "image_gnm"`:
 #'
@@ -656,6 +665,13 @@ calculate_soil_n2o <- function(
 #' @param initial_pool The nitrate a key's first year of `"meisinger_drainage"`
 #'   starts with: `"steady_state"` (default), the pool of that year's fluxes
 #'   repeated, or `"zero"`.
+#' @param initial_retained_pool Optional tibble giving the carried-in nitrate
+#'   pool from a previous year for `"meisinger_drainage"`, keyed by
+#'   `carry_over_by` with either `retained_profile_n_t` (preferred when both
+#'   are present) or `retained_carried_in_n_t`. Matching keys start from that
+#'   pool (stamped `carried_pool`) instead of `initial_pool`, while keys
+#'   absent from `initial_retained_pool` initialize from `initial_pool`.
+#'   Defaults to `NULL`.
 #' @param example If `TRUE`, return a small fixture instead of computing
 #'   from `x`. Defaults to `FALSE`.
 #' @return `x` with `no3_n_t`, `denitrification_n_t`,
@@ -688,6 +704,7 @@ calculate_n_leaching <- function(
   none_class = c("retention", "waterlogged"),
   carry_over_by = NULL,
   initial_pool = c("steady_state", "zero"),
+  initial_retained_pool = NULL,
   example = FALSE
 ) {
   method <- rlang::arg_match(method)
@@ -716,7 +733,13 @@ calculate_n_leaching <- function(
     none_class = none_class,
     initial_pool = initial_pool
   )
-  .leaching_meisinger(x, drainage, options, carry_over_by)
+  .leaching_meisinger(
+    x,
+    drainage,
+    options,
+    carry_over_by,
+    initial_retained_pool = initial_retained_pool
+  )
 }
 
 #' Estimate indirect N2O from volatilised ammonia.
@@ -1466,11 +1489,27 @@ calculate_indirect_n2o_nh3 <- function(
 # attenuation; the transport factor moves part of the rest out of the root
 # zone, where subsoil reduction acts on it, and the remainder is retained and
 # carried into the key's next year.
-.leaching_meisinger <- function(x, drainage_mm, options, carry_over_by) {
+.leaching_meisinger <- function(
+  x,
+  drainage_mm,
+  options,
+  carry_over_by,
+  initial_retained_pool = NULL
+) {
   drainage_mm <- .leaching_check_drainage(drainage_mm, nrow(x))
   .leaching_check_soil(x, options$transport)
+  init_pool <- .leaching_check_initial_pool(
+    initial_retained_pool,
+    carry_over_by
+  )
   rates <- .leaching_rates(x, drainage_mm, options)
-  pool <- .leaching_thread_pool(x, rates, carry_over_by, options$initial_pool)
+  pool <- .leaching_thread_pool(
+    x,
+    rates,
+    carry_over_by,
+    options$initial_pool,
+    init_pool = init_pool
+  )
   flows <- .leaching_cascade(x$n_surplus_t, pool$carried_in, rates)
   ef5 <- .n_constant("ef5_no3_to_n2o")
   x |>
@@ -1889,9 +1928,130 @@ calculate_indirect_n2o_nh3 <- function(
   dplyr::if_else(rates$drained & initial_pool == "steady_state", steady, 0)
 }
 
+# Validate an externally supplied initial retained-nitrate pool at Boundary 1:
+# data frame keyed uniquely by carry_over_by with finite non-negative values in
+# retained_profile_n_t (preferred when both exist) or retained_carried_in_n_t.
+.leaching_check_initial_pool <- function(initial_retained_pool, carry_over_by) {
+  if (is.null(initial_retained_pool)) {
+    return(NULL)
+  }
+  if (!is.data.frame(initial_retained_pool)) {
+    cli::cli_abort(
+      "{.arg initial_retained_pool} must be a data frame or tibble, not
+       {.obj_type_friendly {initial_retained_pool}}.",
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  if (!is.character(carry_over_by) || length(carry_over_by) == 0L) {
+    cli::cli_abort(
+      c(
+        "{.arg initial_retained_pool} requires {.arg carry_over_by}.",
+        i = "Supply {.arg carry_over_by} naming the key columns that match
+             {.arg initial_retained_pool} to {.arg x}."
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  missing_keys <- setdiff(carry_over_by, names(initial_retained_pool))
+  if (length(missing_keys) > 0L) {
+    cli::cli_abort(
+      c(
+        "{.arg initial_retained_pool} is missing key column{?s}
+         {.field {missing_keys}}.",
+        i = "It must carry every column of {.arg carry_over_by}:
+             {.field {carry_over_by}}."
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  val_col <- .leaching_initial_pool_col(initial_retained_pool)
+  values <- initial_retained_pool[[val_col]]
+  if (!is.numeric(values)) {
+    cli::cli_abort(
+      "{.field {val_col}} in {.arg initial_retained_pool} must be numeric, not
+       {.obj_type_friendly {values}}.",
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  if (any(!is.finite(values)) || any(values < 0)) {
+    cli::cli_abort(
+      c(
+        "{.field {val_col}} in {.arg initial_retained_pool} must hold finite
+         non-negative numeric values.",
+        x = "{sum(!is.finite(values))} non-finite and
+             {sum(is.finite(values) & values < 0)} negative value{?s}."
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  keys <- initial_retained_pool[carry_over_by]
+  if (vctrs::vec_duplicate_any(keys)) {
+    cli::cli_abort(
+      c(
+        "{.arg initial_retained_pool} must hold at most one row per
+         {.field {carry_over_by}} key.",
+        x = "{sum(vctrs::vec_duplicate_detect(keys))} row{?s} share a key."
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  tibble::as_tibble(keys) |>
+    dplyr::mutate(retained_profile_n_t = as.double(values))
+}
+
+.leaching_initial_pool_col <- function(pool) {
+  if (rlang::has_name(pool, "retained_profile_n_t")) {
+    return("retained_profile_n_t")
+  }
+  if (rlang::has_name(pool, "retained_carried_in_n_t")) {
+    return("retained_carried_in_n_t")
+  }
+  cli::cli_abort(
+    c(
+      "{.arg initial_retained_pool} must carry {.field retained_profile_n_t}
+       or {.field retained_carried_in_n_t}.",
+      i = "Found columns: {.field {names(pool)}}."
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+}
+
+# Seed state$pool per key_id from a validated initial_retained_pool table.
+.leaching_seed_pool <- function(x, carry_over_by, key_id, init_pool) {
+  n_keys <- max(key_id, 0L)
+  seeded <- rep(NA_real_, n_keys)
+  if (is.null(init_pool) || n_keys == 0L || nrow(init_pool) == 0L) {
+    return(seeded)
+  }
+  hit <- tryCatch(
+    vctrs::vec_match(x[carry_over_by], init_pool[carry_over_by]),
+    vctrs_error_incompatible_type = function(e) {
+      cli::cli_abort(
+        c(
+          "{.arg initial_retained_pool} key columns are incompatible with
+           {.arg x}.",
+          x = conditionMessage(e)
+        ),
+        class = "whep_leaching_initial_pool"
+      )
+    }
+  )
+  matched <- !is.na(hit)
+  if (any(matched)) {
+    seeded[key_id[matched]] <- init_pool$retained_profile_n_t[hit[matched]]
+  }
+  seeded
+}
+
 # Each row's carried-in pool, its pool field and whether its pool waits on an
 # absent key. Without `carry_over_by` every row is a first year.
-.leaching_thread_pool <- function(x, rates, carry_over_by, initial_pool) {
+.leaching_thread_pool <- function(
+  x,
+  rates,
+  carry_over_by,
+  initial_pool,
+  init_pool = NULL
+) {
   steady <- .leaching_steady_pool(x$n_surplus_t, rates, initial_pool)
   n <- nrow(x)
   if (is.null(carry_over_by)) {
@@ -1902,6 +2062,7 @@ calculate_indirect_n2o_nh3 <- function(
     ))
   }
   key_id <- .leaching_carry_key(x, carry_over_by)
+  init_vec <- .leaching_seed_pool(x, carry_over_by, key_id, init_pool)
   context <- list(
     key_id = key_id,
     surplus = x$n_surplus_t,
@@ -1912,7 +2073,7 @@ calculate_indirect_n2o_nh3 <- function(
     split(seq_len(n), x$year),
     \(state, rows) .leaching_thread_year(state, rows, context),
     .init = list(
-      pool = rep(NA_real_, max(key_id, 0L)),
+      pool = init_vec,
       carried_in = rep(NA_real_, n),
       first = rep(FALSE, n)
     )
@@ -1995,6 +2156,9 @@ calculate_indirect_n2o_nh3 <- function(
 # method_leaching fields joined by ";": method, transport, None-class rule,
 # pool field, then the optional vadose_storage and pool_held_absent_key.
 .leaching_stamp <- function(options, drained, pool) {
+  if (length(drained) == 0L) {
+    return(character())
+  }
   base <- paste(
     c(
       "meisinger_drainage",
