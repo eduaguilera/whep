@@ -14,7 +14,8 @@ build_n_inputs(
   data = list(),
   example = FALSE,
   manure_method = NULL,
-  disposal_method = NULL
+  disposal_method = NULL,
+  residual_fate_shares = NULL
 )
 }
 \arguments{
@@ -233,15 +234,16 @@ Used only when \code{synthetic_method = "coello"}.
 \item \code{method_unsupported}: the \code{method_unsupported} argument, supplied on
 \code{data} instead, so that \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} can select it by
 forwarding its own \code{data} list.
-\item \code{gridded}, \code{resolution}, \code{methods}, \code{disposal_method}: forwarded to
-\code{\link[=build_livestock_nutrient_flows]{build_livestock_nutrient_flows()}}. \code{resolution} is the manure engine's
-own axis, not this function's: it defaults to \code{"subnational"} at
-\code{resolution = "grid"} (cell-level nitrogen needs cell-level manure) and
-to \code{"national"} otherwise. A value supplied here is always honoured.
-\code{disposal_method} sets \code{methods$allocation$disposal_method} (default
-\code{"polity_room"}, matching soil carbon \verb{#1703}; \code{"over_apply_local"}
-remains selectable) and is also how \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} forwards
-that choice.
+\item \code{gridded}, \code{resolution}, \code{methods}, \code{disposal_method},
+\code{residual_fate_shares}: forwarded to \code{\link[=build_livestock_nutrient_flows]{build_livestock_nutrient_flows()}}.
+\code{resolution} is the manure engine's own axis, not this function's: it
+defaults to \code{"subnational"} at \code{resolution = "grid"} (cell-level
+nitrogen needs cell-level manure) and to \code{"national"} otherwise. A value
+supplied here is always honoured. \code{disposal_method} sets
+\code{methods$allocation$disposal_method} (default \code{"polity_room"}, matching
+soil carbon \verb{#1703}; \code{"over_apply_local"} and \code{"split_fates"} remain
+selectable) and \code{residual_fate_shares} sets
+\code{methods$allocation$residual_fate_shares} for \code{"split_fates"}.
 \item \code{residue_destiny_input}, \code{residue_destiny_method},
 \code{residue_bedding_fraction}: the residue-destiny split
 \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} documents. The straw it beds is passed to
@@ -275,15 +277,28 @@ uses \code{data$manure_method \%||\% "livestock_intake"}.}
 
 \item{disposal_method}{How post-transport residual manure above the
 cropland ceiling is placed when \code{manure_method = "livestock_intake"}
-(whep#1704). \code{"polity_room"} (default) matches
+(whep#1704, whep#391). \code{"polity_room"} (default) matches
 \code{\link[=build_soil_carbon_inputs]{build_soil_carbon_inputs()}} (#1703) cell-for-cell: residual fills
 remaining cropland room under the ceiling elsewhere in the same polity
 before any polity-wide surplus spreads proportionally by cropland area,
 conserving 100\% of polity N mass while eliminating trace-cropland
 density blow-ups. \code{"over_apply_local"} retains the legacy local
-over-application on the source cell for sensitivity comparison. When
-\code{NULL} (default), uses
+over-application on the source cell for sensitivity comparison.
+\code{"split_fates"} keeps post-transport residual on its local source cell
+and partitions it explicitly across \code{"cropland"}, \code{"grassland"},
+\code{"forest_natural"}, and \code{"disposal"} via \code{residual_fate_shares}:
+\code{"Cropland"} and \code{"Grassland"} (CBS 3000) enter agricultural N inputs,
+while \code{"Forest_Natural"} and \code{"Disposal"} are strictly excluded from
+crop/agricultural N inputs and retained in the complete manure fate
+ledger (\code{\link[=summarize_manure_fates]{summarize_manure_fates()}}). When \code{NULL} (default), uses
 \code{data$disposal_method \%||\% data$methods$allocation$disposal_method \%||\% "polity_room"}. Recorded in \code{method_manure_disposal}.}
+
+\item{residual_fate_shares}{Named numeric vector of post-transport residual
+manure fate shares over \code{c("cropland", "grassland", "forest_natural", "disposal")} summing to 1 within \code{1e-9}. Required when
+\code{disposal_method = "split_fates"} (no default forest share is assumed
+without evidence) and rejected for other disposal methods. May also be
+supplied as \code{data$residual_fate_shares} or
+\code{data$methods$allocation$residual_fate_shares}.}
 }
 \value{
 A tibble. At \code{resolution = "grid"}: \code{lon}, \code{lat}, \code{polity_code},
@@ -305,8 +320,9 @@ A tibble. At \code{resolution = "grid"}: \code{lon}, \code{lat}, \code{polity_co
 manure booked as solid for want of an engine split) and is \code{NA} for every
 other \code{fert_type}.
 \code{method_manure_disposal} records the manure allocation disposal rule
-(\code{"polity_room"} or \code{"over_apply_local"}, or an explicit engine override)
-on \code{livestock_intake} manure rows and is \code{NA} for every other row.
+(\code{"polity_room"}, \code{"over_apply_local"}, \code{"split_fates"}, or an explicit
+engine override) on \code{livestock_intake} manure rows and is \code{NA} for every
+other row.
 \code{method_crop_components} records the gridded synthetic/FAOSTAT-manure
 component-coverage treatment; other input streams carry \code{NA}.
 \code{excreta_cpp_share} is the share of an \code{"excreta"} row's N deposited by

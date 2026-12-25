@@ -27,7 +27,11 @@
 #'   `"room_share"` splits it in proportion to the remaining cropland and
 #'   grassland room; `"cropland_only"` books all of it as cropland, the
 #'   behaviour before whep#341, which counts grassland room as cropland. The
-#'   total delivered to each cell is the same under all three.
+#'   total delivered to each cell is the same under all three. `allocation`
+#'   accepts `disposal_method = "split_fates"` with caller-supplied
+#'   `residual_fate_shares` across `"cropland"`, `"grassland"`,
+#'   `"forest_natural"`, and `"disposal"`, partitioning post-transport
+#'   residual on each source cell without long-distance transport (whep#391).
 #' @param bedding An optional bedding supply from
 #'   [build_residue_bedding_supply()]. When given, [add_manure_bedding()] places
 #'   it on the litter-using housed streams before the management losses, so the
@@ -229,6 +233,7 @@ build_livestock_nutrient_flows <- function(
     m$allocation,
     list(disposal_method = "retain_unallocated")
   )
+  local_opt$residual_fate_shares <- NULL
   local <- suppressWarnings(
     allocate_manure_to_land(losses, gridded, local_opt)
   )
@@ -535,6 +540,12 @@ build_livestock_nutrient_flows <- function(
   res_flows <- dplyr::filter(flows, .data$kind == "residual")
   residual <- if (identical(opt$disposal_method, "polity_room")) {
     .polity_room_landing(res_flows, transported, landing, by_type$residual)
+  } else if (identical(opt$disposal_method, "split_fates")) {
+    .split_fates_landing(
+      res_flows,
+      opt$residual_fate_shares,
+      by_type$residual
+    )
   } else {
     .transport_landing(
       res_flows,
@@ -795,6 +806,27 @@ build_livestock_nutrient_flows <- function(
     over_cap = over_cap
   ) |>
     .apply_type_split(by_type)
+}
+
+# Split post-transport residual manure locally on each source cell across
+# caller-supplied fate shares (cropland, grassland, forest_natural, disposal),
+# keeping over_cap = TRUE and conserving N, C, VS, and manure_type mass without
+# long-distance movement (whep#391).
+.split_fates_landing <- function(res_flows, shares, by_type) {
+  if (nrow(res_flows) == 0L) {
+    return(.transport_landing(res_flows, "Cropland", TRUE, by_type))
+  }
+  lu_map <- .residual_fate_land_uses()
+  purrr::imap(shares, function(sh, nm) {
+    scaled <- dplyr::mutate(
+      res_flows,
+      applied_n = .data$applied_n * sh,
+      applied_c = .data$applied_c * sh,
+      applied_vs = .data$applied_vs * sh
+    )
+    .transport_landing(scaled, lu_map[[nm]], TRUE, by_type)
+  }) |>
+    dplyr::bind_rows()
 }
 
 # Disposal fate mapping, the twin of allocate_manure_to_land()'s `.disposal_rows`.

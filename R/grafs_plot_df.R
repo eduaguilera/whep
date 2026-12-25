@@ -1598,7 +1598,7 @@ create_grafs_plot_df <- function(
 #' @description
 #' Nitrogen in the inedible remainder `.split_food_inedible_loss()`
 #' (n_prov_destiny.R) split out of `population_food` for livestock-origin
-#' items (bones, offal and similar -- not [.create_livestock_df()]'s
+#' items (bones, offal and similar -- not `.create_livestock_df()`'s
 #' `{LVSTCK_NOEDIBLE}`, which is non-edible animal *products* like hides and
 #' wool). Drawn as its own arrow leaving Livestock directly, mirroring
 #' Alfredo Rodriguez et al.'s "Non-edible" arrow, rather than routed through

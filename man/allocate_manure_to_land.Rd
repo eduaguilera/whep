@@ -31,17 +31,25 @@ with \code{grass_n_cap} (t N) or \code{grass_area_ha}. The grassland cap is scal
 (\code{"area_x_receptivity"} default, or \code{"crop_n_demand"}), \code{cap_method}
 (\code{"potential_uptake"} default, \code{"realised_removal"}, or \code{"fixed_ceiling"}),
 \code{f_n_tolerance} (default 1.2, applied to the uptake-based caps),
-\code{fixed_ceiling_kg_ha} (default 170, EU Nitrates) and \code{disposal_method}
-(\code{"over_apply_local"} default, \code{"polity_room"}, \code{"unmanaged_disposal"}, or
-\code{"retain_unallocated"}). Under \code{"polity_room"}, subnational post-transport
-residual fills remaining cropland room within the same polity before
-spreading any polity-wide overflow proportionally by cropland area; at
-national resolution it matches \code{"over_apply_local"}.}
+\code{fixed_ceiling_kg_ha} (default 170, EU Nitrates), \code{disposal_method}
+(\code{"over_apply_local"} default, \code{"polity_room"}, \code{"unmanaged_disposal"},
+\code{"retain_unallocated"}, or \code{"split_fates"}), and \code{residual_fate_shares}
+(required when \code{disposal_method = "split_fates"}). Under \code{"polity_room"},
+subnational post-transport residual fills remaining cropland room within
+the same polity before spreading any polity-wide overflow proportionally
+by cropland area; at national resolution it matches \code{"over_apply_local"}.
+Under \code{"split_fates"}, post-capacity residual manure stays on its local
+cell and is split explicitly across \code{"cropland"}, \code{"grassland"},
+\code{"forest_natural"}, and \code{"disposal"} according to the caller-supplied
+named numeric vector \code{residual_fate_shares} (finite non-negative values
+summing to 1 within \code{1e-9}; no default forest/natural share is assumed
+without evidence; whep#391).}
 }
 \value{
 A tibble with one row per allocation target: \code{year}, \code{territory},
-\code{sub_territory}, \code{land_use} (\code{"Cropland"}/\code{"Grassland"}/\code{"Disposal"}/
-\code{"Unallocated"}), \code{crop}, \code{source_stream} (\code{"collected"}/\code{"grazing"}),
+\code{sub_territory}, \code{land_use} (\code{"Cropland"}/\code{"Grassland"}/
+\code{"Forest_Natural"}/\code{"Disposal"}/\code{"Unallocated"}), \code{crop}, \code{source_stream}
+(\code{"collected"}/\code{"grazing"}),
 \code{manure_type} (\code{"Excreta"}/\code{"Solid"}/\code{"Liquid"}, carried from \code{applied}
 when present; each allocated row's N/C/VS is split across the
 \code{manure_type}s in proportion to their share of the cell's collected N,

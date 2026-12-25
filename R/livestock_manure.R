@@ -1334,7 +1334,7 @@ NULL
 
 #' Direct N2O weighted over the row's manure-management distribution.
 #'
-#' `ef3_tbl` is [.manure_ef3()], the `ipcc_manure_ef3` rows of one edition for
+#' `ef3_tbl` is `.manure_ef3()`, the `ipcc_manure_ef3` rows of one edition for
 #' the six MMS labels the engine carries, keyed on the pasture animal class as
 #' well (see `.ef3_animal_class()`). An unresolved label aborts: it used to silently take the table's 0.005 `Other`
 #' value, which is what put 80% of poultry manure on 0.005 where the litter
