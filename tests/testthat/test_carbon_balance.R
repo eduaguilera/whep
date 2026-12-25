@@ -1043,11 +1043,11 @@ test_that("cell-years without climate coverage are dropped with a warning", {
   d$land_use <- dplyr::bind_rows(d$land_use, shift(d$land_use))
   d$c_inputs <- dplyr::bind_rows(d$c_inputs, shift(d$c_inputs))
 
-  testthat::expect_warning(
-    whep::build_carbon_balance(model = "hsoc", data = d),
-    "Dropped"
+  warns <- testthat::capture_warnings(
+    out <- whep::build_carbon_balance(model = "hsoc", data = d)
   )
-  out <- suppressWarnings(whep::build_carbon_balance(model = "hsoc", data = d))
+  testthat::expect_true(any(grepl("Dropped", warns)))
+  testthat::expect_true(any(grepl("no modelled land", warns)))
   testthat::expect_false(any(out$polity_code == "AFG-1919-2025"))
   testthat::expect_true(any(out$polity_code == "ARM-1991-2025"))
   testthat::expect_true(all(is.finite(out$stock_mgc_ha)))
@@ -4706,4 +4706,1465 @@ testthat::test_that(".validate_polity_key_vec deduplicates and guards invalid ke
     whep:::.validate_polity_key_vec(c(1L, 2L), "polity_code"),
     class = "whep_invalid_polity_key"
   )
+})
+
+# -- Offline invariants & edge-case hardening ---------------------------------
+
+.cb_inv_data <- function(years = 2000L:2004L, c_crop = 3.0, c_nat = 1.8) {
+  lu <- tidyr::expand_grid(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ARM-1991-2025",
+    year = as.integer(years),
+    land_use = c("cropland", "natural")
+  ) |>
+    dplyr::mutate(
+      area_ha = dplyr::if_else(.data$land_use == "cropland", 60, 40)
+    )
+  ci <- lu |>
+    dplyr::select(-"area_ha") |>
+    dplyr::mutate(
+      c_input_mgc_ha_yr = dplyr::if_else(
+        .data$land_use == "cropland",
+        c_crop,
+        c_nat
+      ),
+      humified_fraction = 0.3
+    )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ARM-1991-2025",
+    year = as.integer(years),
+    climate_modifier = 1.0
+  )
+  clay <- tibble::tibble(lon = 0.25, lat = 40.25, clay_pct = 22)
+  list(land_use = lu, c_inputs = ci, climate = cl, clay = clay)
+}
+
+testthat::test_that("equilibria satisfy monotonicity and homogeneity across all 6 models", {
+  models <- c("hsoc", "rothc", "icbm", "amg", "century", "lpjml")
+  linear_models <- c("icbm", "amg", "century", "lpjml")
+  clay_models <- c("hsoc", "rothc", "century")
+  no_clay_models <- c("icbm", "amg", "lpjml")
+
+  make_combo <- function(ci, cm, clay = 22, hf = 0.3) {
+    tibble::tibble(
+      land_use = "cropland",
+      c_input_mgc_ha_yr = ci,
+      humified_fraction = hf,
+      climate_modifier = cm,
+      clay_pct = clay
+    )
+  }
+
+  for (m in models) {
+    # Strict monotonicity in C input (increasing) and climate modifier (decreasing)
+    eq_in <- whep:::.cb_closed_form_equilibrium(
+      m,
+      make_combo(c(0.5, 2.0, 5.0, 10.0), rep(1.0, 4L))
+    )
+    testthat::expect_true(all(diff(eq_in) > 0), info = paste(m, "input"))
+    testthat::expect_true(all(eq_in > 0), info = paste(m, "positive"))
+
+    eq_cm <- whep:::.cb_closed_form_equilibrium(
+      m,
+      make_combo(rep(3.0, 4L), c(0.25, 0.5, 1.0, 2.0))
+    )
+    testthat::expect_true(all(diff(eq_cm) < 0), info = paste(m, "climate"))
+  }
+
+  # Exact linear homogeneity in C input and inverse homogeneity in climate_modifier
+  for (m in linear_models) {
+    eq_base <- whep:::.cb_closed_form_equilibrium(m, make_combo(2.0, 1.0))
+    eq_3x <- whep:::.cb_closed_form_equilibrium(m, make_combo(6.0, 1.0))
+    eq_half_cm <- whep:::.cb_closed_form_equilibrium(m, make_combo(2.0, 0.5))
+    testthat::expect_equal(eq_3x, 3 * eq_base, tolerance = 1e-12, info = m)
+    testthat::expect_equal(
+      eq_half_cm,
+      2 * eq_base,
+      tolerance = 1e-12,
+      info = m
+    )
+  }
+
+  # Clay sensitivity: higher clay increases equilibrium SOC for clay-sensitive models
+  for (m in clay_models) {
+    eq_clay <- whep:::.cb_closed_form_equilibrium(
+      m,
+      make_combo(rep(3.0, 3L), rep(1.0, 3L), clay = c(8, 25, 55))
+    )
+    testthat::expect_true(all(diff(eq_clay) > 0), info = paste(m, "clay"))
+  }
+  for (m in no_clay_models) {
+    eq_clay <- whep:::.cb_closed_form_equilibrium(
+      m,
+      make_combo(rep(3.0, 3L), rep(1.0, 3L), clay = c(8, 25, 55))
+    )
+    testthat::expect_equal(
+      eq_clay,
+      rep(eq_clay[[1L]], 3L),
+      tolerance = 0,
+      info = paste(m, "clay_invariant")
+    )
+  }
+
+  # HSOC humified fraction monotonicity, texture reference at 23.4% clay, and cap at 1
+  eq_hf <- whep:::.cb_closed_form_equilibrium(
+    "hsoc",
+    make_combo(
+      rep(3.0, 3L),
+      rep(1.0, 3L),
+      clay = rep(20, 3L),
+      hf = c(0.1, 0.3, 0.6)
+    )
+  )
+  testthat::expect_true(all(diff(eq_hf) > 0))
+  testthat::expect_equal(
+    whep:::.cb_texture_modifier(23.4),
+    1.0,
+    tolerance = 2e-3
+  )
+  testthat::expect_equal(whep:::.cb_hsoc_hf(0.95, 60), 1.0, tolerance = 0)
+  testthat::expect_true(all(
+    whep:::.cb_hsoc_hf(c(0, 0.3, 1.0), c(5, 25, 60)) <= 1
+  ))
+})
+
+testthat::test_that("multi-year march is stationary at own_equilibrium and converges monotonically from below and above across all 6 models", {
+  models <- c("hsoc", "rothc", "icbm", "amg", "century", "lpjml")
+  d <- .cb_inv_data(years = 2000L:2024L, c_crop = 3.0, c_nat = 1.8)
+
+  for (m in models) {
+    # 1. Stationarity under own_equilibrium with constant drivers & area
+    eq_run <- whep::build_carbon_balance(
+      model = m,
+      init = "own_equilibrium",
+      data = d
+    )
+    crop_eq <- dplyr::filter(eq_run, .data$land_use == "cropland") |>
+      dplyr::arrange(.data$year)
+    s_eq <- crop_eq$stock_mgc_ha[[1L]]
+    testthat::expect_equal(
+      crop_eq$stock_mgc_ha,
+      rep(s_eq, nrow(crop_eq)),
+      tolerance = 1e-10,
+      info = paste(m, "stationary stock")
+    )
+    testthat::expect_equal(
+      crop_eq$rate_mgc_ha,
+      rep(0, nrow(crop_eq)),
+      tolerance = 1e-10,
+      info = paste(m, "zero rate")
+    )
+    testthat::expect_equal(
+      crop_eq$mineralization_mgc_ha,
+      crop_eq$c_input_mgc_ha,
+      tolerance = 1e-10,
+      info = paste(m, "min == input")
+    )
+    testthat::expect_equal(
+      crop_eq$son_change_kgn_ha,
+      rep(0, nrow(crop_eq)),
+      tolerance = 1e-10,
+      info = paste(m, "zero son")
+    )
+
+    # 2. Monotone geometric convergence from below equilibrium (0.4 * s_eq)
+    d_lo <- c(
+      d,
+      list(
+        initial_soc = tibble::tibble(
+          lon = 0.25,
+          lat = 40.25,
+          stock_mgc_ha = 0.4 * s_eq
+        )
+      )
+    )
+    lo_run <- whep::build_carbon_balance(
+      model = m,
+      init = "supplied",
+      data = d_lo
+    )
+    lo_crop <- dplyr::filter(lo_run, .data$land_use == "cropland") |>
+      dplyr::arrange(.data$year)
+    testthat::expect_true(
+      all(diff(lo_crop$stock_mgc_ha) > 0),
+      info = paste(m, "lo inc")
+    )
+    testthat::expect_true(
+      all(lo_crop$stock_mgc_ha < s_eq),
+      info = paste(m, "lo bound")
+    )
+    testthat::expect_true(
+      all(lo_crop$rate_mgc_ha > 0),
+      info = paste(m, "lo rate")
+    )
+    testthat::expect_true(
+      all(lo_crop$son_change_kgn_ha < 0),
+      info = paste(m, "lo son")
+    )
+    # Exact per-step mass-balance identity: rate == input - mineralization & delta_stock == lag(rate)
+    testthat::expect_equal(
+      lo_crop$rate_mgc_ha,
+      lo_crop$c_input_mgc_ha - lo_crop$mineralization_mgc_ha,
+      tolerance = 1e-12,
+      info = paste(m, "rate def")
+    )
+    testthat::expect_equal(
+      diff(lo_crop$stock_mgc_ha),
+      lo_crop$rate_mgc_ha[-nrow(lo_crop)],
+      tolerance = 1e-10,
+      info = paste(m, "step delta")
+    )
+    # Distance to equilibrium contracts geometrically at rate (1 - c_input / s_eq)
+    gaps_lo <- s_eq - lo_crop$stock_mgc_ha
+    k_eff <- 3.0 / s_eq
+    testthat::expect_equal(
+      gaps_lo[-1L] / gaps_lo[-length(gaps_lo)],
+      rep(1 - k_eff, length(gaps_lo) - 1L),
+      tolerance = 1e-10,
+      info = paste(m, "geometric lo")
+    )
+
+    # 3. Monotone geometric convergence from above equilibrium (1.8 * s_eq)
+    d_hi <- c(
+      d,
+      list(
+        initial_soc = tibble::tibble(
+          lon = 0.25,
+          lat = 40.25,
+          stock_mgc_ha = 1.8 * s_eq
+        )
+      )
+    )
+    hi_run <- whep::build_carbon_balance(
+      model = m,
+      init = "supplied",
+      data = d_hi
+    )
+    hi_crop <- dplyr::filter(hi_run, .data$land_use == "cropland") |>
+      dplyr::arrange(.data$year)
+    testthat::expect_true(
+      all(diff(hi_crop$stock_mgc_ha) < 0),
+      info = paste(m, "hi dec")
+    )
+    testthat::expect_true(
+      all(hi_crop$stock_mgc_ha > s_eq),
+      info = paste(m, "hi bound")
+    )
+    testthat::expect_true(
+      all(hi_crop$rate_mgc_ha < 0),
+      info = paste(m, "hi rate")
+    )
+    testthat::expect_true(
+      all(hi_crop$son_change_kgn_ha > 0),
+      info = paste(m, "hi son")
+    )
+    gaps_hi <- hi_crop$stock_mgc_ha - s_eq
+    testthat::expect_equal(
+      gaps_hi[-1L] / gaps_hi[-length(gaps_hi)],
+      rep(1 - k_eff, length(gaps_hi) - 1L),
+      tolerance = 1e-10,
+      info = paste(m, "geometric hi")
+    )
+  }
+})
+
+testthat::test_that("multi-year LUC mass balance closes across vanish, reappear, and new-class transitions", {
+  # 5-year cell trajectory with 4 classes:
+  # - 2000: cropland 40, natural 50, urban 10 (total 100 ha)
+  # - 2001: grassland appears (15 ha), natural shrinks to 35 ha
+  # - 2002: natural vanishes completely (row absent); cropland -> 70, grassland -> 20, urban -> 10
+  # - 2003: urban shrinks to 5, cropland shrinks to 60, grassland grows to 35
+  # - 2004: natural reappears (25 ha); cropland -> 50, grassland -> 20, urban -> 5
+  lu <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~land_use,   ~area_ha,
+    0.25, 40.25, "ARM-1991-2025", 2000L, "cropland",  40,
+    0.25, 40.25, "ARM-1991-2025", 2000L, "natural",   50,
+    0.25, 40.25, "ARM-1991-2025", 2000L, "urban",     10,
+    0.25, 40.25, "ARM-1991-2025", 2001L, "cropland",  40,
+    0.25, 40.25, "ARM-1991-2025", 2001L, "grassland", 15,
+    0.25, 40.25, "ARM-1991-2025", 2001L, "natural",   35,
+    0.25, 40.25, "ARM-1991-2025", 2001L, "urban",     10,
+    0.25, 40.25, "ARM-1991-2025", 2002L, "cropland",  70,
+    0.25, 40.25, "ARM-1991-2025", 2002L, "grassland", 20,
+    0.25, 40.25, "ARM-1991-2025", 2002L, "urban",     10,
+    0.25, 40.25, "ARM-1991-2025", 2003L, "cropland",  60,
+    0.25, 40.25, "ARM-1991-2025", 2003L, "grassland", 35,
+    0.25, 40.25, "ARM-1991-2025", 2003L, "urban",     5,
+    0.25, 40.25, "ARM-1991-2025", 2004L, "cropland",  50,
+    0.25, 40.25, "ARM-1991-2025", 2004L, "grassland", 20,
+    0.25, 40.25, "ARM-1991-2025", 2004L, "natural",   25,
+    0.25, 40.25, "ARM-1991-2025", 2004L, "urban",     5
+  )
+  ci <- lu |>
+    dplyr::filter(.data$land_use != "urban") |>
+    dplyr::select(-"area_ha") |>
+    dplyr::mutate(
+      c_input_mgc_ha_yr = dplyr::case_when(
+        .data$land_use == "cropland" ~ 2.5,
+        .data$land_use == "grassland" ~ 3.2,
+        TRUE ~ 4.0
+      ),
+      humified_fraction = 0.3
+    )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L:2004L,
+    climate_modifier = c(1.0, 1.05, 0.95, 1.1, 1.0)
+  )
+  clay <- tibble::tibble(lon = 0.25, lat = 40.25, clay_pct = 20)
+  d <- list(land_use = lu, c_inputs = ci, climate = cl, clay = clay)
+
+  grid_out <- whep::build_carbon_balance(resolution = "grid", data = d)
+  pol_out <- whep::build_carbon_balance(resolution = "polity", data = d)
+  blk_out <- whep::build_carbon_balance(
+    resolution = "grid",
+    data = d,
+    block_years = 2L
+  )
+
+  # Blocked build matches single-pass bit-for-bit across vanish & reappear
+  testthat::expect_equal(blk_out, grid_out, tolerance = 1e-12)
+
+  # Total cell area stays 100 ha and LUC mass closes to 0 in EVERY year
+  by_yr <- grid_out |>
+    dplyr::summarise(
+      area = sum(.data$area_ha),
+      mass = sum(.data$stock_mgc_ha * .data$area_ha),
+      net_rate = sum(.data$rate_mgc_ha * .data$area_ha),
+      luc_mass = sum(.data$luc_transfer_mgc),
+      .by = "year"
+    ) |>
+    dplyr::arrange(.data$year)
+  testthat::expect_equal(by_yr$area, rep(100, 5L), tolerance = 1e-12)
+  testthat::expect_equal(by_yr$luc_mass, rep(0, 5L), tolerance = 1e-9)
+
+  # Exact cell-level mass evolution: M(t) == M(t-1) + net_rate(t-1) across ALL transitions
+  testthat::expect_equal(
+    by_yr$mass[-1L],
+    by_yr$mass[-5L] + by_yr$net_rate[-5L],
+    tolerance = 1e-9
+  )
+
+  # Vanished natural class in 2002 is retained at 0 ha with negative luc_transfer_mgc
+  nat_2002 <- dplyr::filter(
+    grid_out,
+    .data$year == 2002L,
+    .data$land_use == "natural"
+  )
+  testthat::expect_equal(nrow(nat_2002), 1L)
+  testthat::expect_equal(nat_2002$area_ha, 0)
+  testthat::expect_equal(nat_2002$luc_transfer_mgc_ha, 0)
+  testthat::expect_lt(nat_2002$luc_transfer_mgc, 0)
+
+  # Reappeared natural class in 2004 draws positive LUC carbon and has positive stock
+  nat_2004 <- dplyr::filter(
+    grid_out,
+    .data$year == 2004L,
+    .data$land_use == "natural"
+  )
+  testthat::expect_equal(nat_2004$area_ha, 25)
+  testthat::expect_gt(nat_2004$luc_transfer_mgc, 0)
+  testthat::expect_gt(nat_2004$stock_mgc_ha, 0)
+
+  # Grid -> polity mass conservation holds for EVERY extensive quantity
+  g_ext <- grid_out |>
+    dplyr::summarise(
+      stock_m = sum(.data$stock_mgc_ha * .data$area_ha),
+      min_m = sum(.data$mineralization_mgc_ha * .data$area_ha),
+      cin_m = sum(.data$c_input_mgc_ha * .data$area_ha),
+      rate_m = sum(.data$rate_mgc_ha * .data$area_ha),
+      son_m = sum(.data$son_change_kgn_ha * .data$area_ha),
+      luc_m = sum(.data$luc_transfer_mgc),
+      area_ha = sum(.data$area_ha),
+      .by = c("polity_code", "year")
+    ) |>
+    dplyr::arrange(.data$year)
+  p_ext <- dplyr::arrange(pol_out, .data$year)
+  testthat::expect_equal(p_ext$area_ha, g_ext$area_ha, tolerance = 1e-12)
+  testthat::expect_equal(
+    p_ext$stock_mgc_ha * p_ext$area_ha,
+    g_ext$stock_m,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    p_ext$mineralization_mgc_ha * p_ext$area_ha,
+    g_ext$min_m,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    p_ext$c_input_mgc_ha * p_ext$area_ha,
+    g_ext$cin_m,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    p_ext$rate_mgc_ha * p_ext$area_ha,
+    g_ext$rate_m,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    p_ext$son_change_kgn_ha * p_ext$area_ha,
+    g_ext$son_m,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(p_ext$luc_transfer_mgc, g_ext$luc_m, tolerance = 1e-9)
+
+  # Sequential oracle (.cb_march_cell) agrees with .cb_march on vanish-then-reappear
+  classes_vr <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~land_use,  ~year, ~area_ha, ~c_input_mgc_ha_yr, ~soc_eq_mgc_ha, ~frac,
+    0.25, 0.25, "ARM-1991-2025", "cropland", 2000L, 40,       2.0,                40,             0.4,
+    0.25, 0.25, "ARM-1991-2025", "natural",  2000L, 60,       1.5,                80,             0.6,
+    0.25, 0.25, "ARM-1991-2025", "cropland", 2001L, 100,      2.0,                40,             1.0,
+    0.25, 0.25, "ARM-1991-2025", "cropland", 2002L, 70,       2.0,                40,             0.7,
+    0.25, 0.25, "ARM-1991-2025", "natural",  2002L, 30,       1.5,                80,             0.3
+  )
+  init_vr <- whep:::.cb_init_density(
+    dplyr::filter(classes_vr, .data$year == 2000L),
+    "own_equilibrium"
+  )
+  fast_vr <- whep:::.cb_march(classes_vr, init_vr) |>
+    dplyr::arrange(.data$year, .data$land_use)
+  cell_vr <- dplyr::mutate(
+    classes_vr,
+    eff_rate = dplyr::if_else(
+      .data$soc_eq_mgc_ha > 0,
+      .data$c_input_mgc_ha_yr / .data$soc_eq_mgc_ha,
+      0
+    )
+  )
+  slow_vr <- whep:::.cb_march_cell(cell_vr, init_vr) |>
+    dplyr::arrange(.data$year, .data$land_use)
+  testthat::expect_equal(
+    fast_vr$stock_mgc_ha,
+    slow_vr$stock_mgc_ha,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    fast_vr$luc_transfer_mgc,
+    slow_vr$luc_transfer_mgc,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("build_carbon_balance is idempotent and row-order invariant", {
+  d <- .cb_test_data()
+  out1 <- whep::build_carbon_balance(resolution = "grid", data = d)
+  out2 <- whep::build_carbon_balance(resolution = "grid", data = d)
+  testthat::expect_identical(out1, out2)
+
+  pol1 <- whep::build_carbon_balance(resolution = "polity", data = d)
+  pol2 <- whep::build_carbon_balance(resolution = "polity", data = d)
+  testthat::expect_identical(pol1, pol2)
+
+  # Permute rows of every input table (reversed / shuffled)
+  withr::local_seed(2026L)
+  perm <- function(tbl) tbl[sample.int(nrow(tbl)), , drop = FALSE]
+  d_perm <- list(
+    land_use = perm(d$land_use),
+    c_inputs = perm(d$c_inputs),
+    climate = perm(d$climate),
+    clay = perm(d$clay)
+  )
+  out_perm <- whep::build_carbon_balance(resolution = "grid", data = d_perm)
+  pol_perm <- whep::build_carbon_balance(resolution = "polity", data = d_perm)
+  testthat::expect_equal(out_perm, out1, tolerance = 1e-12)
+  testthat::expect_equal(pol_perm, pol1, tolerance = 1e-12)
+
+  # Also invariant under raw monthly climate permutation across months and years
+  d_raw <- .cb_raw_test_data()
+  d_raw_perm <- list(
+    land_use = perm(d_raw$land_use),
+    c_inputs = perm(d_raw$c_inputs),
+    climate = perm(d_raw$climate),
+    clay = d_raw$clay
+  )
+  raw1 <- whep::build_carbon_balance(resolution = "grid", data = d_raw)
+  raw_perm <- whep::build_carbon_balance(resolution = "grid", data = d_raw_perm)
+  testthat::expect_equal(raw_perm, raw1, tolerance = 1e-12)
+})
+
+testthat::test_that("climate modifiers satisfy physical monotonicity and combined cover/water parity", {
+  mk_clim <- function(temp, wmp, precip = NULL, pet = NULL) {
+    tbl <- tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ARM-1991-2025",
+      year = 2000L,
+      month = seq_len(12L),
+      temp_c = rep(temp, 12L),
+      water_minus_pet_mm = rep(wmp, 12L),
+      clay_pct = rep(20, 12L)
+    )
+    if (!is.null(precip)) {
+      tbl$precip_mm <- rep(precip, 12L)
+      tbl$pet_mm <- rep(pet, 12L)
+    }
+    tbl
+  }
+  clay <- tibble::tibble(lon = 0.25, lat = 40.25, clay_pct = 20)
+
+  # Temperature monotonicity (strictly increasing above -18.27 C; 0 at <= -18.27 C)
+  m_frozen <- whep:::.cb_climate_modifier_table(
+    mk_clim(-18.27, 10),
+    clay,
+    "hsoc",
+    "natural"
+  )$climate_modifier
+  m_cold <- whep:::.cb_climate_modifier_table(
+    mk_clim(5, 10),
+    clay,
+    "hsoc",
+    "natural"
+  )$climate_modifier
+  m_warm <- whep:::.cb_climate_modifier_table(
+    mk_clim(25, 10),
+    clay,
+    "hsoc",
+    "natural"
+  )$climate_modifier
+  testthat::expect_equal(m_frozen, 0, tolerance = 0)
+  testthat::expect_lt(m_frozen, m_cold)
+  testthat::expect_lt(m_cold, m_warm)
+
+  # Moisture monotonicity (drier soil slows decomposition)
+  m_dry <- whep:::.cb_climate_modifier_table(
+    mk_clim(18, -40),
+    clay,
+    "hsoc",
+    "natural"
+  )$climate_modifier
+  m_wet <- whep:::.cb_climate_modifier_table(
+    mk_clim(18, 20),
+    clay,
+    "hsoc",
+    "natural"
+  )$climate_modifier
+  testthat::expect_lt(m_dry, m_wet)
+
+  # Natural cover override: sparser cover raises natural modifier, leaves cropland untouched
+  nc_bare <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    year = 2000L,
+    natural_cover = 0.05
+  )
+  nc_dense <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    year = 2000L,
+    natural_cover = 0.95
+  )
+  m_nc_bare <- whep:::.cb_climate_modifier_table(
+    mk_clim(18, 10),
+    clay,
+    "hsoc",
+    c("cropland", "natural"),
+    natural_cover = nc_bare
+  )
+  m_nc_dense <- whep:::.cb_climate_modifier_table(
+    mk_clim(18, 10),
+    clay,
+    "hsoc",
+    c("cropland", "natural"),
+    natural_cover = nc_dense
+  )
+  testthat::expect_gt(
+    m_nc_bare$climate_modifier[m_nc_bare$land_use == "natural"],
+    m_nc_dense$climate_modifier[m_nc_dense$land_use == "natural"]
+  )
+  testthat::expect_equal(
+    m_nc_bare$climate_modifier[m_nc_bare$land_use == "cropland"],
+    m_nc_dense$climate_modifier[m_nc_dense$land_use == "cropland"],
+    tolerance = 0
+  )
+
+  # Combined natural_cover (with NA), per-regime cropland_cover, and class_water = "regime"
+  cl_comb <- tidyr::expand_grid(
+    lon = c(0.25, 0.75),
+    lat = 40.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    month = seq_len(12L)
+  ) |>
+    dplyr::mutate(
+      temp_c = 14 + 9 * sin((.data$month - 4) * pi / 6),
+      precip_mm = 20 + 10 * cos((.data$month - 1) * pi / 6),
+      pet_mm = 70 + 30 * sin((.data$month - 4) * pi / 6),
+      water_minus_pet_mm = .data$precip_mm +
+        dplyr::if_else(.data$lon == 0.25, 40, 0) -
+        .data$pet_mm,
+      clay_pct = dplyr::if_else(.data$lon == 0.25, 15, 35)
+    )
+  clay_comb <- dplyr::distinct(cl_comb, .data$lon, .data$lat, .data$clay_pct)
+  nc_comb <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 40.25,
+    year = 2000L,
+    natural_cover = c(0.25, NA_real_)
+  )
+  cc_comb <- tidyr::expand_grid(
+    lon = 0.25,
+    lat = 40.25,
+    year = 2000L,
+    month = seq_len(12L),
+    regime = c("rainfed", "irrigated")
+  ) |>
+    dplyr::mutate(
+      cropped_frac = dplyr::if_else(.data$regime == "rainfed", 0.6, 0.4),
+      cropland_cover = dplyr::if_else(
+        .data$regime == "rainfed",
+        0.1 + 0.05 * .data$month,
+        0.3 + 0.04 * .data$month
+      )
+    )
+  lu_classes <- c(
+    "cropland",
+    "cropland_rainfed_herbaceous",
+    "cropland_irrigated_herbaceous",
+    "cropland_rainfed_olive",
+    "cropland_irrigated_olive",
+    "grassland",
+    "natural",
+    "urban"
+  )
+  cw_spec <- list(
+    method = "regime",
+    irrigated_frac = tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ARM-1991-2025",
+      year = 2000L,
+      irrigated_frac = 0.25
+    )
+  )
+  keys <- c("lon", "lat", "polity_code", "year")
+  gk <- c(keys, ".cover_key", ".irrigated")
+  fast_c <- whep:::.cb_rothc_chunk_fast(
+    cl_comb,
+    clay_comb,
+    "hsoc",
+    keys,
+    lu_classes,
+    nc_comb,
+    cc_comb,
+    cw_spec
+  )
+  ref_c <- cl_comb |>
+    whep:::.cb_join_clay(clay_comb) |>
+    whep:::.cb_arrange_by_month() |>
+    whep:::.cb_attach_soil_cover(
+      lu_classes,
+      nc_comb,
+      cc_comb,
+      expand = FALSE
+    ) |>
+    whep:::.cb_attach_class_water(cw_spec) |>
+    dplyr::summarise(
+      climate_modifier = whep:::.cb_year_climate_modifier(
+        "hsoc",
+        dplyr::pick(dplyr::everything()),
+        dplyr::first(.data$clay_pct)
+      ),
+      .by = dplyr::all_of(gk)
+    )
+  joined <- dplyr::inner_join(fast_c, ref_c, by = gk, suffix = c(".f", ".r"))
+  testthat::expect_identical(nrow(joined), nrow(ref_c))
+  testthat::expect_equal(
+    joined$climate_modifier.f,
+    joined$climate_modifier.r,
+    tolerance = 1e-12
+  )
+
+  # Class-water conservation: area-weighted water_minus_pet_mm equals cell mean
+  prep_w <- cl_comb |>
+    dplyr::filter(.data$lon == 0.25, .data$month == 6L) |>
+    tidyr::crossing(
+      tibble::tribble(
+        ~land_use,                       ~frac,
+        "cropland_irrigated_herbaceous", 0.25,
+        "cropland_rainfed_herbaceous",   0.35,
+        "grassland",                     0.20,
+        "natural",                       0.20
+      )
+    )
+  w_reg <- whep:::.cb_attach_class_water(prep_w, cw_spec)
+  testthat::expect_equal(
+    sum(w_reg$water_minus_pet_mm * w_reg$frac),
+    prep_w$water_minus_pet_mm[[1L]],
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("humified_weighting = 'c_mass' conserves humified C mass and stamps method column", {
+  lu <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~area_ha,
+    10.25, 51.25, "DEU-1990-2025", 1989L, "cropland", 100
+  )
+  ci <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "F77-1949-1990", 1989L, "cropland", 1.0,                0.10,               50,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland", 9.0,                0.50,               50
+  )
+  cl <- tibble::tibble(
+    lon = 10.25,
+    lat = 51.25,
+    polity_code = "DEU-1990-2025",
+    year = 1989L,
+    climate_modifier = 1.0
+  )
+  clay <- tibble::tibble(lon = 10.25, lat = 51.25, clay_pct = 20)
+
+  al_area <- whep:::.cb_align_c_inputs_to_march(ci, lu, "area")
+  al_mass <- whep:::.cb_align_c_inputs_to_march(ci, lu, "c_mass")
+
+  # Both conserve total C input (5.0 Mg C/ha -> 500 Mg C)
+  testthat::expect_equal(
+    al_area$c_inputs$c_input_mgc_ha_yr,
+    5.0,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    al_mass$c_inputs$c_input_mgc_ha_yr,
+    5.0,
+    tolerance = 1e-12
+  )
+  # area weighting averages hf by area: (50*0.1 + 50*0.5)/100 = 0.30
+  testthat::expect_equal(
+    al_area$c_inputs$humified_fraction,
+    0.30,
+    tolerance = 1e-12
+  )
+  # c_mass weighting conserves humified C mass: (50*1*0.1 + 50*9*0.5)/500 = 0.46
+  expected_hum_c <- sum(
+    ci$c_input_mgc_ha_yr * ci$humified_fraction * ci$group_area_ha
+  )
+  testthat::expect_equal(
+    al_mass$c_inputs$humified_fraction *
+      al_mass$c_inputs$c_input_mgc_ha_yr *
+      100,
+    expected_hum_c,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    al_mass$c_inputs$humified_fraction,
+    0.46,
+    tolerance = 1e-12
+  )
+
+  # Zero carbon mass under c_mass falls back to area-weighted non-NA hf (and 0 if all NA)
+  ci_zero <- dplyr::mutate(ci, c_input_mgc_ha_yr = 0, group_area_ha = c(25, 75))
+  al_z <- whep:::.cb_align_c_inputs_to_march(ci_zero, lu, "c_mass")
+  testthat::expect_equal(
+    al_z$c_inputs$humified_fraction,
+    0.40,
+    tolerance = 1e-12
+  )
+  ci_all_na <- dplyr::mutate(ci_zero, humified_fraction = NA_real_)
+  al_na <- whep:::.cb_align_c_inputs_to_march(ci_all_na, lu, "c_mass")
+  testthat::expect_equal(al_na$c_inputs$humified_fraction, 0, tolerance = 0)
+
+  # End-to-end build_carbon_balance stamps method_humified_weighting at grid & polity
+  d <- list(land_use = lu, c_inputs = ci, climate = cl, clay = clay)
+  out_area <- whep::build_carbon_balance(data = d, humified_weighting = "area")
+  out_mass <- whep::build_carbon_balance(
+    data = d,
+    humified_weighting = "c_mass"
+  )
+  pol_mass <- whep::build_carbon_balance(
+    resolution = "polity",
+    data = d,
+    humified_weighting = "c_mass"
+  )
+  testthat::expect_true(all(out_area$method_humified_weighting == "area"))
+  testthat::expect_true(all(out_mass$method_humified_weighting == "c_mass"))
+  testthat::expect_true(all(pol_mass$method_humified_weighting == "c_mass"))
+  # Higher effective humified fraction (0.46 vs 0.30) produces higher HSOC opening stock
+  testthat::expect_gt(out_mass$stock_mgc_ha[[1L]], out_area$stock_mgc_ha[[1L]])
+})
+
+testthat::test_that("single-cell single-year single-class runs cleanly across all 6 models with no attribute leaks", {
+  lu <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1978-2025",
+    year = 2000L,
+    land_use = "cropland",
+    area_ha = 100
+  )
+  ci <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1978-2025",
+    year = 2000L,
+    land_use = "cropland",
+    c_input_mgc_ha_yr = 2.5,
+    humified_fraction = 0.3
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1978-2025",
+    year = 2000L,
+    climate_modifier = 1.0
+  )
+  clay <- tibble::tibble(lon = 0.25, lat = 40.25, clay_pct = 20)
+  d <- list(land_use = lu, c_inputs = ci, climate = cl, clay = clay)
+
+  dt_attrs <- c(".internal.selfref", "sorted", "index")
+  for (m in c("hsoc", "rothc", "icbm", "amg", "century", "lpjml")) {
+    g <- whep::build_carbon_balance(model = m, resolution = "grid", data = d)
+    p <- whep::build_carbon_balance(model = m, resolution = "polity", data = d)
+    testthat::expect_true(tibble::is_tibble(g), info = m)
+    testthat::expect_true(tibble::is_tibble(p), info = m)
+    testthat::expect_identical(nrow(g), 1L, info = m)
+    testthat::expect_identical(nrow(p), 1L, info = m)
+    testthat::expect_equal(g$luc_transfer_mgc, 0, tolerance = 0, info = m)
+    testthat::expect_equal(g$luc_transfer_mgc_ha, 0, tolerance = 0, info = m)
+    testthat::expect_equal(p$modelled_land_frac, 1, tolerance = 0, info = m)
+    testthat::expect_false(any(dt_attrs %in% names(attributes(g))), info = m)
+    testthat::expect_false(any(dt_attrs %in% names(attributes(p))), info = m)
+  }
+
+  # Zero carbon input across all 6 models yields finite non-negative stocks & zero flux
+  d_zero <- d
+  d_zero$c_inputs$c_input_mgc_ha_yr <- 0
+  for (m in c("hsoc", "rothc", "icbm", "amg", "century", "lpjml")) {
+    gz <- whep::build_carbon_balance(
+      model = m,
+      resolution = "grid",
+      data = d_zero
+    )
+    testthat::expect_true(is.finite(gz$stock_mgc_ha), info = m)
+    testthat::expect_gte(gz$stock_mgc_ha, 0, label = m)
+    testthat::expect_equal(gz$mineralization_mgc_ha, 0, tolerance = 0, info = m)
+    testthat::expect_equal(gz$son_change_kgn_ha, 0, tolerance = 0, info = m)
+  }
+})
+
+testthat::test_that("0-row inputs and empty-march boundaries behave cleanly", {
+  d <- .cb_inv_data(years = 2000L:2001L)
+
+  # 0-row land_use aborts with whep_empty_carbon_march
+  d_empty_lu <- d
+  d_empty_lu$land_use <- d$land_use[0L, ]
+  testthat::expect_error(
+    whep::build_carbon_balance(data = d_empty_lu),
+    class = "whep_empty_carbon_march"
+  )
+
+  # 0-row climate drops all land with warnings and aborts with whep_empty_carbon_march
+  d_empty_cl <- d
+  d_empty_cl$climate <- d$climate[0L, ]
+  warns <- testthat::capture_warnings(
+    testthat::expect_error(
+      whep::build_carbon_balance(data = d_empty_cl),
+      class = "whep_empty_carbon_march"
+    )
+  )
+  testthat::expect_true(any(grepl("no modelled land", warns)))
+  testthat::expect_true(any(grepl("Dropped", warns)))
+
+  # 0-row private helpers preserve column schemas without crashing
+  cls0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    year = integer(),
+    land_use = character(),
+    soc_eq_mgc_ha = numeric(),
+    frac = numeric()
+  )
+  for (im in c("own_equilibrium", "cell_average", "supplied")) {
+    init0 <- whep:::.cb_init_density(cls0, im)
+    testthat::expect_identical(nrow(init0), 0L, info = im)
+    testthat::expect_true(tibble::is_tibble(init0), info = im)
+    testthat::expect_setequal(
+      names(init0),
+      c("lon", "lat", "polity_code", "land_use", "stock_mgc_ha")
+    )
+  }
+  testthat::expect_identical(
+    nrow(whep:::.cb_initialise(cls0, "hsoc", list(), "own_equilibrium")),
+    0L
+  )
+
+  m0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer(),
+    area_ha = numeric(),
+    land_use = character(),
+    rate_mgc_ha = numeric()
+  )
+  s0 <- whep:::.cb_derive_son(m0)
+  testthat::expect_identical(nrow(s0), 0L)
+  testthat::expect_true(all(
+    c("method_som_cn", "son_change_kgn_ha") %in% names(s0)
+  ))
+  s0_cn <- whep:::.cb_derive_son(dplyr::mutate(m0, input_cn = numeric()))
+  testthat::expect_identical(nrow(s0_cn), 0L)
+
+  cl0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    year = integer(),
+    month = integer(),
+    temp_c = numeric(),
+    water_minus_pet_mm = numeric()
+  )
+  clay0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    clay_pct = numeric()
+  )
+  cm0 <- whep:::.cb_climate_modifier_table(cl0, clay0, "hsoc", "cropland")
+  testthat::expect_identical(nrow(cm0), 0L)
+
+  testthat::expect_null(whep:::.cb_trim_c_inputs(NULL))
+  testthat::expect_null(whep:::.cb_overlap_polities(NULL))
+  testthat::expect_null(whep:::.cb_overlap_polities(d$c_inputs[0L, ]))
+  testthat::expect_null(whep:::.cb_overlap_polities(
+    tibble::tibble(polity_code = c(NA_character_, "   "))
+  ))
+
+  al0 <- whep:::.cb_align_c_inputs_to_march(d$c_inputs[0L, ], d$land_use)
+  testthat::expect_identical(nrow(al0$c_inputs), 0L)
+  testthat::expect_null(al0$rekey_map)
+
+  rk_dummy <- list(
+    cells = tibble::tibble(
+      lon = numeric(),
+      lat = numeric(),
+      march_polity_code = character(),
+      year = integer(),
+      year_polity_code = character(),
+      share = numeric()
+    ),
+    polities = tibble::tibble(
+      march_polity_code = character(),
+      year = integer(),
+      year_polity_code = character()
+    )
+  )
+  rk0 <- whep:::.cb_apply_rekey_map(d$land_use[0L, ], rk_dummy)
+  testthat::expect_identical(nrow(rk0), 0L)
+  testthat::expect_true("share" %in% names(rk0))
+
+  d_luc0 <- data.table::data.table(
+    cell_key = character(),
+    area_ha = numeric(),
+    old_area = numeric(),
+    stepped = numeric()
+  )
+  luc0 <- whep:::.cb_luc_all(d_luc0)
+  testthat::expect_identical(nrow(luc0), 0L)
+  testthat::expect_true(all(c("new_stock", "mass_moved") %in% names(luc0)))
+
+  testthat::expect_equal(whep:::.cb_wmean(c(50, 100), c(0, 0)), 0)
+  testthat::expect_equal(whep:::.cb_wmean(numeric(), numeric()), 0)
+})
+
+testthat::test_that("NA, NaN, zero climate_modifier, and missing clay trigger expected guards", {
+  # Zero, NA, and NaN climate_modifier abort across all 6 models
+  for (bad_cm in c(0, NA_real_, NaN)) {
+    cls <- tibble::tibble(
+      land_use = "cropland",
+      c_input_mgc_ha_yr = 2.5,
+      humified_fraction = 0.3,
+      climate_modifier = bad_cm,
+      clay_pct = 20
+    )
+    for (m in c("hsoc", "rothc", "icbm", "amg", "century", "lpjml")) {
+      testthat::expect_error(
+        whep:::.cb_attach_equilibrium(cls, m),
+        "not finite",
+        info = paste(m, bad_cm)
+      )
+    }
+  }
+
+  # Missing clay (NA) aborts for clay-dependent models and succeeds for clay-independent ones
+  cls_na_clay <- tibble::tibble(
+    land_use = "cropland",
+    c_input_mgc_ha_yr = 2.5,
+    humified_fraction = 0.3,
+    climate_modifier = 1.0,
+    clay_pct = NA_real_
+  )
+  for (m in c("hsoc", "rothc", "century")) {
+    testthat::expect_error(
+      whep:::.cb_attach_equilibrium(cls_na_clay, m),
+      "not finite",
+      info = m
+    )
+  }
+  for (m in c("icbm", "amg", "lpjml")) {
+    eq <- whep:::.cb_attach_equilibrium(cls_na_clay, m)
+    testthat::expect_true(is.finite(eq$soc_eq_mgc_ha), info = m)
+  }
+
+  # Boundary driver values match canonical scalar modifiers in .cb_other_model_chunk_fast
+  cl_edge <- tibble::tibble(
+    lon = rep(c(0.25, 0.75), each = 12L),
+    lat = 40.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    month = rep(seq_len(12L), 2L),
+    temp_c = c(rep(-3.78, 6L), rep(0, 6L), rep(45, 6L), rep(NA_real_, 6L)),
+    temp_soil_c = c(rep(-15, 6L), rep(40, 6L), rep(10, 6L), rep(NA_real_, 6L)),
+    precip_mm = c(rep(0, 6L), rep(50, 6L), rep(50, 12L)),
+    pet_mm = c(rep(0, 6L), rep(50, 6L), rep(0, 6L), rep(50, 6L)),
+    water_balance_mm = c(rep(-200, 12L), rep(500, 12L)),
+    theta = c(rep(0.25, 12L), rep(0.45, 12L)),
+    t_field = 0.30,
+    t_wilt = 0.10,
+    porosity = 0.45,
+    clay_pct = 20
+  )
+  clay_edge <- dplyr::distinct(cl_edge, .data$lon, .data$lat, .data$clay_pct)
+  keys <- c("lon", "lat", "polity_code", "year")
+  gk <- c(keys, ".cover_key", ".irrigated")
+  for (m in c("century", "amg", "icbm", "lpjml")) {
+    fast <- whep:::.cb_other_model_chunk_fast(
+      cl_edge,
+      m,
+      keys,
+      c("cropland", "natural")
+    )
+    ref <- cl_edge |>
+      whep:::.cb_join_clay(clay_edge) |>
+      whep:::.cb_arrange_by_month() |>
+      whep:::.cb_attach_soil_cover(c("cropland", "natural"), expand = FALSE) |>
+      dplyr::summarise(
+        climate_modifier = whep:::.cb_year_climate_modifier(
+          m,
+          dplyr::pick(dplyr::everything()),
+          dplyr::first(.data$clay_pct)
+        ),
+        .by = dplyr::all_of(gk)
+      )
+    j <- dplyr::inner_join(fast, ref, by = gk, suffix = c(".f", ".r"))
+    testthat::expect_equal(
+      j$climate_modifier.f,
+      j$climate_modifier.r,
+      tolerance = 1e-12,
+      info = m
+    )
+  }
+})
+
+testthat::test_that("invalid arguments, missing columns, and cli abort branches fire cleanly", {
+  d <- .cb_inv_data(years = 2000L:2001L)
+
+  # Invalid enum choices
+  testthat::expect_error(
+    whep::build_carbon_balance(model = "bogus", data = d),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_carbon_balance(resolution = "pixel", data = d),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_carbon_balance(polity_validity = "ignore", data = d),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_carbon_balance(density_basis = "other", data = d),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_carbon_balance(method_grazing = "other", data = d),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_carbon_balance(method_input_cn = "other", data = d),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_carbon_balance(humified_weighting = "volume", data = d),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_carbon_balance(class_water = "pond", data = d),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_carbon_balance(
+      class_water = "regime",
+      crop_groups = list(method = "none"),
+      data = d
+    ),
+    "needs crop groups"
+  )
+
+  # Invalid block_years and output_dir
+  for (bad_by in list(0L, -2L, 1.5, NA_real_, NaN, -Inf, "5", c(1L, 2L))) {
+    testthat::expect_error(
+      whep::build_carbon_balance(block_years = bad_by, data = d),
+      class = "whep_bad_block_years"
+    )
+  }
+  for (bad_od in list("", NA_character_, 123, c("a", "b"))) {
+    testthat::expect_error(
+      whep::build_carbon_balance(output_dir = bad_od, data = d),
+      class = "whep_bad_output_dir"
+    )
+  }
+
+  # Helper boundary guards
+  testthat::expect_error(
+    whep:::.cb_take_land_coverage(tibble::tibble(x = 1)),
+    "no land-coverage record"
+  )
+  testthat::expect_error(
+    whep:::.cb_derive_son(tibble::tibble(lon = 0.25, lat = 40.25)),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.cb_apply_natural_cover(
+      tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        year = 2000L,
+        land_use = "natural",
+        soil_cover = 0.8
+      ),
+      tibble::tibble(lon = 0.25, lat = 40.25)
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.cb_crop_cover_lookup(tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      year = 2000L,
+      month = 1L,
+      regime = "flooded",
+      cropped_frac = 0.5,
+      cropland_cover = 0.5
+    )),
+    "unknown regime"
+  )
+  testthat::expect_error(
+    whep:::.cb_init_supplied(
+      tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        polity_code = "ARM-1991-2025",
+        land_use = "cropland"
+      ),
+      initial_soc = NULL,
+      init = "supplied"
+    ),
+    class = "whep_carbon_init_missing"
+  )
+  testthat::expect_error(
+    whep:::.cb_validate_initial_soc(tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      stock_mgc_ha = "fifty"
+    )),
+    class = "whep_carbon_init_invalid"
+  )
+  testthat::expect_error(
+    whep:::.cb_validate_initial_soc(tibble::tibble(
+      lon = Inf,
+      lat = 40.25,
+      stock_mgc_ha = 50
+    )),
+    class = "whep_carbon_init_invalid"
+  )
+  testthat::expect_error(
+    whep:::.cb_validate_initial_soc(tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      land_use = NA_character_,
+      stock_mgc_ha = 50
+    )),
+    class = "whep_carbon_init_invalid"
+  )
+  testthat::expect_error(
+    whep:::.cb_validate_initial_soc(tibble::tibble(
+      lon = c(0.25, 0.25),
+      lat = c(40.25, 40.25),
+      land_use = c("cropland", "cropland"),
+      stock_mgc_ha = c(40, 50)
+    )),
+    class = "whep_carbon_init_invalid"
+  )
+  testthat::expect_error(
+    whep:::.cb_to_polity_only(tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = NA_character_,
+      year = 2000L
+    )),
+    class = "whep_missing_polity_key"
+  )
+  testthat::expect_error(
+    whep:::.cb_check_climate_months(
+      tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        polity_code = "ARM-1991-2025",
+        year = 2000L,
+        month = c(seq_len(11L), 13L)
+      ),
+      c("lon", "lat", "polity_code", "year")
+    ),
+    class = "whep_incomplete_lattice"
+  )
+  testthat::expect_error(
+    whep:::.cb_check_climate_months(
+      tibble::tibble(month = seq_len(11L), temp_c = 15),
+      c("lon", "lat", "polity_code", "year")
+    ),
+    class = "whep_incomplete_lattice"
+  )
+  testthat::expect_error(
+    whep:::.cb_check_block_order(2000L, 2000L),
+    class = "whep_block_overlap"
+  )
+})
+
+testthat::test_that("data.table land_use, clay, equilibrium_climate, and rekey inputs match tibble without mutation", {
+  d <- .cb_inv_data(years = 2000L:2001L)
+  d$climate <- tidyr::expand_grid(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L:2001L,
+    month = seq_len(12L)
+  ) |>
+    dplyr::mutate(
+      temp_c = 14 + 6 * sin((.data$month - 4) * pi / 6),
+      water_minus_pet_mm = 10
+    )
+  d$equilibrium_climate <- dplyr::filter(d$climate, .data$year == 2000L) |>
+    dplyr::select(-"year") |>
+    dplyr::mutate(temp_c = .data$temp_c - 2)
+
+  ref <- whep::build_carbon_balance(data = d)
+
+  dt_lu <- data.table::as.data.table(d$land_use)
+  dt_clay <- data.table::as.data.table(d$clay)
+  dt_eq <- data.table::as.data.table(d$equilibrium_climate)
+  lu_snap <- data.table::copy(dt_lu)
+  clay_snap <- data.table::copy(dt_clay)
+  eq_snap <- data.table::copy(dt_eq)
+
+  d_dt <- d
+  d_dt$land_use <- dt_lu
+  d_dt$clay <- dt_clay
+  d_dt$equilibrium_climate <- dt_eq
+
+  out_dt <- whep::build_carbon_balance(data = d_dt)
+  testthat::expect_identical(out_dt, ref)
+  testthat::expect_true(tibble::is_tibble(out_dt))
+  testthat::expect_false(".internal.selfref" %in% names(attributes(out_dt)))
+  # Caller data.tables are never mutated in place
+  testthat::expect_identical(dt_lu, lu_snap)
+  testthat::expect_identical(dt_clay, clay_snap)
+  testthat::expect_identical(dt_eq, eq_snap)
+
+  # .cb_apply_rekey_map accepts data.table for both 1-to-1 and 1-to-many maps
+  dt_rk <- data.table::data.table(
+    lon = 30.25,
+    lat = 50.25,
+    polity_code = "RUS-2014-2025",
+    year = 1990L,
+    area_ha = 40
+  )
+  rk_1to1 <- list(
+    cells = tibble::tibble(
+      lon = 30.25,
+      lat = 50.25,
+      march_polity_code = "RUS-2014-2025",
+      year = 1990L,
+      year_polity_code = "F228-1945-1991",
+      share = 1
+    ),
+    polities = tibble::tibble(
+      march_polity_code = character(),
+      year = integer(),
+      year_polity_code = character()
+    )
+  )
+  rk_1tom <- list(
+    cells = tibble::tibble(
+      lon = 30.25,
+      lat = 50.25,
+      march_polity_code = "RUS-2014-2025",
+      year = 1990L,
+      year_polity_code = c("F77-1949-1990", "F78-1949-1990"),
+      share = c(0.4, 0.6)
+    ),
+    polities = rk_1to1$polities
+  )
+  r1 <- whep:::.cb_apply_rekey_map(dt_rk, rk_1to1)
+  r2 <- whep:::.cb_apply_rekey_map(dt_rk, rk_1tom)
+  testthat::expect_true(tibble::is_tibble(r1))
+  testthat::expect_true(tibble::is_tibble(r2))
+  testthat::expect_identical(r1$polity_code, "F228-1945-1991")
+  testthat::expect_equal(r2$share, c(0.4, 0.6))
+})
+
+testthat::test_that("mocked external readers wire years, clay reuse, hwsd init, and wrappers offline", {
+  log_env <- new.env(parent = emptyenv())
+  log_env$calls <- list()
+  record <- function(name, val = NULL) {
+    log_env$calls[[length(log_env$calls) + 1L]] <- list(name = name, val = val)
+  }
+
+  d <- .cb_inv_data(years = 2000L:2001L)
+  cl_with_clay <- dplyr::mutate(d$climate, clay_pct = 22)
+  hwsd_tbl <- tibble::tibble(lon = 0.25, lat = 40.25, soc_obs_mgc_ha = 75)
+
+  testthat::local_mocked_bindings(
+    .cb_read_c_inputs = function(data, years, crop_groups, methods) {
+      record("c_inputs", list(years = years, methods = methods))
+      d$c_inputs
+    },
+    .cb_overlap_polities = function(c_inputs, ...) {
+      record("overlap")
+      NULL
+    },
+    .cb_read_land_use = function(years = NULL, country_grid = NULL) {
+      record("land_use", years)
+      dplyr::filter(d$land_use, .data$year %in% years)
+    },
+    .cb_read_climate = function(
+      years = NULL,
+      country_grid = NULL,
+      cache = NULL
+    ) {
+      record("climate", years)
+      dplyr::filter(cl_with_clay, .data$year %in% years)
+    },
+    .cb_read_clay = function() {
+      record("clay")
+      d$clay
+    },
+    .cb_read_hwsd_soc = function() {
+      record("hwsd")
+      hwsd_tbl
+    },
+    .package = "whep"
+  )
+
+  # 1. Turnkey path with climate carrying clay_pct: skips .cb_read_clay, calls .cb_read_hwsd_soc once
+  out_hwsd <- whep::build_carbon_balance(
+    init = "hwsd",
+    years = 2000L:2001L,
+    method_grazing = "lpjml",
+    block_years = 1L
+  )
+  called <- vapply(log_env$calls, `[[`, character(1L), "name")
+  testthat::expect_true("c_inputs" %in% called)
+  testthat::expect_identical(sum(called == "land_use"), 2L)
+  testthat::expect_identical(sum(called == "climate"), 2L)
+  testthat::expect_identical(sum(called == "clay"), 0L)
+  testthat::expect_identical(sum(called == "hwsd"), 1L)
+  testthat::expect_equal(
+    out_hwsd$stock_mgc_ha[out_hwsd$year == 2000L],
+    c(75, 75),
+    tolerance = 1e-12
+  )
+
+  # 2. When climate lacks clay_pct, .cb_read_clay() IS invoked
+  log_env$calls <- list()
+  testthat::local_mocked_bindings(
+    .cb_read_climate = function(
+      years = NULL,
+      country_grid = NULL,
+      cache = NULL
+    ) {
+      record("climate", years)
+      dplyr::filter(d$climate, .data$year %in% years)
+    },
+    .package = "whep"
+  )
+  out_fallback <- whep::build_carbon_balance(
+    init = "own_equilibrium",
+    years = 2000L:2001L,
+    method_grazing = "lpjml",
+    block_years = Inf
+  )
+  called2 <- vapply(log_env$calls, `[[`, character(1L), "name")
+  testthat::expect_identical(sum(called2 == "clay"), 1L)
+  testthat::expect_identical(sum(called2 == "hwsd"), 0L)
+  testthat::expect_identical(nrow(out_fallback), 4L)
+})
+
+testthat::test_that("reader wrappers forward arguments cleanly to mocked downstream readers", {
+  d <- .cb_inv_data(years = 2000L:2001L)
+  hwsd_tbl <- tibble::tibble(lon = 0.25, lat = 40.25, soc_obs_mgc_ha = 75)
+  wrap_env <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    read_luh2_landuse = function(resolution, years, data) {
+      wrap_env$lu_args <- list(
+        resolution = resolution,
+        years = years,
+        data = data
+      )
+      d$land_use
+    },
+    build_carbon_inputs = function(...) {
+      wrap_env$ci_args <- list(...)
+      d$c_inputs
+    },
+    .carbon_cell_support = function(geographic_key = "polity", ...) {
+      wrap_env$sup_key <- geographic_key
+      tibble::tibble(lon = 0.25, lat = 40.25, polity_code = "ARM-1991-2025")
+    },
+    .cb_hwsd_clay = function(cp) {
+      wrap_env$clay_cp <- cp
+      d$clay
+    },
+    read_hwsd_topsoil_soc = function() {
+      wrap_env$hwsd_called <- TRUE
+      hwsd_tbl
+    },
+    .package = "whep"
+  )
+  cg <- tibble::tibble(lon = 0.25, lat = 40.25, polity_code = "ARM-1991-2025")
+  testthat::expect_identical(
+    whep:::.cb_read_land_use(years = 2000L, country_grid = cg),
+    d$land_use
+  )
+  testthat::expect_identical(wrap_env$lu_args$resolution, "grid")
+  testthat::expect_identical(wrap_env$lu_args$years, 2000L)
+  testthat::expect_identical(wrap_env$lu_args$data$country_grid, cg)
+
+  testthat::expect_identical(
+    whep:::.cb_read_c_inputs(
+      data = list(livestock_intake = "in", excreta = "ex", ignored = "no"),
+      years = 2000L,
+      crop_groups = list(method = "none"),
+      methods = list(
+        basis = "static",
+        grazing = "lpjml",
+        input_cn = "require_all"
+      )
+    ),
+    d$c_inputs
+  )
+  testthat::expect_identical(wrap_env$ci_args$resolution, "grid")
+  testthat::expect_identical(wrap_env$ci_args$density_basis, "static")
+  testthat::expect_identical(wrap_env$ci_args$method_grazing, "lpjml")
+  testthat::expect_identical(wrap_env$ci_args$method_input_cn, "require_all")
+  testthat::expect_false("ignored" %in% names(wrap_env$ci_args$data))
+
+  testthat::expect_identical(whep:::.cb_read_clay(), d$clay)
+  testthat::expect_identical(wrap_env$sup_key, "polity")
+  testthat::expect_identical(nrow(wrap_env$clay_cp), 1L)
+
+  testthat::expect_identical(whep:::.cb_read_hwsd_soc(), hwsd_tbl)
+  testthat::expect_true(isTRUE(wrap_env$hwsd_called))
 })
