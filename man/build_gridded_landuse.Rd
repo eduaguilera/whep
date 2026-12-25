@@ -9,7 +9,8 @@ build_gridded_landuse(
   crop_patterns,
   gridded_cropland,
   country_grid,
-  config = list()
+  config = list(),
+  expansion_mode = c("none", "expand_after_threshold")
 )
 }
 \arguments{
@@ -112,9 +113,16 @@ Default \code{1e-12}, argued from EarthStat's own float32 precision in
 behaviour of whep#1070, in which a (country, crop) whose whole
 pattern is underflow is placed proportional to that underflow instead
 of uniformly.
-\item \code{expansion_threshold}: defunct. It was accepted but never changed the
-allocation, and is dropped with a warning (whep#1001). LandInG's
-expansion step is not implemented.
+\item \code{expansion_mode}: Cell-expansion policy when a crop's pattern cells
+cannot hold its target after redistribution, \code{"none"} (default) or
+\code{"expand_after_threshold"}. Can also be passed directly via the
+top-level \code{expansion_mode} argument.
+\item \code{expansion_threshold}: Under \code{expansion_mode = "none"} (default),
+defunct and dropped with a warning (whep#1001) so legacy runs stay
+unchanged. Under \code{expansion_mode = "expand_after_threshold"}, the
+positive integer iteration after which remaining capacity overflow
+expands into same-polity cells with remaining cropland capacity headroom
+(default \code{100L}, matching LandInG's \code{redist_exp_thresh}).
 \item \code{area_key}: Which area code the output is keyed on, \code{"grid"}
 (default) or \code{"polity_area"}. See \emph{Which area code the output is
 keyed on}.
@@ -130,6 +138,14 @@ target for gains one at \code{harvest_fraction = 0}, so the crop is
 placed uniformly over that unit's cropland of its LUH2 type
 instead of being dropped. Level-0 rows are never extended.
 }}
+
+\item{expansion_mode}{Character scalar selecting whether crops may expand
+beyond their \code{crop_patterns} cells when capacity ceilings bind: \code{"none"}
+(default, bit-for-bit legacy behaviour where pattern cells keep the crop
+and overloaded ceilings give way) or \code{"expand_after_threshold"} (after
+\code{expansion_threshold} iterations, remaining overflow expands into
+same-polity cells with positive cropland capacity headroom). Validated
+with \code{\link[rlang:arg_match]{rlang::arg_match()}}.}
 }
 \value{
 A tibble with gridded crop (or CFT) harvested areas.

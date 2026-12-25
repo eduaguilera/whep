@@ -101,9 +101,16 @@
 #'     behaviour of whep#1070, in which a (country, crop) whose whole
 #'     pattern is underflow is placed proportional to that underflow instead
 #'     of uniformly.
-#'   - `expansion_threshold`: defunct. It was accepted but never changed the
-#'     allocation, and is dropped with a warning (whep#1001). LandInG's
-#'     expansion step is not implemented.
+#'   - `expansion_mode`: Cell-expansion policy when a crop's pattern cells
+#'     cannot hold its target after redistribution, `"none"` (default) or
+#'     `"expand_after_threshold"`. Can also be passed directly via the
+#'     top-level `expansion_mode` argument.
+#'   - `expansion_threshold`: Under `expansion_mode = "none"` (default),
+#'     defunct and dropped with a warning (whep#1001) so legacy runs stay
+#'     unchanged. Under `expansion_mode = "expand_after_threshold"`, the
+#'     positive integer iteration after which remaining capacity overflow
+#'     expands into same-polity cells with remaining cropland capacity headroom
+#'     (default `100L`, matching LandInG's `redist_exp_thresh`).
 #'   - `area_key`: Which area code the output is keyed on, `"grid"`
 #'     (default) or `"polity_area"`. See *Which area code the output is
 #'     keyed on*.
@@ -118,6 +125,14 @@
 #'     target for gains one at `harvest_fraction = 0`, so the crop is
 #'     placed uniformly over that unit's cropland of its LUH2 type
 #'     instead of being dropped. Level-0 rows are never extended.
+#'
+#' @param expansion_mode Character scalar selecting whether crops may expand
+#'   beyond their `crop_patterns` cells when capacity ceilings bind: `"none"`
+#'   (default, bit-for-bit legacy behaviour where pattern cells keep the crop
+#'   and overloaded ceilings give way) or `"expand_after_threshold"` (after
+#'   `expansion_threshold` iterations, remaining overflow expands into
+#'   same-polity cells with positive cropland capacity headroom). Validated
+#'   with [rlang::arg_match()].
 #'
 #' @return A tibble with gridded crop (or CFT) harvested areas.
 #'   Columns:
@@ -288,8 +303,28 @@ build_gridded_landuse <- function(
   crop_patterns,
   gridded_cropland,
   country_grid,
-  config = list()
+  config = list(),
+  expansion_mode = c("none", "expand_after_threshold")
 ) {
+  mode_supplied <- !missing(expansion_mode)
+  expansion_mode <- rlang::arg_match(expansion_mode)
+  if (
+    mode_supplied &&
+      is.list(config) &&
+      !is.null(config$expansion_mode) &&
+      !identical(config$expansion_mode, expansion_mode)
+  ) {
+    cli::cli_abort(
+      paste0(
+        "Conflicting {.arg expansion_mode} ({.val {expansion_mode}}) and ",
+        "{.code config$expansion_mode} ({.val {config$expansion_mode}})."
+      ),
+      class = "whep_spe_invalid_config"
+    )
+  }
+  if (mode_supplied && is.list(config)) {
+    config$expansion_mode <- expansion_mode
+  }
   .gridded_landuse_parts(
     country_areas,
     crop_patterns,
@@ -443,6 +478,8 @@ build_gridded_landuse <- function(
     max_iterations = max_iterations,
     mc_factor = config$mc_factor,
     pattern_extension = config$pattern_extension,
+    expansion_mode = config$expansion_mode,
+    expansion_threshold = config$expansion_threshold,
     native = native
   )
 
@@ -1023,7 +1060,8 @@ build_gridded_landuse <- function(
     polity_support = NULL,
     pattern_signal_floor = .crop_pattern_signal_floor(),
     mc_factor = "unit",
-    pattern_extension = "none"
+    pattern_extension = "none",
+    expansion_mode = "none"
   )
 }
 
@@ -1035,7 +1073,20 @@ build_gridded_landuse <- function(
   ) {
     cli::cli_abort("{.arg config} must be a named list.")
   }
-  config <- .drop_defunct_config_keys(config, "config")
+  expansion_mode <- .spe_resolve_mode(
+    config$expansion_mode %||% "none",
+    arg = "expansion_mode"
+  )
+  expansion_threshold <- NULL
+  if (identical(expansion_mode, "expand_after_threshold")) {
+    expansion_threshold <- .spe_resolve_threshold(
+      config$expansion_threshold,
+      arg = "expansion_threshold"
+    )
+    config <- config[setdiff(names(config), "expansion_threshold")]
+  } else {
+    config <- .drop_defunct_config_keys(config, "config")
+  }
   unknown <- setdiff(names(config), names(defaults))
   if (length(unknown) > 0L) {
     cli::cli_abort(c(
@@ -1057,6 +1108,10 @@ build_gridded_landuse <- function(
     c("none", "granted_units"),
     arg_nm = "pattern_extension"
   )
+  config$expansion_mode <- expansion_mode
+  if (!is.null(expansion_threshold)) {
+    config$expansion_threshold <- expansion_threshold
+  }
   config
 }
 
@@ -1565,12 +1620,15 @@ build_gridded_landuse <- function(
   } else {
     "national"
   }
-  cli::cli_warn(c(
-    "{nrow(breach)} polycell{?s} hold more harvested area than their capacity;
-     {round(excess)} ha over, worst {round(worst)} ha.",
-    "x" = "{length(codes)} {.field {geo_label}}{cli::qty(length(codes))}{?s}: {.val {codes}}.",
-    i = "The {grain} total was preserved and the per-cell ceiling gave way."
-  ))
+  cli::cli_warn(
+    c(
+      "{nrow(breach)} polycell{?s} hold more harvested area than their capacity;
+       {round(excess)} ha over, worst {round(worst)} ha.",
+      "x" = "{length(codes)} {.field {geo_label}}{cli::qty(length(codes))}{?s}: {.val {codes}}.",
+      i = "The {grain} total was preserved and the per-cell ceiling gave way."
+    ),
+    class = "whep_spatialize_capacity_breach"
+  )
 }
 
 #' Redistribute excess harvested area for overloaded countries.
@@ -1621,7 +1679,11 @@ build_gridded_landuse <- function(
       on = join_cols
     ]
 
-    fixed[[idx]] <- .redistribute_country_dt(work, opts)[, ..out_cols]
+    fixed[[idx]] <- .redistribute_country_dt(
+      work,
+      opts,
+      capacity_country = capacity_country
+    )[, ..out_cols]
   }
 
   data.table::rbindlist(fixed, use.names = TRUE, fill = TRUE)
@@ -1638,9 +1700,11 @@ build_gridded_landuse <- function(
 #' smaller area -- the two units' targets swap, silently, with every
 #' national total still reconciling.
 #' @noRd
-.redistribute_country_dt <- function(work, opts) {
+.redistribute_country_dt <- function(work, opts, capacity_country = NULL) {
   tolerance <- 1e-4
   max_iterations <- opts$max_iterations
+  expand_enabled <- identical(opts$expansion_mode, "expand_after_threshold")
+  exp_thresh <- opts$expansion_threshold %||% .spe_default_threshold()
   cell_cols <- .compartment_cell_cols(work)
   target_cols <- setdiff(opts$alloc_cols, c("polity_code", "area_code"))
 
@@ -1667,6 +1731,8 @@ build_gridded_landuse <- function(
   irrigated_vec <- as.numeric(work$irrigated_ha)
   rf_dirty <- TRUE
   ir_dirty <- TRUE
+  expanded <- FALSE
+  expansion_tried <- FALSE
   total_rf <- numeric(ctx$n_cells)
   total_ir <- numeric(ctx$n_cells)
   rf_diff <- numeric(ctx$n_cells)
@@ -1745,28 +1811,86 @@ build_gridded_landuse <- function(
       )
       rf_dirty <- TRUE
     }
+
+    if (expand_enabled && !expansion_tried && iter == exp_thresh) {
+      expansion_tried <- TRUE
+      if (rf_dirty) {
+        rainfed_vec <- .restore_targets_mat(
+          rainfed_vec,
+          ctx$target_rf,
+          ctx,
+          ctx$has_na_rf
+        )
+        total_rf <- .sum_by_matrix(
+          ctx$cell_mat,
+          rainfed_vec,
+          ctx$cp_fn,
+          ctx$has_na_rf
+        )
+        rf_diff <- total_rf - ctx$rf_capacity
+        rf_dirty <- FALSE
+      }
+      if (ir_dirty) {
+        irrigated_vec <- .restore_targets_mat(
+          irrigated_vec,
+          ctx$target_ir,
+          ctx,
+          ctx$has_na_ir
+        )
+        total_ir <- .sum_by_matrix(
+          ctx$cell_mat,
+          irrigated_vec,
+          ctx$cp_fn,
+          ctx$has_na_ir
+        )
+        ir_diff <- total_ir - ctx$ir_capacity
+        ir_dirty <- FALSE
+      }
+      if (.max_positive_diff(rf_diff, ir_diff) <= tolerance) {
+        break
+      }
+      work[, `:=`(
+        rainfed_ha = rainfed_vec,
+        irrigated_ha = irrigated_vec
+      )]
+      exp_res <- .spe_expand_country(
+        work,
+        capacity_country,
+        opts,
+        tolerance = tolerance
+      )
+      if (isTRUE(exp_res$moved)) {
+        work <- exp_res$work
+        expanded <- TRUE
+        break
+      }
+    }
   }
 
-  if (rf_dirty) {
-    rainfed_vec <- .restore_targets_mat(
-      rainfed_vec,
-      ctx$target_rf,
-      ctx,
-      ctx$has_na_rf
-    )
-  }
-  if (ir_dirty) {
-    irrigated_vec <- .restore_targets_mat(
-      irrigated_vec,
-      ctx$target_ir,
-      ctx,
-      ctx$has_na_ir
-    )
+  if (!expanded) {
+    if (rf_dirty) {
+      rainfed_vec <- .restore_targets_mat(
+        rainfed_vec,
+        ctx$target_rf,
+        ctx,
+        ctx$has_na_rf
+      )
+    }
+    if (ir_dirty) {
+      irrigated_vec <- .restore_targets_mat(
+        irrigated_vec,
+        ctx$target_ir,
+        ctx,
+        ctx$has_na_ir
+      )
+    }
+    work[, `:=`(
+      rainfed_ha = rainfed_vec,
+      irrigated_ha = irrigated_vec
+    )]
   }
 
   work[, `:=`(
-    rainfed_ha = rainfed_vec,
-    irrigated_ha = irrigated_vec,
     .cell_group = NULL,
     .crop_group = NULL
   )]
