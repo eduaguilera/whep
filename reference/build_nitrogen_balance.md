@@ -43,7 +43,11 @@ build_nitrogen_balance(
   [`calculate_soil_n2o()`](https://eduaguilera.github.io/whep/reference/calculate_soil_n2o.md),
   default `"all_flooded"`; `"irrigated_flooded"` keeps `EF1FR` on
   irrigated rice and prices rainfed rice with `EF1`, requiring
-  `water_regime` on rice rows), `n2o_indirect` (forwarded to
+  `water_regime` on rice rows), `aguilera_excreta` (forwarded to
+  [`calculate_soil_n2o()`](https://eduaguilera.github.io/whep/reference/calculate_soil_n2o.md),
+  default `"species_blend"`; `"excreta_other"` restores the
+  pre-whep#1526 `Excreta_other` modifier mapping for pooled grazing
+  excreta under `n2o = "aguilera"`), `n2o_indirect` (forwarded to
   [`calculate_indirect_n2o_nh3()`](https://eduaguilera.github.io/whep/reference/calculate_indirect_n2o_nh3.md),
   default `"ipcc2019"`, the wet/dry EF4 of Table 11.3 (Updated) p.
   11.26, or `"ipcc2019_atl_med"`), `leaching` (forwarded to
@@ -191,8 +195,8 @@ build_nitrogen_balance(
     `regime_areas`, `moisture_regime`, and the leaching layers it
     lists); the balance's own `country_grid` and `carbon_balance` are
     shared with it. `n_loss_driver_methods`: optional list of its
-    `methods` (`som_source`, `som_factor`, `root_depth`); its `leaching`
-    is always `methods$leaching`.
+    `methods` (`som_source`, `som_factor`, `root_depth`, `dry_climate`);
+    its `leaching` is always `methods$leaching`.
 
   - `n_balance_drivers`: additional per-`(key, fert_type)` driver
     columns

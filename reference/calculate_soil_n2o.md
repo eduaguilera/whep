@@ -64,13 +64,21 @@ granularity is available and its regional emission factors apply:
 [n2o_efs_disaggregated](https://eduaguilera.github.io/whep/reference/n2o_efs_disaggregated.md)
 on `(irrig_type, climate)`, `mf` from
 [fertiliser_n2o_modifiers](https://eduaguilera.github.io/whep/reference/fertiliser_n2o_modifiers.md)
-on `(fert_type, climate)`. An `"Excreta"` row, whose species are carried
-as a share rather than in its label, takes
-`excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other)`,
-stamped `"aguilera_excreta_blend"`; a fallback-labelled `"Excreta"` row,
-which is collected manure applied to the land and not grazing
-deposition, takes `mf(Solid)` (0.38 on MED, 0.60 on ATL), stamped
-`"aguilera_fallback_applied_manure"`. `"ipcc2006"` uses the
+on `(fert_type, climate)`. Under the default
+`aguilera_excreta = "species_blend"`, an `"Excreta"` row, whose species
+are carried as a share rather than in its label, takes
+`excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other)`
+(ATL: 0.60 / 0.30; MED: 0.20 / 0.30), stamped
+`"aguilera_excreta_blend"`. Opting into
+`aguilera_excreta = "excreta_other"` restores the pre-whep#1526 mapping
+where every pooled grazing `"Excreta"` row takes `mf(Excreta_other)`
+(0.30 on both ATL and MED) regardless of `excreta_cpp_share`, stamped
+`"aguilera_excreta_other"`. A fallback-labelled `"Excreta"` row, which
+is collected manure applied to the land and not grazing deposition,
+takes `mf(Solid)` (0.38 on MED, 0.60 on ATL), stamped
+`"aguilera_fallback_applied_manure"`, under either `aguilera_excreta`
+mode; rows already labelled by species (`"Excreta_cattle_monog"`,
+`"Excreta_other"`) keep their own modifier. `"ipcc2006"` uses the
 [n2o_efs_ipcc2006](https://eduaguilera.github.io/whep/reference/n2o_efs_ipcc2006.md)
 table (IPCC 2006 Tier 1 defaults, flat 0.010 except flooded rice 0.003),
 keyed like `"aguilera"` on `(irrig_type, climate)` with no `mf`. Under
@@ -85,6 +93,7 @@ calculate_soil_n2o(
   x,
   method = c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006"),
   rice_ef_regime = c("all_flooded", "irrigated_flooded"),
+  aguilera_excreta = c("species_blend", "excreta_other"),
   example = FALSE
 )
 ```
@@ -126,6 +135,14 @@ Greenhouse Gas Inventories, Vol 4, Ch 11, Table 11.1 (Updated), p. 11.13
   IPCC 2019 Table 11.1 footnote 7; requires `water_regime` on rice
   rows).
 
+- aguilera_excreta:
+
+  How pooled grazing `"Excreta"` rows are priced under
+  `method = "aguilera"`: `"species_blend"` (default, blends
+  `Excreta_cattle_monog` and `Excreta_other` modifiers by
+  `excreta_cpp_share`) or `"excreta_other"` (pre-whep#1526 behaviour,
+  applying `Excreta_other` modifiers regardless of `excreta_cpp_share`).
+
 - example:
 
   If `TRUE`, return a small fixture instead of computing from `x`.
@@ -139,7 +156,8 @@ for `"ipcc2019"` one of `"ipcc2019_wet_dry"`, `"ipcc2019_ef1fr"`,
 `"ipcc2019_ef1_rainfed_rice"`, `"ipcc2019_ef3prp_blend"`,
 `"ipcc2019_fallback_applied_manure"`, for `"ipcc2006"` `"ipcc2006"` or
 `"ipcc2006_ef1_rainfed_rice"`, and for `"aguilera"`
-`"aguilera_excreta_blend"` on blended excreta rows and
+`"aguilera_excreta_blend"` on species-blended excreta rows,
+`"aguilera_excreta_other"` on `"excreta_other"` pooled excreta rows and
 `"aguilera_fallback_applied_manure"` on fallback-labelled ones.
 
 ## Details
@@ -155,7 +173,16 @@ decided where the drivers are built, not here. Under
 (`whep_missing_water_regime`, also `whep_absent_input`), as does a
 missing or unknown value on any such row (`whep_water_regime_value`).
 `rice_ef_regime` does not apply to `"ipcc2019_atl_med"` or `"aguilera"`.
-An excreta row carrying N without an `excreta_cpp_share` aborts
+`aguilera_excreta` applies only to `"aguilera"` (not `"ipcc2019"`,
+`"ipcc2019_atl_med"` or `"ipcc2006"`). Moving pooled grazing excreta
+from `"excreta_other"` (pre-whep#1526) to `"species_blend"` changed 2010
+global direct N2O-N under `"aguilera"` (manure and excreta on, SOM
+mineralisation off) by +30.7 kt N2O-N (+2.3%, from 1,343.6 kt to 1,374.3
+kt): +35.7 kt on wet (ATL) rows (modifier 0.30 toward 0.60) and -5.0 kt
+on dry (MED) rows (modifier 0.30 toward 0.20), all on grassland excreta
+(whep#1533). Under `aguilera_excreta = "excreta_other"`,
+`excreta_cpp_share` is not required on `"Excreta"` rows. An excreta row
+carrying N without an `excreta_cpp_share` aborts
 (`whep_excreta_share_missing`), as does a share outside 0 to 1
 (`whep_excreta_share_invalid`) and a share on a species-labelled row
 that contradicts its label (`whep_excreta_share_label_conflict`); a row

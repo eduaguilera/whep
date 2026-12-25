@@ -49,13 +49,20 @@ input. &quot;aguilera&quot; is a finer Mediterranean-calibrated disaggregation
 (Cayuela et al. 2017), selectable where its irrig_type/fert_type
 granularity is available and its regional emission factors apply:
 ef * mf, ef from n2o_efs_disaggregated on (irrig_type, climate),
-mf from fertiliser_n2o_modifiers on (fert_type, climate). An
-&quot;Excreta&quot; row, whose species are carried as a share rather than in its
-label, takes excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other), stamped
-&quot;aguilera_excreta_blend&quot;; a fallback-labelled &quot;Excreta&quot; row, which is
+mf from fertiliser_n2o_modifiers on (fert_type, climate). Under the
+default aguilera_excreta = &quot;species_blend&quot;, an &quot;Excreta&quot; row, whose
+species are carried as a share rather than in its label, takes
+excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other) (ATL: 0.60 / 0.30; MED: 0.20 / 0.30), stamped
+&quot;aguilera_excreta_blend&quot;. Opting into
+aguilera_excreta = &quot;excreta_other&quot; restores the pre-whep#1526 mapping
+where every pooled grazing &quot;Excreta&quot; row takes mf(Excreta_other) (0.30
+on both ATL and MED) regardless of excreta_cpp_share, stamped
+&quot;aguilera_excreta_other&quot;. A fallback-labelled &quot;Excreta&quot; row, which is
 collected manure applied to the land and not grazing deposition, takes
 mf(Solid) (0.38 on MED, 0.60 on ATL), stamped
-&quot;aguilera_fallback_applied_manure&quot;.
+&quot;aguilera_fallback_applied_manure&quot;, under either aguilera_excreta
+mode; rows already labelled by species (&quot;Excreta_cattle_monog&quot;,
+&quot;Excreta_other&quot;) keep their own modifier.
 &quot;ipcc2006&quot; uses the n2o_efs_ipcc2006
 table (IPCC 2006 Tier 1 defaults, flat 0.010 except flooded rice 0.003),
 keyed like &quot;aguilera&quot; on (irrig_type, climate) with no mf. Under
@@ -111,13 +118,20 @@ input. &quot;aguilera&quot; is a finer Mediterranean-calibrated disaggregation
 (Cayuela et al. 2017), selectable where its irrig_type/fert_type
 granularity is available and its regional emission factors apply:
 ef * mf, ef from n2o_efs_disaggregated on (irrig_type, climate),
-mf from fertiliser_n2o_modifiers on (fert_type, climate). An
-&quot;Excreta&quot; row, whose species are carried as a share rather than in its
-label, takes excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other), stamped
-&quot;aguilera_excreta_blend&quot;; a fallback-labelled &quot;Excreta&quot; row, which is
+mf from fertiliser_n2o_modifiers on (fert_type, climate). Under the
+default aguilera_excreta = &quot;species_blend&quot;, an &quot;Excreta&quot; row, whose
+species are carried as a share rather than in its label, takes
+excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other) (ATL: 0.60 / 0.30; MED: 0.20 / 0.30), stamped
+&quot;aguilera_excreta_blend&quot;. Opting into
+aguilera_excreta = &quot;excreta_other&quot; restores the pre-whep#1526 mapping
+where every pooled grazing &quot;Excreta&quot; row takes mf(Excreta_other) (0.30
+on both ATL and MED) regardless of excreta_cpp_share, stamped
+&quot;aguilera_excreta_other&quot;. A fallback-labelled &quot;Excreta&quot; row, which is
 collected manure applied to the land and not grazing deposition, takes
 mf(Solid) (0.38 on MED, 0.60 on ATL), stamped
-&quot;aguilera_fallback_applied_manure&quot;.
+&quot;aguilera_fallback_applied_manure&quot;, under either aguilera_excreta
+mode; rows already labelled by species (&quot;Excreta_cattle_monog&quot;,
+&quot;Excreta_other&quot;) keep their own modifier.
 &quot;ipcc2006&quot; uses the n2o_efs_ipcc2006
 table (IPCC 2006 Tier 1 defaults, flat 0.010 except flooded rice 0.003),
 keyed like &quot;aguilera&quot; on (irrig_type, climate) with no mf. Under
@@ -210,13 +224,20 @@ input. <code>"aguilera"</code> is a finer Mediterranean-calibrated disaggregatio
 (Cayuela et al. 2017), selectable where its <code>irrig_type</code>/<code>fert_type</code>
 granularity is available and its regional emission factors apply:
 <code>ef * mf</code>, <code>ef</code> from <a href="n2o_efs_disaggregated.html">n2o_efs_disaggregated</a> on <code>(irrig_type, climate)</code>,
-<code>mf</code> from <a href="fertiliser_n2o_modifiers.html">fertiliser_n2o_modifiers</a> on <code>(fert_type, climate)</code>. An
-<code>"Excreta"</code> row, whose species are carried as a share rather than in its
-label, takes <code>excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other)</code>, stamped
-<code>"aguilera_excreta_blend"</code>; a fallback-labelled <code>"Excreta"</code> row, which is
+<code>mf</code> from <a href="fertiliser_n2o_modifiers.html">fertiliser_n2o_modifiers</a> on <code>(fert_type, climate)</code>. Under the
+default <code>aguilera_excreta = "species_blend"</code>, an <code>"Excreta"</code> row, whose
+species are carried as a share rather than in its label, takes
+<code>excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other)</code> (ATL: 0.60 / 0.30; MED: 0.20 / 0.30), stamped
+<code>"aguilera_excreta_blend"</code>. Opting into
+<code>aguilera_excreta = "excreta_other"</code> restores the pre-whep#1526 mapping
+where every pooled grazing <code>"Excreta"</code> row takes <code>mf(Excreta_other)</code> (0.30
+on both ATL and MED) regardless of <code>excreta_cpp_share</code>, stamped
+<code>"aguilera_excreta_other"</code>. A fallback-labelled <code>"Excreta"</code> row, which is
 collected manure applied to the land and not grazing deposition, takes
 <code>mf(Solid)</code> (0.38 on MED, 0.60 on ATL), stamped
-<code>"aguilera_fallback_applied_manure"</code>.
+<code>"aguilera_fallback_applied_manure"</code>, under either <code>aguilera_excreta</code>
+mode; rows already labelled by species (<code>"Excreta_cattle_monog"</code>,
+<code>"Excreta_other"</code>) keep their own modifier.
 <code>"ipcc2006"</code> uses the <a href="n2o_efs_ipcc2006.html">n2o_efs_ipcc2006</a>
 table (IPCC 2006 Tier 1 defaults, flat 0.010 except flooded rice 0.003),
 keyed like <code>"aguilera"</code> on <code>(irrig_type, climate)</code> with no <code>mf</code>. Under
@@ -231,6 +252,7 @@ keyed like <code>"aguilera"</code> on <code>(irrig_type, climate)</code> with no
 <span>  <span class="va">x</span>,</span>
 <span>  method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ipcc2019"</span>, <span class="st">"ipcc2019_atl_med"</span>, <span class="st">"aguilera"</span>, <span class="st">"ipcc2006"</span><span class="op">)</span>,</span>
 <span>  rice_ef_regime <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"all_flooded"</span>, <span class="st">"irrigated_flooded"</span><span class="op">)</span>,</span>
+<span>  aguilera_excreta <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"species_blend"</span>, <span class="st">"excreta_other"</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -275,6 +297,14 @@ non-excreta rice row) or <code>"irrigated_flooded"</code> (irrigated rice keeps
 IPCC 2019 Table 11.1 footnote 7; requires <code>water_regime</code> on rice rows).</p></dd>
 
 
+<dt id="arg-aguilera-excreta">aguilera_excreta<a class="anchor" aria-label="anchor" href="#arg-aguilera-excreta"></a></dt>
+<dd><p>How pooled grazing <code>"Excreta"</code> rows are priced
+under <code>method = "aguilera"</code>: <code>"species_blend"</code> (default, blends
+<code>Excreta_cattle_monog</code> and <code>Excreta_other</code> modifiers by
+<code>excreta_cpp_share</code>) or <code>"excreta_other"</code> (pre-whep#1526 behaviour,
+applying <code>Excreta_other</code> modifiers regardless of <code>excreta_cpp_share</code>).</p></dd>
+
+
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
 <dd><p>If <code>TRUE</code>, return a small fixture instead of computing
 from <code>x</code>. Defaults to <code>FALSE</code>.</p></dd>
@@ -288,7 +318,8 @@ for <code>"ipcc2019"</code> one of <code>"ipcc2019_wet_dry"</code>, <code>"ipcc2
 <code>"ipcc2019_ef1_rainfed_rice"</code>, <code>"ipcc2019_ef3prp_blend"</code>,
 <code>"ipcc2019_fallback_applied_manure"</code>, for <code>"ipcc2006"</code> <code>"ipcc2006"</code> or
 <code>"ipcc2006_ef1_rainfed_rice"</code>, and for <code>"aguilera"</code>
-<code>"aguilera_excreta_blend"</code> on blended excreta rows and
+<code>"aguilera_excreta_blend"</code> on species-blended excreta rows,
+<code>"aguilera_excreta_other"</code> on <code>"excreta_other"</code> pooled excreta rows and
 <code>"aguilera_fallback_applied_manure"</code> on fallback-labelled ones.</p>
     </div>
     <div class="section level2">
@@ -304,6 +335,15 @@ decided where the drivers are built, not here. Under
 (<code>whep_missing_water_regime</code>, also <code>whep_absent_input</code>), as does a missing
 or unknown value on any such row (<code>whep_water_regime_value</code>).
 <code>rice_ef_regime</code> does not apply to <code>"ipcc2019_atl_med"</code> or <code>"aguilera"</code>.
+<code>aguilera_excreta</code> applies only to <code>"aguilera"</code> (not <code>"ipcc2019"</code>,
+<code>"ipcc2019_atl_med"</code> or <code>"ipcc2006"</code>). Moving pooled grazing excreta from
+<code>"excreta_other"</code> (pre-whep#1526) to <code>"species_blend"</code> changed 2010 global
+direct N2O-N under <code>"aguilera"</code> (manure and excreta on, SOM mineralisation
+off) by +30.7 kt N2O-N (+2.3%, from 1,343.6 kt to 1,374.3 kt): +35.7 kt on
+wet (ATL) rows (modifier 0.30 toward 0.60) and -5.0 kt on dry (MED) rows
+(modifier 0.30 toward 0.20), all on grassland excreta (whep#1533). Under
+<code>aguilera_excreta = "excreta_other"</code>, <code>excreta_cpp_share</code> is not required
+on <code>"Excreta"</code> rows.
 An excreta row carrying N
 without an <code>excreta_cpp_share</code> aborts (<code>whep_excreta_share_missing</code>), as
 does a share outside 0 to 1 (<code>whep_excreta_share_invalid</code>) and a share on

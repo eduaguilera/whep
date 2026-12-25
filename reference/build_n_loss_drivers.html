@@ -14,13 +14,26 @@ the soil organic matter sequestration rows, and a row of an item WHEP
 holds no land of in that water regime, as grass. A cell lacking CRU
 climate variables takes them from its nearest CRU land cell (see
 build_cell_moisture_regime()). Every row ends with a class.
-climate is &quot;ATL&quot; on wet rows and &quot;MED&quot; on dry rows. irrig_type,
-the n2o_efs_disaggregated key of the Atlantic/Mediterranean options, is
+Under the default methods$dry_climate = &quot;MED&quot;, climate is &quot;ATL&quot; on
+wet rows and &quot;MED&quot; on every dry row worldwide, and irrig_type, the
+n2o_efs_disaggregated key of the Atlantic/Mediterranean options, is
 &quot;Flooded&quot; on every rice row (the commodity balance item of the
 production items classed Crop_irrig == &quot;Rice&quot; in items_prod_full) in
 both climates and both water regimes, &quot;Med_average&quot; on other irrigated
 MED rows, &quot;Rainfed&quot; on other rainfed MED rows and &quot;Tier_1&quot; on every
-other ATL row (the ATL table defines only &quot;Tier_1&quot; and &quot;Flooded&quot;)."><meta property="og:description" content="Put the IPCC 2019 Tier 1 wet/dry class of build_cell_moisture_regime(),
+other ATL row (the ATL table defines only &quot;Tier_1&quot; and &quot;Flooded&quot;).
+Because build_n_loss_drivers() reads only annual CRU climate variables
+(not monthly temperature/precipitation series), it cannot separate
+Mediterranean dry-summer climates from other IPCC-dry regions (such as cold
+steppe, the Sahel or arid Australia): under dry_climate = &quot;MED&quot;, every
+IPCC-dry cell globally receives the Mediterranean-calibrated factors of
+Cayuela et al. (2017) when n2o = &quot;aguilera&quot; or &quot;ipcc2019_atl_med&quot; is
+selected (whep#1533). Opting into methods = list(dry_climate = &quot;NA&quot;)
+leaves dry rows unmapped (climate = NA, irrig_type = NA,
+method_climate = &quot;from_moisture_regime;dry_unmapped&quot;), leaving the
+default IPCC 2019 wet/dry methods (moisture_regime) unchanged while
+causing ATL/MED methods to abort on unmapped dry rows rather than
+extrapolating Mediterranean modifiers globally."><meta property="og:description" content="Put the IPCC 2019 Tier 1 wet/dry class of build_cell_moisture_regime(),
 and the Atlantic/Mediterranean drivers mapped from it, on every row of a
 gridded nitrogen balance, as the two driver tables
 build_nitrogen_balance() joins: n_balance_drivers (per balance key and
@@ -35,13 +48,26 @@ the soil organic matter sequestration rows, and a row of an item WHEP
 holds no land of in that water regime, as grass. A cell lacking CRU
 climate variables takes them from its nearest CRU land cell (see
 build_cell_moisture_regime()). Every row ends with a class.
-climate is &quot;ATL&quot; on wet rows and &quot;MED&quot; on dry rows. irrig_type,
-the n2o_efs_disaggregated key of the Atlantic/Mediterranean options, is
+Under the default methods$dry_climate = &quot;MED&quot;, climate is &quot;ATL&quot; on
+wet rows and &quot;MED&quot; on every dry row worldwide, and irrig_type, the
+n2o_efs_disaggregated key of the Atlantic/Mediterranean options, is
 &quot;Flooded&quot; on every rice row (the commodity balance item of the
 production items classed Crop_irrig == &quot;Rice&quot; in items_prod_full) in
 both climates and both water regimes, &quot;Med_average&quot; on other irrigated
 MED rows, &quot;Rainfed&quot; on other rainfed MED rows and &quot;Tier_1&quot; on every
-other ATL row (the ATL table defines only &quot;Tier_1&quot; and &quot;Flooded&quot;)."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
+other ATL row (the ATL table defines only &quot;Tier_1&quot; and &quot;Flooded&quot;).
+Because build_n_loss_drivers() reads only annual CRU climate variables
+(not monthly temperature/precipitation series), it cannot separate
+Mediterranean dry-summer climates from other IPCC-dry regions (such as cold
+steppe, the Sahel or arid Australia): under dry_climate = &quot;MED&quot;, every
+IPCC-dry cell globally receives the Mediterranean-calibrated factors of
+Cayuela et al. (2017) when n2o = &quot;aguilera&quot; or &quot;ipcc2019_atl_med&quot; is
+selected (whep#1533). Opting into methods = list(dry_climate = &quot;NA&quot;)
+leaves dry rows unmapped (climate = NA, irrig_type = NA,
+method_climate = &quot;from_moisture_regime;dry_unmapped&quot;), leaving the
+default IPCC 2019 wet/dry methods (moisture_regime) unchanged while
+causing ATL/MED methods to abort on unmapped dry rows rather than
+extrapolating Mediterranean modifiers globally."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -96,13 +122,26 @@ the soil organic matter sequestration rows, and a row of an item WHEP
 holds no land of in that water regime, as grass. A cell lacking CRU
 climate variables takes them from its nearest CRU land cell (see
 <code><a href="build_cell_moisture_regime.html">build_cell_moisture_regime()</a></code>). Every row ends with a class.</p>
-<p><code>climate</code> is <code>"ATL"</code> on wet rows and <code>"MED"</code> on dry rows. <code>irrig_type</code>,
-the <a href="n2o_efs_disaggregated.html">n2o_efs_disaggregated</a> key of the Atlantic/Mediterranean options, is
+<p>Under the default <code>methods$dry_climate = "MED"</code>, <code>climate</code> is <code>"ATL"</code> on
+wet rows and <code>"MED"</code> on every dry row worldwide, and <code>irrig_type</code>, the
+<a href="n2o_efs_disaggregated.html">n2o_efs_disaggregated</a> key of the Atlantic/Mediterranean options, is
 <code>"Flooded"</code> on every rice row (the commodity balance item of the
 production items classed <code>Crop_irrig == "Rice"</code> in <a href="items_prod_full.html">items_prod_full</a>) in
 both climates and both water regimes, <code>"Med_average"</code> on other irrigated
 MED rows, <code>"Rainfed"</code> on other rainfed MED rows and <code>"Tier_1"</code> on every
-other ATL row (the ATL table defines only <code>"Tier_1"</code> and <code>"Flooded"</code>).</p>
+other ATL row (the ATL table defines only <code>"Tier_1"</code> and <code>"Flooded"</code>).
+Because <code>build_n_loss_drivers()</code> reads only annual CRU climate variables
+(not monthly temperature/precipitation series), it cannot separate
+Mediterranean dry-summer climates from other IPCC-dry regions (such as cold
+steppe, the Sahel or arid Australia): under <code>dry_climate = "MED"</code>, every
+IPCC-dry cell globally receives the Mediterranean-calibrated factors of
+Cayuela et al. (2017) when <code>n2o = "aguilera"</code> or <code>"ipcc2019_atl_med"</code> is
+selected (whep#1533). Opting into <code>methods = list(dry_climate = "NA")</code>
+leaves dry rows unmapped (<code>climate = NA</code>, <code>irrig_type = NA</code>,
+<code>method_climate = "from_moisture_regime;dry_unmapped"</code>), leaving the
+default IPCC 2019 wet/dry methods (<code>moisture_regime</code>) unchanged while
+causing ATL/MED methods to abort on unmapped dry rows rather than
+extrapolating Mediterranean modifiers globally.</p>
     </div>
 
     <div class="section level2">
@@ -164,14 +203,17 @@ and <code>lpjml_runoff</code> (annual <code><a href="read_lpjml_hydrology.html">
 
 
 <dt id="arg-methods">methods<a class="anchor" aria-label="anchor" href="#arg-methods"></a></dt>
-<dd><p>Named list choosing which leaching drivers are built and
+<dd><p>Named list choosing which drivers are built and
 how: <code>leaching</code>, the <code><a href="calculate_n_leaching.html">calculate_n_leaching()</a></code> method (<code>"ipcc_fracleach"</code>,
 the default, <code>"fracleach_surplus"</code>, <code>"meisinger_drainage"</code> or
 <code>"image_gnm"</code>); <code>som_source</code>,
 <code>"carbon_balance"</code> (default) or <code>"hwsd"</code> (HWSD's observed topsoil
 carbon); <code>som_factor</code>, <code>"pribyl_2010"</code> (default, 2) or <code>"conventional"</code>
 (1.724); <code>root_depth</code>, <code>"by_regime"</code> (default), <code>"midpoint"</code>, <code>"upper"</code>,
-<code>"lower"</code>, <code>"topsoil_30cm"</code> or <code>"top_1m"</code>.</p></dd>
+<code>"lower"</code>, <code>"topsoil_30cm"</code> or <code>"top_1m"</code>; and <code>dry_climate</code>, how
+IPCC-dry rows map onto <code>climate</code>: <code>"MED"</code> (default, global wet/dry
+extrapolation) or <code>"NA"</code> (leave dry rows unmapped, stamped
+<code>"from_moisture_regime;dry_unmapped"</code>, with <code>irrig_type = NA</code>).</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
@@ -183,9 +225,10 @@ Defaults to <code>FALSE</code>.</p></dd>
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A named list of two tibbles:</p><ul><li><p><code>n_balance_drivers</code>: one row per balance key (<code>lon</code>, <code>lat</code>,
 <code>area_code</code>, <code>item_cbs_code</code>, <code>year</code>, <code>water_regime</code>) and <code>fert_type</code>,
-with <code>moisture_regime</code> (<code>"wet"</code> or <code>"dry"</code>), <code>climate</code> (<code>"ATL"</code> or
-<code>"MED"</code>), <code>irrig_type</code>, <code>method_moisture_regime</code>, <code>method_climate</code>
-(<code>"from_moisture_regime"</code>) and <code>climate_fill_km</code>.</p></li>
+with <code>moisture_regime</code> (<code>"wet"</code> or <code>"dry"</code>), <code>climate</code> (<code>"ATL"</code>,
+<code>"MED"</code>, or <code>NA</code> on dry rows under <code>dry_climate = "NA"</code>), <code>irrig_type</code>,
+<code>method_moisture_regime</code>, <code>method_climate</code> (<code>"from_moisture_regime"</code> or
+<code>"from_moisture_regime;dry_unmapped"</code>) and <code>climate_fill_km</code>.</p></li>
 <li><p><code>n_balance_leaching_drivers</code>: one row per balance key, with
 <code>moisture_regime</code>, <code>method_moisture_regime</code> and <code>climate_fill_km</code>, plus
 the drivers of <code>methods$leaching</code> and their stamps (see Leaching

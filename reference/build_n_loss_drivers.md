@@ -25,8 +25,8 @@ climate variables takes them from its nearest CRU land cell (see
 [`build_cell_moisture_regime()`](https://eduaguilera.github.io/whep/reference/build_cell_moisture_regime.md)).
 Every row ends with a class.
 
-`climate` is `"ATL"` on wet rows and `"MED"` on dry rows. `irrig_type`,
-the
+Under the default `methods$dry_climate = "MED"`, `climate` is `"ATL"` on
+wet rows and `"MED"` on every dry row worldwide, and `irrig_type`, the
 [n2o_efs_disaggregated](https://eduaguilera.github.io/whep/reference/n2o_efs_disaggregated.md)
 key of the Atlantic/Mediterranean options, is `"Flooded"` on every rice
 row (the commodity balance item of the production items classed
@@ -35,7 +35,19 @@ row (the commodity balance item of the production items classed
 in both climates and both water regimes, `"Med_average"` on other
 irrigated MED rows, `"Rainfed"` on other rainfed MED rows and `"Tier_1"`
 on every other ATL row (the ATL table defines only `"Tier_1"` and
-`"Flooded"`).
+`"Flooded"`). Because `build_n_loss_drivers()` reads only annual CRU
+climate variables (not monthly temperature/precipitation series), it
+cannot separate Mediterranean dry-summer climates from other IPCC-dry
+regions (such as cold steppe, the Sahel or arid Australia): under
+`dry_climate = "MED"`, every IPCC-dry cell globally receives the
+Mediterranean-calibrated factors of Cayuela et al. (2017) when
+`n2o = "aguilera"` or `"ipcc2019_atl_med"` is selected (whep#1533).
+Opting into `methods = list(dry_climate = "NA")` leaves dry rows
+unmapped (`climate = NA`, `irrig_type = NA`,
+`method_climate = "from_moisture_regime;dry_unmapped"`), leaving the
+default IPCC 2019 wet/dry methods (`moisture_regime`) unchanged while
+causing ATL/MED methods to abort on unmapped dry rows rather than
+extrapolating Mediterranean modifiers globally.
 
 ## Usage
 
@@ -103,15 +115,18 @@ conversion factor. Geoderma 156, 75-83.
 
 - methods:
 
-  Named list choosing which leaching drivers are built and how:
-  `leaching`, the
+  Named list choosing which drivers are built and how: `leaching`, the
   [`calculate_n_leaching()`](https://eduaguilera.github.io/whep/reference/calculate_n_leaching.md)
   method (`"ipcc_fracleach"`, the default, `"fracleach_surplus"`,
   `"meisinger_drainage"` or `"image_gnm"`); `som_source`,
   `"carbon_balance"` (default) or `"hwsd"` (HWSD's observed topsoil
   carbon); `som_factor`, `"pribyl_2010"` (default, 2) or
   `"conventional"` (1.724); `root_depth`, `"by_regime"` (default),
-  `"midpoint"`, `"upper"`, `"lower"`, `"topsoil_30cm"` or `"top_1m"`.
+  `"midpoint"`, `"upper"`, `"lower"`, `"topsoil_30cm"` or `"top_1m"`;
+  and `dry_climate`, how IPCC-dry rows map onto `climate`: `"MED"`
+  (default, global wet/dry extrapolation) or `"NA"` (leave dry rows
+  unmapped, stamped `"from_moisture_regime;dry_unmapped"`, with
+  `irrig_type = NA`).
 
 - example:
 
@@ -124,9 +139,11 @@ A named list of two tibbles:
 
 - `n_balance_drivers`: one row per balance key (`lon`, `lat`,
   `area_code`, `item_cbs_code`, `year`, `water_regime`) and `fert_type`,
-  with `moisture_regime` (`"wet"` or `"dry"`), `climate` (`"ATL"` or
-  `"MED"`), `irrig_type`, `method_moisture_regime`, `method_climate`
-  (`"from_moisture_regime"`) and `climate_fill_km`.
+  with `moisture_regime` (`"wet"` or `"dry"`), `climate` (`"ATL"`,
+  `"MED"`, or `NA` on dry rows under `dry_climate = "NA"`),
+  `irrig_type`, `method_moisture_regime`, `method_climate`
+  (`"from_moisture_regime"` or `"from_moisture_regime;dry_unmapped"`)
+  and `climate_fill_km`.
 
 - `n_balance_leaching_drivers`: one row per balance key, with
   `moisture_regime`, `method_moisture_regime` and `climate_fill_km`,

@@ -94,7 +94,11 @@ wet/dry factors of Table 11.1 (Updated) p. 11.13; <code>"ipcc2019_atl_med"</code
 <code>"aguilera"</code> and <code>"ipcc2006"</code> are selectable), <code>rice_ef_regime</code>
 (forwarded to <code><a href="calculate_soil_n2o.html">calculate_soil_n2o()</a></code>, default <code>"all_flooded"</code>;
 <code>"irrigated_flooded"</code> keeps <code>EF1FR</code> on irrigated rice and prices rainfed
-rice with <code>EF1</code>, requiring <code>water_regime</code> on rice rows), <code>n2o_indirect</code>
+rice with <code>EF1</code>, requiring <code>water_regime</code> on rice rows),
+<code>aguilera_excreta</code> (forwarded to <code><a href="calculate_soil_n2o.html">calculate_soil_n2o()</a></code>, default
+<code>"species_blend"</code>; <code>"excreta_other"</code> restores the pre-whep#1526
+<code>Excreta_other</code> modifier mapping for pooled grazing excreta under
+<code>n2o = "aguilera"</code>), <code>n2o_indirect</code>
 (forwarded to <code><a href="calculate_indirect_n2o_nh3.html">calculate_indirect_n2o_nh3()</a></code>, default <code>"ipcc2019"</code>, the
 wet/dry EF4 of Table 11.3 (Updated) p. 11.26, or <code>"ipcc2019_atl_med"</code>),
 <code>leaching</code> (forwarded to <code><a href="calculate_n_leaching.html">calculate_n_leaching()</a></code>, default
@@ -205,8 +209,8 @@ table is supplied. At polity resolution both must be supplied.</p></li>
 <code>lpjml_years</code>, <code>lpjml_grid</code>, <code>regime_areas</code>, <code>moisture_regime</code>, and
 the leaching layers it lists); the balance's own <code>country_grid</code> and
 <code>carbon_balance</code> are shared with it. <code>n_loss_driver_methods</code>: optional
-list of its <code>methods</code> (<code>som_source</code>, <code>som_factor</code>, <code>root_depth</code>); its
-<code>leaching</code> is always <code>methods$leaching</code>.</p></li>
+list of its <code>methods</code> (<code>som_source</code>, <code>som_factor</code>, <code>root_depth</code>,
+<code>dry_climate</code>); its <code>leaching</code> is always <code>methods$leaching</code>.</p></li>
 <li><p><code>n_balance_drivers</code>: additional per-<code>(key, fert_type)</code> driver
 columns <code><a href="calculate_nh3.html">calculate_nh3()</a></code>/<code><a href="calculate_soil_n2o.html">calculate_soil_n2o()</a></code>/
 <code><a href="calculate_indirect_n2o_nh3.html">calculate_indirect_n2o_nh3()</a></code> need beyond <code>n_input_t</code>/<code>fert_type</code>
