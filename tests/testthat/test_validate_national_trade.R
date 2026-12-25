@@ -781,3 +781,111 @@ test_that("national trade helpers handle non-char exclusions, Fallow, NAs, and e
   expect_identical(cat_map[["Bovine Meat"]], "Livestock")
   expect_identical(cat_map[["Wheat and products"]], "Crop")
 })
+
+test_that(".compute_raw_excel_flows_n and compute_trade_flows_raw handle 0-row and one-sided trade", {
+  items_tbl <- tibble::tribble(
+    ~item,                ~Name_biomass, ~group,
+    "Wheat and products", "Wheat",       "Primary crops"
+  )
+  npd_tbl <- tibble::tribble(
+    ~year, ~item,                ~box,       ~origin,    ~destiny, ~mg_n,
+    1900L, "Wheat and products", "Cropland", "Cropland", "export", 10
+  )
+  wheat_row <- whep::biomass_coefs[
+    whep::biomass_coefs$Name_biomass == "Wheat",
+  ]
+  wheat_f <- wheat_row$Product_kgDM_kgFM * wheat_row$Product_kgN_kgDM
+
+  # 1. Empty raw trade (0 rows after filtering).
+  empty_raw <- tibble::tibble(
+    Element = character(),
+    Item = character(),
+    Year = integer(),
+    value_fm = double()
+  )
+  local_mocked_bindings(
+    whep_read_file = function(alias, ...) items_tbl,
+    .read_raw_trade_data = function() empty_raw
+  )
+
+  raw_zero <- whep:::.compute_raw_excel_flows_n(
+    items_tbl,
+    whep::biomass_coefs,
+    character()
+  )
+  expect_s3_class(raw_zero, "tbl_df")
+  expect_equal(nrow(raw_zero), 0L)
+  expect_named(raw_zero, c("year", "item", "export", "import"))
+  expect_type(raw_zero$year, "integer")
+  expect_type(raw_zero$item, "character")
+  expect_type(raw_zero$export, "double")
+  expect_type(raw_zero$import, "double")
+
+  tag <- tibble::tibble(data_access = "restricted")
+  r_npd <- whep::whep_carry_access(npd_tbl, tag)
+  flows_zero <- whep::compute_trade_flows_raw(n_nat_destiny = r_npd)
+  expect_equal(nrow(flows_zero), 0L)
+  expect_named(
+    flows_zero,
+    c("year", "item", "source", "category", "flow", "value_n")
+  )
+  expect_identical(whep::whep_data_access(flows_zero), "restricted")
+
+  # 2. Export-only raw trade -> Import column zero-filled and net N conserved.
+  exp_only <- tibble::tribble(
+    ~Element, ~Item,   ~Year, ~value_fm,
+    "Export", "Wheat", 1900L, 100
+  )
+  local_mocked_bindings(.read_raw_trade_data = function() exp_only)
+
+  raw_exp <- whep:::.compute_raw_excel_flows_n(
+    items_tbl,
+    whep::biomass_coefs,
+    character()
+  )
+  expect_named(raw_exp, c("year", "item", "export", "import"))
+  expect_equal(raw_exp$export, 100 * wheat_f, tolerance = 1e-12)
+  expect_identical(raw_exp$import, 0)
+
+  net_exp <- whep:::.compute_raw_excel_net_n(
+    items_tbl,
+    whep::biomass_coefs,
+    character()
+  )
+  expect_equal(raw_exp$export - raw_exp$import, net_exp$net_fao)
+
+  flows_exp <- whep::compute_trade_flows_raw(n_nat_destiny = npd_tbl)
+  fao_exp <- flows_exp[flows_exp$source == "FAO (raw)", ]
+  expect_setequal(fao_exp$flow, c("Export", "Import"))
+  expect_equal(fao_exp$value_n[fao_exp$flow == "Export"], 100 * wheat_f)
+  expect_equal(fao_exp$value_n[fao_exp$flow == "Import"], 0)
+
+  # 3. Import-only raw trade -> Export column zero-filled and net N conserved.
+  imp_only <- tibble::tribble(
+    ~Element, ~Item,   ~Year, ~value_fm,
+    "Import", "Wheat", 1900L, 80
+  )
+  local_mocked_bindings(.read_raw_trade_data = function() imp_only)
+
+  raw_imp <- whep:::.compute_raw_excel_flows_n(
+    items_tbl,
+    whep::biomass_coefs,
+    character()
+  )
+  expect_named(raw_imp, c("year", "item", "export", "import"))
+  expect_identical(raw_imp$export, 0)
+  expect_equal(raw_imp$import, 80 * wheat_f, tolerance = 1e-12)
+
+  net_imp <- whep:::.compute_raw_excel_net_n(
+    items_tbl,
+    whep::biomass_coefs,
+    character()
+  )
+  expect_equal(raw_imp$export - raw_imp$import, net_imp$net_fao)
+
+  flows_imp <- whep::compute_trade_flows_raw(n_nat_destiny = npd_tbl)
+  fao_imp <- flows_imp[flows_imp$source == "FAO (raw)", ]
+  expect_setequal(fao_imp$flow, c("Export", "Import"))
+  expect_equal(fao_imp$value_n[fao_imp$flow == "Export"], 0)
+  expect_equal(fao_imp$value_n[fao_imp$flow == "Import"], 80 * wheat_f)
+})

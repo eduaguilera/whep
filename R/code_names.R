@@ -510,6 +510,11 @@ add_polity_region <- function(
       vals = nm_ac[u_ac],
       keys_unique = TRUE
     )
+    .code_names_cache$pol_by_code_chr <- list(
+      keys = as.character(ac_v[u_ac]),
+      vals = nm_ac[u_ac],
+      keys_unique = TRUE
+    )
     .code_names_cache$pol_by_iso <- list(
       keys = iso_v[u_iso],
       vals = nm_iso[u_iso],
@@ -526,6 +531,9 @@ add_polity_region <- function(
   }
   if (identical(key_column, "area_iso3c")) {
     return(.code_names_cache$pol_by_iso)
+  }
+  if (identical(key_column, "area_code_chr")) {
+    return(.code_names_cache$pol_by_code_chr)
   }
   .code_names_cache$pol_by_code
 }
@@ -592,7 +600,7 @@ add_polity_region <- function(
 
   n <- length(codes)
   if (n == 0L) {
-    return("area_code")
+    return("area_iso3c")
   }
 
   # Fast check on a small prefix before scanning the full column: ISO3 vectors
@@ -607,11 +615,11 @@ add_polity_region <- function(
   u <- u[!is.na(u)]
 
   if (length(u) == 0L) {
-    return("area_code")
+    return("area_iso3c")
   }
 
   if (all(grepl("^[0-9]+$", u))) {
-    return("area_code")
+    return("area_code_chr")
   }
 
   "area_iso3c"
