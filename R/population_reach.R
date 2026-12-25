@@ -148,74 +148,153 @@ population_source_reach <- function(
   reused_iso3_policy <- rlang::arg_match(reused_iso3_policy)
   available <- unique(iso3_codes[!is.na(iso3_codes)])
   periods <- .reporting_periods(crosswalk)
+  n_rows <- nrow(periods)
+  if (n_rows == 0L) {
+    cols <- as.list(periods)
+    cols$reach <- character(0L)
+    cols$n_iso3 <- integer(0L)
+    cols$iso3_reached <- character(0L)
+    cols$extent_exceeds_iso3 <- stats::setNames(logical(0L), character(0L))
+    return(.reach_carry_access(tibble::new_tibble(cols, nrow = 0L), crosswalk))
+  }
+
   edges <- .polity_successor_edges()
   iso3 <- .polity_iso3_lookup()
   narrower <- .ri3_reused_nodes(edges, iso3)
-  reused_nodes <- if (reused_iso3_policy == "descend_partition") {
-    narrower
-  } else {
-    character(0)
-  }
+  descend <- reused_iso3_policy == "descend_partition"
   uniq_codes <- unique(periods$polity_code[!is.na(periods$polity_code)])
-  traces <- purrr::map(
-    rlang::set_names(uniq_codes),
-    \(code) {
-      .ri3_walk_trace(
-        code,
-        edges,
-        iso3,
-        available,
-        12L,
-        reused_nodes = reused_nodes
-      )
-    }
+  walk <- .reach_walk_unique(
+    uniq_codes,
+    edges,
+    iso3,
+    available,
+    narrower,
+    descend
   )
-  stops <- purrr::map(traces, "found")
-  unreached <- purrr::map(traces, "unreached_leaves")
-  reached <- purrr::map(stops, \(nodes) sort(unique(unname(iso3[nodes]))))
-  is_direct <- if (reused_iso3_policy == "stop_at_iso3") {
+
+  p_idx <- match(periods$polity_code, uniq_codes)
+  n_iso3 <- walk$n_iso3[p_idx]
+  iso3_reached <- walk$iso3_reached[p_idx]
+  exceeds <- stats::setNames(walk$exceeds[p_idx], periods$polity_code)
+  is_direct <- if (!descend) {
     !is.na(periods$own_iso3) & periods$own_iso3 %in% available
   } else {
-    purrr::map2_lgl(
-      periods$polity_code,
-      stops[periods$polity_code],
-      \(code, nodes) code %in% nodes
-    )
+    walk$in_stops[p_idx]
   }
-  exceeds <- if (reused_iso3_policy == "stop_at_iso3") {
-    purrr::map_lgl(
-      stops[periods$polity_code],
-      \(nodes) any(nodes %in% narrower)
+  reach <- rep("unreachable", n_rows)
+  reach[n_iso3 > 0L] <- "successor"
+  reach[is_direct] <- "direct"
+
+  cols <- as.list(periods)
+  cols$reach <- reach
+  cols$n_iso3 <- n_iso3
+  cols$iso3_reached <- iso3_reached
+  cols$extent_exceeds_iso3 <- exceeds
+  ord <- if (rlang::has_name(cols, "area_code")) {
+    order(
+      cols$area_code,
+      cols$map_year_start,
+      cols$polity_code,
+      method = "radix"
     )
   } else {
-    purrr::map2_lgl(
-      stops[periods$polity_code],
-      unreached[periods$polity_code],
-      \(nodes, miss) {
-        length(nodes) > 0L && (any(nodes %in% narrower) || length(miss) > 0L)
-      }
-    )
+    order(cols$map_year_start, cols$polity_code, method = "radix")
   }
-  periods |>
-    dplyr::mutate(
-      n_iso3 = as.integer(lengths(reached[.data$polity_code])),
-      iso3_reached = .reach_iso3_label(.data$polity_code, reached),
-      reach = dplyr::case_when(
-        is_direct ~ "direct",
-        .data$n_iso3 > 0L ~ "successor",
-        .default = "unreachable"
-      ),
-      extent_exceeds_iso3 = exceeds
-    ) |>
-    dplyr::relocate("reach", .before = "n_iso3") |>
-    dplyr::arrange(dplyr::pick(dplyr::any_of(c(
-      "area_code",
-      "map_year_start",
-      "polity_code"
-    ))))
+  cols <- lapply(cols, `[`, ord)
+  out <- tibble::new_tibble(cols, nrow = n_rows)
+  .reach_carry_access(out, crosswalk)
 }
 
 # ---- Private helpers -------------------------------------------------------
+
+# Carry restricted provenance from `crosswalk` without letting
+# `whep_carry_access()` recursively traverse an `sf` geometry list-column.
+.reach_carry_access <- function(out, crosswalk) {
+  if (is.null(crosswalk)) {
+    return(out)
+  }
+  if (inherits(crosswalk, "sf")) {
+    sf_col <- attr(crosswalk, "sf_column")
+    non_geom <- unclass(crosswalk)[setdiff(names(crosswalk), sf_col)]
+    attr(non_geom, "whep_access") <- attr(crosswalk, "whep_access")
+    attr(non_geom, "data_access") <- attr(crosswalk, "data_access")
+    if (inherits(crosswalk, "whep_restricted_tbl")) {
+      class(non_geom) <- c("whep_restricted_tbl", "list")
+    }
+    return(whep_carry_access(out, non_geom))
+  }
+  whep_carry_access(out, crosswalk)
+}
+
+.reach_walk_unique <- function(
+  uniq_codes,
+  edges,
+  iso3,
+  available,
+  narrower,
+  descend
+) {
+  n_u <- length(uniq_codes)
+  reused_nodes <- if (descend) narrower else character(0)
+  u_iso3 <- unname(iso3[uniq_codes])
+  u_in_avail <- !is.na(u_iso3) & u_iso3 %in% available
+  u_reused <- if (descend) {
+    uniq_codes %in% reused_nodes
+  } else {
+    rep(FALSE, n_u)
+  }
+  u_fast_stop <- u_in_avail & !u_reused
+  u_has_edges <- lengths(edges[uniq_codes]) > 0L
+  u_fast_dead <- !u_fast_stop & !u_has_edges
+  walk_idx <- which(!u_fast_stop & !u_fast_dead)
+
+  u_n_iso3 <- integer(n_u)
+  u_label <- rep(NA_character_, n_u)
+  u_in_stops <- logical(n_u)
+  u_exceeds <- logical(n_u)
+
+  if (any(u_fast_stop)) {
+    u_n_iso3[u_fast_stop] <- 1L
+    u_label[u_fast_stop] <- u_iso3[u_fast_stop]
+    u_in_stops[u_fast_stop] <- TRUE
+    if (!descend) {
+      u_exceeds[u_fast_stop] <- uniq_codes[u_fast_stop] %in% narrower
+    }
+  }
+
+  for (i in walk_idx) {
+    code <- uniq_codes[[i]]
+    tr <- .ri3_walk_trace(
+      code,
+      edges,
+      iso3,
+      available,
+      12L,
+      reused_nodes = reused_nodes
+    )
+    nodes <- tr$found
+    r_iso <- sort(unique(unname(iso3[nodes])))
+    n_r <- length(r_iso)
+    u_n_iso3[[i]] <- n_r
+    if (n_r > 0L) {
+      u_label[[i]] <- paste(r_iso, collapse = ", ")
+    }
+    u_in_stops[[i]] <- code %in% nodes
+    u_exceeds[[i]] <- if (!descend) {
+      any(nodes %in% narrower)
+    } else {
+      length(nodes) > 0L &&
+        (any(nodes %in% narrower) || length(tr$unreached_leaves) > 0L)
+    }
+  }
+
+  list(
+    n_iso3 = u_n_iso3,
+    iso3_reached = u_label,
+    in_stops = u_in_stops,
+    exceeds = u_exceeds
+  )
+}
 
 # One row per reporting period declared by `crosswalk`: pure `polity_code`
 # tables (no numeric area column) reduce per `polity_code`, while legacy
@@ -223,7 +302,25 @@ population_source_reach <- function(
 # alongside `polity_code`. Crosswalk rows with no span are dropped.
 .reporting_periods <- function(crosswalk = NULL) {
   prepared <- .reach_period_frame(crosswalk)
-  out <- prepared$data |>
+  tbl <- prepared$data
+  if (anyDuplicated(tbl$polity_code) == 0L) {
+    cols <- list(
+      polity_code = tbl$polity_code,
+      polity_name = tbl$polity_name,
+      own_iso3 = as.character(tbl$iso3_code),
+      map_year_start = as.integer(tbl$map_year_start),
+      map_year_end = as.integer(tbl$map_year_end)
+    )
+    if (prepared$has_area) {
+      cols <- c(
+        stats::setNames(list(tbl[[prepared$legacy_col]]), prepared$legacy_col),
+        cols
+      )
+    }
+    out <- tibble::new_tibble(cols, nrow = nrow(tbl))
+    return(.reach_carry_access(out, crosswalk))
+  }
+  out <- tbl |>
     dplyr::summarise(
       polity_name = dplyr::first(.data$polity_name),
       own_iso3 = as.character(dplyr::first(.data$iso3_code)),
@@ -234,43 +331,57 @@ population_source_reach <- function(
   if (!prepared$has_area) {
     out <- out[setdiff(names(out), prepared$legacy_col)]
   }
-  dplyr::relocate(
+  out <- dplyr::relocate(
     out,
     dplyr::any_of(c(prepared$legacy_col, "polity_code", "polity_name"))
   )
+  .reach_carry_access(out, crosswalk)
 }
 
 .reach_period_frame <- function(crosswalk = NULL, legacy_col = "area_code") {
   tbl <- crosswalk %||% polity_area_crosswalk
-  if (inherits(tbl, "sf")) {
-    tbl <- tbl[setdiff(names(tbl), attr(tbl, "sf_column"))]
+  nms <- names(tbl)
+  start_col <- if ("map_year_start" %in% nms) {
+    "map_year_start"
+  } else if ("start_year" %in% nms) {
+    "start_year"
+  } else {
+    "map_year_start"
   }
-  tbl <- tibble::as_tibble(tbl)
-  if (
-    !rlang::has_name(tbl, "map_year_start") &&
-      rlang::has_name(tbl, "start_year")
-  ) {
-    tbl$map_year_start <- tbl$start_year
+  end_col <- if ("map_year_end" %in% nms) {
+    "map_year_end"
+  } else if ("end_year" %in% nms) {
+    "end_year"
+  } else {
+    "map_year_end"
   }
-  if (
-    !rlang::has_name(tbl, "map_year_end") &&
-      rlang::has_name(tbl, "end_year")
-  ) {
-    tbl$map_year_end <- tbl$end_year
-  }
-  key_col <- intersect(c("polity_area_code", legacy_col), names(tbl))
+  key_col <- intersect(c("polity_area_code", legacy_col), nms)
   has_area <- length(key_col) > 0L
-  vals <- if (has_area) as.integer(tbl[[key_col[[1L]]]]) else NA_integer_
-  tbl[[legacy_col]] <- vals
-  if (has_area) {
-    tbl <- tbl[!is.na(vals), , drop = FALSE]
+  pol <- tbl[["polity_code"]]
+  ys <- tbl[["map_year_start"]] %||% tbl[[start_col]]
+  ye <- tbl[["map_year_end"]] %||% tbl[[end_col]]
+  pnm <- tbl[["polity_name"]]
+  iso <- tbl[["iso3_code"]]
+  vals <- if (has_area) {
+    as.integer(tbl[[key_col[[1L]]]])
+  } else {
+    rep(NA_integer_, nrow(tbl))
   }
-  tbl <- dplyr::filter(
-    tbl,
-    !is.na(.data$polity_code),
-    !is.na(.data$map_year_start)
+  keep <- !is.na(pol) & !is.na(ys)
+  if (has_area) {
+    keep <- keep & !is.na(vals)
+  }
+  idx <- which(keep)
+  cols <- list(
+    polity_code = pol[idx],
+    polity_name = pnm[idx],
+    iso3_code = iso[idx],
+    map_year_start = ys[idx],
+    map_year_end = ye[idx]
   )
-  list(data = tbl, has_area = has_area, legacy_col = legacy_col)
+  cols[[legacy_col]] <- vals[idx]
+  out <- tibble::new_tibble(cols, nrow = length(idx))
+  list(data = out, has_area = has_area, legacy_col = legacy_col)
 }
 
 .reach_iso3_label <- function(polity_code, reached) {

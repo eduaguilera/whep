@@ -202,3 +202,44 @@ testthat::test_that("read_wpp_population emits native polity_code and totals run
     dplyr::arrange(total, .data$polity_code)$polity_code
   )
 })
+
+testthat::test_that("read_wpp_population handles empty, partial sex, data.table, and restricted", {
+  empty_raw <- .wpp_raw()[0L, ]
+  out_ea <- whep::read_wpp_population(by = "age_sex", data = empty_raw)
+  out_et <- whep::read_wpp_population(by = "total", data = empty_raw)
+  testthat::expect_identical(nrow(out_ea), 0L)
+  testthat::expect_identical(nrow(out_et), 0L)
+  testthat::expect_null(attr(out_ea, ".internal.selfref"))
+  testthat::expect_null(attr(out_et, ".internal.selfref"))
+
+  # Asymmetric zero / NA male and female rows keep exact parity between grains.
+  asym_raw <- tibble::tribble(
+    ~ISO3_code, ~LocTypeName,   ~Time, ~AgeGrpStart, ~AgeGrpSpan, ~PopMale, ~PopFemale,
+    "ESP",      "Country/Area", 2010L, 0L,           5L,          0,        100,
+    "ESP",      "Country/Area", 2010L, 5L,           5L,          200,      NA_real_,
+    "ESP",      "Country/Area", 2010L, 10L,          5L,          0,        0
+  )
+  dt_in <- data.table::as.data.table(asym_raw)
+  dt_snap <- data.table::copy(dt_in)
+  out_as <- whep::read_wpp_population(by = "age_sex", data = dt_in)
+  out_tot <- whep::read_wpp_population(by = "total", data = dt_in)
+  testthat::expect_identical(dt_in, dt_snap)
+  testthat::expect_identical(out_as$sex, c("f", "m"))
+  testthat::expect_identical(out_tot, whep:::.wpp_totals(out_as))
+  testthat::expect_null(attr(out_as, ".internal.selfref"))
+  testthat::expect_null(attr(out_tot, ".internal.selfref"))
+
+  # Restricted provenance propagates through both grains and .wpp_totals.
+  restr_raw <- whep::whep_carry_access(
+    .wpp_raw(),
+    tibble::tibble(data_access = "restricted")
+  )
+  out_ra <- whep::read_wpp_population(by = "age_sex", data = restr_raw)
+  out_rt <- whep::read_wpp_population(by = "total", data = restr_raw)
+  testthat::expect_identical(whep::whep_data_access(out_ra), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_rt), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.wpp_totals(out_ra)),
+    "restricted"
+  )
+})

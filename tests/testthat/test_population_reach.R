@@ -280,3 +280,39 @@ testthat::test_that("population_source_reach accepts whep::polities directly", {
   testthat::expect_identical(csk$reach, "successor")
   testthat::expect_identical(csk$iso3_reached, "CZE, SVK")
 })
+
+testthat::test_that("population_source_reach handles empty, data.table, and restricted inputs", {
+  vocab <- c("CZE", "SVK")
+  empty_cw <- .reach_crosswalk()[0L, ]
+  out_empty <- whep::population_source_reach(vocab, crosswalk = empty_cw)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_true(all(
+    c("area_code", "polity_code", "reach", "n_iso3", "iso3_reached") %in%
+      names(out_empty)
+  ))
+  testthat::expect_null(attr(out_empty, ".internal.selfref"))
+
+  dt_in <- data.table::as.data.table(.reach_crosswalk())
+  dt_snap <- data.table::copy(dt_in)
+  out_dt <- whep::population_source_reach(
+    vocab,
+    crosswalk = dt_in,
+    reused_iso3_policy = "descend_partition"
+  )
+  testthat::expect_identical(dt_in, dt_snap)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  restr_cw <- whep::whep_carry_access(
+    .reach_crosswalk(),
+    tibble::tibble(data_access = "restricted")
+  )
+  out_restr <- whep::population_source_reach(vocab, crosswalk = restr_cw)
+  testthat::expect_identical(whep::whep_data_access(out_restr), "restricted")
+
+  restr_sf <- whep::whep_carry_access(
+    whep::polities[seq_len(5L), ],
+    tibble::tibble(data_access = "restricted")
+  )
+  out_restr_sf <- whep::population_source_reach(vocab, crosswalk = restr_sf)
+  testthat::expect_identical(whep::whep_data_access(out_restr_sf), "restricted")
+})

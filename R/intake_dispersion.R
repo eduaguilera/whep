@@ -93,14 +93,25 @@ build_intake_dispersion <- function(
   cv <- data$habitual_cv %||% read_habitual_cv()
   norm <- .food_norm_polity(cv, c("year", "cv"), "data$habitual_cv")
 
-  dplyr::select(norm$df, "year", "polity_code", "cv") |>
+  base_tbl <- tibble::new_tibble(
+    list(
+      year = norm$df$year,
+      polity_code = norm$df$polity_code,
+      cv = norm$df$cv
+    ),
+    nrow = nrow(norm$df)
+  )
+  out <- base_tbl |>
     .id_extend(years, temporal) |>
-    .id_sigma(nutrient, estimand) |>
-    dplyr::mutate(
-      method_dispersion = paste(nutrient, estimand, sep = "_")
-    ) |>
+    .id_sigma(nutrient, estimand)
+  out$method_dispersion <- rep(
+    paste(nutrient, estimand, sep = "_"),
+    nrow(out)
+  )
+  out <- out |>
     .food_attach_legacy_area(norm$area_map, fallback_polity = TRUE) |>
     .add_reporting_polity_columns()
+  whep_carry_access(out, cv)
 }
 
 #' Read FAOSTAT's coefficient of variation of habitual caloric consumption.
@@ -151,7 +162,13 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
   if (estimand == "calibrated") {
     scale <- scale * .id_calibration_k()
   }
-  dplyr::mutate(cv, sigma = sqrt(log(1 + .data$cv^2)) * scale)
+  if (data.table::is.data.table(cv)) {
+    cv <- data.table::copy(cv)
+  }
+  cols <- as.list(cv)
+  cols$sigma <- sqrt(log(1 + cols$cv^2)) * scale
+  out <- tibble::new_tibble(cols, nrow = nrow(cv))
+  whep_carry_access(out, cv)
 }
 
 # Carry each polity's earliest published value back over years the series does
@@ -159,29 +176,88 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
 # hindcast did not beat it. The filled rows are stamped so they are never
 # mistaken for observations.
 .id_extend <- function(cv, years, temporal) {
-  observed <- dplyr::mutate(cv, method_cv_year = "faostat_observed")
+  n <- nrow(cv)
   if (is.null(years)) {
-    return(observed)
+    out <- tibble::new_tibble(
+      list(
+        year = cv$year,
+        polity_code = cv$polity_code,
+        cv = cv$cv,
+        method_cv_year = rep("faostat_observed", n)
+      ),
+      nrow = n
+    )
+    return(whep_carry_access(out, cv))
   }
   if (temporal == "observed_only") {
-    return(dplyr::filter(observed, .data$year %in% years))
-  }
-  earliest <- observed |>
-    dplyr::slice_min(.data$year, n = 1L, by = "polity_code") |>
-    dplyr::select("polity_code", first_year = "year", first_cv = "cv")
-  back <- tidyr::expand_grid(
-    year = as.integer(years),
-    dplyr::select(earliest, "polity_code", "first_year", "first_cv")
-  ) |>
-    dplyr::filter(.data$year < .data$first_year) |>
-    dplyr::transmute(
-      year = .data$year,
-      polity_code = .data$polity_code,
-      cv = .data$first_cv,
-      method_cv_year = "hold_constant"
+    keep <- which(cv$year %in% years)
+    out <- tibble::new_tibble(
+      list(
+        year = cv$year[keep],
+        polity_code = cv$polity_code[keep],
+        cv = cv$cv[keep],
+        method_cv_year = rep("faostat_observed", length(keep))
+      ),
+      nrow = length(keep)
     )
-  dplyr::bind_rows(dplyr::filter(observed, .data$year %in% years), back) |>
-    dplyr::arrange(.data$polity_code, .data$year)
+    return(whep_carry_access(out, cv))
+  }
+
+  obs_idx <- which(cv$year %in% years)
+  obs_yr <- cv$year[obs_idx]
+  obs_pol <- cv$polity_code[obs_idx]
+  obs_cv <- cv$cv[obs_idx]
+  obs_meth <- rep("faostat_observed", length(obs_idx))
+
+  back_yr <- integer(0L)
+  back_pol <- character(0L)
+  back_cv <- cv$cv[0L]
+  years_int <- sort(as.integer(years[!is.na(years)]))
+  if (n > 0L && length(years_int) > 0L) {
+    ord <- order(cv$polity_code, cv$year, method = "radix")
+    p_s <- cv$polity_code[ord]
+    y_s <- cv$year[ord]
+    c_s <- cv$cv[ord]
+    u_p <- unique(p_s)
+    gid <- match(p_s, u_p)
+    starts <- if (n == 1L) 1L else c(1L, which(gid[-1L] != gid[-n]) + 1L)
+    min_y <- y_s[starts]
+    is_min <- !is.na(y_s) & y_s == min_y[gid]
+    if (any(is_min)) {
+      e_yr <- y_s[is_min]
+      e_pol <- p_s[is_min]
+      e_cv <- c_s[is_min]
+      cnt <- findInterval(e_yr, years_int, left.open = TRUE)
+      if (any(cnt > 0L)) {
+        back_yr <- years_int[sequence(cnt)]
+        back_pol <- rep(e_pol, cnt)
+        back_cv <- rep(e_cv, cnt)
+      }
+    }
+  }
+
+  all_yr <- vctrs::vec_c(obs_yr, back_yr)
+  all_pol <- c(obs_pol, back_pol)
+  all_cv <- vctrs::vec_c(obs_cv, back_cv)
+  all_meth <- c(obs_meth, rep("hold_constant", length(back_yr)))
+  n_all <- length(all_yr)
+  if (n_all > 1L) {
+    fin_ord <- order(all_pol, all_yr, method = "radix")
+    all_yr <- all_yr[fin_ord]
+    all_pol <- all_pol[fin_ord]
+    all_cv <- all_cv[fin_ord]
+    all_meth <- all_meth[fin_ord]
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = all_yr,
+      polity_code = all_pol,
+      cv = all_cv,
+      method_cv_year = all_meth
+    ),
+    nrow = n_all
+  )
+  whep_carry_access(out, cv)
 }
 
 .fs_file_name <- function() {
@@ -273,26 +349,78 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
     c("Area Code", "Item Code", "Year", "Value"),
     "the FAOSTAT food-security table"
   )
-  out <- tibble::as_tibble(raw) |>
-    # The bulk file mixes numeric item codes with a few non-numeric ones, so
-    # the coercion warns on every real read. Those rows are not 21058 and the
-    # NA they become is filtered here anyway; suppressing keeps a production
-    # read quiet without changing which rows survive.
-    dplyr::filter(
-      suppressWarnings(as.integer(.data[["Item Code"]])) == 21058L
-    ) |>
-    dplyr::transmute(
-      year = as.integer(.data$Year),
-      area_code = as.integer(.data[["Area Code"]]),
-      cv = as.numeric(.data$Value)
-    ) |>
-    dplyr::filter(is.finite(.data$cv), .data$cv > 0)
-  if (!is.null(years)) {
-    out <- dplyr::filter(out, .data$year %in% years)
+  ic <- raw[["Item Code"]]
+  # The bulk file mixes numeric item codes with a few non-numeric ones, so
+  # the coercion warns on every real read. Coerce only the unique codes to
+  # avoid repeating string parsing across every row.
+  idx <- if (is.integer(ic)) {
+    which(ic == 21058L)
+  } else {
+    u_ic <- unique(ic)
+    u_int <- suppressWarnings(as.integer(u_ic))
+    good_ic <- u_ic[!is.na(u_int) & u_int == 21058L]
+    if (length(good_ic) == 0L) {
+      integer(0L)
+    } else if (length(good_ic) == 1L) {
+      which(ic == good_ic[[1L]])
+    } else {
+      which(ic %in% good_ic)
+    }
   }
+  if (length(idx) == 0L) {
+    out <- tibble::new_tibble(
+      list(year = integer(), polity_code = character(), cv = numeric()),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, raw))
+  }
+  yr <- as.integer(raw[["Year"]][idx])
+  cv <- as.numeric(raw[["Value"]][idx])
+  ok <- is.finite(cv) & cv > 0
+  if (!is.null(years)) {
+    ok <- ok & (yr %in% years)
+  }
+  if (!any(ok)) {
+    out <- tibble::new_tibble(
+      list(year = integer(), polity_code = character(), cv = numeric()),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, raw))
+  }
+  idx <- idx[ok]
+  yr <- yr[ok]
+  cv <- cv[ok]
+  ac <- as.integer(raw[["Area Code"]][idx])
+
   # Boundary-1 FAOSTAT area -> polity_code resolution; drops non-polity
   # regional/statistical aggregates (e.g. World >= 5000, China 351).
-  .ensure_polity_key(out) |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::select("year", "polity_code", "cv")
+  u_a <- unique(ac)
+  u_y <- unique(yr)
+  n_grid <- as.double(length(u_a)) * as.double(length(u_y))
+  use_int <- n_grid <= 2e9
+  key <- if (use_int) {
+    (match(ac, u_a) - 1L) * length(u_y) + match(yr, u_y)
+  } else {
+    paste(ac, yr, sep = "\r")
+  }
+  u_key <- unique(key)
+  first_pos <- match(u_key, key)
+  u_tbl <- tibble::new_tibble(
+    list(year = yr[first_pos], area_code = ac[first_pos]),
+    nrow = length(u_key)
+  )
+  pol_u <- .ensure_polity_key(u_tbl)$polity_code
+  pol <- if (use_int && n_grid <= 5e6) {
+    lut <- rep(NA_character_, as.integer(n_grid))
+    lut[u_key] <- pol_u
+    lut[key]
+  } else {
+    pol_u[match(key, u_key)]
+  }
+  has_pol <- !is.na(pol)
+  out <- tibble::new_tibble(
+    list(year = yr[has_pol], polity_code = pol[has_pol], cv = cv[has_pol]),
+    nrow = sum(has_pol)
+  )
+  whep_carry_access(out, raw)
 }

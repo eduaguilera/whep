@@ -132,20 +132,16 @@ build_protein_quality <- function(
   measured <- data$protein_digestibility_trs935 %||%
     whep::whep_coef_table("protein_digestibility_trs935")
 
-  boundary$data |>
-    .pq_diet_digestibility(
-      classes,
-      method,
-      .pq_item_rates(method, variant, items, measured)
-    ) |>
-    dplyr::mutate(
-      method_quality = if (method == "trs935_item") {
-        paste("trs935_item", variant, sep = "_")
-      } else {
-        method
-      }
-    ) |>
-    .nourish_boundary_exit(boundary)
+  item_rates <- .pq_item_rates(method, variant, items, measured)
+  out <- .pq_diet_digestibility(boundary$data, classes, method, item_rates)
+  method_lbl <- if (method == "trs935_item") {
+    paste("trs935_item", variant, sep = "_")
+  } else {
+    method
+  }
+  out$method_quality <- rep(method_lbl, nrow(out))
+  out <- .nourish_boundary_exit(out, boundary)
+  whep_carry_access(out, data$protein_supply, classes, items, measured)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -189,6 +185,18 @@ build_protein_quality <- function(
     c("source_name", "true_digestibility"),
     "protein_digestibility_trs935"
   )
+  if (anyDuplicated(measured$source_name) == 0L) {
+    idx <- match(items[[column]], measured$source_name)
+    keep <- !is.na(idx)
+    out <- tibble::new_tibble(
+      list(
+        item_cbs_code = items$item_cbs_code[keep],
+        item_rate = measured$true_digestibility[idx[keep]]
+      ),
+      nrow = sum(keep)
+    )
+    return(whep_carry_access(out, items, measured))
+  }
   items |>
     dplyr::transmute(
       item_cbs_code = .data$item_cbs_code,
@@ -214,6 +222,57 @@ build_protein_quality <- function(
 # weighting rather than defaulting to either rate. Their share is reported so
 # the omission stays visible.
 .pq_diet_digestibility <- function(supply, classes, method, item_rates) {
+  n <- nrow(supply)
+  if (n == 0L) {
+    out <- tibble::new_tibble(
+      list(
+        year = supply$year[0L],
+        polity_code = as.character(supply$polity_code[0L]),
+        animal_protein_share = numeric(0L),
+        protein_classified_share = numeric(0L),
+        protein_measured_share = numeric(0L),
+        quality = numeric(0L)
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(out, supply, classes, item_rates))
+  }
+  unique_lookups <- anyDuplicated(classes$item_cbs_code) == 0L &&
+    anyDuplicated(item_rates$item_cbs_code) == 0L
+  if (!unique_lookups) {
+    return(.pq_diet_digestibility_join(supply, classes, method, item_rates))
+  }
+
+  u_items <- unique(supply$item_cbs_code)
+  u_cls <- classes$protein_class[match(u_items, classes$item_cbs_code)]
+  u_cls_rate <- rep(NA_real_, length(u_items))
+  u_cls_rate[u_cls == "animal"] <- .pq_animal_digestibility()
+  u_cls_rate[u_cls == "plant"] <- .pq_plant_digestibility()
+  u_item_rate <- if (nrow(item_rates) > 0L) {
+    item_rates$item_rate[match(u_items, item_rates$item_cbs_code)]
+  } else {
+    rep(NA_real_, length(u_items))
+  }
+  u_measured <- !is.na(u_item_rate)
+  u_rate <- ifelse(u_measured, u_item_rate, u_cls_rate)
+  u_has_rate <- !is.na(u_rate)
+  u_is_animal <- !is.na(u_cls) & u_cls == "animal"
+
+  idx <- match(supply$item_cbs_code, u_items)
+  out <- .pq_agg_diet(
+    year = supply$year,
+    polity_code = supply$polity_code,
+    prot = supply$protein_t,
+    rate = u_rate[idx],
+    has_rate = u_has_rate[idx],
+    is_animal = u_is_animal[idx],
+    is_measured = u_measured[idx],
+    method = method
+  )
+  whep_carry_access(out, supply, classes, item_rates)
+}
+
+.pq_diet_digestibility_join <- function(supply, classes, method, item_rates) {
   rates <- tibble::tibble(
     protein_class = c("animal", "plant"),
     rate = c(.pq_animal_digestibility(), .pq_plant_digestibility())
@@ -224,58 +283,101 @@ build_protein_quality <- function(
       by = "item_cbs_code"
     ) |>
     dplyr::left_join(rates, by = "protein_class") |>
-    # A measured per-item value wins over the class rate where TRS 935 Table 5
-    # has one; where it does not, the class rate carries the item rather than
-    # dropping it. The measured share is reported either way.
-    dplyr::left_join(item_rates, by = "item_cbs_code") |>
-    dplyr::mutate(
-      measured = !is.na(.data$item_rate),
-      rate = dplyr::coalesce(.data$item_rate, .data$rate)
-    )
-  out <- keyed |>
-    dplyr::summarise(
-      total_t = sum(.data$protein_t, na.rm = TRUE),
-      classified_t = sum(
-        .data$protein_t[!is.na(.data$rate)],
-        na.rm = TRUE
-      ),
-      animal_t = sum(
-        .data$protein_t[.data$protein_class %in% "animal"],
-        na.rm = TRUE
-      ),
-      digestible_t = sum(
-        (.data$protein_t * .data$rate)[!is.na(.data$rate)],
-        na.rm = TRUE
-      ),
-      measured_t = sum(.data$protein_t[.data$measured], na.rm = TRUE),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::transmute(
-      year = .data$year,
-      polity_code = .data$polity_code,
-      animal_protein_share = dplyr::if_else(
-        .data$classified_t > 0,
-        .data$animal_t / .data$classified_t,
-        NA_real_
-      ),
-      protein_classified_share = dplyr::if_else(
-        .data$total_t > 0,
-        .data$classified_t / .data$total_t,
-        NA_real_
-      ),
-      protein_measured_share = dplyr::if_else(
-        .data$total_t > 0,
-        .data$measured_t / .data$total_t,
-        NA_real_
-      ),
-      quality = dplyr::if_else(
-        .data$classified_t > 0,
-        .data$digestible_t / .data$classified_t,
-        NA_real_
-      )
-    )
-  if (method == "none") {
-    out <- dplyr::mutate(out, quality = 1)
+    dplyr::left_join(item_rates, by = "item_cbs_code")
+  measured <- !is.na(keyed$item_rate)
+  rate <- dplyr::coalesce(keyed$item_rate, keyed$rate)
+  out <- .pq_agg_diet(
+    year = keyed$year,
+    polity_code = keyed$polity_code,
+    prot = keyed$protein_t,
+    rate = rate,
+    has_rate = !is.na(rate),
+    is_animal = keyed$protein_class %in% "animal",
+    is_measured = measured,
+    method = method
+  )
+  whep_carry_access(out, supply, classes, item_rates)
+}
+
+.pq_agg_diet <- function(
+  year,
+  polity_code,
+  prot,
+  rate,
+  has_rate,
+  is_animal,
+  is_measured,
+  method
+) {
+  n <- length(prot)
+  if (!is.double(prot)) {
+    prot <- as.double(prot)
   }
-  out
+  has_p <- !is.na(prot)
+  p_tot <- numeric(n)
+  p_tot[has_p] <- prot[has_p]
+
+  keep_cls <- has_p & has_rate
+  p_cls <- numeric(n)
+  p_cls[keep_cls] <- prot[keep_cls]
+
+  keep_ani <- has_p & is_animal
+  p_ani <- numeric(n)
+  p_ani[keep_ani] <- prot[keep_ani]
+
+  p_dig <- numeric(n)
+  p_dig[keep_cls] <- prot[keep_cls] * rate[keep_cls]
+  bad_dig <- is.na(p_dig)
+  if (any(bad_dig)) {
+    p_dig[bad_dig] <- 0
+  }
+
+  keep_meas <- has_p & is_measured
+  p_meas <- numeric(n)
+  p_meas[keep_meas] <- prot[keep_meas]
+
+  dt <- data.table::setDT(list(
+    year = year,
+    polity_code = polity_code,
+    p_tot = p_tot,
+    p_cls = p_cls,
+    p_ani = p_ani,
+    p_dig = p_dig,
+    p_meas = p_meas
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = c("p_tot", "p_cls", "p_ani", "p_dig", "p_meas")
+  ]
+  n_out <- nrow(agg)
+  tot <- agg$p_tot
+  cls <- agg$p_cls
+  pos_cls <- !is.na(cls) & cls > 0
+  pos_tot <- !is.na(tot) & tot > 0
+
+  ani_share <- rep(NA_real_, n_out)
+  ani_share[pos_cls] <- agg$p_ani[pos_cls] / cls[pos_cls]
+  cls_share <- rep(NA_real_, n_out)
+  cls_share[pos_tot] <- cls[pos_tot] / tot[pos_tot]
+  meas_share <- rep(NA_real_, n_out)
+  meas_share[pos_tot] <- agg$p_meas[pos_tot] / tot[pos_tot]
+  qual <- if (method == "none") {
+    rep(1, n_out)
+  } else {
+    q <- rep(NA_real_, n_out)
+    q[pos_cls] <- agg$p_dig[pos_cls] / cls[pos_cls]
+    q
+  }
+  tibble::new_tibble(
+    list(
+      year = agg$year,
+      polity_code = agg$polity_code,
+      animal_protein_share = ani_share,
+      protein_classified_share = cls_share,
+      protein_measured_share = meas_share,
+      quality = qual
+    ),
+    nrow = n_out
+  )
 }

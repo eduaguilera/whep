@@ -311,3 +311,60 @@ testthat::test_that("build_protein_quality runs on pure polity_code with parity"
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that("build_protein_quality handles empty, NA, data.table, and restricted inputs", {
+  empty_pol <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = integer(0L),
+    protein_t = numeric(0L)
+  )
+  for (m in c("trs935_item", "digestibility_share", "none")) {
+    out_e <- whep::build_protein_quality(
+      data = list(protein_supply = empty_pol),
+      method = m
+    )
+    testthat::expect_identical(nrow(out_e), 0L)
+    testthat::expect_null(attr(out_e, ".internal.selfref"))
+  }
+
+  supply_na <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2731L,          40,
+    2010L, "AUS-1901-2025", NA_integer_,    10,
+    2010L, "AUS-1901-2025", 2511L,          NA_real_
+  )
+  dt_in <- data.table::as.data.table(supply_na)
+  dt_snap <- data.table::copy(dt_in)
+  out_dt <- whep::build_protein_quality(
+    data = list(protein_supply = dt_in),
+    method = "digestibility_share"
+  )
+  testthat::expect_identical(dt_in, dt_snap)
+  testthat::expect_equal(out_dt$quality, 0.95)
+  testthat::expect_equal(out_dt$protein_classified_share, 0.8)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  dt_leg <- data.table::data.table(
+    year = c(2010L, 2010L),
+    area_code = c(10L, 10L),
+    item_cbs_code = c(2731L, 2511L),
+    protein_t = c(40, 60)
+  )
+  dt_leg_snap <- data.table::copy(dt_leg)
+  out_leg <- whep::build_protein_quality(
+    data = list(protein_supply = dt_leg),
+    method = "digestibility_share"
+  )
+  testthat::expect_identical(dt_leg, dt_leg_snap)
+  testthat::expect_equal(out_leg$quality, 0.95 * 0.4 + 0.80 * 0.6)
+
+  restr_supply <- whep::whep_carry_access(
+    supply_na,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_restr <- whep::build_protein_quality(
+    data = list(protein_supply = restr_supply)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_restr), "restricted")
+})

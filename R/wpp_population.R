@@ -70,11 +70,10 @@ read_wpp_population <- function(
   by <- rlang::arg_match(by)
   polity_resolution <- rlang::arg_match(polity_resolution)
   raw <- data %||% .wpp_read_file(dir)
-  parsed <- .wpp_parse(raw, years, polity_resolution = polity_resolution)
   if (by == "total") {
-    return(.wpp_totals(parsed))
+    return(.wpp_parse_total(raw, years, polity_resolution = polity_resolution))
   }
-  parsed
+  .wpp_parse(raw, years, polity_resolution = polity_resolution)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -155,15 +154,34 @@ read_wpp_population <- function(
   invisible(path)
 }
 
-# WPP publishes population in thousands, male and female in separate columns,
-# and mixes country rows with regional and income-group aggregates. Keep only
-# Country/Area rows carrying an ISO3 code, then pivot the two sex columns long.
-.wpp_parse <- function(
-  raw,
-  years,
-  polity_resolution = c("crosswalk", "polities")
-) {
-  polity_resolution <- rlang::arg_match(polity_resolution)
+.wpp_empty_age_sex <- function() {
+  tibble::new_tibble(
+    list(
+      year = integer(0L),
+      polity_code = character(0L),
+      iso3c = character(0L),
+      age_start = integer(0L),
+      age_span = integer(0L),
+      sex = character(0L),
+      population = numeric(0L)
+    ),
+    nrow = 0L
+  )
+}
+
+.wpp_empty_total <- function() {
+  tibble::new_tibble(
+    list(
+      year = integer(0L),
+      polity_code = character(0L),
+      iso3c = character(0L),
+      population = numeric(0L)
+    ),
+    nrow = 0L
+  )
+}
+
+.wpp_extract_raw <- function(raw, years, polity_resolution) {
   needed <- c(
     "ISO3_code",
     "LocTypeName",
@@ -174,49 +192,183 @@ read_wpp_population <- function(
     "PopFemale"
   )
   .check_columns(raw, needed, "the WPP table")
-  out <- tibble::as_tibble(raw) |>
-    dplyr::filter(
-      .data$LocTypeName == "Country/Area",
-      !is.na(.data$ISO3_code),
-      .data$ISO3_code != ""
-    ) |>
-    dplyr::transmute(
-      year = as.integer(.data$Time),
-      iso3c = as.character(.data$ISO3_code),
-      age_start = as.integer(.data$AgeGrpStart),
-      # The open-ended top group carries a negative or missing span; it is one
-      # year of age for weighting purposes, and the requirement is flat across
-      # adult ages anyway.
-      age_span = dplyr::if_else(
-        is.na(as.integer(.data$AgeGrpSpan)) | as.integer(.data$AgeGrpSpan) < 1L,
-        1L,
-        as.integer(.data$AgeGrpSpan)
-      ),
-      male = as.numeric(.data$PopMale) * .persons_per_thousand(),
-      female = as.numeric(.data$PopFemale) * .persons_per_thousand()
-    )
-  if (!is.null(years)) {
-    out <- dplyr::filter(out, .data$year %in% years)
+  loc <- raw[["LocTypeName"]]
+  iso <- raw[["ISO3_code"]]
+  idx <- which(!is.na(loc) & loc == "Country/Area" & !is.na(iso) & iso != "")
+  if (length(idx) == 0L) {
+    return(NULL)
   }
-  out |>
-    tidyr::pivot_longer(
-      c("male", "female"),
-      names_to = "sex",
-      values_to = "population"
-    ) |>
-    dplyr::mutate(sex = dplyr::if_else(.data$sex == "male", "m", "f")) |>
-    dplyr::filter(is.finite(.data$population), .data$population > 0) |>
-    .wpp_resolve_polity(polity_resolution = polity_resolution) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "iso3c",
-      "age_start",
-      "age_span",
-      "sex",
-      "population"
-    ) |>
-    .wpp_drop_unmapped()
+  yr <- as.integer(raw[["Time"]][idx])
+  if (!is.null(years)) {
+    keep_y <- yr %in% years
+    if (!any(keep_y)) {
+      return(NULL)
+    }
+    idx <- idx[keep_y]
+    yr <- yr[keep_y]
+  }
+  scale <- .persons_per_thousand()
+  male <- as.numeric(raw[["PopMale"]][idx]) * scale
+  female <- as.numeric(raw[["PopFemale"]][idx]) * scale
+  ok_m <- is.finite(male) & male > 0
+  ok_f <- is.finite(female) & female > 0
+  has_any <- ok_m | ok_f
+  if (!any(has_any)) {
+    return(NULL)
+  }
+  if (!all(has_any)) {
+    idx <- idx[has_any]
+    yr <- yr[has_any]
+    male <- male[has_any]
+    female <- female[has_any]
+    ok_m <- ok_m[has_any]
+    ok_f <- ok_f[has_any]
+  }
+  iso_v <- as.character(raw[["ISO3_code"]][idx])
+  pol <- .wpp_resolve_polity_vec(iso_v, yr, polity_resolution)
+
+  unmapped <- is.na(pol)
+  if (any(unmapped)) {
+    codes <- sort(unique(iso_v[unmapped]))
+    n_cur <- length(yr)
+    m_clean <- numeric(n_cur)
+    m_clean[ok_m] <- male[ok_m]
+    f_clean <- numeric(n_cur)
+    f_clean[ok_f] <- female[ok_f]
+    tot_unmapped <- sum(m_clean[unmapped]) + sum(f_clean[unmapped])
+    tot_all <- sum(m_clean) + sum(f_clean)
+    share <- tot_unmapped / tot_all
+    cli::cli_inform(c(
+      i = "Dropped {length(codes)} WPP ISO3 code{?s} with no
+           {.field polity_code}: {.val {codes}}.",
+      i = "{round(100 * share, 2)}% of the population in range."
+    ))
+    keep_m <- !unmapped
+    if (!any(keep_m)) {
+      return(NULL)
+    }
+    idx <- idx[keep_m]
+    yr <- yr[keep_m]
+    iso_v <- iso_v[keep_m]
+    pol <- pol[keep_m]
+    male <- male[keep_m]
+    female <- female[keep_m]
+    ok_m <- ok_m[keep_m]
+    ok_f <- ok_f[keep_m]
+  }
+  list(
+    idx = idx,
+    year = yr,
+    polity_code = pol,
+    iso3c = iso_v,
+    male = male,
+    female = female,
+    ok_m = ok_m,
+    ok_f = ok_f
+  )
+}
+
+# WPP publishes population in thousands, male and female in separate columns,
+# and mixes country rows with regional and income-group aggregates. Keep only
+# Country/Area rows carrying an ISO3 code, then pivot the two sex columns long.
+.wpp_parse <- function(
+  raw,
+  years,
+  polity_resolution = c("crosswalk", "polities")
+) {
+  polity_resolution <- rlang::arg_match(polity_resolution)
+  ext <- .wpp_extract_raw(raw, years, polity_resolution)
+  if (is.null(ext)) {
+    return(whep_carry_access(.wpp_empty_age_sex(), raw))
+  }
+  idx <- ext$idx
+  age_start <- as.integer(raw[["AgeGrpStart"]][idx])
+  # The open-ended top group carries a negative or missing span; it is one
+  # year of age for weighting purposes, and the requirement is flat across
+  # adult ages anyway.
+  age_span <- as.integer(raw[["AgeGrpSpan"]][idx])
+  bad_span <- is.na(age_span) | age_span < 1L
+  if (any(bad_span)) {
+    age_span[bad_span] <- 1L
+  }
+
+  n <- length(idx)
+  odd <- seq.int(1L, 2L * n, by = 2L)
+  pop_all <- numeric(2L * n)
+  pop_all[odd] <- ext$male
+  pop_all[odd + 1L] <- ext$female
+  if (all(ext$ok_m) && all(ext$ok_f)) {
+    rep_i <- rep(seq_len(n), each = 2L)
+    out <- tibble::new_tibble(
+      list(
+        year = ext$year[rep_i],
+        polity_code = ext$polity_code[rep_i],
+        iso3c = ext$iso3c[rep_i],
+        age_start = age_start[rep_i],
+        age_span = age_span[rep_i],
+        sex = rep(c("m", "f"), times = n),
+        population = pop_all
+      ),
+      nrow = 2L * n
+    )
+    return(whep_carry_access(out, raw))
+  }
+  keep_i <- logical(2L * n)
+  keep_i[odd] <- ext$ok_m
+  keep_i[odd + 1L] <- ext$ok_f
+  pos <- which(keep_i)
+  src <- (pos + 1L) %/% 2L
+  sex <- ifelse(pos %% 2L == 1L, "m", "f")
+  out <- tibble::new_tibble(
+    list(
+      year = ext$year[src],
+      polity_code = ext$polity_code[src],
+      iso3c = ext$iso3c[src],
+      age_start = age_start[src],
+      age_span = age_span[src],
+      sex = sex,
+      population = pop_all[pos]
+    ),
+    nrow = length(pos)
+  )
+  whep_carry_access(out, raw)
+}
+
+.wpp_parse_total <- function(raw, years, polity_resolution) {
+  ext <- .wpp_extract_raw(raw, years, polity_resolution)
+  if (is.null(ext)) {
+    return(whep_carry_access(.wpp_empty_total(), raw))
+  }
+  n <- length(ext$year)
+  pop_row <- if (all(ext$ok_m) && all(ext$ok_f)) {
+    ext$male + ext$female
+  } else {
+    m_v <- numeric(n)
+    m_v[ext$ok_m] <- ext$male[ext$ok_m]
+    f_v <- numeric(n)
+    f_v[ext$ok_f] <- ext$female[ext$ok_f]
+    m_v + f_v
+  }
+  agg <- data.table::setDT(list(
+    year = ext$year,
+    polity_code = ext$polity_code,
+    iso3c = ext$iso3c,
+    population = pop_row
+  ))[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "iso3c"),
+    .SDcols = "population"
+  ]
+  out <- tibble::new_tibble(
+    list(
+      year = agg$year,
+      polity_code = agg$polity_code,
+      iso3c = agg$iso3c,
+      population = agg$population
+    ),
+    nrow = nrow(agg)
+  )
+  whep_carry_access(out, raw)
 }
 
 # Boundary-1 WPP `(iso3c, year)` -> `polity_code` resolution (#1674, #933).
@@ -224,6 +376,49 @@ read_wpp_population <- function(
 # `.ensure_polity_key()`. Under `polity_resolution = "polities"`, any ISO3
 # still unmapped by `polity_area_crosswalk` (such as `XKX`, `BES`, `SXM`,
 # `GGY`, `IMN`, `JEY`) falls back directly to `whep::polities` by `iso3_code`.
+.wpp_resolve_polity_vec <- function(iso3c, year, polity_resolution) {
+  u_iso <- unique(iso3c)
+  u_yr <- unique(year)
+  n_yr <- length(u_yr)
+  n_grid <- as.double(length(u_iso)) * as.double(n_yr)
+  use_int <- n_grid <= 2e9
+  key <- if (use_int) {
+    (data.table::chmatch(iso3c, u_iso) - 1L) * n_yr + match(year, u_yr)
+  } else {
+    paste(iso3c, year, sep = "\r")
+  }
+  u_key <- unique(key)
+  first_pos <- match(u_key, key)
+  p_iso <- iso3c[first_pos]
+  p_yr <- year[first_pos]
+  pairs <- tibble::new_tibble(
+    list(
+      iso3c = p_iso,
+      year = p_yr,
+      area_code = .iso3c_year_to_area_code(
+        p_iso,
+        p_yr,
+        collapse_pre_split = TRUE
+      )
+    ),
+    nrow = length(u_key)
+  ) |>
+    .ensure_polity_key()
+  pol_u <- pairs$polity_code
+  if (polity_resolution == "polities") {
+    miss <- is.na(pol_u)
+    if (any(miss)) {
+      pol_u[miss] <- .ri3_resolve_iso3_year_polity(p_iso[miss], p_yr[miss])
+    }
+  }
+  if (use_int && n_grid <= 5e6) {
+    lut <- rep(NA_character_, as.integer(n_grid))
+    lut[u_key] <- pol_u
+    return(lut[key])
+  }
+  pol_u[match(key, u_key)]
+}
+
 .wpp_resolve_polity <- function(
   parsed,
   polity_resolution = c("crosswalk", "polities")
@@ -235,32 +430,19 @@ read_wpp_population <- function(
       polity_code = character()
     ))
   }
-  pairs <- dplyr::distinct(parsed, .data$iso3c, .data$year) |>
-    dplyr::mutate(
-      area_code = .iso3c_year_to_area_code(
-        .data$iso3c,
-        .data$year,
-        collapse_pre_split = TRUE
-      )
-    ) |>
-    .ensure_polity_key()
-  if (polity_resolution == "polities") {
-    miss <- is.na(pairs$polity_code)
-    if (any(miss)) {
-      pairs$polity_code[miss] <- .ri3_resolve_iso3_year_polity(
-        pairs$iso3c[miss],
-        pairs$year[miss]
-      )
-    }
+  base <- if (data.table::is.data.table(parsed)) {
+    data.table::copy(parsed)
+  } else {
+    parsed
   }
-  idx <- match(
-    paste(parsed$iso3c, parsed$year, sep = "\r"),
-    paste(pairs$iso3c, pairs$year, sep = "\r")
+  cols <- as.list(base)
+  cols$polity_code <- .wpp_resolve_polity_vec(
+    cols$iso3c,
+    cols$year,
+    polity_resolution
   )
-  dplyr::mutate(
-    parsed,
-    polity_code = pairs$polity_code[idx]
-  )
+  out <- tibble::new_tibble(cols, nrow = nrow(parsed))
+  whep_carry_access(out, parsed)
 }
 
 # An ISO3 code the crosswalk does not resolve to a polity keeps a row with a
@@ -268,25 +450,51 @@ read_wpp_population <- function(
 # group it onto NA and join nothing. Drop it, and name what went, the same way
 # read_population() names its own unresolved codes.
 .wpp_drop_unmapped <- function(parsed) {
-  unmapped <- dplyr::filter(parsed, is.na(.data$polity_code))
-  if (nrow(unmapped) == 0L) {
+  unmapped <- is.na(parsed$polity_code)
+  if (!any(unmapped)) {
     return(parsed)
   }
-  codes <- sort(unique(unmapped$iso3c))
-  share <- sum(unmapped$population) / sum(parsed$population)
+  codes <- sort(unique(parsed$iso3c[unmapped]))
+  share <- sum(parsed$population[unmapped]) / sum(parsed$population)
   cli::cli_inform(c(
     i = "Dropped {length(codes)} WPP ISO3 code{?s} with no
          {.field polity_code}: {.val {codes}}.",
     i = "{round(100 * share, 2)}% of the population in range."
   ))
-  dplyr::filter(parsed, !is.na(.data$polity_code))
+  keep <- which(!unmapped)
+  base <- if (data.table::is.data.table(parsed)) {
+    data.table::copy(parsed)
+  } else {
+    parsed
+  }
+  cols <- lapply(as.list(base), `[`, keep)
+  out <- tibble::new_tibble(cols, nrow = length(keep))
+  whep_carry_access(out, parsed)
 }
 
 .wpp_totals <- function(parsed) {
   keyed <- .ensure_polity_key(parsed)
-  dplyr::summarise(
-    keyed,
-    population = sum(.data$population),
-    .by = c("year", "polity_code", "iso3c")
+  if (nrow(keyed) == 0L) {
+    return(whep_carry_access(.wpp_empty_total(), parsed))
+  }
+  agg <- data.table::setDT(list(
+    year = keyed$year,
+    polity_code = keyed$polity_code,
+    iso3c = keyed$iso3c,
+    population = as.double(keyed$population)
+  ))[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "iso3c"),
+    .SDcols = "population"
+  ]
+  out <- tibble::new_tibble(
+    list(
+      year = agg$year,
+      polity_code = agg$polity_code,
+      iso3c = agg$iso3c,
+      population = agg$population
+    ),
+    nrow = nrow(agg)
   )
+  whep_carry_access(out, parsed)
 }

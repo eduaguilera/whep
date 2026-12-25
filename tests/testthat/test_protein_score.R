@@ -383,3 +383,86 @@ testthat::test_that("build_protein_score runs purely on polity_code with exact p
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that("build_protein_score handles empty, partial AA, data.table, and restricted inputs", {
+  empty_sup <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = integer(0L),
+    protein_t = numeric(0L)
+  )
+  out_empty <- whep::build_protein_score(
+    data = list(
+      protein_supply = empty_sup,
+      digestibility = .ps_table6_digestibility(),
+      amino_acids = .ps_table6_amino_acids(),
+      pattern = .ps_pattern(45, 22, 23, 6.0)
+    )
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_null(attr(out_empty, ".internal.selfref"))
+
+  # Unmatched item preceding matched item and partial AA coverage fallback.
+  partial_aa <- dplyr::filter(
+    .ps_table6_amino_acids(),
+    !(.data$item_cbs_code == 3L & .data$amino_acid == "tryptophan")
+  )
+  sup_mix <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 99L,            50,
+    2010L, "ESP-1800-2025", 1L,             40,
+    2010L, "AUS-1901-2025", 1L,             52,
+    2010L, "AUS-1901-2025", 2L,             22,
+    2010L, "AUS-1901-2025", 3L,             11.9
+  )
+  out_part <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup_mix,
+      digestibility = .ps_table6_digestibility(),
+      amino_acids = partial_aa,
+      pattern = .ps_pattern(45, 22, 23, 6.0)
+    )
+  )
+  testthat::expect_identical(
+    out_part$polity_code,
+    c("ESP-1800-2025", "AUS-1901-2025")
+  )
+
+  # Caller data.table immutability and restricted provenance propagation.
+  dt_sup <- data.table::as.data.table(sup_mix)
+  dt_dig <- data.table::as.data.table(.ps_table6_digestibility())
+  dt_aa <- data.table::as.data.table(.ps_table6_amino_acids())
+  sup_snap <- data.table::copy(dt_sup)
+  dig_snap <- data.table::copy(dt_dig)
+  aa_snap <- data.table::copy(dt_aa)
+  out_dt <- whep::build_protein_score(
+    data = list(
+      protein_supply = dt_sup,
+      digestibility = dt_dig,
+      amino_acids = dt_aa,
+      pattern = .ps_pattern(45, 22, 23, 6.0)
+    )
+  )
+  testthat::expect_identical(dt_sup, sup_snap)
+  testthat::expect_identical(dt_dig, dig_snap)
+  testthat::expect_identical(dt_aa, aa_snap)
+  testthat::expect_identical(
+    out_dt$polity_code,
+    c("ESP-1800-2025", "AUS-1901-2025")
+  )
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  restr_sup <- whep::whep_carry_access(
+    sup_mix,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_restr <- whep::build_protein_score(
+    data = list(
+      protein_supply = restr_sup,
+      digestibility = .ps_table6_digestibility(),
+      amino_acids = .ps_table6_amino_acids(),
+      pattern = .ps_pattern(45, 22, 23, 6.0)
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(out_restr), "restricted")
+})
