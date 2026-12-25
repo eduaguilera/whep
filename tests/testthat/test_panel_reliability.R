@@ -743,3 +743,768 @@ testthat::test_that("pool_sources_precision vectorized buckets and restricted pr
   testthat::expect_identical(serialize(tbl_conv, NULL), snap_conv)
   testthat::expect_identical(serialize(pooled_dt, NULL), snap_pool)
 })
+
+testthat::test_that("estimate_source_reliability covers key coercions, disjoint keys, and invariants", {
+  # Factor-vs-char, char-vs-factor, mismatched factor levels, identical factor
+  # levels, and int-vs-double join keys all match identically
+  a_chr <- tibble::tribble(
+    ~polity, ~year, ~value,
+    "ESP",   2020L, 100,
+    "FRA",   2020L, 200
+  )
+  b_chr <- tibble::tribble(
+    ~polity, ~year, ~value,
+    "FRA",   2020,  210,
+    "ESP",   2020,  105
+  )
+  a_fac <- dplyr::mutate(
+    a_chr,
+    polity = factor(.data$polity, levels = c("ESP", "FRA"))
+  )
+  b_fac_same <- dplyr::mutate(
+    b_chr,
+    polity = factor(.data$polity, levels = c("ESP", "FRA"))
+  )
+  b_fac_diff <- dplyr::mutate(
+    b_chr,
+    polity = factor(.data$polity, levels = c("FRA", "ESP", "ITA"))
+  )
+
+  ref <- whep::estimate_source_reliability(
+    a_chr,
+    b_chr,
+    "value",
+    by = c("polity", "year")
+  )
+  testthat::expect_equal(
+    whep::estimate_source_reliability(
+      a_fac,
+      b_chr,
+      value,
+      by = c("polity", "year")
+    ),
+    ref,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    whep::estimate_source_reliability(
+      a_chr,
+      b_fac_same,
+      value,
+      by = c("polity", "year")
+    ),
+    ref,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    whep::estimate_source_reliability(
+      a_fac,
+      b_fac_same,
+      value,
+      by = c("polity", "year")
+    ),
+    ref,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    whep::estimate_source_reliability(
+      a_fac,
+      b_fac_diff,
+      value,
+      by = c("polity", "year")
+    ),
+    ref,
+    tolerance = 1e-14
+  )
+
+  # Scale invariance: multiplying both sides by c = 37 leaves all metrics equal
+  scaled <- whep::estimate_source_reliability(
+    dplyr::mutate(a_chr, value = .data$value * 37),
+    dplyr::mutate(b_chr, value = .data$value * 37),
+    value,
+    by = c("polity", "year")
+  )
+  testthat::expect_equal(scaled, ref, tolerance = 1e-12)
+
+  # Constant ratio within 1e-4 threshold gives pct_changed = 0; above gives 100
+  tiny_b <- dplyr::mutate(a_chr, value = .data$value * exp(5e-5))
+  r_tiny <- whep::estimate_source_reliability(
+    a_chr,
+    tiny_b,
+    value,
+    by = c("polity", "year")
+  )
+  testthat::expect_equal(r_tiny$pct_changed, 0)
+  testthat::expect_equal(r_tiny$mad_sd, 0)
+
+  # Disjoint positive keys: stratum = NULL -> 1-row n = 0; stratum -> 0 rows
+  disj_a <- tibble::tibble(key = "k1", grp = "g1", value = 100)
+  disj_b <- tibble::tibble(key = "k2", value = 100)
+  r_d0 <- whep::estimate_source_reliability(disj_a, disj_b, value, by = "key")
+  r_ds <- whep::estimate_source_reliability(
+    disj_a,
+    disj_b,
+    value,
+    by = "key",
+    stratum = "grp"
+  )
+  testthat::expect_identical(nrow(r_d0), 1L)
+  testthat::expect_identical(r_d0$n, 0L)
+  testthat::expect_true(is.na(r_d0$rms_log_diff))
+  testthat::expect_identical(nrow(r_ds), 0L)
+  testthat::expect_true("grp" %in% names(r_ds))
+
+  # Strict min_value boundary (> not >=), single matched pair (n = 1), NA
+  # stratum sorted last, multi-column stratum, and stratum subset of by
+  mv_a <- tibble::tribble(
+    ~key, ~tier,       ~sub, ~value,
+    "k1", "t1",        "x",  10,
+    "k2", "t1",        "x",  10.1,
+    "k3", NA_character_, "y",  20
+  )
+  mv_b <- tibble::tribble(
+    ~key, ~value,
+    "k1", 10,
+    "k2", 10.1 * exp(0.5),
+    "k3", 20 * exp(3.0)
+  )
+  r_mv <- whep::estimate_source_reliability(
+    mv_a,
+    mv_b,
+    value,
+    by = "key",
+    stratum = c("tier", "sub"),
+    min_value = 10,
+    cap_log_diff = 1.5
+  )
+  # k1 has value == 10 so excluded by strict > min_value
+  testthat::expect_identical(nrow(r_mv), 2L)
+  testthat::expect_identical(r_mv$tier, c("t1", NA_character_))
+  testthat::expect_identical(r_mv$n, c(1L, 1L))
+  testthat::expect_equal(r_mv$med_log_diff, c(0.5, 3.0), tolerance = 1e-12)
+  testthat::expect_equal(r_mv$mad_sd, c(0, 0), tolerance = 1e-12)
+  testthat::expect_equal(r_mv$rms_log_diff, c(0.5, 1.5), tolerance = 1e-12)
+
+  # Stratum column that is also part of `by`
+  r_sub <- whep::estimate_source_reliability(
+    a_chr,
+    b_chr,
+    value,
+    by = c("polity", "year"),
+    stratum = "polity"
+  )
+  testthat::expect_identical(r_sub$polity, c("ESP", "FRA"))
+  testthat::expect_identical(r_sub$n, c(1L, 1L))
+
+  # Many-to-many join (allow.cartesian = TRUE) counts all Cartesian matches
+  mm_a <- tibble::tibble(key = c("k", "k"), value = c(100, 100))
+  mm_b <- tibble::tibble(key = c("k", "k"), value = c(100, 100))
+  r_mm <- whep::estimate_source_reliability(mm_a, mm_b, value, by = "key")
+  testthat::expect_identical(r_mm$n, 4L)
+})
+
+testthat::test_that("estimate_source_reliability carries restricted provenance on all paths", {
+  pub_a <- tibble::tibble(key = "k1", grp = "g1", value = 100)
+  pub_b <- tibble::tibble(key = "k1", value = 110)
+  rest_b <- whep::whep_carry_access(
+    dplyr::mutate(pub_b, data_access = "restricted")
+  ) |>
+    dplyr::select(-dplyr::all_of("data_access"))
+
+  testthat::expect_false(
+    inherits(
+      whep::estimate_source_reliability(pub_a, pub_b, value, by = "key"),
+      "whep_restricted_tbl"
+    )
+  )
+
+  # data_b restricted propagates on non-stratified and stratified returns
+  r_plain <- whep::estimate_source_reliability(pub_a, rest_b, value, by = "key")
+  r_strat <- whep::estimate_source_reliability(
+    pub_a,
+    rest_b,
+    value,
+    by = "key",
+    stratum = "grp"
+  )
+  testthat::expect_s3_class(r_plain, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_plain), "restricted")
+  testthat::expect_s3_class(r_strat, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_strat), "restricted")
+
+  # Early return: zero rows passing min_value
+  r_zero <- whep::estimate_source_reliability(
+    dplyr::mutate(pub_a, value = 0),
+    rest_b,
+    value,
+    by = "key"
+  )
+  testthat::expect_s3_class(r_zero, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_zero), "restricted")
+
+  # Early return: positive values but disjoint join keys
+  r_disj <- whep::estimate_source_reliability(
+    dplyr::mutate(pub_a, key = "other"),
+    rest_b,
+    value,
+    by = "key",
+    stratum = "grp"
+  )
+  testthat::expect_s3_class(r_disj, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_disj), "restricted")
+})
+
+testthat::test_that("pool_sources_precision covers correlated GLS options, linear, and invariants", {
+  base_df <- tibble::tribble(
+    ~polity, ~year, ~source, ~sd,  ~value,
+    "P1",    2020L, "s1",    0.10, 100,
+    "P1",    2020L, "s2",    0.10, 120,
+    "P2",    2020L, "s1",    0.10, 80,
+    "P2",    2020L, "s2",    0.10, 80,
+    "P3",    2020L, "s1",    0.10, 0,
+    "P3",    2020L, "s2",    0.10, 0
+  )
+  corr_tbl <- tibble::tibble(source_a = "s1", source_b = "s2", rho = 0.6)
+  corr_lst <- list(list(source_a = "s1", source_b = "s2", rho = 0.6))
+
+  # Top-level arg, options$source_correlation, and list input all match
+  r_top <- whep::pool_sources_precision(
+    base_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd"),
+    source_correlation = corr_tbl
+  )
+  r_opt <- whep::pool_sources_precision(
+    base_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd", source_correlation = corr_tbl)
+  )
+  r_lst <- whep::pool_sources_precision(
+    base_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd"),
+    source_correlation = corr_lst
+  )
+  testthat::expect_identical(r_top, r_opt)
+  testthat::expect_identical(r_top, r_lst)
+
+  # Exchangeable k = 2 exact SD inflation: sd * sqrt((1 + rho) / 2)
+  # Equal-value cell P2 stays exact 80 with max_z == 0; all_zero P3 stays 0
+  testthat::expect_equal(
+    r_top$sd_log[1:2],
+    rep(0.10 * sqrt((1 + 0.6) / 2), 2L),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(r_top$value[[2L]], 80, tolerance = 1e-12)
+  testthat::expect_equal(r_top$max_z[[2L]], 0, tolerance = 1e-12)
+  testthat::expect_false(r_top$conflict[[2L]])
+  testthat::expect_equal(r_top$value[[3L]], 0)
+  testthat::expect_equal(r_top$sd_log[[3L]], 0)
+  testthat::expect_equal(r_top$max_z[[3L]], 0)
+
+  # Correlated conflict z-score strictly exceeds independent z-score
+  r_ind <- whep::pool_sources_precision(
+    base_df[base_df$polity == "P1", ],
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd", conflict_z = 1.8)
+  )
+  r_cor <- whep::pool_sources_precision(
+    base_df[base_df$polity == "P1", ],
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd", conflict_z = 1.8),
+    source_correlation = corr_tbl
+  )
+  testthat::expect_false(r_ind$conflict)
+  testthat::expect_true(r_cor$conflict)
+  testthat::expect_gt(r_cor$max_z, r_ind$max_z)
+
+  # All-zero rho matches source_correlation = NULL bit-for-bit
+  r_rho0 <- whep::pool_sources_precision(
+    base_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd"),
+    source_correlation = tibble::tibble(
+      source_a = "s1",
+      source_b = "s2",
+      rho = 0
+    )
+  )
+  r_null <- whep::pool_sources_precision(
+    base_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd")
+  )
+  testthat::expect_identical(r_rho0, r_null)
+
+  # Disjoint correlated pairs (s1,s2) & (s3,s4) when cell has (s1,s3) AND
+  # duplicate source cell (s1,s1) both route via independent mat solve
+  disj_df <- tibble::tribble(
+    ~polity, ~year, ~source, ~sd,  ~value,
+    "A",     2020L, "s1",    0.10, 100,
+    "A",     2020L, "s3",    0.20, 120,
+    "B",     2020L, "s1",    0.10, 100,
+    "B",     2020L, "s1",    0.20, 120
+  )
+  corr_disj <- tibble::tribble(
+    ~source_a, ~source_b, ~rho,
+    "s1",      "s2",      0.5,
+    "s3",      "s4",      0.5
+  )
+  r_dc <- whep::pool_sources_precision(
+    disj_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd"),
+    source_correlation = corr_disj
+  )
+  r_di <- whep::pool_sources_precision(
+    disj_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd")
+  )
+  testthat::expect_equal(r_dc, r_di, tolerance = 1e-12)
+
+  # Linear scale WITH source_correlation on signed values matches matrix GLS
+  lin_df <- tibble::tribble(
+    ~polity, ~year, ~source, ~sd, ~value,
+    "L1",    2020L, "s1",    2,   -20,
+    "L1",    2020L, "s2",    4,   10,
+    "L1",    2020L, "s3",    3,   40
+  )
+  r_lin_c <- whep::pool_sources_precision(
+    lin_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd", scale = "linear"),
+    source_correlation = tibble::tibble(
+      source_a = "s1",
+      source_b = "s2",
+      rho = 0.5
+    )
+  )
+  sig_l <- diag(c(2, 4, 3)) %*%
+    matrix(c(1, 0.5, 0, 0.5, 1, 0, 0, 0, 1), 3L, 3L) %*%
+    diag(c(2, 4, 3))
+  inv1_l <- solve(sig_l, c(1, 1, 1))
+  mu_l <- sum(inv1_l * c(-20, 10, 40)) / sum(inv1_l)
+  sd_l <- 1 / sqrt(sum(inv1_l))
+  testthat::expect_true("sd" %in% names(r_lin_c))
+  testthat::expect_equal(r_lin_c$value, mu_l, tolerance = 1e-12)
+  testthat::expect_equal(r_lin_c$sd, sd_l, tolerance = 1e-12)
+
+  # Negative GLS weight regime (rho > sd_min / sd_max): extrapolates past s1
+  negw_df <- tibble::tribble(
+    ~polity, ~year, ~source, ~sd,  ~value,
+    "N1",    2020L, "s1",    0.05, 100,
+    "N1",    2020L, "s2",    0.20, 140
+  )
+  r_negw <- whep::pool_sources_precision(
+    negw_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd"),
+    source_correlation = tibble::tibble(
+      source_a = "s1",
+      source_b = "s2",
+      rho = 0.8
+    )
+  )
+  sig_n <- diag(c(0.05, 0.20)) %*%
+    matrix(c(1, 0.8, 0.8, 1), 2L, 2L) %*%
+    diag(c(0.05, 0.20))
+  inv_n <- solve(sig_n, c(1, 1))
+  w_n <- inv_n / sum(inv_n)
+  testthat::expect_lt(w_n[[2L]], 0)
+  testthat::expect_equal(
+    r_negw$value,
+    exp(sum(w_n * log(c(100, 140)))),
+    tolerance = 1e-12
+  )
+  testthat::expect_lt(r_negw$value, 100)
+
+  # NA source alongside correlated pair vs literal "NA" source string
+  na_src_df <- tibble::tribble(
+    ~polity, ~year, ~source,       ~sd,  ~value,
+    "C1",    2020L, "s1",          0.10, 100,
+    "C1",    2020L, "s2",          0.10, 120,
+    "C1",    2020L, NA_character_, 0.20, 110,
+    "C2",    2020L, "s1",          0.10, 100,
+    "C2",    2020L, "s2",          0.10, 120,
+    "C2",    2020L, "NA",          0.20, 110
+  )
+  r_nas <- whep::pool_sources_precision(
+    na_src_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd"),
+    source_correlation = tibble::tibble(
+      source_a = "s1",
+      source_b = "s2",
+      rho = 0.5
+    )
+  )
+  testthat::expect_equal(
+    r_nas$value[[1L]],
+    r_nas$value[[2L]],
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(r_nas$sources, c("s1,s2", "NA,s1,s2"))
+
+  # default_source_correlations() integration with equal-SD FBS vintage names
+  fbs_df <- tibble::tribble(
+    ~polity, ~year, ~source,                   ~flag, ~value,
+    "ESP",   2020L, "FAOSTAT_FBS_New",         "E",   100,
+    "ESP",   2020L, "FAOSTAT_FBS_New_rebased", "E",   104,
+    "ESP",   2020L, "FAOSTAT_FBS_Old",         "E",   98
+  )
+  r_fbs_ind <- whep::pool_sources_precision(
+    fbs_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(flag_col = "flag")
+  )
+  r_fbs_cor <- whep::pool_sources_precision(
+    fbs_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(flag_col = "flag"),
+    source_correlation = whep::default_source_correlations()
+  )
+  testthat::expect_true(is.finite(r_fbs_cor$value) && r_fbs_cor$value > 0)
+  testthat::expect_gt(r_fbs_cor$sd_log, r_fbs_ind$sd_log)
+  testthat::expect_lt(r_fbs_cor$sd_log, 0.15)
+})
+
+testthat::test_that("pool_sources_precision covers single-row, all-NA, linear buckets, and custom rel", {
+  # Single-row input + string column names + custom time_col
+  one_df <- tibble::tibble(polity = "P1", yr = 2020L, src = "s1", val = 42)
+  r_one <- whep::pool_sources_precision(
+    one_df,
+    "val",
+    "src",
+    time_col = "yr",
+    .by = "polity"
+  )
+  testthat::expect_identical(nrow(r_one), 1L)
+  testthat::expect_equal(r_one$val, 42)
+  testthat::expect_identical(r_one$n_sources, 1L)
+  testthat::expect_true(is.na(r_one$max_z))
+
+  # All-NA input across multiple cells (length(fin_idx) == 0 early return)
+  all_na <- tibble::tribble(
+    ~polity, ~year, ~source, ~value,
+    "P1",    2020L, "s1",    NA_real_,
+    "P2",    2020L, "s2",    NA_real_
+  )
+  r_allna <- whep::pool_sources_precision(all_na, value, source, .by = "polity")
+  testthat::expect_identical(r_allna$n_sources, c(0L, 0L))
+  testthat::expect_true(all(is.na(r_allna$value)))
+  testthat::expect_true(all(!r_allna$conflict))
+
+  # Inf/NaN ignored as non-finite; all-NA sources -> NA_character_; duplicate
+  # source labels deduplicated in `sources` while `n_sources` counts rows
+  edge_df <- tibble::tribble(
+    ~polity, ~year, ~source,       ~sd,      ~value,
+    "P1",    2020L, "s1",          0.10,     Inf,
+    "P1",    2020L, "s2",          NA_real_, 100,
+    "P2",    2020L, NA_character_, 0.10,     50,
+    "P3",    2020L, NA_character_, 0.10,     50,
+    "P3",    2020L, "s1",          0.10,     55,
+    "P4",    2020L, "s1",          0.10,     80,
+    "P4",    2020L, "s1",          0.10,     84
+  )
+  r_edge <- whep::pool_sources_precision(
+    edge_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd", default_sd = 0.25)
+  )
+  testthat::expect_identical(r_edge$n_sources, c(1L, 1L, 2L, 2L))
+  testthat::expect_equal(r_edge$sd_log[[1L]], 0.25, tolerance = 1e-12)
+  testthat::expect_identical(r_edge$sources, c("s2", NA_character_, "s1", "s1"))
+
+  # Custom reliability with invalid/NA obs_sd_log falls back to default_sd
+  rel_df <- tibble::tribble(
+    ~year, ~source, ~flag, ~value,
+    2020L, "s1",    "OK",  100,
+    2020L, "s2",    "BAD", 100,
+    2020L, "s3",    "MISS", 100
+  )
+  rel_custom <- tibble::tribble(
+    ~flag,  ~obs_sd_log,
+    "OK",   0.05,
+    "BAD",  -0.1,
+    "MISS", NA_real_
+  )
+  r_rel <- whep::pool_sources_precision(
+    rel_df,
+    value,
+    source,
+    options = list(
+      flag_col = "flag",
+      reliability = rel_custom,
+      default_sd = 0.20
+    )
+  )
+  exp_sd <- 1 / sqrt(1 / 0.05^2 + 1 / 0.20^2 + 1 / 0.20^2)
+  testthat::expect_equal(r_rel$sd_log, exp_sd, tolerance = 1e-12)
+
+  # Linear scale across k = 1, 2, 3, 4, 5 sources: exact sd < min(sd_i) for k>=2
+  lin_k <- tibble::tribble(
+    ~polity, ~year, ~source, ~sd, ~value,
+    "K1",    2020L, "s1",    2,   10,
+    "K2",    2020L, "s1",    2,   10,
+    "K2",    2020L, "s2",    3,   20,
+    "K3",    2020L, "s1",    2,   10,
+    "K3",    2020L, "s2",    3,   20,
+    "K3",    2020L, "s3",    4,   30,
+    "K4",    2020L, "s1",    2,   10,
+    "K4",    2020L, "s2",    3,   20,
+    "K4",    2020L, "s3",    4,   30,
+    "K4",    2020L, "s4",    5,   40,
+    "K5",    2020L, "s1",    2,   10,
+    "K5",    2020L, "s2",    3,   20,
+    "K5",    2020L, "s3",    4,   30,
+    "K5",    2020L, "s4",    5,   40,
+    "K5",    2020L, "s5",    6,   50
+  )
+  r_lk <- whep::pool_sources_precision(
+    lin_k,
+    value,
+    source,
+    .by = "polity",
+    options = list(sd_col = "sd", scale = "linear")
+  )
+  testthat::expect_identical(r_lk$n_sources, c(1L, 2L, 3L, 4L, 5L))
+  testthat::expect_true(all(r_lk$sd[2:5] < 2))
+  k5 <- lin_k[lin_k$polity == "K5", ]
+  w5 <- 1 / (k5$sd^2)
+  dy5 <- abs(outer(k5$value, k5$value, "-"))
+  ds5 <- sqrt(outer(k5$sd^2, k5$sd^2, "+"))
+  testthat::expect_equal(
+    r_lk$value[[5L]],
+    sum(w5 * k5$value) / sum(w5),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(r_lk$sd[[5L]], 1 / sqrt(sum(w5)), tolerance = 1e-12)
+  testthat::expect_equal(
+    r_lk$max_z[[5L]],
+    max((dy5 / ds5)[upper.tri(dy5)]),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("estimate_source_reliability and pool_sources_precision reject bad inputs", {
+  df_rel <- tibble::tibble(id = 1:2, grp = c("a", "b"), value = c(10, 20))
+
+  # estimate_source_reliability guards
+  testthat::expect_error(
+    whep::estimate_source_reliability("bad", df_rel, value, by = "id"),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::estimate_source_reliability(df_rel, "bad", value, by = "id"),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::estimate_source_reliability(df_rel, df_rel, NULL, by = "id"),
+    "column name"
+  )
+  testthat::expect_error(
+    whep::estimate_source_reliability(
+      df_rel,
+      dplyr::rename(df_rel, other = "value"),
+      value,
+      by = "id"
+    ),
+    "not found"
+  )
+  testthat::expect_error(
+    whep::estimate_source_reliability(df_rel, df_rel, value, by = character(0)),
+    "non-empty"
+  )
+  testthat::expect_error(
+    whep::estimate_source_reliability(
+      df_rel,
+      dplyr::rename(df_rel, id2 = "id"),
+      value,
+      by = "id"
+    ),
+    "not found"
+  )
+  testthat::expect_error(
+    whep::estimate_source_reliability(
+      df_rel,
+      df_rel,
+      value,
+      by = "id",
+      stratum = character(0)
+    ),
+    "non-empty"
+  )
+  testthat::expect_error(
+    whep::estimate_source_reliability(
+      df_rel,
+      df_rel,
+      value,
+      by = "id",
+      min_value = Inf
+    ),
+    "finite"
+  )
+  testthat::expect_error(
+    whep::estimate_source_reliability(
+      df_rel,
+      df_rel,
+      value,
+      by = "id",
+      cap_log_diff = NA_real_
+    ),
+    "numeric"
+  )
+
+  # pool_sources_precision guards including source_correlation classes
+  df_p <- tibble::tribble(
+    ~polity, ~year, ~source, ~sd,  ~value,
+    "P1",    2020L, "s1",    0.10, 100,
+    "P1",    2020L, "s2",    0.10, 110
+  )
+  corr_ok <- tibble::tibble(source_a = "s1", source_b = "s2", rho = 0.5)
+
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      df_p,
+      value,
+      source,
+      .by = "polity",
+      options = list(source_correlation = corr_ok),
+      source_correlation = corr_ok
+    ),
+    class = "whep_source_correlation_error"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      df_p,
+      value,
+      source,
+      .by = "polity",
+      source_correlation = tibble::tibble(
+        source_a = "s1",
+        source_b = "s2",
+        rho = 1.0
+      )
+    ),
+    class = "whep_source_correlation_range_error"
+  )
+  # Duplicate correlated source (s1, s1, s2) with rho = 0.8 has min eig < 0
+  dup_corr_df <- tibble::tribble(
+    ~polity, ~year, ~source, ~sd,  ~value,
+    "P1",    2020L, "s1",    0.10, 100,
+    "P1",    2020L, "s1",    0.10, 102,
+    "P1",    2020L, "s2",    0.10, 105
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      dup_corr_df,
+      value,
+      source,
+      .by = "polity",
+      options = list(sd_col = "sd"),
+      source_correlation = tibble::tibble(
+        source_a = "s1",
+        source_b = "s2",
+        rho = 0.8
+      )
+    ),
+    class = "whep_source_correlation_npd_error"
+  )
+
+  testthat::expect_error(
+    whep::pool_sources_precision("bad", value, source),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(df_p, value, source, .by = c("")),
+    "character"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(df_p, value, missing_src),
+    "not found"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      df_p,
+      value,
+      source,
+      options = list(sd_col = "missing_sd")
+    ),
+    "sd_col"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      df_p,
+      value,
+      source,
+      options = list(flag_col = "missing_flag")
+    ),
+    "flag_col"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      df_p,
+      value,
+      source,
+      options = list(conflict_z = 0)
+    ),
+    "range"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      df_p,
+      value,
+      source,
+      options = list(default_sd = -0.1)
+    ),
+    "range"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      df_p,
+      value,
+      source,
+      options = list(reliability = tibble::tibble(flag = "A"))
+    ),
+    "obs_sd_log"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(df_p, value, source, options = list(1L)),
+    "named"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(df_p, value, source, options = "bad"),
+    "named list"
+  )
+})
