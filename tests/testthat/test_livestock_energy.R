@@ -862,3 +862,251 @@ testthat::test_that("estimate_energy_demand runs natively on polity_code with pa
     class = "whep_invalid_polity_key"
   )
 })
+
+# .get_general_species(): anchored word boundaries (whep#1937) -----------------
+
+testthat::test_that(".get_general_species() blocks false substring collisions", {
+  canon <- c(
+    "Cattle",
+    "Buffalo",
+    "Sheep",
+    "Goats",
+    "Swine",
+    "Poultry",
+    "Horses",
+    "Camels",
+    "Camelids, other",
+    "Mules and Asses"
+  )
+
+  pigeon_labels <- c(
+    "Pigeons and other birds",
+    "Pigeons",
+    "Meat of pigeons",
+    "Meat of pigeons and other birds n.e.c., fresh, chilled or frozen",
+    "Pigeon peas, dry",
+    "Pigment"
+  )
+  pigeon_mapped <- whep:::.get_general_species(pigeon_labels)
+  testthat::expect_false(any(pigeon_mapped == "Swine"))
+  testthat::expect_identical(pigeon_mapped, pigeon_labels)
+
+  false_hits <- c(
+    pigeon_labels,
+    "Cassava",
+    "Cassava and products",
+    "Cassava, fresh",
+    "Grass",
+    "Grasses",
+    "Grassland",
+    "Ryegrass",
+    "Switchgrass",
+    "Molasses",
+    "Sugarcane bagasse",
+    "Potassium carbonate",
+    "Mullet",
+    "Gooseberries",
+    "VEZA HENO PROMEDIO",
+    "Kitchen",
+    "Athens",
+    "beusen_arrhenius_factor",
+    "Duckweed",
+    "Geoduck",
+    "Horseradish",
+    "Scapegoat",
+    "Camelina",
+    "Camellia",
+    "Hedgehog",
+    "Warthog",
+    "Groundhog",
+    "Mahogany",
+    "Sheep_goats"
+  )
+
+  for (mode in c("legacy_camels", "distinct")) {
+    mapped <- whep:::.get_general_species(false_hits, camelid_mapping = mode)
+    testthat::expect_false(any(mapped %in% canon))
+    testthat::expect_identical(mapped, false_hits)
+  }
+
+  # Downstream estimate_energy_demand() must not route pigeons to Swine.
+  pigeon_energy <- tibble::tibble(
+    species = "Pigeons and other birds",
+    cohort = "All",
+    weight = 0.4,
+    diet_quality = "High",
+    heads = 100
+  ) |>
+    estimate_energy_demand()
+  testthat::expect_identical(
+    pigeon_energy$species_gen,
+    "Pigeons and other birds"
+  )
+  testthat::expect_equal(pigeon_energy$weight_gain_kg_day, 0)
+})
+
+testthat::test_that(".get_general_species() preserves legitimate species forms", {
+  expected_legacy <- c(
+    "Cattle" = "Cattle",
+    "Cattle, dairy" = "Cattle",
+    "Cattle, non-dairy" = "Cattle",
+    "Dairy Cattle" = "Cattle",
+    "Beef cattle" = "Cattle",
+    "Other Cattle" = "Cattle",
+    "Buffalo" = "Buffalo",
+    "Buffaloes" = "Buffalo",
+    "Buffalos" = "Buffalo",
+    "Sheep" = "Sheep",
+    "Goat" = "Goats",
+    "Goats" = "Goats",
+    "Mutton & Goat Meat" = "Goats",
+    "Pig" = "Swine",
+    "Pigs" = "Swine",
+    "Pigmeat" = "Swine",
+    "Pig meat" = "Swine",
+    "Swine" = "Swine",
+    "Swine, market" = "Swine",
+    "Swine, breeding" = "Swine",
+    "Hog" = "Swine",
+    "Hogs" = "Swine",
+    "Poultry" = "Poultry",
+    "Chicken" = "Poultry",
+    "Chickens" = "Poultry",
+    "Chickens, broilers" = "Poultry",
+    "Chickens, layers" = "Poultry",
+    "Hen" = "Poultry",
+    "Hens" = "Poultry",
+    "Hen eggs in shell, fresh" = "Poultry",
+    "Chicken, Hens >/= 1 yr" = "Poultry",
+    "Duck" = "Poultry",
+    "Ducks" = "Poultry",
+    "Geese" = "Poultry",
+    "Goose" = "Poultry",
+    "Turkey" = "Poultry",
+    "Turkeys" = "Poultry",
+    "Horse" = "Horses",
+    "Horses" = "Horses",
+    "Camel" = "Camels",
+    "Camels" = "Camels",
+    "Camelids, other" = "Camels",
+    "Camelids other" = "Camels",
+    "Camelids_other" = "Camels",
+    "Mule" = "Mules and Asses",
+    "Mules" = "Mules and Asses",
+    "Ass" = "Mules and Asses",
+    "Asses" = "Mules and Asses",
+    "Donkey" = "Mules and Asses",
+    "Donkeys" = "Mules and Asses",
+    "Mules and Asses" = "Mules and Asses",
+    "Donkeys_mules" = "Mules and Asses",
+    "Meat of mules, fresh or chilled" = "Mules and Asses",
+    "Meat of asses, fresh or chilled" = "Mules and Asses",
+    "Rabbits and hares" = "Rabbits and hares",
+    "Rodents, other" = "Rodents, other",
+    "Llamas" = "Llamas",
+    "Bees" = "Bees",
+    "Game" = "Game"
+  )
+
+  testthat::expect_identical(
+    whep:::.get_general_species(names(expected_legacy)),
+    unname(expected_legacy)
+  )
+
+  expected_distinct <- expected_legacy
+  camelid_keys <- c("Camelids, other", "Camelids other", "Camelids_other")
+  expected_distinct[camelid_keys] <- "Camelids, other"
+  testthat::expect_identical(
+    whep:::.get_general_species(
+      names(expected_distinct),
+      camelid_mapping = "distinct"
+    ),
+    unname(expected_distinct)
+  )
+
+  testthat::expect_identical(
+    whep:::.get_general_species(c("Cattle", NA_character_, "Pigs")),
+    c("Cattle", NA_character_, "Swine")
+  )
+  testthat::expect_identical(
+    whep:::.get_general_species(
+      c("Camelids, other", NA_character_),
+      camelid_mapping = "distinct"
+    ),
+    c("Camelids, other", NA_character_)
+  )
+})
+
+testthat::test_that(".get_general_species() passes package-wide vocabulary invariant", {
+  canon <- c(
+    "Cattle",
+    "Buffalo",
+    "Sheep",
+    "Goats",
+    "Swine",
+    "Poultry",
+    "Horses",
+    "Camels",
+    "Camelids, other",
+    "Mules and Asses"
+  )
+  pkg_labels <- unique(stats::na.omit(c(
+    whep::items_full$item_cbs,
+    whep::items_full$proc,
+    whep::items_full$Name_biomass,
+    whep::items_full$FEDNA,
+    whep::items_prod$item_prod_name,
+    whep::animals_codes$item_cbs,
+    whep::animals_codes$Livestock_name,
+    whep::biomass_coefs$Name_biomass,
+    whep::gleam_dressing_percentages$species,
+    whep::ipcc_n_excretion_tier1$category,
+    whep::ipcc_n_excretion_tier1$ipcc_category
+  )))
+
+  suspect <- pkg_labels[grepl(
+    "(?i)pigeon|pigment|gooseberr|cassava|grass|molass|bagass|potassium|heno",
+    pkg_labels,
+    perl = TRUE
+  )]
+  testthat::expect_gt(length(suspect), 0L)
+  for (mode in c("legacy_camels", "distinct")) {
+    mapped <- whep:::.get_general_species(suspect, camelid_mapping = mode)
+    testthat::expect_false(any(mapped %in% canon))
+    testthat::expect_identical(mapped, suspect)
+  }
+
+  # All 22 animals_codes$item_cbs entries keep exact canonical mapping.
+  ac <- whep::animals_codes$item_cbs
+  expected_ac <- c(
+    "Animals live nes",
+    "Mules and Asses",
+    "Buffalo",
+    "Camels",
+    "Camels",
+    "Cattle",
+    "Cattle",
+    "Poultry",
+    "Poultry",
+    "Poultry",
+    "Goats",
+    "Horses",
+    "Mules and Asses",
+    "Swine",
+    "Swine",
+    "Rabbits and hares",
+    "Rodents, other",
+    "Sheep",
+    "Poultry",
+    "Poultry",
+    "Bees",
+    "Game"
+  )
+  testthat::expect_identical(whep:::.get_general_species(ac), expected_ac)
+  expected_ac_dist <- expected_ac
+  expected_ac_dist[ac == "Camelids, other"] <- "Camelids, other"
+  testthat::expect_identical(
+    whep:::.get_general_species(ac, camelid_mapping = "distinct"),
+    expected_ac_dist
+  )
+})
