@@ -350,7 +350,7 @@ build_n_loss_drivers <- function(
   }
   .nld_check_row_values(rows)
   geo_val <- .nld_polity_values(rows, "rows")
-  tibble::as_tibble(rows) |>
+  tibble::new_tibble(.subset(rows, names(rows)), nrow = nrow(rows)) |>
     dplyr::mutate(
       .lon = round(as.numeric(.data$lon), 2),
       .lat = round(as.numeric(.data$lat), 2),
@@ -361,13 +361,16 @@ build_n_loss_drivers <- function(
 }
 
 .nld_check_row_values <- function(rows) {
-  incomplete <- !stats::complete.cases(rows[c("lon", "lat", "year")])
+  lon <- suppressWarnings(as.numeric(rows$lon))
+  lat <- suppressWarnings(as.numeric(rows$lat))
+  year <- suppressWarnings(as.numeric(rows$year))
+  incomplete <- !is.finite(lon) | !is.finite(lat) | !is.finite(year)
   bad_regime <- !rows$water_regime %in% c("rainfed", "irrigated")
   if (any(incomplete) || any(bad_regime)) {
     cli::cli_abort(
       c(
-        "{.arg rows} has {sum(incomplete)} row{?s} without a cell or year and
-         {sum(bad_regime)} without a valid {.field water_regime}.",
+        "{.arg rows} has {sum(incomplete)} row{?s} without a finite cell or
+         year and {sum(bad_regime)} without a valid {.field water_regime}.",
         i = "Expected {.val rainfed} or {.val irrigated}."
       ),
       class = "whep_n_loss_drivers_rows"
@@ -427,13 +430,13 @@ build_n_loss_drivers <- function(
 # N is never read as none.
 .nld_key_n <- function(rows, cols) {
   if (!rlang::has_name(rows, "n_input_t")) {
-    dt <- data.table::setDT(as.list(rows[cols]))
+    dt <- data.table::setDT(.subset(rows, cols))
     u <- unique(dt)
     out <- tibble::new_tibble(as.list(u), nrow = nrow(u))
     out$.n_input_t <- rep(NA_real_, nrow(u))
     return(whep_carry_access(out, rows))
   }
-  dt <- data.table::setDT(as.list(rows[c(cols, "n_input_t")]))
+  dt <- data.table::setDT(.subset(rows, c(cols, "n_input_t")))
   agg <- dt[, lapply(.SD, max), .SDcols = "n_input_t", by = cols]
   data.table::setnames(agg, "n_input_t", ".n_input_t")
   out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
@@ -592,17 +595,20 @@ build_n_loss_drivers <- function(
 .nld_tables <- function(drivers, rows, leaching, method) {
   key <- .nld_key()
   loss_cols <- .nld_loss_cols()
-  drv_sub <- drivers[c(key, loss_cols)]
+  drv_sub <- tibble::new_tibble(
+    .subset(drivers, c(key, loss_cols)),
+    nrow = nrow(drivers)
+  )
   if (rlang::has_name(rows, "fert_type")) {
     keep <- !is.na(rows$fert_type)
     lk_cols <- c(key, "fert_type")
     if (any(keep)) {
-      dt_lk <- data.table::setDT(as.list(rows[keep, lk_cols, drop = FALSE]))
+      dt_lk <- data.table::setDT(lapply(.subset(rows, lk_cols), \(v) v[keep]))
       u_lk <- unique(dt_lk)
       loss_keys <- tibble::new_tibble(as.list(u_lk), nrow = nrow(u_lk))
     } else {
       loss_keys <- tibble::new_tibble(
-        lapply(rows[lk_cols], \(v) v[integer(0L)]),
+        lapply(.subset(rows, lk_cols), \(v) v[integer(0L)]),
         nrow = 0L
       )
     }
@@ -613,15 +619,15 @@ build_n_loss_drivers <- function(
     n_ft <- length(fts)
     idx <- rep(seq_len(n_drv), each = n_ft)
     out_list <- c(
-      lapply(drv_sub[key], \(v) v[idx]),
+      lapply(.subset(drv_sub, key), \(v) v[idx]),
       list(fert_type = rep(fts, times = n_drv)),
-      lapply(drv_sub[loss_cols], \(v) v[idx])
+      lapply(.subset(drv_sub, loss_cols), \(v) v[idx])
     )
     n_balance_drivers <- tibble::new_tibble(out_list, nrow = n_drv * n_ft)
   }
   leach_cols <- c(key, .nld_leaching_cols(method))
   n_balance_leaching_drivers <- tibble::new_tibble(
-    as.list(leaching[leach_cols]),
+    .subset(leaching, leach_cols),
     nrow = nrow(leaching)
   )
   list(
@@ -639,26 +645,25 @@ build_n_loss_drivers <- function(
 .nld_left_join <- function(x, y, by) {
   n_x <- nrow(x)
   add_cols <- setdiff(names(y), by)
+  out <- tibble::new_tibble(.subset(x, names(x)), nrow = n_x)
   if (n_x == 0L) {
-    out <- x
     for (col in add_cols) {
       out[[col]] <- y[[col]][integer(0L)]
     }
     return(whep_carry_access(out, x, y))
   }
-  dt_y <- data.table::setDT(as.list(y[by]))
+  dt_y <- data.table::setDT(.subset(y, by))
   if (nrow(dt_y) > 0L && anyDuplicated(dt_y, by = by) > 0L) {
     cli::cli_abort(
       "Duplicate join keys in many-to-one join on {.field {by}}."
     )
   }
-  dt_x <- data.table::setDT(as.list(x[by]))
+  dt_x <- data.table::setDT(.subset(x, by))
   idx <- if (nrow(dt_y) == 0L) {
     rep(NA_integer_, n_x)
   } else {
     dt_y[dt_x, on = by, which = TRUE]
   }
-  out <- x
   for (col in add_cols) {
     out[[col]] <- y[[col]][idx]
   }

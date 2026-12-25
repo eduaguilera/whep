@@ -1203,3 +1203,162 @@ testthat::test_that("edge cases: 0-row, NA heads/GE, duplicate keys, missing GE 
   r_t2 <- whep::calculate_enteric_ch4(t2_r, tier = 2)
   testthat::expect_identical(whep::whep_data_access(r_t2), "restricted")
 })
+
+# Regression tests for mechanical bugs (W679 Bugs 15-19) ---------------------
+
+testthat::test_that("Tier 1 enteric preserves NA species without dropping, crashing, or shifting EFs", {
+  # Bug 15 HIGH SEVERITY: mixed fallback with NA species must NOT shift Buffalo
+  # EF = 55 onto Chickens, layers or warn on replacement length mismatch.
+  mixed_na <- tibble::tribble(
+    ~species,           ~heads, ~iso3,
+    "Buffalo",          10,     "USA",
+    NA_character_,      20,     "DEU",
+    "Chickens, layers", 30,     "DEU"
+  )
+  testthat::expect_no_warning(
+    res_19 <- whep::calculate_enteric_ch4(mixed_na, tier = 1)
+  )
+  testthat::expect_identical(nrow(res_19), 3L)
+  testthat::expect_equal(res_19$enteric_ef_kgch4[c(1L, 3L)], c(55, 0))
+  testthat::expect_true(is.na(res_19$enteric_ef_kgch4[[2L]]))
+  testthat::expect_equal(res_19$enteric_ch4_tier1[c(1L, 3L)], c(550, 0))
+  testthat::expect_true(is.na(res_19$enteric_ch4_tier1[[2L]]))
+
+  # Single NA species row under ipcc_2019 and as_shipped must not crash or drop
+  one_na <- tibble::tibble(
+    species = NA_character_,
+    heads = 20,
+    iso3 = "DEU"
+  )
+  testthat::expect_no_warning(
+    res_one_19 <- whep::calculate_enteric_ch4(one_na, tier = 1)
+  )
+  testthat::expect_identical(nrow(res_one_19), 1L)
+  testthat::expect_true(is.na(res_one_19$enteric_ef_kgch4))
+  testthat::expect_true(is.na(res_one_19$enteric_ch4_tier1))
+
+  testthat::expect_no_warning(
+    res_one_sh <- whep::calculate_enteric_ch4(
+      one_na,
+      tier = 1,
+      options = list(enteric_ef_source = "as_shipped")
+    )
+  )
+  testthat::expect_identical(nrow(res_one_sh), 1L)
+  testthat::expect_true(is.na(res_one_sh$enteric_ef_kgch4))
+  testthat::expect_true(is.na(res_one_sh$enteric_ch4_tier1))
+
+  # as_shipped with cattle + NA + non-cattle keeps all 3 rows in order
+  ship_na <- tibble::tribble(
+    ~species,       ~heads, ~iso3,
+    "Dairy Cattle", 10,     "DEU",
+    NA_character_,  20,     "DEU",
+    "Sheep",        30,     "DEU"
+  )
+  testthat::expect_no_warning(
+    res_sh_na <- whep::calculate_enteric_ch4(
+      ship_na,
+      tier = 1,
+      options = list(enteric_ef_source = "as_shipped")
+    )
+  )
+  testthat::expect_identical(nrow(res_sh_na), 3L)
+  testthat::expect_equal(res_sh_na$enteric_ef_kgch4[c(1L, 3L)], c(117, 8))
+  testthat::expect_true(is.na(res_sh_na$enteric_ef_kgch4[[2L]]))
+})
+
+testthat::test_that("0-row as_shipped Tier 1 keeps enteric_ef_kgch4 with zero warnings", {
+  r_tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  empty_t1 <- whep::whep_carry_access(
+    tibble::tibble(
+      species = character(),
+      heads = numeric(),
+      polity_code = character()
+    ),
+    r_tag
+  )
+  testthat::expect_no_warning(
+    out_sh <- whep::calculate_enteric_ch4(
+      empty_t1,
+      tier = 1,
+      options = list(enteric_ef_source = "as_shipped")
+    )
+  )
+  testthat::expect_identical(nrow(out_sh), 0L)
+  testthat::expect_true("enteric_ef_kgch4" %in% names(out_sh))
+  testthat::expect_identical(out_sh$enteric_ef_kgch4, numeric(0L))
+  testthat::expect_identical(out_sh$enteric_ch4_tier1, numeric(0L))
+  testthat::expect_identical(whep::whep_data_access(out_sh), "restricted")
+})
+
+testthat::test_that("as_shipped Tier 1 preserves interleaved cattle and non-cattle row order", {
+  interleaved <- tibble::tribble(
+    ~id, ~species,       ~heads, ~iso3,
+    1L,  "Sheep",        10,     "DEU",
+    2L,  "Dairy Cattle", 20,     "DEU",
+    3L,  "Horses",       30,     "DEU",
+    4L,  "Beef Cattle",  40,     "DEU"
+  )
+  res_sh <- whep::calculate_enteric_ch4(
+    interleaved,
+    tier = 1,
+    options = list(enteric_ef_source = "as_shipped")
+  )
+  testthat::expect_identical(res_sh$id, c(1L, 2L, 3L, 4L))
+  testthat::expect_equal(res_sh$enteric_ef_kgch4, c(8, 117, 18, 57))
+  testthat::expect_equal(
+    res_sh$enteric_ch4_tier1,
+    res_sh$heads * res_sh$enteric_ef_kgch4
+  )
+})
+
+testthat::test_that(".join_ym falls back to diet_quality for Feedlot species lacking a Feedlot row", {
+  feedlot_non_cs <- tibble::tibble(
+    species = c("Buffalo", "Goats", "Camels", "Beef Cattle", "Sheep"),
+    diet_quality = c("Medium", "Medium", "Low", "High", "Medium"),
+    system = rep("Feedlot", 5L),
+    gross_energy = c(200, 25, 120, 150, 25),
+    heads = c(10, 10, 10, 10, 10)
+  )
+  testthat::expect_no_warning(
+    res <- whep:::.calc_enteric_ch4_tier2(feedlot_non_cs)
+  )
+  testthat::expect_equal(res$ym_factor, c(6.5, 5.5, 5.0, 3.0, 6.7))
+  testthat::expect_true(all(
+    is.finite(res$enteric_ch4_tier2) & res$enteric_ch4_tier2 > 0
+  ))
+})
+
+testthat::test_that("mixed covered and uncovered Tier 2 runs preserve restricted provenance", {
+  r_tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  mixed_r <- whep::whep_carry_access(
+    tibble::tibble(
+      species = c("Dairy Cattle", "Horses"),
+      cohort = c("Adult Female", "Adult"),
+      weight = c(600, 400),
+      milk_yield_kg_day = c(20, 0),
+      fat_percent = c(4, NA_real_),
+      diet_quality = c("High", "Medium"),
+      heads = c(100, 50),
+      polity_code = c("DEU-1990-2025", "DEU-1990-2025")
+    ),
+    r_tag
+  )
+
+  out_ent <- suppressMessages(whep::calculate_enteric_ch4(mixed_r, tier = 2))
+  testthat::expect_identical(whep::whep_data_access(out_ent), "restricted")
+  testthat::expect_true(inherits(out_ent, "whep_restricted_tbl"))
+  testthat::expect_null(attr(out_ent, ".internal.selfref"))
+
+  out_all <- suppressMessages(whep::calculate_livestock_emissions(
+    mixed_r,
+    tier = 2
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_all), "restricted")
+  testthat::expect_true(inherits(out_all, "whep_restricted_tbl"))
+  testthat::expect_null(attr(out_all, ".internal.selfref"))
+})
