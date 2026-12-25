@@ -1126,3 +1126,38 @@ test_that("legacy area_code spanning a polity split resolves per historical poli
   starts <- dplyr::filter(res$seams, seam_kind == "start")
   expect_equal(sort(starts$seam_year), c(1989L, 1990L))
 })
+
+test_that("resolve_admin_shares preserves restricted provenance and handles multi-value coverage without selfref leak", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  base_rows <- two_units(
+    "Eurostat_apro_cpshr",
+    1L,
+    "admin1",
+    c(2000L, 2001L),
+    nuts = "2021"
+  )
+  # Mixed grain and nuts_version within one candidate group exercises the
+  # multi-value coverage collapse branch.
+  mixed <- base_rows
+  mixed$grain[2L] <- "admin2"
+  mixed$nuts_version[2L] <- "2016"
+
+  res_plain <- suppressWarnings(whep::resolve_admin_shares(mixed))
+  for (nm in names(res_plain)) {
+    expect_null(attr(res_plain[[nm]], ".internal.selfref"))
+    expect_equal(whep::whep_data_access(res_plain[[nm]]), "unknown")
+  }
+  expect_equal(res_plain$coverage$resolved_grain[[1L]], "admin1|admin2")
+  expect_equal(res_plain$coverage$resolved_nuts_version[[1L]], "2016|2021")
+
+  res_restricted <- suppressWarnings(
+    whep::resolve_admin_shares(mark_res(mixed))
+  )
+  for (nm in names(res_restricted)) {
+    expect_null(attr(res_restricted[[nm]], ".internal.selfref"))
+    expect_equal(whep::whep_data_access(res_restricted[[nm]]), "restricted")
+  }
+})

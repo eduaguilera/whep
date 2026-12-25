@@ -225,8 +225,11 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 # it names none, either because the label is a public product, which
 # belongs to no family, or because it is not declared at all.
 .admin_family_of <- function(labels) {
-  named <- .admin_source_of(labels)
-  named[!.admin_registry_is_family(labels)] <- NA_character_
+  reg <- .admin_source_registry()
+  idx <- .admin_registry_match(labels)
+  named <- reg$source[idx]
+  is_fam <- reg$is_family[idx]
+  named[is.na(is_fam) | !is_fam] <- NA_character_
   named
 }
 
@@ -494,6 +497,15 @@ read_admin_family <- function(families = NULL, example = FALSE) {
   measure <- .admin_family_measure(alias)
   x <- rows[[measure]]
   upper <- if (measure == "share") 1 else Inf
+  if (is.numeric(x)) {
+    has_bad <- any(is.nan(x)) ||
+      any(is.infinite(x)) ||
+      any(x < 0, na.rm = TRUE) ||
+      (measure == "share" && any(x > 1, na.rm = TRUE))
+    if (!has_bad) {
+      return(rows)
+    }
+  }
   # `is.nan(x)` is tested on its own because `is.na(NaN)` is TRUE, so a
   # `!is.na(x)` guard alone lets a 0/0 artefact through as though it were a
   # missing measurement -- the same laundering this file refuses at the
@@ -761,9 +773,20 @@ read_admin_shares <- function(example = FALSE) {
   .abort_measureless_admin_rows(rows, arg = "admin-shares")
   .abort_itemless_admin_rows(rows, arg = "admin-shares")
   .admin_shares_check_identity(rows)
-  .admin_shares_check_declared(rows)
-  .admin_shares_check_consent(rows, manifest)
-  .admin_shares_check_measure(rows)
+  u_src <- unique(rows$source)
+  .admin_shares_check_declared(rows, .u_src = u_src)
+  .admin_shares_check_consent(
+    rows,
+    manifest,
+    .declared_checked = TRUE,
+    .u_src = u_src
+  )
+  .admin_shares_check_measure(
+    rows,
+    .declared_checked = TRUE,
+    .identity_checked = TRUE,
+    .u_src = u_src
+  )
   rows
 }
 
@@ -796,7 +819,8 @@ read_admin_shares <- function(example = FALSE) {
 # both columns before it, so an undeclared label in either one is refused
 # whether or not the two agree.
 .admin_families_named <- function(rows) {
-  named <- .admin_family_of(.admin_column(rows, "source", NA_character_))
+  src <- .admin_column(rows, "source", NA_character_)
+  named <- .admin_family_of(unique(src))
   intersect(.admin_family_aliases(), named)
 }
 
@@ -804,19 +828,29 @@ read_admin_shares <- function(example = FALSE) {
 # this rule is about the producer named and not about the spelling, which
 # the family rules judge on their own.
 .admin_shares_check_identity <- function(rows) {
-  split <- .admin_label_canonical(rows$source) !=
-    .admin_label_canonical(rows$source_id)
-  split <- !is.na(split) & split
-  if (!any(split)) {
+  src <- rows$source
+  sid <- rows$source_id
+  if (identical(src, sid)) {
+    return(invisible(NULL))
+  }
+  same <- src == sid
+  if (!anyNA(same) && all(same)) {
+    return(invisible(NULL))
+  }
+  diff_idx <- which(is.na(same) | !same)
+  split_sub <- .admin_label_canonical(src[diff_idx]) !=
+    .admin_label_canonical(sid[diff_idx])
+  split_sub <- !is.na(split_sub) & split_sub
+  if (!any(split_sub)) {
     return(invisible(NULL))
   }
   alias <- .admin_shares_alias()
-  first <- which(split)[[1L]]
-  named <- rows$source[[first]]
-  identified <- rows$source_id[[first]]
+  first <- diff_idx[which(split_sub)[[1L]]]
+  named <- src[[first]]
+  identified <- sid[[first]]
   cli::cli_abort(
     c(
-      "{sum(split)} row{?s} of the {.val {alias}} pin name one producer in
+      "{sum(split_sub)} row{?s} of the {.val {alias}} pin name one producer in
        {.field source} and another in {.field source_id}.",
       "x" = "First at row {first}: {.val {named}} against
              {.val {identified}}.",
@@ -867,11 +901,15 @@ read_admin_shares <- function(example = FALSE) {
 # declaration, in a diff, which is the point.
 #
 # `unique()` first: the pin is 1.2M rows carrying four labels.
-.admin_shares_check_declared <- function(rows) {
-  labels <- unique(c(
-    .admin_column(rows, "source", NA_character_),
-    .admin_column(rows, "source_id", NA_character_)
-  ))
+.admin_shares_check_declared <- function(rows, .u_src = NULL) {
+  src <- .admin_column(rows, "source", NA_character_)
+  sid <- .admin_column(rows, "source_id", NA_character_)
+  u_src <- if (is.null(.u_src)) unique(src) else .u_src
+  labels <- if (identical(src, sid)) {
+    u_src
+  } else {
+    unique(c(u_src, unique(sid)))
+  }
   undeclared <- labels[is.na(.admin_registry_match(labels))]
   if (length(undeclared) == 0L) {
     return(invisible(NULL))
@@ -902,10 +940,19 @@ read_admin_shares <- function(example = FALSE) {
 # to prevent.
 .admin_shares_check_consent <- function(
   rows,
-  manifest = .admin_shares_manifest()
+  manifest = .admin_shares_manifest(),
+  .declared_checked = FALSE,
+  .u_src = NULL
 ) {
-  .admin_shares_check_declared(rows)
-  named <- .admin_source_of(.admin_column(rows, "source", NA_character_))
+  if (!.declared_checked) {
+    .admin_shares_check_declared(rows, .u_src = .u_src)
+  }
+  u_src <- if (is.null(.u_src)) {
+    unique(.admin_column(rows, "source", NA_character_))
+  } else {
+    .u_src
+  }
+  named <- .admin_source_of(u_src)
   ungranted <- setdiff(
     intersect(unique(named), .admin_consented_sources()),
     .admin_shares_consented(manifest)
@@ -955,8 +1002,41 @@ read_admin_shares <- function(example = FALSE) {
 # one, carry the withheld values through with nothing raised. The
 # declared world is closed first, so a row reaching the two rules below
 # always has a permitted measurement to be judged against.
-.admin_shares_check_measure <- function(rows) {
-  .admin_shares_check_declared(rows)
+.admin_shares_check_measure <- function(
+  rows,
+  .declared_checked = FALSE,
+  .identity_checked = FALSE,
+  .u_src = NULL
+) {
+  if (!.declared_checked) {
+    .admin_shares_check_declared(rows, .u_src = .u_src)
+  }
+  src <- .admin_column(rows, "source", NA_character_)
+  sid <- .admin_column(rows, "source_id", NA_character_)
+  if (.identity_checked || identical(src, sid)) {
+    u_src <- if (is.null(.u_src)) unique(src) else .u_src
+    u_meas <- .admin_measure_of(u_src)
+    share_u <- u_src[u_meas %in% "share"]
+    val_u <- u_src[u_meas %in% "value"]
+    n <- nrow(rows)
+    if (length(share_u) > 0L) {
+      in_share <- if (length(share_u) == length(u_src)) {
+        rep(TRUE, n)
+      } else {
+        src %in% share_u
+      }
+      .abort_shares_only_values(rows, in_share)
+    }
+    if (length(val_u) > 0L) {
+      in_val <- if (length(val_u) == length(u_src)) {
+        rep(TRUE, n)
+      } else {
+        src %in% val_u
+      }
+      .abort_valueless_family(rows, in_val)
+    }
+    return(invisible(NULL))
+  }
   measure <- .admin_row_measure(rows)
   .abort_shares_only_values(rows, measure %in% "share")
   .abort_valueless_family(rows, measure %in% "value")

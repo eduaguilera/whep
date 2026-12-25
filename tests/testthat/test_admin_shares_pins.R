@@ -2039,3 +2039,60 @@ test_that("tier-1 Eurostat and JRC stamp observed vs reconstructed faithfully", 
   )
   expect_equal(jrc_rows$value, c(400000, 50000, 90000, 80000))
 })
+
+test_that("admin pin validation preserves restricted provenance and canonical identity matching", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  rows <- admin_shares_pin_rows()
+  # Case/whitespace difference between `source` and `source_id` naming the same
+  # declared source still passes identity and measure checks.
+  folded <- rows
+  lat_i <- which(folded$source == "admin-stats-latam")[[1L]]
+  folded$source[lat_i] <- " admin-stats-latam "
+  folded$source_id[lat_i] <- "ADMIN-STATS-LATAM"
+  checked <- whep:::.admin_shares_check_pin(
+    mark_res(folded),
+    manifest = admin_pins_manifest_fixture()
+  )
+  expect_equal(nrow(checked), nrow(folded))
+  expect_equal(whep::whep_data_access(checked), "restricted")
+
+  # Pure shares-only pin and pure value-only pin both exercise the fast measure
+  # paths cleanly and still refuse violations.
+  latam_only <- rows[rows$source == "admin-stats-latam", ]
+  expect_no_error(
+    whep:::.admin_shares_check_pin(
+      latam_only,
+      manifest = admin_pins_manifest_fixture()
+    )
+  )
+  latam_bad <- latam_only
+  latam_bad$value[1L] <- 10
+  expect_error(
+    whep:::.admin_shares_check_pin(
+      latam_bad,
+      manifest = admin_pins_manifest_fixture()
+    ),
+    class = "whep_error_admin_pin_consent_value"
+  )
+
+  val_only <- rows[rows$source != "admin-stats-latam", ]
+  expect_no_error(
+    whep:::.admin_shares_check_pin(
+      val_only,
+      manifest = admin_pins_manifest_fixture()
+    )
+  )
+  val_bad <- val_only
+  val_bad$value[1L] <- NA_real_
+  val_bad$share[1L] <- 0.5
+  expect_error(
+    whep:::.admin_shares_check_pin(
+      val_bad,
+      manifest = admin_pins_manifest_fixture()
+    ),
+    class = "whep_error_admin_pin_measure"
+  )
+})

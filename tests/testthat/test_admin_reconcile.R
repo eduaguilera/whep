@@ -1613,3 +1613,72 @@ testthat::test_that("reconcile_admin_allocation aborts when territorial key is a
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that("unit_cropland_extent handles multi-breakpoint intervals and restricted provenance", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  layer <- tibble::tibble(
+    lon = c(0.25, 0.25, 0.25),
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = c("U1", "U2", "U3"),
+    level = 1L,
+    cell_area_frac = c(0.5, 0.75, 1.0),
+    start_year = c(1980L, 1990L, 2000L),
+    end_year = c(1990L, 2000L, 2010L)
+  )
+  cropland <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = c(1989L, 1990L, 1999L, 2000L),
+    cropland_ha = c(100, 100, 100, 100)
+  )
+  out <- whep::unit_cropland_extent(layer, cropland)
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_equal(out$year, c(1989L, 1990L, 1999L, 2000L))
+  testthat::expect_equal(out$level_polity_code, c("U1", "U2", "U2", "U3"))
+  testthat::expect_equal(out$cropland_ha, c(50, 75, 75, 100))
+
+  out_res <- whep::unit_cropland_extent(layer, mark_res(cropland))
+  testthat::expect_null(attr(out_res, ".internal.selfref"))
+  testthat::expect_equal(whep::whep_data_access(out_res), "restricted")
+})
+
+testthat::test_that("reconcile_admin_allocation preserves restricted provenance and counts 3 mixed indicators", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  alloc <- .t14_allocation()
+  alloc$coverage <- mark_res(alloc$coverage)
+  alloc$targets <- mark_res(alloc$targets)
+  shares <- tibble::tibble(
+    year = 2000L,
+    area_code = 1L,
+    level_polity_code = c("U1", "U2", "U3"),
+    item_prod_code = 15L,
+    indicator_used = c(
+      "area_harvested",
+      "area_planted_or_sown",
+      "area_cultivated"
+    ),
+    value = c(60, 40, 20),
+    treatment = "observed"
+  )
+  out <- NULL
+  testthat::expect_warning(
+    out <- whep::reconcile_admin_allocation(
+      alloc,
+      admin_shares = mark_res(shares)
+    ),
+    "more than one"
+  )
+  testthat::expect_equal(out$groups$n_indicators, 3L)
+  testthat::expect_equal(out$groups$indicator, "mixed")
+  for (nm in c("groups", "units", "bridges")) {
+    testthat::expect_null(attr(out[[nm]], ".internal.selfref"))
+    testthat::expect_equal(whep::whep_data_access(out[[nm]]), "restricted")
+  }
+})
