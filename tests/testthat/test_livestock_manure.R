@@ -2775,3 +2775,1054 @@ testthat::test_that("camelid_mapping = 'distinct' prevents silent camel borrowin
     class = "rlang_error"
   )
 })
+
+# Offline invariants and edge cases --------------------------------------------
+
+.inv_t1_herd <- function() {
+  tibble::tribble(
+    ~id, ~polity_code,    ~species,             ~heads,
+    1L,  "DEU-1990-2025", "Cattle, dairy",      1200,
+    2L,  "IND-1949-2025", "Cattle, non-dairy",  2500,
+    3L,  "IND-1949-2025", "Buffalo",             800,
+    4L,  "BRA-1909-2025", "Sheep",              3000,
+    5L,  "KEN-1963-2025", "Goats",              1500,
+    6L,  "USA-1959-2025", "Pigs",               4000,
+    7L,  "DEU-1990-2025", "Hogs",                400,
+    8L,  "DEU-1990-2025", "Chickens, layers",   9000,
+    9L,  "USA-1959-2025", "Chickens, broilers", 7000,
+    10L, "BRA-1909-2025", "Horses",              300,
+    11L, "KEN-1963-2025", "Camels",              200
+  )
+}
+
+.inv_t2_herd <- function() {
+  tibble::tribble(
+    ~id, ~polity_code,    ~species,            ~cohort,        ~weight, ~milk_yield_kg_day, ~diet_quality, ~heads,
+    1L,  "DEU-1990-2025", "Dairy Cattle",      "Adult Female",     600,                 22, "High",           500,
+    2L,  "BRA-1909-2025", "Cattle, non-dairy", "Adult Male",       480,                  0, "Medium",         800,
+    3L,  "IND-1949-2025", "Buffalo",           "Adult Female",     450,                  5, "Low",            400,
+    4L,  "AUS-1901-2025", "Sheep",             "Adult Female",      50,                  0, "Medium",        1500,
+    5L,  "KEN-1963-2025", "Goats",             "Adult Female",      35,                0.4, "Low",            900
+  )
+}
+
+.inv_mark_restricted <- function(df) {
+  df$data_access <- "restricted"
+  out <- whep::whep_carry_access(df)
+  out$data_access <- NULL
+  out
+}
+
+testthat::test_that("MMS fractions sum to 1 across shipped and assumed groups", {
+  shipped_sums <- whep::regional_mms_distribution |>
+    dplyr::summarise(
+      total_frac = sum(.data$fraction),
+      min_frac = min(.data$fraction),
+      .by = c("source", "region", "species")
+    )
+  testthat::expect_true(all(shipped_sums$min_frac >= 0))
+  testthat::expect_equal(
+    shipped_sums$total_frac,
+    rep(1, nrow(shipped_sums)),
+    tolerance = 1e-6
+  )
+
+  assumed_sp <- whep:::.assumed_species_neighbours()$species_gen
+  for (half in c("gleam_2_0", "placeholder")) {
+    assumed <- whep:::.assumed_mms_shares(assumed_sp, mms_shares = half)
+    sums <- assumed |>
+      dplyr::summarise(
+        total_frac = sum(.data$fraction),
+        min_frac = min(.data$fraction),
+        .by = "species_gen"
+      )
+    testthat::expect_setequal(sums$species_gen, assumed_sp)
+    testthat::expect_true(all(sums$min_frac >= 0))
+    testthat::expect_equal(
+      sums$total_frac,
+      rep(1, nrow(sums)),
+      tolerance = 1e-12
+    )
+  }
+})
+
+testthat::test_that("Tier 2 N excretion conserves intake minus retention", {
+  sp_tbl <- tibble::tribble(
+    ~species,            ~species_gen,
+    "Dairy Cattle",      "Cattle",
+    "Cattle, non-dairy", "Cattle",
+    "Buffalo",           "Buffalo",
+    "Sheep",             "Sheep",
+    "Goats",             "Goats",
+    "Pigs",              "Swine",
+    "Chickens, layers",  "Poultry",
+    "Horses",            "Horses",
+    "Camels",            "Camels",
+    "Rabbits and hares", "Rabbits and hares",
+    "Animals live nes",  "Animals live nes"
+  )
+  grid <- tidyr::crossing(
+    sp_tbl,
+    diet_quality = c("Low", "Medium", "High")
+  ) |>
+    dplyr::mutate(gross_energy = 150)
+
+  out <- suppressWarnings(whep:::.calc_n_excretion(grid))
+  days <- whep::livestock_constants$days_in_year
+
+  testthat::expect_true(all(out$n_retention_frac >= 0))
+  testthat::expect_true(all(out$n_retention_frac <= 1))
+  testthat::expect_true(all(out$n_excretion >= 0))
+  testthat::expect_true(all(out$n_excretion <= out$n_intake * days))
+  testthat::expect_equal(
+    out$n_excretion / days + out$n_intake * out$n_retention_frac,
+    out$n_intake,
+    tolerance = 1e-12
+  )
+
+  # Linearity in gross_energy and cp_percent.
+  scaled_ge <- suppressWarnings(
+    whep:::.calc_n_excretion(dplyr::mutate(grid, gross_energy = 150 * 2.5))
+  )
+  testthat::expect_equal(
+    scaled_ge$n_intake,
+    out$n_intake * 2.5,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    scaled_ge$n_excretion,
+    out$n_excretion * 2.5,
+    tolerance = 1e-12
+  )
+
+  scaled_cp <- suppressWarnings(
+    whep:::.calc_n_excretion(
+      dplyr::mutate(out, cp_percent = .data$cp_percent * 1.4)
+    )
+  )
+  testthat::expect_equal(
+    scaled_cp$n_excretion,
+    out$n_excretion * 1.4,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("Tier 2 manure CH4 equals exact per-MMS pathway sum", {
+  energy_df <- .inv_t2_herd() |>
+    whep::estimate_energy_demand() |>
+    dplyr::mutate(climate_zone = c("Cool", "Warm", "Warm", "Temperate", "Warm"))
+
+  for (src in c("ipcc_2019", "ipcc_2006", "as_shipped")) {
+    for (pbo in c("paired", "species")) {
+      opts <- list(
+        mcf_source = src,
+        pasture_bo = pbo,
+        mms_region = "resolve"
+      )
+      out <- whep:::.calc_manure_ch4_tier2(energy_df, options = opts)
+
+      shares <- out |>
+        dplyr::select("id", "species_gen", "region", "climate_zone") |>
+        whep:::.resolve_mms_shares("region", shares = "gleam_2_0") |>
+        dplyr::left_join(
+          whep:::.mcf_table(src),
+          by = c("mms_type", "climate_zone")
+        ) |>
+        dplyr::left_join(
+          dplyr::select(
+            out,
+            "id",
+            "volatile_solids",
+            "methane_potential"
+          ),
+          by = "id"
+        ) |>
+        dplyr::mutate(
+          eff_bo = if (identical(pbo, "paired")) {
+            dplyr::coalesce(.data$paired_bo_m3_kg_vs, .data$methane_potential)
+          } else {
+            .data$methane_potential
+          },
+          ch4_stream = .data$volatile_solids *
+            365 *
+            0.67 *
+            .data$fraction *
+            (.data$mcf_percent / 100) *
+            .data$eff_bo
+        ) |>
+        dplyr::summarise(
+          expected_ch4 = sum(.data$ch4_stream),
+          .by = "id"
+        ) |>
+        dplyr::arrange(.data$id)
+
+      out_ord <- dplyr::arrange(out, .data$id)
+      testthat::expect_equal(
+        out_ord$manure_ch4_per_head,
+        shares$expected_ch4,
+        tolerance = 1e-12,
+        label = paste(src, pbo)
+      )
+      testthat::expect_equal(
+        out_ord$manure_ch4_tier2,
+        out_ord$heads * out_ord$manure_ch4_per_head,
+        tolerance = 1e-12
+      )
+    }
+  }
+
+  # Sheep Bo is 0.19, matching the IPCC 2019 paired pasture Bo exactly.
+  sheep_in <- dplyr::filter(energy_df, .data$species == "Sheep")
+  sh_pair <- whep:::.calc_manure_ch4_tier2(
+    sheep_in,
+    options = list(mcf_source = "ipcc_2019", pasture_bo = "paired")
+  )
+  sh_spec <- whep:::.calc_manure_ch4_tier2(
+    sheep_in,
+    options = list(mcf_source = "ipcc_2019", pasture_bo = "species")
+  )
+  testthat::expect_equal(
+    sh_pair$manure_ch4_per_head,
+    sh_spec$manure_ch4_per_head,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("Manure N2O obeys conservation, bounds, and partition", {
+  sp_tbl <- tibble::tribble(
+    ~species,             ~species_gen,
+    "Dairy Cattle",       "Cattle",
+    "Cattle, non-dairy",  "Cattle",
+    "Buffalo",            "Buffalo",
+    "Sheep",              "Sheep",
+    "Goats",              "Goats",
+    "Pigs",               "Swine",
+    "Hogs",               "Swine",
+    "Chickens, layers",   "Poultry",
+    "Chickens, broilers", "Poultry",
+    "Horses",             "Horses",
+    "Mules",              "Mules and Asses",
+    "Camels",             "Camels",
+    "Rabbits and hares",  "Rabbits and hares",
+    "Animals live nes",   "Animals live nes"
+  )
+  all_reg <- unique(whep::regional_mms_distribution$region)
+  grid <- tidyr::crossing(sp_tbl, region = all_reg) |>
+    dplyr::mutate(heads = 100, n_excretion = 40)
+
+  for (ed in c("ipcc_2019", "ipcc_2006")) {
+    for (fm in c("per_mms", "single")) {
+      opts_inc <- list(
+        indirect_n2o_source = ed,
+        indirect_n2o_fractions = fm,
+        pasture_n2o = "include"
+      )
+      opts_exc <- list(
+        indirect_n2o_source = ed,
+        indirect_n2o_fractions = fm,
+        pasture_n2o = "exclude"
+      )
+
+      fracs <- whep:::.indirect_n2o_fractions(
+        grid,
+        whep:::.manure_options(opts_inc)
+      )
+      testthat::expect_true(all(fracs$frac_gas >= 0 & fracs$frac_gas <= 1))
+      testthat::expect_true(all(fracs$frac_leach >= 0 & fracs$frac_leach <= 1))
+      testthat::expect_true(all(fracs$frac_gas + fracs$frac_leach <= 1))
+
+      inc <- suppressWarnings(
+        grid |>
+          whep:::.calc_direct_n2o(opts_inc) |>
+          whep:::.calc_indirect_n2o(opts_inc) |>
+          dplyr::mutate(
+            manure_n2o_total = .data$manure_n2o_direct +
+              .data$manure_n2o_indirect
+          )
+      )
+      exc <- suppressWarnings(
+        grid |>
+          whep:::.calc_direct_n2o(opts_exc) |>
+          whep:::.calc_indirect_n2o(opts_exc) |>
+          dplyr::mutate(
+            manure_n2o_total = .data$manure_n2o_direct +
+              .data$manure_n2o_indirect
+          )
+      )
+
+      testthat::expect_true(all(inc$manure_n2o_direct >= 0))
+      testthat::expect_true(all(inc$manure_n2o_indirect >= 0))
+      testthat::expect_true(all(exc$manure_n2o_direct >= 0))
+      testthat::expect_true(all(exc$manure_n2o_indirect >= 0))
+      testthat::expect_equal(
+        exc$manure_n2o_direct + inc$manure_n2o_direct_pasture,
+        inc$manure_n2o_direct,
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        exc$manure_n2o_indirect + inc$manure_n2o_indirect_pasture,
+        inc$manure_n2o_indirect,
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        exc$manure_n2o_total +
+          inc$manure_n2o_direct_pasture +
+          inc$manure_n2o_indirect_pasture,
+        inc$manure_n2o_total,
+        tolerance = 1e-12
+      )
+      # Emitted N2O-N is strictly less than excreted N.
+      n2o_n <- inc$manure_n2o_total * (28 / 44)
+      excr_n <- inc$heads * inc$n_excretion
+      testthat::expect_true(all(n2o_n >= 0 & n2o_n < excr_n))
+    }
+  }
+})
+
+testthat::test_that("Weighted MCF, slurry crust, and VS obey monotonicity", {
+  all_sp <- unique(whep::regional_mms_distribution$species)
+  for (src in c("ipcc_2019", "ipcc_2006", "as_shipped")) {
+    for (sh in c("gleam_2_0", "placeholder")) {
+      grid <- tidyr::expand_grid(
+        species_gen = all_sp,
+        climate_zone = c("Cool", "Temperate", "Warm")
+      )
+      out <- whep:::.calc_weighted_mcf(
+        grid,
+        options = list(mcf_source = src, mms_shares = sh)
+      )
+      wide <- tidyr::pivot_wider(
+        dplyr::select(out, "species_gen", "climate_zone", "weighted_mcf"),
+        names_from = "climate_zone",
+        values_from = "weighted_mcf"
+      )
+      testthat::expect_true(all(wide$Cool <= wide$Temperate + 1e-12))
+      testthat::expect_true(all(wide$Temperate <= wide$Warm + 1e-12))
+    }
+  }
+
+  # Slurry crust monotonicity and exact midpoint across all covered species.
+  base_n2o <- tibble::tibble(
+    species_gen = all_sp,
+    n_excretion = 50,
+    heads = 100
+  )
+  c_none <- whep:::.calc_direct_n2o(
+    base_n2o,
+    options = list(slurry_crust = "none")
+  )$manure_n2o_direct
+  c_half <- whep:::.calc_direct_n2o(
+    base_n2o,
+    options = list(slurry_crust = "half")
+  )$manure_n2o_direct
+  c_all <- whep:::.calc_direct_n2o(
+    base_n2o,
+    options = list(slurry_crust = "all")
+  )$manure_n2o_direct
+  testthat::expect_true(all(c_none <= c_half + 1e-12))
+  testthat::expect_true(all(c_half <= c_all + 1e-12))
+  testthat::expect_equal(c_half, (c_none + c_all) / 2, tolerance = 1e-12)
+
+  # Volatile solids decrease strictly as digestibility increases.
+  vs_in <- tibble::tibble(
+    species = rep("Dairy Cattle", 3),
+    species_gen = rep("Cattle", 3),
+    gross_energy = rep(200, 3),
+    de_percent = c(55, 65, 75)
+  )
+  vs_out <- whep:::.calc_volatile_solids(vs_in)
+  testthat::expect_gt(vs_out$volatile_solids[1], vs_out$volatile_solids[2])
+  testthat::expect_gt(vs_out$volatile_solids[2], vs_out$volatile_solids[3])
+})
+
+testthat::test_that("Manure emissions scale linearly in heads and cohort_heads", {
+  t1_base <- .inv_t1_herd()
+  res1 <- whep::calculate_manure_emissions(t1_base, tier = 1)
+  for (scale in c(0, 0.25, 3.7)) {
+    res_k <- whep::calculate_manure_emissions(
+      dplyr::mutate(t1_base, heads = .data$heads * scale),
+      tier = 1
+    )
+    testthat::expect_identical(res_k$manure_ef_kgch4, res1$manure_ef_kgch4)
+    testthat::expect_identical(res_k$n_excretion, res1$n_excretion)
+    testthat::expect_equal(
+      res_k$manure_ch4_tier1,
+      res1$manure_ch4_tier1 * scale,
+      tolerance = 1e-11
+    )
+    testthat::expect_equal(
+      res_k$manure_n2o_direct,
+      res1$manure_n2o_direct * scale,
+      tolerance = 1e-11
+    )
+    testthat::expect_equal(
+      res_k$manure_n2o_indirect,
+      res1$manure_n2o_indirect * scale,
+      tolerance = 1e-11
+    )
+    testthat::expect_equal(
+      res_k$manure_n2o_total,
+      res1$manure_n2o_total * scale,
+      tolerance = 1e-11
+    )
+  }
+
+  # cohort_heads overrides heads at both Tier 1 and Tier 2.
+  coh_t1 <- dplyr::mutate(
+    t1_base,
+    cohort_heads = .data$heads * 0.3,
+    heads = .data$heads * 99
+  )
+  res_coh1 <- whep::calculate_manure_emissions(coh_t1, tier = 1)
+  testthat::expect_equal(
+    res_coh1$manure_ch4_tier1,
+    res1$manure_ch4_tier1 * 0.3,
+    tolerance = 1e-11
+  )
+  testthat::expect_equal(
+    res_coh1$manure_n2o_total,
+    res1$manure_n2o_total * 0.3,
+    tolerance = 1e-11
+  )
+
+  t2_base <- .inv_t2_herd()
+  res2 <- whep::calculate_manure_emissions(t2_base, tier = 2)
+  res2_k <- whep::calculate_manure_emissions(
+    dplyr::mutate(t2_base, heads = .data$heads * 4.5),
+    tier = 2
+  )
+  testthat::expect_equal(
+    res2_k$volatile_solids,
+    res2$volatile_solids,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res2_k$manure_ch4_per_head,
+    res2$manure_ch4_per_head,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res2_k$manure_ch4_tier2,
+    res2$manure_ch4_tier2 * 4.5,
+    tolerance = 1e-11
+  )
+  testthat::expect_equal(
+    res2_k$manure_n2o_total,
+    res2$manure_n2o_total * 4.5,
+    tolerance = 1e-11
+  )
+})
+
+testthat::test_that("Splitting herds into duplicate rows conserves totals", {
+  t1 <- .inv_t1_herd()
+  t1_split <- dplyr::bind_rows(
+    dplyr::mutate(t1, heads = .data$heads * 0.35),
+    dplyr::mutate(t1, heads = .data$heads * 0.65)
+  )
+  out_single <- whep::calculate_manure_emissions(t1, tier = 1) |>
+    dplyr::arrange(.data$id)
+  out_split <- whep::calculate_manure_emissions(t1_split, tier = 1) |>
+    dplyr::summarise(
+      manure_ch4_tier1 = sum(.data$manure_ch4_tier1),
+      manure_n2o_direct = sum(.data$manure_n2o_direct),
+      manure_n2o_indirect = sum(.data$manure_n2o_indirect),
+      manure_n2o_direct_pasture = sum(.data$manure_n2o_direct_pasture),
+      manure_n2o_indirect_pasture = sum(.data$manure_n2o_indirect_pasture),
+      manure_n2o_total = sum(.data$manure_n2o_total),
+      .by = "id"
+    ) |>
+    dplyr::arrange(.data$id)
+
+  for (col in c(
+    "manure_ch4_tier1",
+    "manure_n2o_direct",
+    "manure_n2o_indirect",
+    "manure_n2o_direct_pasture",
+    "manure_n2o_indirect_pasture",
+    "manure_n2o_total"
+  )) {
+    testthat::expect_equal(
+      out_split[[col]],
+      out_single[[col]],
+      tolerance = 1e-11,
+      label = col
+    )
+  }
+
+  # Same additivity at Tier 2 with mixed covered + uncovered species.
+  t2_mix <- dplyr::bind_rows(
+    .inv_t2_herd(),
+    tibble::tribble(
+      ~id, ~polity_code,    ~species,           ~cohort,      ~weight, ~milk_yield_kg_day, ~diet_quality, ~heads,
+      6L,  "USA-1959-2025", "Pigs",             NA_character_, NA_real_, NA_real_,         "Medium",       2000,
+      7L,  "DEU-1990-2025", "Chickens, layers", NA_character_, NA_real_, NA_real_,         "Medium",       5000
+    )
+  )
+  t2_split <- dplyr::bind_rows(
+    dplyr::mutate(t2_mix, heads = .data$heads * 0.2),
+    dplyr::mutate(t2_mix, heads = .data$heads * 0.8)
+  )
+  m_single <- suppressMessages(
+    whep::calculate_manure_emissions(t2_mix, tier = 2)
+  ) |>
+    dplyr::arrange(.data$id)
+  m_split <- suppressMessages(
+    whep::calculate_manure_emissions(t2_split, tier = 2)
+  ) |>
+    dplyr::summarise(
+      manure_ch4_tier2 = sum(.data$manure_ch4_tier2),
+      manure_n2o_total = sum(.data$manure_n2o_total),
+      .by = "id"
+    ) |>
+    dplyr::arrange(.data$id)
+
+  testthat::expect_equal(
+    m_split$manure_ch4_tier2,
+    m_single$manure_ch4_tier2,
+    tolerance = 1e-11
+  )
+  testthat::expect_equal(
+    m_split$manure_n2o_total,
+    m_single$manure_n2o_total,
+    tolerance = 1e-11
+  )
+})
+
+testthat::test_that("Manure emissions are permutation-invariant across shuffles", {
+  t1 <- .inv_t1_herd()
+  perm1 <- c(11L, 4L, 1L, 9L, 2L, 7L, 5L, 10L, 3L, 8L, 6L)
+
+  r1_orig <- whep::calculate_manure_emissions(t1, tier = 1) |>
+    dplyr::arrange(.data$id)
+  r1_perm <- whep::calculate_manure_emissions(t1[perm1, ], tier = 1) |>
+    dplyr::arrange(.data$id)
+  testthat::expect_equal(r1_perm, r1_orig, tolerance = 1e-12)
+
+  # Global (no region key) Tier 1 path is also permutation-invariant.
+  t1_noreg <- dplyr::select(t1, -"polity_code")
+  r1g_orig <- whep::calculate_manure_emissions(
+    t1_noreg,
+    tier = 1,
+    options = list(nex_missing = "as_shipped")
+  ) |>
+    dplyr::arrange(.data$id)
+  r1g_perm <- whep::calculate_manure_emissions(
+    t1_noreg[perm1, ],
+    tier = 1,
+    options = list(nex_missing = "as_shipped")
+  ) |>
+    dplyr::arrange(.data$id)
+  testthat::expect_equal(r1g_perm, r1g_orig, tolerance = 1e-12)
+
+  # Tier 2 mixed covered + uncovered herd preserves exact values under shuffle.
+  t2_mix <- dplyr::bind_rows(
+    .inv_t2_herd(),
+    tibble::tribble(
+      ~id, ~polity_code,    ~species, ~cohort,      ~weight, ~milk_yield_kg_day, ~diet_quality, ~heads,
+      6L,  "USA-1959-2025", "Pigs",   NA_character_, NA_real_, NA_real_,         "Medium",       2000,
+      7L,  "BRA-1909-2025", "Horses", NA_character_, NA_real_, NA_real_,         "Medium",        300
+    )
+  )
+  perm2 <- c(7L, 3L, 6L, 1L, 5L, 2L, 4L)
+  r2_orig <- suppressMessages(
+    whep::calculate_manure_emissions(
+      t2_mix,
+      tier = 2,
+      options = list(mms_region = "resolve")
+    )
+  ) |>
+    dplyr::arrange(.data$id)
+  r2_perm <- suppressMessages(
+    whep::calculate_manure_emissions(
+      t2_mix[perm2, ],
+      tier = 2,
+      options = list(mms_region = "resolve")
+    )
+  ) |>
+    dplyr::arrange(.data$id)
+  testthat::expect_equal(r2_perm, r2_orig, tolerance = 1e-12)
+})
+
+testthat::test_that("0-row inputs return empty tibbles cleanly", {
+  empty_t1 <- tibble::tibble(
+    polity_code = character(),
+    species = character(),
+    heads = numeric()
+  )
+  empty_t1_nr <- tibble::tibble(species = character(), heads = numeric())
+  empty_t2 <- tibble::tibble(
+    polity_code = character(),
+    species = character(),
+    cohort = character(),
+    weight = numeric(),
+    diet_quality = character(),
+    milk_yield_kg_day = numeric(),
+    heads = numeric()
+  )
+  empty_ge <- tibble::tibble(
+    species = character(),
+    species_gen = character(),
+    subcategory = character(),
+    gross_energy = numeric(),
+    de_percent = numeric(),
+    diet_quality = character(),
+    heads = numeric()
+  )
+  empty_n2o <- dplyr::mutate(empty_ge, n_excretion = numeric())
+
+  out_t1 <- whep::calculate_manure_emissions(empty_t1, tier = 1)
+  out_t1_nr <- whep::calculate_manure_emissions(empty_t1_nr, tier = 1)
+  out_t2 <- whep::calculate_manure_emissions(empty_t2, tier = 2)
+  out_ch4_1 <- whep:::.calc_manure_ch4_tier1(empty_t1)
+  out_n2o_1 <- whep:::.calc_manure_n2o_tier1(empty_t1)
+  out_ch4_2 <- whep:::.calc_manure_ch4_tier2(empty_ge)
+  out_n2o_2 <- whep:::.calc_manure_n2o(empty_ge)
+  out_mcf <- whep:::.calc_weighted_mcf(empty_ge)
+  out_dir <- whep:::.calc_direct_n2o(empty_n2o)
+  out_ind_m <- whep:::.calc_indirect_n2o(empty_n2o)
+  out_ind_s <- whep:::.calc_indirect_n2o(
+    empty_n2o,
+    options = list(indirect_n2o_fractions = "single")
+  )
+  out_vs <- whep:::.calc_volatile_solids(empty_ge)
+  out_nex <- whep:::.calc_n_excretion(empty_ge)
+  out_bo <- whep:::.join_bo(empty_ge)
+
+  for (res in list(
+    out_t1,
+    out_t1_nr,
+    out_t2,
+    out_ch4_1,
+    out_n2o_1,
+    out_ch4_2,
+    out_n2o_2,
+    out_mcf,
+    out_dir,
+    out_ind_m,
+    out_ind_s,
+    out_vs,
+    out_nex,
+    out_bo
+  )) {
+    testthat::expect_s3_class(res, "tbl_df")
+    testthat::expect_identical(nrow(res), 0L)
+  }
+  testthat::expect_true(all(
+    c("manure_ch4_tier1", "manure_n2o_direct", "manure_n2o_total") %in%
+      names(out_t1)
+  ))
+  testthat::expect_true(all(
+    c("manure_ch4_tier2", "manure_n2o_direct", "manure_n2o_total") %in%
+      names(out_t2)
+  ))
+})
+
+testthat::test_that("Zero, NA, NaN, and Inf inputs propagate cleanly", {
+  num_t1 <- tibble::tibble(
+    polity_code = rep("DEU-1990-2025", 4),
+    species = rep("Dairy Cattle", 4),
+    heads = c(0, NA_real_, NaN, Inf)
+  )
+  out1 <- whep::calculate_manure_emissions(num_t1, tier = 1)
+  testthat::expect_identical(out1$manure_ch4_tier1[1], 0)
+  testthat::expect_identical(out1$manure_n2o_direct[1], 0)
+  testthat::expect_identical(out1$manure_n2o_indirect[1], 0)
+  testthat::expect_identical(out1$manure_n2o_total[1], 0)
+  testthat::expect_true(is.finite(out1$manure_ef_kgch4[1]))
+  testthat::expect_true(is.finite(out1$n_excretion[1]))
+
+  testthat::expect_true(is.na(out1$manure_ch4_tier1[2]))
+  testthat::expect_true(is.na(out1$manure_n2o_total[2]))
+  testthat::expect_true(is.nan(out1$manure_ch4_tier1[3]))
+  testthat::expect_true(is.nan(out1$manure_n2o_total[3]))
+  testthat::expect_true(is.infinite(out1$manure_ch4_tier1[4]))
+  testthat::expect_true(is.infinite(out1$manure_n2o_total[4]))
+
+  num_t2 <- tibble::tibble(
+    species = rep("Dairy Cattle", 4),
+    species_gen = rep("Cattle", 4),
+    subcategory = rep("Dairy", 4),
+    gross_energy = c(0, NA_real_, NaN, Inf),
+    de_percent = rep(65, 4),
+    diet_quality = rep("High", 4),
+    heads = rep(100, 4)
+  )
+  out2 <- num_t2 |>
+    whep:::.calc_manure_ch4_tier2() |>
+    whep:::.calc_manure_n2o()
+  testthat::expect_identical(out2$volatile_solids[1], 0)
+  testthat::expect_identical(out2$manure_ch4_tier2[1], 0)
+  testthat::expect_identical(out2$n_excretion[1], 0)
+  testthat::expect_identical(out2$manure_n2o_total[1], 0)
+  testthat::expect_true(is.na(out2$manure_ch4_tier2[2]))
+  testthat::expect_true(is.na(out2$manure_n2o_total[2]))
+  testthat::expect_true(is.nan(out2$manure_ch4_tier2[3]))
+  testthat::expect_true(is.nan(out2$manure_n2o_total[3]))
+  testthat::expect_true(is.infinite(out2$manure_ch4_tier2[4]))
+  testthat::expect_true(is.infinite(out2$manure_n2o_total[4]))
+})
+
+testthat::test_that("Missing columns, invalid args, and ef_edition behave", {
+  no_ge <- tibble::tibble(
+    species = "Dairy Cattle",
+    species_gen = "Cattle",
+    subcategory = "Dairy",
+    heads = 10
+  )
+  testthat::expect_error(
+    whep:::.calc_manure_ch4_tier2(no_ge),
+    "gross_energy"
+  )
+  testthat::expect_error(
+    whep:::.calc_manure_n2o(no_ge),
+    "gross_energy"
+  )
+
+  # Invalid tier values abort clearly.
+  base <- single_tier1_fixture("Sheep", 10)
+  for (bad_tier in list(0, 3, NA_real_)) {
+    testthat::expect_error(
+      whep::calculate_manure_emissions(base, tier = bad_tier),
+      "tier"
+    )
+  }
+
+  # Paired ef_edition switch and conflict detection.
+  opt_leg <- whep:::.manure_options(list(ef_edition = "legacy"))
+  testthat::expect_identical(opt_leg$enteric_ef_source, "as_shipped")
+  testthat::expect_identical(opt_leg$ef3_source, "as_shipped")
+
+  opt_ref <- whep:::.manure_options(list(ef_edition = "ipcc_2019_refinement"))
+  testthat::expect_identical(opt_ref$enteric_ef_source, "ipcc_2019_refinement")
+  testthat::expect_identical(opt_ref$ef3_source, "ipcc_2019_refinement")
+
+  opt_agree <- whep:::.manure_options(
+    list(ef_edition = "legacy", ef3_source = "as_shipped")
+  )
+  testthat::expect_identical(opt_agree$ef3_source, "as_shipped")
+
+  testthat::expect_error(
+    whep:::.manure_options(
+      list(ef_edition = "legacy", ef3_source = "ipcc_2019")
+    ),
+    class = "whep_manure_options"
+  )
+  testthat::expect_error(
+    whep:::.manure_options(
+      list(ef_edition = "ipcc_2019_refinement", enteric_ef_source = "ipcc_2019")
+    ),
+    class = "whep_manure_options"
+  )
+  testthat::expect_error(
+    whep:::.manure_options(list(ef_edition = "ipcc_2006")),
+    class = "rlang_error"
+  )
+
+  # Verified CSV ipcc_2019_refinement matches ipcc_2019 on covered rows and
+  # enforces nex_missing on North America / Oceania buffalo.
+  herd <- .inv_t1_herd()
+  res_2019 <- whep::calculate_manure_emissions(herd, tier = 1)
+  res_ref <- whep::calculate_manure_emissions(
+    herd,
+    tier = 1,
+    options = list(
+      nex_source = "ipcc_2019_refinement",
+      ef_edition = "ipcc_2019_refinement"
+    )
+  )
+  testthat::expect_equal(
+    res_ref$n_excretion,
+    res_2019$n_excretion,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res_ref$manure_n2o_total,
+    res_2019$manure_n2o_total,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(
+    grepl("nex_ipcc_2019_refinement", res_ref$method_manure_n2o, fixed = TRUE)
+  ))
+  testthat::expect_true(all(
+    grepl("ef3_ipcc_2019_refinement", res_ref$method_manure_n2o, fixed = TRUE)
+  ))
+
+  buf_usa <- tibble::tibble(
+    polity_code = "USA-1959-2025",
+    species = "Buffalo",
+    heads = 10
+  )
+  testthat::expect_error(
+    whep::calculate_manure_emissions(
+      buf_usa,
+      tier = 1,
+      options = list(nex_source = "ipcc_2019_refinement")
+    ),
+    class = "whep_missing_nex"
+  )
+  buf_fb <- whep::calculate_manure_emissions(
+    buf_usa,
+    tier = 1,
+    options = list(
+      nex_source = "ipcc_2019_refinement",
+      nex_missing = "as_shipped"
+    )
+  )
+  testthat::expect_equal(buf_fb$n_excretion, 55)
+  testthat::expect_match(buf_fb$method_manure_n2o, "nex_as_shipped_fallback")
+
+  # .get_indirect_param aborts when parameter or edition is missing.
+  testthat::expect_error(
+    whep:::.get_indirect_param("nonexistent_param", "ipcc_2019"),
+    "expected 1"
+  )
+  testthat::expect_error(
+    whep:::.get_indirect_param("ef4_volatilization", "ipcc_1996"),
+    "expected 1"
+  )
+})
+
+testthat::test_that("Mocked MMS shares conserve weights across CH4 and N2O", {
+  testthat::local_mocked_bindings(
+    .mms_global_shares = function(shares = "gleam_2_0") {
+      tibble::tribble(
+        ~species, ~mms_type,               ~fraction,
+        "Cattle", "Pasture/Range/Paddock", 0.25,
+        "Cattle", "Solid Storage",         0.50,
+        "Cattle", "Liquid/Slurry",         0.25
+      )
+    },
+    .package = "whep"
+  )
+
+  row_in <- tibble::tibble(
+    species = "Dairy Cattle",
+    species_gen = "Cattle",
+    subcategory = "Dairy",
+    gross_energy = 200,
+    de_percent = 65,
+    diet_quality = "High",
+    climate_zone = "Temperate",
+    heads = 100
+  )
+  out <- row_in |>
+    whep:::.calc_manure_ch4_tier2() |>
+    whep:::.calc_manure_n2o()
+
+  # Expected MCF under ipcc_2019 Temperate:
+  # 0.25*0.47 + 0.50*4.0 + 0.25*39.0 = 11.8675%.
+  testthat::expect_equal(out$weighted_mcf, 0.118675, tolerance = 1e-12)
+
+  # Expected direct N2O EF3 under ipcc_2019 half-crust:
+  # 0.25*0.004 + 0.50*0.010 + 0.25*0.0025 = 0.006625.
+  expected_dir <- 100 * out$n_excretion * 0.006625 * (44 / 28)
+  expected_dir_p <- 100 * out$n_excretion * (0.25 * 0.004) * (44 / 28)
+  testthat::expect_equal(out$manure_n2o_direct, expected_dir, tolerance = 1e-12)
+  testthat::expect_equal(
+    out$manure_n2o_direct_pasture,
+    expected_dir_p,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$manure_n2o_total,
+    out$manure_n2o_direct + out$manure_n2o_indirect,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("Private indexing, mapping, and stamping helpers hold", {
+  # .lve_key_index reconstructs keys via keys[idx, ] and handles NAs / 0 rows.
+  df <- tibble::tibble(
+    k1 = c("b", "a", NA_character_, "b", "a", NA_character_),
+    k2 = c(2L, 1L, 3L, 2L, 1L, 3L),
+    val = seq_len(6)
+  )
+  km <- whep:::.lve_key_index(df, c("k1", "k2"))
+  testthat::expect_identical(nrow(km$keys), 3L)
+  testthat::expect_identical(km$keys$k1, c("b", "a", NA_character_))
+  testthat::expect_identical(km$keys[km$idx, ], df[, c("k1", "k2")])
+
+  km0 <- whep:::.lve_key_index(df[0, ], c("k1", "k2"))
+  testthat::expect_identical(nrow(km0$keys), 0L)
+  testthat::expect_identical(km0$idx, integer())
+
+  # .lve_map_pair evaluates fn once per unique pair and matches direct call.
+  state <- new.env(parent = emptyenv())
+  state$calls <- 0L
+  state$n_in <- 0L
+  mapped <- whep:::.lve_map_pair(df$k1, df$k2, function(x, y) {
+    state$calls <- state$calls + 1L
+    state$n_in <- length(x)
+    paste0(dplyr::coalesce(x, "NA"), ":", y)
+  })
+  testthat::expect_identical(state$calls, 1L)
+  testthat::expect_identical(state$n_in, 3L)
+  testthat::expect_identical(
+    mapped,
+    paste0(dplyr::coalesce(df$k1, "NA"), ":", df$k2)
+  )
+  testthat::expect_identical(
+    whep:::.lve_map_pair(character(), integer(), function(x, y) paste0(x, y)),
+    character()
+  )
+
+  # .lve_dt_to_tibble removes .internal.selfref and does not mutate input DT.
+  dt <- data.table::data.table(a = c(1L, 2L), b = c("x", "y"))
+  dt_snap <- data.table::copy(dt)
+  tbl <- whep:::.lve_dt_to_tibble(dt)
+  testthat::expect_s3_class(tbl, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(tbl))
+  testthat::expect_null(attr(tbl, ".internal.selfref"))
+  testthat::expect_identical(
+    tbl,
+    tibble::tibble(a = c(1L, 2L), b = c("x", "y"))
+  )
+  testthat::expect_identical(dt, dt_snap)
+
+  tbl0 <- whep:::.lve_dt_to_tibble(dt[0])
+  testthat::expect_identical(nrow(tbl0), 0L)
+  testthat::expect_null(attr(tbl0, ".internal.selfref"))
+
+  # .stamp_assumption stamps only TRUE rows, ignores NA, and handles vectors.
+  st_in <- tibble::tibble(id = seq_len(4), m = c("base", NA, "base", "other"))
+  st1 <- whep:::.stamp_assumption(
+    st_in,
+    "m",
+    "tag1",
+    c(TRUE, TRUE, FALSE, NA)
+  )
+  testthat::expect_identical(st1$m, c("base; tag1", "tag1", "base", "other"))
+
+  st_vec <- whep:::.stamp_assumption(
+    st_in,
+    "m",
+    c("t1", "t2", "t3", "t4"),
+    c(TRUE, FALSE, TRUE, FALSE)
+  )
+  testthat::expect_identical(
+    st_vec$m,
+    c("base; t1", NA_character_, "base; t3", "other")
+  )
+
+  st_new <- whep:::.stamp_assumption(
+    tibble::tibble(id = seq_len(2)),
+    "new_col",
+    "only_first",
+    c(TRUE, FALSE)
+  )
+  testthat::expect_identical(st_new$new_col, c("only_first", NA_character_))
+
+  st_noop <- whep:::.stamp_assumption(
+    tibble::tibble(id = seq_len(2)),
+    "new_col",
+    "never",
+    c(FALSE, NA)
+  )
+  testthat::expect_false("new_col" %in% names(st_noop))
+
+  # Small lookup/vocabulary helpers.
+  testthat::expect_identical(
+    whep:::.base_category(c("Swine - Market", "Poultry - Layers", "Sheep")),
+    c("Swine", "Poultry", "Sheep")
+  )
+  testthat::expect_identical(whep:::.base_category(character()), character())
+  testthat::expect_identical(
+    whep:::.climate_mcf_zones(),
+    c("Cool", "Temperate", "Warm")
+  )
+  testthat::expect_null(whep:::.mms_region_col("global"))
+  testthat::expect_identical(whep:::.mms_region_col("as_available"), "region")
+  testthat::expect_identical(whep:::.mms_region_col("resolve"), "region")
+})
+
+testthat::test_that("data.table inputs stay immutable with no selfref leak", {
+  t1_tbl <- .inv_t1_herd()
+  t1_dt <- data.table::as.data.table(t1_tbl)
+  t1_snap <- data.table::copy(t1_dt)
+
+  out_tbl <- whep::calculate_manure_emissions(t1_tbl, tier = 1)
+  out_dt <- whep::calculate_manure_emissions(t1_dt, tier = 1)
+
+  testthat::expect_identical(t1_dt, t1_snap)
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  testthat::expect_identical(out_dt, out_tbl)
+
+  # Tier 2 (both covered-only and mixed covered + uncovered) on data.table.
+  t2_tbl <- dplyr::bind_rows(
+    .inv_t2_herd(),
+    tibble::tribble(
+      ~id, ~polity_code,    ~species, ~cohort,      ~weight, ~milk_yield_kg_day, ~diet_quality, ~heads,
+      6L,  "USA-1959-2025", "Pigs",   NA_character_, NA_real_, NA_real_,         "Medium",       2000
+    )
+  )
+  t2_dt <- data.table::as.data.table(t2_tbl)
+  t2_snap <- data.table::copy(t2_dt)
+
+  out2_tbl <- suppressMessages(
+    whep::calculate_manure_emissions(t2_tbl, tier = 2)
+  )
+  out2_dt <- suppressMessages(
+    whep::calculate_manure_emissions(t2_dt, tier = 2)
+  )
+
+  testthat::expect_identical(t2_dt, t2_snap)
+  testthat::expect_s3_class(out2_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out2_dt))
+  testthat::expect_null(attr(out2_dt, ".internal.selfref"))
+  testthat::expect_identical(out2_dt, out2_tbl)
+})
+
+testthat::test_that("whep_restricted_tbl provenance propagates through manure", {
+  rt_t1 <- .inv_mark_restricted(.inv_t1_herd())
+  out_t1 <- whep::calculate_manure_emissions(rt_t1, tier = 1)
+  testthat::expect_s3_class(out_t1, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_t1), "restricted")
+
+  out_ch4_1 <- whep:::.calc_manure_ch4_tier1(rt_t1)
+  out_n2o_1 <- whep:::.calc_manure_n2o_tier1(rt_t1)
+  testthat::expect_s3_class(out_ch4_1, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_ch4_1), "restricted")
+  testthat::expect_s3_class(out_n2o_1, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_n2o_1), "restricted")
+
+  rt_t2 <- .inv_mark_restricted(.inv_t2_herd())
+  out_t2 <- whep::calculate_manure_emissions(rt_t2, tier = 2)
+  testthat::expect_s3_class(out_t2, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_t2), "restricted")
+
+  # Direct helper calls also preserve restricted provenance.
+  rt_ge <- rt_t2 |>
+    whep::estimate_energy_demand() |>
+    whep:::.calc_manure_ch4_tier2() |>
+    whep:::.calc_manure_n2o()
+  testthat::expect_s3_class(rt_ge, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(rt_ge), "restricted")
+
+  # Mixed Tier 2 with leave_na preserves restricted provenance.
+  rt_mix <- .inv_mark_restricted(
+    dplyr::bind_rows(
+      .inv_t2_herd()[1, ],
+      tibble::tibble(
+        id = 6L,
+        polity_code = "USA-1959-2025",
+        species = "Pigs",
+        cohort = NA_character_,
+        weight = NA_real_,
+        milk_yield_kg_day = NA_real_,
+        diet_quality = "Medium",
+        heads = 500
+      )
+    )
+  )
+  out_na <- suppressWarnings(
+    whep::calculate_manure_emissions(
+      rt_mix,
+      tier = 2,
+      options = list(tier2_uncovered = "leave_na")
+    )
+  )
+  testthat::expect_s3_class(out_na, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_na), "restricted")
+})
