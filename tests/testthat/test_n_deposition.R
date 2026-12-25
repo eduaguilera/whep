@@ -1928,3 +1928,776 @@ testthat::test_that("build_n_deposition preserves restricted-input provenance an
   testthat::expect_identical(nrow(out), 6L)
   testthat::expect_equal(sum(out$deposition_n_t), 3000, tolerance = 1e-12)
 })
+
+# ---- Deep invariant audit & mechanical bug regressions -----------------
+
+testthat::test_that(".hani_method_tag and .nd_held_tag are type- and length-safe", {
+  testthat::expect_identical(
+    whep:::.hani_method_tag(c(2014L, 2015L, 2020L)),
+    c("hani", "hani_ssp585", "hani_ssp585")
+  )
+  testthat::expect_identical(
+    whep:::.hani_method_tag(c(2014L, 2015L), held = TRUE),
+    c("hani_held", "hani_ssp585_held")
+  )
+  testthat::expect_identical(
+    whep:::.hani_method_tag(integer(0L)),
+    character(0L)
+  )
+  testthat::expect_identical(
+    whep:::.hani_method_tag(integer(0L), held = logical(0L)),
+    character(0L)
+  )
+  testthat::expect_identical(
+    whep:::.nd_held_tag(character(0L)),
+    character(0L)
+  )
+  testthat::expect_identical(
+    whep:::.nd_held_tag(c("hani", "hani_held", NA_character_)),
+    c("hani_held", "hani_held", NA_character_)
+  )
+})
+
+testthat::test_that(".hani_plan_years rejects non-finite, fractional, overflow years and invalid policies", {
+  for (bad_yr in list(Inf, -Inf, c(2020, Inf), NaN, 2020.5, 3e9, NA_real_)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.hani_plan_years(bad_yr, 1850:2020, "error", "nhx"),
+        "years"
+      )
+    )
+  }
+
+  testthat::expect_error(
+    whep:::.hani_plan_years(2025L, 1850:2020, "bogus", "nhx"),
+    "beyond_horizon"
+  )
+
+  # Empty archive yields empty plan cleanly when years is NULL or empty, and
+  # aborts cleanly with whep_deposition_horizon when years are requested.
+  empty_null <- testthat::expect_no_warning(
+    whep:::.hani_plan_years(NULL, integer(0L), "error", "nhx")
+  )
+  testthat::expect_identical(empty_null$req_years, integer(0L))
+  empty_req <- testthat::expect_no_warning(
+    whep:::.hani_plan_years(integer(0L), integer(0L), "error", "nhx")
+  )
+  testthat::expect_identical(empty_req$req_years, integer(0L))
+
+  err <- testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.hani_plan_years(2020L, integer(0L), "error", "nhx"),
+      class = "whep_deposition_horizon"
+    )
+  )
+  testthat::expect_no_match(conditionMessage(err), "Inf")
+})
+
+testthat::test_that(".nd_filter_years validates years on 0-row inputs, rejects NA years, trims held_years, and avoids data.table traps", {
+  empty_nhx <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    year = integer(),
+    value_g = double()
+  )
+  testthat::expect_error(
+    whep:::.nd_filter_years(empty_nhx, years = NA_integer_),
+    "years"
+  )
+  testthat::expect_error(
+    whep:::.nd_filter_years(empty_nhx, years = "bad"),
+    "years"
+  )
+  testthat::expect_error(
+    whep:::.nd_filter_years(empty_nhx, years = Inf),
+    "years"
+  )
+
+  # NA in x$year must abort cleanly rather than creating ghost rows or Inf--Inf
+  na_mixed <- tibble::tribble(
+    ~lon,  ~lat,  ~year,       ~value_g,
+    -0.25, -0.25, 2020L,       2e9,
+    -0.25, -0.25, NA_integer_, 1e9
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.nd_filter_years(na_mixed, c(2020L, 2021L), "hold_last", "nhx"),
+      "year"
+    )
+  )
+  na_all <- tibble::tribble(
+    ~lon,  ~lat,  ~year,       ~value_g,
+    -0.25, -0.25, NA_integer_, 2e9
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.nd_filter_years(na_all, 2020L, "error", "nhx"),
+      "year"
+    )
+  )
+
+  # Stale prior held_years must be pruned when filtered out
+  pre_held <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g, ~method_deposition,
+    -0.25, -0.25, 2020L, 2e9,      "hani_ssp585",
+    -0.25, -0.25, 2021L, 2e9,      "hani_ssp585_held"
+  )
+  attr(pre_held, "held_years") <- 2021L
+  filtered <- whep:::.nd_filter_years(pre_held, 2020L, "error", "nhx")
+  testthat::expect_identical(attr(filtered, "held_years"), integer(0L))
+
+  # data.table with column named `x_year` must not shadow local `x_year` or
+  # leak .internal.selfref, and must preserve restricted provenance cleanly.
+  dt_shadow <- whep::whep_carry_access(
+    data.table::data.table(
+      lon = -0.25,
+      lat = -0.25,
+      year = 2020L,
+      value_g = 2e9,
+      x_year = 1999L
+    ),
+    tibble::tibble(k = 1L, data_access = "restricted")
+  )
+  dt_snap <- data.table::copy(dt_shadow)
+  res_dt <- whep:::.nd_filter_years(dt_shadow, 2020L, "error", "nhx")
+  testthat::expect_identical(nrow(res_dt), 1L)
+  testthat::expect_true(tibble::is_tibble(res_dt))
+  testthat::expect_null(attr(res_dt, ".internal.selfref"))
+  testthat::expect_true(inherits(res_dt, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(res_dt), "restricted")
+  testthat::expect_identical(dt_shadow, dt_snap)
+})
+
+testthat::test_that("read_n_deposition validates species on example=TRUE and NetCDF structure", {
+  testthat::expect_error(
+    whep::read_n_deposition(species = "bogus", example = TRUE),
+    "species"
+  )
+
+  testthat::skip_if_not_installed("ncdf4")
+  d_lon <- ncdf4::ncdim_def("lon", "degrees_east", -0.25)
+  d_lat <- ncdf4::ncdim_def("lat", "degrees_north", -0.25)
+  d_time <- ncdf4::ncdim_def(
+    "time",
+    "years since 1850-01-01 00:00:00",
+    0L,
+    calendar = "noleap"
+  )
+
+  # 1x1 fine grid (single scalar slab from ncvar_get)
+  dir_1x1 <- withr::local_tempdir()
+  v1 <- ncdf4::ncvar_def(
+    "ndep_nhx",
+    "g N",
+    list(d_lon, d_lat, d_time),
+    missval = -9999
+  )
+  nc <- ncdf4::nc_create(file.path(dir_1x1, "ndep_nhx.nc"), list(v1))
+  ncdf4::ncvar_put(nc, v1, array(42, dim = c(1L, 1L, 1L)))
+  ncdf4::nc_close(nc)
+  res_1x1 <- whep::read_n_deposition("nhx", hani_dir = dir_1x1, years = 1850L)
+  testthat::expect_equal(res_1x1$value_g, 42)
+
+  # Missing variable in NetCDF must abort via cli without raw ncdf4 error
+  dir_badvar <- withr::local_tempdir()
+  v_wrong <- ncdf4::ncvar_def(
+    "other_var",
+    "g N",
+    list(d_lon, d_lat, d_time),
+    missval = -9999
+  )
+  nc <- ncdf4::nc_create(file.path(dir_badvar, "ndep_nhx.nc"), list(v_wrong))
+  ncdf4::ncvar_put(nc, v_wrong, array(1, dim = c(1L, 1L, 1L)))
+  ncdf4::nc_close(nc)
+  testthat::expect_error(
+    whep::read_n_deposition("nhx", hani_dir = dir_badvar, years = 1850L),
+    "ndep_nhx"
+  )
+
+  # 0-step unlimited time dim: NULL returns 0-row tibble with zero warnings;
+  # requesting a year aborts cleanly with whep_deposition_horizon and no warning
+  dir_zero_t <- withr::local_tempdir()
+  d_time0 <- ncdf4::ncdim_def(
+    "time",
+    "years since 1850-01-01 00:00:00",
+    double(0),
+    unlim = TRUE,
+    calendar = "noleap"
+  )
+  v0 <- ncdf4::ncvar_def(
+    "ndep_nhx",
+    "g N",
+    list(d_lon, d_lat, d_time0),
+    missval = -9999
+  )
+  nc <- ncdf4::nc_create(file.path(dir_zero_t, "ndep_nhx.nc"), list(v0))
+  ncdf4::nc_close(nc)
+  out_empty <- testthat::expect_no_warning(
+    whep::read_n_deposition("nhx", hani_dir = dir_zero_t, years = NULL)
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::read_n_deposition("nhx", hani_dir = dir_zero_t, years = 1850L),
+      class = "whep_deposition_horizon"
+    )
+  )
+
+  # .hani_block_grid rejects empty or non-finite coordinates
+  testthat::expect_error(whep:::.hani_block_grid(double(), -0.25), "lon")
+  testthat::expect_error(whep:::.hani_block_grid(c(-0.25, NA), -0.25), "lon")
+  testthat::expect_error(whep:::.hani_block_grid(-0.25, c(-0.25, Inf)), "lat")
+})
+
+testthat::test_that("build_n_deposition validates data container and species schemas", {
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 1,            308000
+  )
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 2e9
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 1e9
+  )
+
+  testthat::expect_error(whep::build_n_deposition(data = 42), "data")
+  testthat::expect_error(
+    whep::build_n_deposition(data = tibble::tibble(a = 1L)),
+    "data"
+  )
+  testthat::expect_error(
+    whep::build_n_deposition(
+      data = list(nhx = 42, noy = noy, cell_polity = cp)
+    ),
+    "data\\$nhx"
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::build_n_deposition(
+        years = 2020L,
+        data = list(
+          nhx = dplyr::select(nhx, -"value_g"),
+          noy = noy,
+          cell_polity = cp
+        )
+      ),
+      "Missing columns.*data\\$nhx"
+    )
+  )
+})
+
+testthat::test_that("build_n_deposition rejects NA/non-finite join keys and duplicate species keys", {
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 1,            308000
+  )
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 2e9
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 1e9
+  )
+
+  # NA lon must never match NA == NA in data.table joins
+  nhx_na <- tibble::tribble(
+    ~lon,     ~lat,  ~year, ~value_g,
+    -0.25,    -0.25, 2020L, 2e9,
+    NA_real_, -0.25, 2020L, 5e9
+  )
+  noy_na <- tibble::tribble(
+    ~lon,     ~lat,  ~year, ~value_g,
+    -0.25,    -0.25, 2020L, 1e9,
+    NA_real_, -0.25, 2020L, 5e9
+  )
+  cp_na <- tibble::tribble(
+    ~lon,     ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+    -0.25,    -0.25, "ESP-1800-2025", 1,            308000,
+    NA_real_, -0.25, "FRA-1962-2025", 1,            308000
+  )
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = 2020L,
+      data = list(nhx = nhx_na, noy = noy_na, cell_polity = cp_na)
+    ),
+    "lon"
+  )
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = 2020L,
+      data = list(nhx = nhx, noy = noy, cell_polity = cp_na)
+    ),
+    "lon"
+  )
+
+  # NA year with years = NULL must abort, not join NA == NA
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = NULL,
+      data = list(
+        nhx = dplyr::mutate(nhx, year = NA_integer_),
+        noy = dplyr::mutate(noy, year = NA_integer_),
+        cell_polity = cp
+      )
+    ),
+    "year"
+  )
+
+  # Duplicate (lon, lat, year) in nhx or noy must abort, never multiply mass
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = 2020L,
+      data = list(
+        nhx = dplyr::bind_rows(nhx, nhx),
+        noy = noy,
+        cell_polity = cp
+      )
+    ),
+    "duplicate"
+  )
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = 2020L,
+      data = list(
+        nhx = nhx,
+        noy = dplyr::bind_rows(noy, noy),
+        cell_polity = cp
+      )
+    ),
+    "duplicate"
+  )
+})
+
+testthat::test_that("build_n_deposition validates cell_area_ha, polity_frac, value_g, and method_deposition", {
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha, ~polity_area_ha,
+    ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 0.6,          308000,        120000,
+    120000,        0,                0,
+    -0.25, -0.25, "FRA-1962-2025", 0.4,          308000,         80000,
+     40000,        40000,            0
+  )
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 2e9
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 1e9
+  )
+
+  # cell_area_ha must be finite and strictly positive
+  for (bad_area in list(0, -100, NA_real_, NaN, Inf)) {
+    testthat::expect_error(
+      whep::build_n_deposition(
+        years = 2020L,
+        data = list(
+          nhx = nhx,
+          noy = noy,
+          cell_polity = dplyr::mutate(cp, cell_area_ha = bad_area)
+        )
+      ),
+      "cell_area_ha"
+    )
+  }
+
+  # polity_frac must be finite and non-negative when split = "polity_frac"
+  for (bad_frac in list(-0.5, NA_real_, NaN, Inf)) {
+    testthat::expect_error(
+      whep::build_n_deposition(
+        years = 2020L,
+        split = "polity_frac",
+        categories = "none",
+        data = list(
+          nhx = nhx,
+          noy = noy,
+          cell_polity = dplyr::mutate(cp, polity_frac = bad_frac)
+        )
+      ),
+      "polity_frac"
+    )
+  }
+
+  # value_g must be non-negative and finite (NaN must not coalesce to 0)
+  for (bad_val in list(-1e9, Inf, -Inf)) {
+    testthat::expect_error(
+      whep::build_n_deposition(
+        years = 2020L,
+        data = list(
+          nhx = dplyr::mutate(nhx, value_g = bad_val),
+          noy = noy,
+          cell_polity = cp
+        )
+      ),
+      "value_g"
+    )
+  }
+  nhx_nan <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 2e9,
+     0.25, -0.25, 2020L, NaN
+  )
+  noy_2 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 1e9,
+     0.25, -0.25, 2020L, 1e9
+  )
+  cp_2 <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 1,            308000,
+     0.25, -0.25, "FRA-1962-2025", 1,            308000
+  )
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = 2020L,
+      data = list(nhx = nhx_nan, noy = noy_2, cell_polity = cp_2)
+    ),
+    "value_g"
+  )
+
+  # Blank / whitespace method_deposition must abort
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = 2020L,
+      data = list(
+        nhx = dplyr::mutate(nhx, method_deposition = "   "),
+        noy = dplyr::mutate(noy, method_deposition = "   "),
+        cell_polity = cp
+      )
+    ),
+    "method_deposition"
+  )
+})
+
+testthat::test_that("build_n_deposition handles integer area overflow and validates polity_area_ha under polity_frac", {
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 2e9
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 1e9
+  )
+
+  # Integer polity_area_ha summing past .Machine$integer.max (no warning!)
+  cp_int <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~polity_area_ha,
+    ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 308000,        1500000000L,
+    1500000000L,   0L,               0L,
+    -0.25, -0.25, "FRA-1962-2025", 308000,        1500000000L,
+    1500000000L,   0L,               0L
+  )
+  out_int <- testthat::expect_no_warning(
+    whep::build_n_deposition(
+      years = 2020L,
+      data = list(nhx = nhx, noy = noy, cell_polity = cp_int)
+    )
+  )
+  testthat::expect_equal(sum(out_int$deposition_n_t), 3000, tolerance = 1e-12)
+
+  # Integer category columns summing past .Machine$integer.max (no overflow NA!)
+  cp_cat_int <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~polity_area_ha,
+    ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 308000,        3e9,
+    1500000000L,   1500000000L,      0L
+  )
+  out_cat <- testthat::expect_no_warning(
+    whep::build_n_deposition(
+      years = 2020L,
+      data = list(nhx = nhx, noy = noy, cell_polity = cp_cat_int)
+    )
+  )
+  testthat::expect_equal(sum(out_cat$deposition_n_t), 3000, tolerance = 1e-12)
+  testthat::expect_equal(
+    out_cat$deposition_n_t[out_cat$area_category == "land"],
+    1500
+  )
+  testthat::expect_equal(
+    out_cat$deposition_n_t[out_cat$area_category == "inland_water"],
+    1500
+  )
+
+  # split = "polity_frac" + land_water_ice must validate polity_area_ha cleanly
+  cp_bad_pa <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha, ~polity_area_ha,
+    ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 1,            308000,        NA_real_,
+    120000,        0,                0
+  )
+  for (bad_pa in list(NA_real_, Inf, -100)) {
+    testthat::expect_error(
+      whep::build_n_deposition(
+        years = 2020L,
+        split = "polity_frac",
+        categories = "land_water_ice",
+        data = list(
+          nhx = nhx,
+          noy = noy,
+          cell_polity = dplyr::mutate(cp_bad_pa, polity_area_ha = bad_pa)
+        )
+      ),
+      "polity_area_ha.*finite"
+    )
+  }
+})
+
+testthat::test_that(".nd_scope_categories validates scope argument", {
+  testthat::expect_error(
+    whep:::.nd_scope_categories("ice", "land_water_ice"),
+    "scope"
+  )
+  testthat::expect_error(
+    whep:::.nd_scope_categories(NA_character_, "land_water_ice"),
+    "scope"
+  )
+  testthat::expect_error(
+    whep:::.nd_scope_categories("bogus", "none"),
+    "scope"
+  )
+})
+
+testthat::test_that("internal helpers handle data.table inputs cleanly without .internal.selfref leaks or mutation", {
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha, ~polity_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 0.6,          308000,        120000,
+    -0.25, -0.25, "FRA-1962-2025", 0.4,          308000,         80000
+  )
+  dt_cp <- whep::whep_carry_access(
+    data.table::as.data.table(cp),
+    tibble::tibble(k = 1L, data_access = "restricted")
+  )
+  dt_cp_snap <- data.table::copy(dt_cp)
+
+  testthat::expect_no_error(whep:::.nd_check_area_key(dt_cp))
+  testthat::expect_error(
+    whep:::.nd_check_area_key(tibble::tibble(
+      lon = double(),
+      lat = double(),
+      polity_code = integer()
+    )),
+    "polity_code"
+  )
+
+  sh_area <- whep:::.nd_area_share(dt_cp)
+  testthat::expect_true(tibble::is_tibble(sh_area))
+  testthat::expect_null(attr(sh_area, ".internal.selfref"))
+  testthat::expect_true(inherits(sh_area, "whep_restricted_tbl"))
+  testthat::expect_identical(dt_cp, dt_cp_snap)
+
+  sh_frac <- whep:::.nd_polity_share(dt_cp, "polity_frac")
+  testthat::expect_true(tibble::is_tibble(sh_frac))
+  testthat::expect_null(attr(sh_frac, ".internal.selfref"))
+  testthat::expect_true(inherits(sh_frac, "whep_restricted_tbl"))
+  testthat::expect_identical(dt_cp, dt_cp_snap)
+
+  dt_nhx <- whep::whep_carry_access(
+    data.table::data.table(
+      lon = -0.25,
+      lat = -0.25,
+      year = 2020L,
+      value_g = 2e9
+    ),
+    tibble::tibble(k = 1L, data_access = "restricted")
+  )
+  dt_nhx_snap <- data.table::copy(dt_nhx)
+  tagged <- whep:::.nd_tag_source(dt_nhx)
+  testthat::expect_true(tibble::is_tibble(tagged))
+  testthat::expect_null(attr(tagged, ".internal.selfref"))
+  testthat::expect_true(inherits(tagged, "whep_restricted_tbl"))
+  testthat::expect_identical(dt_nhx, dt_nhx_snap)
+
+  dt_area <- data.table::data.table(
+    lon = -0.25,
+    lat = -0.25,
+    area_code = 1L,
+    polity_frac = 1,
+    cell_area_ha = 308000
+  )
+  ent <- whep:::.nd_enter_polity(dt_area)
+  testthat::expect_true(tibble::is_tibble(ent$data))
+  testthat::expect_null(attr(ent$data, ".internal.selfref"))
+})
+
+testthat::test_that(".nd_assemble validates already_split area_category and category_frac", {
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 2e9
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 1e9
+  )
+  cp_pre <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+    ~area_category, ~category_frac,
+    -0.25, -0.25, "ESP-1800-2025", 1,            308000,
+    "land",         0.8,
+    -0.25, -0.25, "ESP-1800-2025", 1,            308000,
+    "inland_water", 0.2
+  )
+
+  # Emitting "land" / "inland_water" stamped method_area_split = "none" is an
+  # illegal state that breaks .nd_scope_categories().
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = 2020L,
+      split = "polity_frac",
+      categories = "none",
+      data = list(nhx = nhx, noy = noy, cell_polity = cp_pre)
+    ),
+    "area_category"
+  )
+
+  # Negative or NA category_frac must abort
+  cp_bad_cf <- dplyr::mutate(
+    cp_pre,
+    category_frac = c(-0.5, 1.5)
+  )
+  testthat::expect_error(
+    whep:::.nd_assemble(
+      nhx,
+      noy,
+      dplyr::mutate(cp_bad_cf, polity_share = 1),
+      key = "polity_frac",
+      categories = "land_water_ice"
+    ),
+    "category_frac"
+  )
+  cp_na_cf <- dplyr::mutate(
+    cp_pre,
+    category_frac = c(NA_real_, 1)
+  )
+  testthat::expect_error(
+    whep:::.nd_assemble(
+      nhx,
+      noy,
+      dplyr::mutate(cp_na_cf, polity_share = 1),
+      key = "polity_frac",
+      categories = "land_water_ice"
+    ),
+    "category_frac"
+  )
+})
+
+testthat::test_that("build_n_deposition satisfies permutation, data.table parity, and 0-row schema invariants", {
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2019L, 2e9,
+     0.25, 59.75, 2019L, 7e8,
+    -0.25, -0.25, 2020L, 1.5e9,
+     0.25, 59.75, 2020L, 9e8
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2019L, 1e9,
+     0.25, 59.75, 2019L, 3e8,
+    -0.25, -0.25, 2020L, 0.5e9,
+     0.25, 59.75, 2020L, 6e8
+  )
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha, ~polity_area_ha,
+    ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 0.6,          308000,        180000,
+    162000,        14400,            3600,
+    -0.25, -0.25, "FRA-1962-2025", 0.4,          308000,        120000,
+    108000,        9600,             2400,
+     0.25, 59.75, "NOR-1905-2025", 1.0,          155000,        100000,
+     60000,        20000,            20000
+  )
+
+  base_out <- whep::build_n_deposition(
+    data = list(nhx = nhx, noy = noy, cell_polity = cp)
+  ) |>
+    dplyr::arrange(
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$area_category
+    )
+
+  # Row-order permutation invariance across all three inputs
+  perm_out <- whep::build_n_deposition(
+    data = list(
+      nhx = nhx[c(4L, 2L, 1L, 3L), ],
+      noy = noy[c(3L, 1L, 4L, 2L), ],
+      cell_polity = cp[c(3L, 2L, 1L), ]
+    )
+  ) |>
+    dplyr::arrange(
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$area_category
+    )
+  testthat::expect_equal(perm_out, base_out, tolerance = 1e-12)
+
+  # Mass conservation per year
+  per_yr <- dplyr::summarise(
+    base_out,
+    mass_g = sum(.data$deposition_n_t) * 1e6,
+    .by = "year"
+  ) |>
+    dplyr::arrange(.data$year)
+  src_yr <- dplyr::bind_rows(nhx, noy) |>
+    dplyr::summarise(src_g = sum(.data$value_g), .by = "year") |>
+    dplyr::arrange(.data$year)
+  testthat::expect_equal(per_yr$mass_g, src_yr$src_g, tolerance = 1e-12)
+
+  # data.table inputs give identical tibble output and leave callers unmutated
+  dt_nhx <- data.table::as.data.table(nhx)
+  dt_noy <- data.table::as.data.table(noy)
+  dt_cp <- whep::whep_carry_access(
+    data.table::as.data.table(cp),
+    tibble::tibble(k = 1L, data_access = "restricted")
+  )
+  snap_nhx <- data.table::copy(dt_nhx)
+  snap_noy <- data.table::copy(dt_noy)
+  snap_cp <- data.table::copy(dt_cp)
+  dt_out <- whep::build_n_deposition(
+    data = list(nhx = dt_nhx, noy = dt_noy, cell_polity = dt_cp)
+  )
+  testthat::expect_true(tibble::is_tibble(dt_out))
+  testthat::expect_null(attr(dt_out, ".internal.selfref"))
+  testthat::expect_true(inherits(dt_out, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(dt_out), "restricted")
+  testthat::expect_identical(dt_nhx, snap_nhx)
+  testthat::expect_identical(dt_noy, snap_noy)
+  testthat::expect_identical(dt_cp, snap_cp)
+  dt_sorted <- dplyr::arrange(
+    dt_out,
+    .data$year,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$area_category
+  )
+  testthat::expect_equal(
+    dt_sorted$deposition_n_t,
+    base_out$deposition_n_t,
+    tolerance = 1e-12
+  )
+
+  # 0-row schema invariants (years = integer(0L) and 0-row cell_polity)
+  zero_yrs <- whep::build_n_deposition(
+    years = integer(0L),
+    polity_validity = "flag",
+    data = list(nhx = nhx, noy = noy, cell_polity = cp)
+  )
+  testthat::expect_identical(nrow(zero_yrs), 0L)
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(zero_yrs))
+  testthat::expect_identical(attr(zero_yrs, "held_years"), integer(0L))
+
+  zero_cp <- whep::build_n_deposition(
+    data = list(nhx = nhx, noy = noy, cell_polity = cp[0L, ])
+  )
+  testthat::expect_identical(nrow(zero_cp), 0L)
+  testthat::expect_named(zero_cp, names(base_out))
+})

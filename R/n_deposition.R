@@ -131,11 +131,11 @@ read_n_deposition <- function(
   beyond_horizon = c("error", "hold_last"),
   example = FALSE
 ) {
+  species <- rlang::arg_match(species)
   beyond_horizon <- rlang::arg_match(beyond_horizon)
   if (isTRUE(example)) {
     return(.example_hani_species())
   }
-  species <- rlang::arg_match(species)
   rlang::check_installed("ncdf4")
   path <- file.path(
     .resolve_hani_dir(hani_dir),
@@ -291,17 +291,29 @@ build_n_deposition <- function(
   }
   split <- rlang::arg_match(split)
   categories <- rlang::arg_match(categories)
-  nhx <- data$nhx %||%
+  if (!is.list(data) || is.data.frame(data)) {
+    cli::cli_abort("{.arg data} must be a named list of inputs.")
+  }
+  nhx <- if (is.null(data$nhx)) {
     read_n_deposition("nhx", years = years, beyond_horizon = beyond_horizon)
-  noy <- data$noy %||%
+  } else {
+    .nd_check_species_input(data$nhx, "data$nhx")
+  }
+  noy <- if (is.null(data$noy)) {
     read_n_deposition("noy", years = years, beyond_horizon = beyond_horizon)
+  } else {
+    .nd_check_species_input(data$noy, "data$noy")
+  }
   nhx <- .nd_filter_years(nhx, years, beyond_horizon, species = "nhx")
   noy <- .nd_filter_years(noy, years, beyond_horizon, species = "noy")
   held_years <- sort(unique(as.integer(c(
     attr(nhx, "held_years") %||% integer(0L),
     attr(noy, "held_years") %||% integer(0L)
   ))))
-  polity_raw <- .wb_normalize_cell_polity(data$cell_polity, "cell_area_ha")
+  polity_raw <- .wb_normalize_cell_polity(data$cell_polity, "cell_area_ha") |>
+    whep_carry_access(data$cell_polity)
+  .nd_check_coords(polity_raw, "cell_polity")
+  .nd_check_cell_area(polity_raw)
   entered <- .nd_enter_polity(polity_raw)
   polity <- entered$data
   key <- .nd_resolve_split(polity, split)
@@ -311,14 +323,116 @@ build_n_deposition <- function(
   out <- .nd_assemble(nhx, noy, share, key, categories) |>
     .nd_exit_polity(entered) |>
     .balance_polity_tail(polity_validity) |>
-    whep_carry_access(nhx, noy, polity_raw)
+    whep_carry_access(
+      nhx,
+      noy,
+      polity_raw,
+      data$nhx,
+      data$noy,
+      data$cell_polity
+    )
   attr(out, "held_years") <- held_years
   out
 }
 
 # ---- Private helpers --------------------------------------------------
 
+.nd_as_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    x_copy <- data.table::copy(x)
+    out <- tibble::new_tibble(
+      .subset(x_copy, seq_along(x_copy)),
+      nrow = nrow(x_copy)
+    )
+    return(whep_carry_access(out, x))
+  }
+  if (tibble::is_tibble(x)) {
+    return(x)
+  }
+  tibble::as_tibble(x) |>
+    whep_carry_access(x)
+}
+
+.nd_check_species_input <- function(x, arg) {
+  if (!is.data.frame(x)) {
+    cli::cli_abort("{.arg {arg}} must be a data frame.")
+  }
+  .check_columns(x, c("lon", "lat", "year", "value_g"), arg)
+  .nd_check_coords(x, arg)
+  .nd_check_year_col(x, arg)
+  .nd_check_value_g(x, arg)
+  x
+}
+
+.nd_check_coords <- function(x, arg) {
+  purrr::walk(c("lon", "lat"), function(col) {
+    val <- x[[col]]
+    if (!is.numeric(val) || anyNA(val) || any(!is.finite(val))) {
+      cli::cli_abort("{.field {arg}${col}} must be finite numeric values.")
+    }
+  })
+  invisible(NULL)
+}
+
+.nd_check_year_col <- function(x, arg) {
+  yr <- x[["year"]]
+  if (
+    !is.numeric(yr) ||
+      anyNA(yr) ||
+      any(!is.finite(yr) | yr != trunc(yr) | abs(yr) > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "{.field {arg}$year} must be finite whole numbers with no {.val NA}."
+    )
+  }
+  invisible(NULL)
+}
+
+.nd_check_value_g <- function(x, arg) {
+  val <- x[["value_g"]]
+  if (
+    !is.numeric(val) ||
+      any(is.nan(val) | is.infinite(val) | (!is.na(val) & val < 0))
+  ) {
+    cli::cli_abort(
+      "{.field {arg}$value_g} must be finite and non-negative."
+    )
+  }
+  invisible(NULL)
+}
+
+.nd_check_cell_area <- function(support) {
+  area <- support[["cell_area_ha"]]
+  if (!is.numeric(area) || anyNA(area) || any(!is.finite(area) | area <= 0)) {
+    cli::cli_abort(
+      "{.field cell_polity$cell_area_ha} must be finite and strictly positive."
+    )
+  }
+  invisible(NULL)
+}
+
+.nd_validate_years <- function(years) {
+  if (is.null(years)) {
+    return(NULL)
+  }
+  if (
+    !is.numeric(years) ||
+      anyNA(years) ||
+      any(
+        !is.finite(years) |
+          years != trunc(years) |
+          abs(years) > .Machine$integer.max
+      )
+  ) {
+    cli::cli_abort(
+      "{.arg years} must be finite whole numbers with no {.val NA}."
+    )
+  }
+  sort(unique(as.integer(years)))
+}
+
 .nd_enter_polity <- function(polity) {
+  polity <- .nd_as_tibble(polity)
   if (
     rlang::has_name(polity, "polity_code") ||
       !rlang::has_name(polity, "area_code")
@@ -348,7 +462,8 @@ build_n_deposition <- function(
     area_code = raw_area[keep]
   )
   out <- dplyr::mutate(polity, polity_code = pol_code) |>
-    dplyr::select(-"area_code")
+    dplyr::select(-"area_code") |>
+    whep_carry_access(polity)
   list(data = out, legacy = TRUE, map = map)
 }
 
@@ -359,8 +474,9 @@ build_n_deposition <- function(
   pos <- match("polity_code", names(df))
   idx <- match(df$polity_code, entered$map$polity_code)
   df$area_code <- entered$map$area_code[idx]
-  df <- dplyr::select(df, -"polity_code")
-  .nb_relocate_pos(df, "area_code", pos)
+  out <- dplyr::select(df, -"polity_code")
+  .nb_relocate_pos(out, "area_code", pos) |>
+    whep_carry_access(df)
 }
 
 # Tian et al. (2022, Earth Syst. Sci. Data 14, 4551-4568, section 2.5):
@@ -369,16 +485,35 @@ build_n_deposition <- function(
 .hani_ssp585_start_year <- function() 2015L
 
 .hani_method_tag <- function(source_year, held = FALSE) {
-  base <- ifelse(
+  n <- length(source_year)
+  held <- as.logical(held)
+  if (length(held) == 1L) {
+    held <- rep(held, n)
+  } else if (length(held) != n) {
+    cli::cli_abort(
+      "{.arg held} must have length 1 or match {.arg source_year} ({n})."
+    )
+  }
+  if (n == 0L) {
+    return(character(0L))
+  }
+  base <- dplyr::if_else(
     as.integer(source_year) >= .hani_ssp585_start_year(),
     "hani_ssp585",
     "hani"
   )
-  ifelse(held, paste0(base, "_held"), base)
+  dplyr::if_else(held, paste0(base, "_held"), base)
 }
 
 .nd_held_tag <- function(tag) {
-  ifelse(grepl("_held$", tag), tag, paste0(tag, "_held"))
+  if (length(tag) == 0L) {
+    return(character(0L))
+  }
+  dplyr::if_else(
+    is.na(tag),
+    NA_character_,
+    dplyr::if_else(grepl("_held$", tag), tag, paste0(tag, "_held"))
+  )
 }
 
 .hani_plan_years <- function(
@@ -388,19 +523,40 @@ build_n_deposition <- function(
   species,
   held_tag = NULL
 ) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon, c("error", "hold_last"))
+  req_years <- .nd_validate_years(years)
+  if (length(available_years) == 0L) {
+    if (is.null(req_years) || length(req_years) == 0L) {
+      return(list(
+        req_years = integer(0L),
+        src_years = integer(0L),
+        held_years = integer(0L)
+      ))
+    }
+    n_req <- length(req_years)
+    cli::cli_abort(
+      c(
+        "Requested {species} deposition {cli::qty(n_req)}year{?s}
+         {.val {req_years}} cannot be satisfied: the archive contains no
+         years.",
+        i = "Check that the deposition archive has at least one time step."
+      ),
+      class = "whep_deposition_horizon",
+      species = species,
+      requested_years = req_years,
+      first_year = NA_integer_,
+      last_year = NA_integer_
+    )
+  }
   first_year <- min(available_years)
   last_year <- max(available_years)
-  if (is.null(years)) {
+  if (is.null(req_years)) {
     return(list(
       req_years = as.integer(available_years),
       src_years = as.integer(available_years),
       held_years = integer(0L)
     ))
   }
-  if (!is.numeric(years) || anyNA(years)) {
-    cli::cli_abort("{.arg years} must be a numeric vector with no {.val NA}.")
-  }
-  req_years <- sort(unique(as.integer(years)))
   if (length(req_years) == 0L) {
     return(list(
       req_years = integer(0L),
@@ -459,7 +615,11 @@ build_n_deposition <- function(
       last_year = last_year
     )
   }
-  src_years <- ifelse(req_years > last_year, last_year, req_years)
+  src_years <- dplyr::if_else(
+    req_years > last_year,
+    as.integer(last_year),
+    req_years
+  )
   list(
     req_years = as.integer(req_years),
     src_years = as.integer(src_years),
@@ -473,25 +633,31 @@ build_n_deposition <- function(
   beyond_horizon = "error",
   species = "deposition"
 ) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon, c("error", "hold_last"))
   prior_held <- attr(x, "held_years") %||% integer(0L)
-  if (is.null(years) || nrow(x) == 0L) {
-    attr(x, "held_years") <- as.integer(prior_held)
-    return(x)
+  req_years <- .nd_validate_years(years)
+  x_tbl <- .nd_as_tibble(x)
+  if (is.null(req_years) || nrow(x_tbl) == 0L) {
+    attr(x_tbl, "held_years") <- as.integer(prior_held)
+    return(x_tbl)
   }
-  x_year <- as.integer(x$year)
+  .nd_check_year_col(x_tbl, species)
+  x_year <- as.integer(x_tbl$year)
   avail_years <- sort(unique(x_year))
   last_year <- max(avail_years)
-  last_slice <- .nd_tag_source(x[x_year == last_year, , drop = FALSE])
+  last_idx <- which(x_year == last_year)
+  last_slice <- .nd_tag_source(x_tbl[last_idx, , drop = FALSE])
   held_tag <- unique(.nd_held_tag(last_slice$method_deposition))
   plan <- .hani_plan_years(
-    years,
+    req_years,
     avail_years,
     beyond_horizon,
     species,
     held_tag = if (length(held_tag) == 1L) held_tag else NULL
   )
   in_range <- plan$req_years[plan$req_years <= last_year]
-  out <- x[x_year %in% in_range, , drop = FALSE]
+  keep_idx <- which(x_year %in% in_range)
+  out <- x_tbl[keep_idx, , drop = FALSE]
   if (length(plan$held_years) > 0L) {
     held_tags <- .nd_held_tag(last_slice$method_deposition)
     held_rows <- lapply(plan$held_years, \(yr) {
@@ -504,11 +670,12 @@ build_n_deposition <- function(
       c(list(.nd_tag_source(out)), held_rows),
       use.names = TRUE
     )
-    out <- tibble::new_tibble(as.list(out), nrow = nrow(out))
+    out <- tibble::new_tibble(.subset(out, seq_along(out)), nrow = nrow(out))
   }
   out <- whep_carry_access(out, x)
+  kept_prior <- intersect(as.integer(prior_held), as.integer(in_range))
   attr(out, "held_years") <- sort(unique(as.integer(c(
-    prior_held,
+    kept_prior,
     plan$held_years
   ))))
   out
@@ -541,7 +708,19 @@ build_n_deposition <- function(
     cli::cli_abort("HaNi deposition file not found: {.file {path}}.")
   }
   nc <- ncdf4::nc_open(path)
-  on.exit(ncdf4::nc_close(nc))
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
+  missing_dims <- setdiff(c("lon", "lat", "time"), names(nc$dim))
+  if (length(missing_dims) > 0L) {
+    cli::cli_abort(
+      "HaNi NetCDF {.file {path}} is missing dimension{?s}:
+       {.field {missing_dims}}."
+    )
+  }
+  if (!netcdf_var %in% names(nc$var)) {
+    cli::cli_abort(
+      "HaNi NetCDF {.file {path}} is missing variable {.field {netcdf_var}}."
+    )
+  }
   lon <- ncdf4::ncvar_get(nc, "lon")
   lat <- ncdf4::ncvar_get(nc, "lat")
   first_year <- 1850L
@@ -585,7 +764,7 @@ build_n_deposition <- function(
       value_g = vals,
       method_deposition = rep(tags, each = n_cells)
     ),
-    nrow = n_cells * n_req
+    nrow = length(vals)
   )
   attr(out, "held_years") <- plan$held_years
   out
@@ -594,6 +773,20 @@ build_n_deposition <- function(
 # Precompute the mapping from native 5-arcmin axes to enclosing 0.5-degree
 # cell centres in first-appearance order.
 .hani_block_grid <- function(lon, lat) {
+  if (
+    !is.numeric(lon) || length(lon) == 0L || anyNA(lon) || any(!is.finite(lon))
+  ) {
+    cli::cli_abort(
+      "HaNi NetCDF {.field lon} axis must be non-empty and finite."
+    )
+  }
+  if (
+    !is.numeric(lat) || length(lat) == 0L || anyNA(lat) || any(!is.finite(lat))
+  ) {
+    cli::cli_abort(
+      "HaNi NetCDF {.field lat} axis must be non-empty and finite."
+    )
+  }
   lon_block <- .hani_block_center(lon)
   lat_block <- .hani_block_center(lat)
   u_lon <- unique(lon_block)
@@ -631,14 +824,23 @@ build_n_deposition <- function(
 # Validate the support and attach `polity_share`, the fraction of the cell's
 # deposited mass each row takes, under the key `.nd_resolve_split()` settled on.
 .nd_polity_share <- function(support, key) {
+  support <- .nd_as_tibble(support)
   .check_columns(support, c(key, "cell_area_ha"), "cell_polity")
+  .nd_check_cell_area(support)
   if (key == "polity_area_ha") {
     return(.nd_area_share(support))
   }
   # The transitional key. `polity_frac` is used exactly as supplied, with no
   # renormalisation, because the crosswalk already is a partition and a support
   # that is not must lose mass visibly rather than be repaired here.
-  dplyr::mutate(support, polity_share = .data$polity_frac)
+  frac <- support$polity_frac
+  if (!is.numeric(frac) || anyNA(frac) || any(!is.finite(frac) | frac < 0)) {
+    cli::cli_abort(
+      "{.field cell_polity$polity_frac} must be finite and non-negative."
+    )
+  }
+  dplyr::mutate(support, polity_share = .data$polity_frac) |>
+    whep_carry_access(support)
 }
 
 # "auto" takes the finest partition the support carries. An explicit choice is
@@ -661,13 +863,14 @@ build_n_deposition <- function(
 # polycell's own hectares would let every polity of a shared cell recover the
 # whole cell mass, emitting it once per polity.
 .nd_area_share <- function(support) {
+  support <- .nd_as_tibble(support)
   cell_tot <- .nd_check_area_values(support)
   .nd_check_area_key(support)
   out <- support
   out$polity_share <- if (nrow(support) == 0L) {
     double()
   } else {
-    support$polity_area_ha / cell_tot
+    as.double(support$polity_area_ha) / cell_tot
   }
   whep_carry_access(out, support)
 }
@@ -687,9 +890,9 @@ build_n_deposition <- function(
     return(double())
   }
   dt <- data.table::data.table(
-    lon = support$lon,
-    lat = support$lat,
-    polity_area_ha = area
+    lon = as.double(support$lon),
+    lat = as.double(support$lat),
+    polity_area_ha = as.double(area)
   )
   cell_sums <- dt[, list(total = sum(polity_area_ha)), by = c("lon", "lat")]
   if (any(cell_sums$total <= 0)) {
@@ -712,8 +915,13 @@ build_n_deposition <- function(
 .nd_check_area_key <- function(support) {
   key_cols <- c("lon", "lat", "polity_code")
   val <- support$polity_code
-  bad_id <- !is.character(val) | is.na(val) | !nzchar(trimws(val))
-  dt_key <- data.table::setDT(as.list(support[key_cols]))
+  if (!is.character(val)) {
+    cli::cli_abort(
+      "{.field cell_polity$polity_code} must be a non-missing character column."
+    )
+  }
+  bad_id <- is.na(val) | !nzchar(trimws(val))
+  dt_key <- data.table::as.data.table(.subset(support, key_cols))
   has_dup <- nrow(dt_key) > 0L && anyDuplicated(dt_key, by = key_cols) > 0L
   if (!any(bad_id) && !has_dup) {
     return(invisible(NULL))
@@ -767,7 +975,7 @@ build_n_deposition <- function(
   }
   cols <- .nd_category_cols()
   .check_columns(support, c(unname(cols), "polity_area_ha"), "cell_polity")
-  .nd_check_category_values(support, cols)
+  .nd_check_category_values(support, c(unname(cols), "polity_area_ha"))
   .nd_check_category_sum(support, cols)
   invisible(NULL)
 }
@@ -793,9 +1001,12 @@ build_n_deposition <- function(
 # support that breaks it is not a decomposition, and splitting by it would
 # hand the cell's mass out in shares that do not add up to the polycell's own.
 .nd_check_category_sum <- function(support, cols) {
-  total <- Reduce(`+`, lapply(unname(cols), function(col) support[[col]]))
-  gap <- abs(total - support$polity_area_ha) /
-    pmax(support$polity_area_ha, .Machine$double.xmin)
+  total <- Reduce(
+    `+`,
+    lapply(unname(cols), function(col) as.double(support[[col]]))
+  )
+  pa <- as.double(support$polity_area_ha)
+  gap <- abs(total - pa) / pmax(pa, .Machine$double.xmin)
   if (max(gap, 0) <= 1e-9) {
     return(invisible(NULL))
   }
@@ -820,6 +1031,7 @@ build_n_deposition <- function(
 # it; charging only the land share would discard real flux. "land" stays
 # selectable for the purposes that want the terrestrial surface alone.
 .nd_scope_categories <- function(scope, method) {
+  scope <- rlang::arg_match(scope, c("territory", "land"))
   emitted <- .nd_emitted_categories(.nd_check_area_method(method))
   if (scope == "territory") {
     return(emitted)
@@ -865,12 +1077,17 @@ build_n_deposition <- function(
 # corrected or substituted field is exactly what a caller is expected to
 # inject, and inheriting HaNi's name would make the substitution invisible.
 .nd_tag_source <- function(x) {
+  x <- .nd_as_tibble(x)
   if (!rlang::has_name(x, "method_deposition")) {
-    return(dplyr::mutate(x, method_deposition = "supplied"))
+    return(
+      dplyr::mutate(x, method_deposition = "supplied") |>
+        whep_carry_access(x)
+    )
   }
-  if (!is.character(x$method_deposition) || anyNA(x$method_deposition)) {
+  tag <- x$method_deposition
+  if (!is.character(tag) || anyNA(tag) || any(!nzchar(trimws(tag)))) {
     cli::cli_abort(
-      "{.field method_deposition} must be a character column with no
+      "{.field method_deposition} must be a non-empty character column with no
        {.val NA}."
     )
   }
@@ -990,6 +1207,36 @@ build_n_deposition <- function(
   rlang::set_names(lines, rep("x", length(lines)))
 }
 
+.nd_check_unique_species <- function(dt, species) {
+  if (nrow(dt) > 0L && anyDuplicated(dt, by = c("lon", "lat", "year")) > 0L) {
+    cli::cli_abort(c(
+      "{.field {species}} must hold at most one row per cell and year.",
+      i = "Remove or aggregate duplicate {.field (lon, lat, year)} rows
+           before calling {.fun build_n_deposition}."
+    ))
+  }
+  invisible(NULL)
+}
+
+.nd_check_already_split <- function(polity, categories) {
+  allowed <- .nd_emitted_categories(.nd_check_area_method(categories))
+  cat_val <- polity$area_category
+  if (!is.character(cat_val) || anyNA(cat_val) || !all(cat_val %in% allowed)) {
+    cli::cli_abort(c(
+      "{.field cell_polity$area_category} does not match
+       {.code categories = \"{categories}\"}.",
+      i = "Allowed categor{?y/ies}: {.val {allowed}}."
+    ))
+  }
+  frac <- polity$category_frac
+  if (!is.numeric(frac) || anyNA(frac) || any(!is.finite(frac) | frac < 0)) {
+    cli::cli_abort(
+      "{.field cell_polity$category_frac} must be finite and non-negative."
+    )
+  }
+  invisible(NULL)
+}
+
 # Combine NHx + NOy mass, convert to a per-hectare rate using the true cell
 # area, and split that mass across the cell's polities by `polity_share`.
 .nd_assemble <- function(
@@ -1017,6 +1264,8 @@ build_n_deposition <- function(
     value_g_noy = as.numeric(noy_t$value_g),
     method_deposition_noy = noy_t$method_deposition
   )
+  .nd_check_unique_species(dt_nhx, "data$nhx")
+  .nd_check_unique_species(dt_noy, "data$noy")
   total <- data.table::merge.data.table(
     dt_nhx,
     dt_noy,
@@ -1049,6 +1298,7 @@ build_n_deposition <- function(
   already_split <- rlang::has_name(polity, "area_category") &&
     rlang::has_name(polity, "category_frac")
   if (already_split) {
+    .nd_check_already_split(polity, categories)
     dt_pol <- data.table::data.table(
       lon = pol_lon,
       lat = pol_lat,
