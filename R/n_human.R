@@ -568,19 +568,19 @@ build_urban_n <- function(...) {
 # WHEP's own population, which build_total_population_grid() refuses before
 # 1950, the table's first year.
 .human_kgn_cap_series <- function(years, basis) {
-  table <- .human_kgn_cap_table(basis) |>
-    dplyr::select("year", "human_kgn_cap")
-  all_years <- sort(unique(c(years, table$year)))
-  tibble::tibble(year = all_years) |>
-    dplyr::left_join(table, by = "year") |>
-    fill_linear(
-      human_kgn_cap,
-      time_col = year,
-      fill_forward = TRUE,
-      fill_backward = TRUE
-    ) |>
-    dplyr::filter(.data$year %in% years) |>
-    dplyr::select("year", "human_kgn_cap")
+  table <- .human_kgn_cap_table(basis)
+  req <- sort(unique(c(years, table$year[0L])))
+  if (length(req) == 0L) {
+    return(tibble::tibble(year = req, human_kgn_cap = numeric(0L)))
+  }
+  ok <- !is.na(table$human_kgn_cap)
+  vals <- stats::approx(
+    x = table$year[ok],
+    y = table$human_kgn_cap[ok],
+    xout = req,
+    rule = 2
+  )$y
+  tibble::tibble(year = req, human_kgn_cap = vals)
 }
 
 # Every human-N-generating cell is a source: 100% of its human N is surplus
@@ -633,27 +633,33 @@ build_urban_n <- function(...) {
 # cropland, or, under "room_cap", the part of a cropland cell's residual beyond
 # its own room). `over_room` marks the second kind of undelivered row.
 .human_route_residual <- function(flows, sink_cells, method_local) {
-  has_cropland <- sink_cells |>
-    dplyr::distinct(.data$year, .data$territory, .data$sub_territory) |>
-    dplyr::mutate(.has_cropland = TRUE)
-  routed <- flows |>
-    dplyr::left_join(
-      has_cropland,
-      by = c("year", "territory", "sub_territory")
-    ) |>
-    dplyr::mutate(
-      route = dplyr::case_when(
-        .data$kind == "transported" ~ "transported",
-        dplyr::coalesce(.data$.has_cropland, FALSE) ~ "residual_local",
-        .default = "undelivered"
-      ),
-      over_room = FALSE
-    ) |>
-    dplyr::select(-".has_cropland")
-  if (method_local == "uncapped") {
-    return(routed)
+  n <- nrow(flows)
+  if (n == 0L) {
+    flows$route <- character(0L)
+    flows$over_room <- logical(0L)
+    return(flows)
   }
-  .human_cap_local_residual(routed, sink_cells)
+  keys <- c("year", "territory", "sub_territory")
+  if (nrow(sink_cells) == 0L) {
+    room_dt <- NULL
+    r_idx <- rep(NA_integer_, n)
+  } else {
+    s_dt <- data.table::setDT(as.list(sink_cells[c(keys, "room_n")]))
+    room_dt <- s_dt[, lapply(.SD, sum), by = keys, .SDcols = "room_n"]
+    f_dt <- data.table::setDT(as.list(flows[keys]))
+    r_idx <- room_dt[f_dt, on = keys, which = TRUE]
+  }
+  has_crop <- !is.na(r_idx)
+  flows$route <- data.table::fifelse(
+    flows$kind == "transported",
+    "transported",
+    data.table::fifelse(has_crop, "residual_local", "undelivered")
+  )
+  flows$over_room <- rep(FALSE, n)
+  if (method_local == "uncapped") {
+    return(flows)
+  }
+  .nbrp_cap_local_residual(flows, room_dt, r_idx, keys)
 }
 
 # "room_cap": a cropland source cell keeps the part of its residual that fits
@@ -665,41 +671,69 @@ build_urban_n <- function(...) {
 # left where it is.
 .human_cap_local_residual <- function(routed, sink_cells) {
   keys <- c("year", "territory", "sub_territory")
-  inflow <- routed |>
-    dplyr::filter(.data$route == "transported") |>
-    dplyr::summarise(inflow_n = sum(.data$applied_n), .by = dplyr::all_of(keys))
-  room <- dplyr::summarise(
-    sink_cells,
-    room_n = sum(.data$room_n),
-    .by = dplyr::all_of(keys)
+  if (nrow(sink_cells) == 0L) {
+    room_dt <- NULL
+    r_idx <- rep(NA_integer_, nrow(routed))
+  } else {
+    s_dt <- data.table::setDT(as.list(sink_cells[c(keys, "room_n")]))
+    room_dt <- s_dt[, lapply(.SD, sum), by = keys, .SDcols = "room_n"]
+    f_dt <- data.table::setDT(as.list(routed[keys]))
+    r_idx <- room_dt[f_dt, on = keys, which = TRUE]
+  }
+  .nbrp_cap_local_residual(routed, room_dt, r_idx, keys)
+}
+
+.nbrp_cap_local_residual <- function(routed, room_dt, r_idx, keys) {
+  is_local <- routed$route == "residual_local"
+  if (!any(is_local) || is.null(room_dt)) {
+    return(routed)
+  }
+  loc_idx <- which(is_local & !is.na(r_idx))
+  if (length(loc_idx) == 0L) {
+    return(routed[!is_local, , drop = FALSE])
+  }
+  is_trans <- routed$route == "transported"
+  if (any(is_trans)) {
+    tr_idx <- which(is_trans)
+    tr_dt <- data.table::setDT(c(
+      lapply(routed[keys], `[`, tr_idx),
+      list(inflow_n = routed$applied_n[tr_idx])
+    ))
+    inflow_dt <- tr_dt[, lapply(.SD, sum), by = keys, .SDcols = "inflow_n"]
+    loc_key <- data.table::setDT(lapply(routed[keys], `[`, loc_idx))
+    inf_idx <- inflow_dt[loc_key, on = keys, which = TRUE]
+    inflow_n <- inflow_dt$inflow_n[inf_idx]
+    inflow_n[is.na(inflow_n)] <- 0
+  } else {
+    inflow_n <- numeric(length(loc_idx))
+  }
+  room_n <- room_dt$room_n[r_idx[loc_idx]]
+  room_left <- pmax(room_n - inflow_n, 0)
+  app <- routed$applied_n[loc_idx]
+  excess_raw <- pmax(app - room_left, 0)
+  excess_n <- data.table::fifelse(
+    excess_raw > .human_live_tol() * app,
+    excess_raw,
+    0
   )
-  local <- routed |>
-    dplyr::filter(.data$route == "residual_local") |>
-    dplyr::inner_join(room, by = keys) |>
-    dplyr::left_join(inflow, by = keys) |>
-    dplyr::mutate(
-      room_left = pmax(.data$room_n - dplyr::coalesce(.data$inflow_n, 0), 0),
-      excess_n = pmax(.data$applied_n - .data$room_left, 0),
-      excess_n = dplyr::if_else(
-        .data$excess_n > .human_live_tol() * .data$applied_n,
-        .data$excess_n,
-        0
-      )
-    )
-  excess <- local |>
-    dplyr::filter(.data$excess_n > 0) |>
-    dplyr::mutate(
-      applied_n = .data$excess_n,
-      route = "undelivered",
-      over_room = TRUE
-    )
-  local <- dplyr::mutate(local, applied_n = .data$applied_n - .data$excess_n)
-  dplyr::bind_rows(
-    dplyr::filter(routed, .data$route != "residual_local"),
-    dplyr::filter(local, .data$applied_n > 0),
-    excess
-  ) |>
-    dplyr::select(dplyr::all_of(names(routed)))
+  rem_app <- app - excess_n
+  parts <- list(routed[!is_local, , drop = FALSE])
+  keep_pos <- which(rem_app > 0)
+  if (length(keep_pos) > 0L) {
+    loc_kept <- routed[loc_idx[keep_pos], , drop = FALSE]
+    loc_kept$applied_n <- rem_app[keep_pos]
+    parts[[length(parts) + 1L]] <- loc_kept
+  }
+  exc_pos <- which(excess_n > 0)
+  if (length(exc_pos) > 0L) {
+    exc_rows <- routed[loc_idx[exc_pos], , drop = FALSE]
+    exc_rows$applied_n <- excess_n[exc_pos]
+    exc_rows$route <- rep("undelivered", length(exc_pos))
+    exc_rows$over_room <- rep(TRUE, length(exc_pos))
+    parts[[length(parts) + 1L]] <- exc_rows
+  }
+  out <- data.table::rbindlist(parts, use.names = TRUE)
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
 }
 
 # Apply `method_residual` to the "undelivered" rows. Every rule except "drop"
@@ -710,27 +744,45 @@ build_urban_n <- function(...) {
 # and Samoa). "nearest" also strands what a polity has no room left for; an
 # over-room excess stranded that way stays on its own cropland cell (#1336).
 .human_place_undelivered <- function(flows, sink_cells, method) {
-  undelivered <- dplyr::filter(flows, .data$route == "undelivered")
-  kept <- dplyr::filter(flows, .data$route != "undelivered")
-  if (nrow(undelivered) == 0L || method == "drop") {
+  is_und <- !is.na(flows$route) & flows$route == "undelivered"
+  kept <- flows[!is_und, , drop = FALSE]
+  if (!any(is_und) || method == "drop") {
     return(kept)
   }
+  undelivered <- flows[is_und, , drop = FALSE]
   if (method == "keep") {
-    return(dplyr::bind_rows(kept, .human_mark_stranded(undelivered)))
+    out <- data.table::rbindlist(
+      list(kept, .human_mark_stranded(undelivered)),
+      use.names = TRUE
+    )
+    return(tibble::new_tibble(as.list(out), nrow = nrow(out)))
   }
   by <- c("year", "territory")
-  reachable <- dplyr::semi_join(undelivered, sink_cells, by = by)
-  stranded <- dplyr::anti_join(undelivered, sink_cells, by = by)
+  if (nrow(sink_cells) == 0L) {
+    is_reach <- rep(FALSE, nrow(undelivered))
+  } else {
+    s_by <- unique(data.table::setDT(as.list(sink_cells[by])), by = by)
+    u_by <- data.table::setDT(as.list(undelivered[by]))
+    is_reach <- !is.na(s_by[u_by, on = by, which = TRUE])
+  }
+  reachable <- undelivered[is_reach, , drop = FALSE]
+  stranded <- undelivered[!is_reach, , drop = FALSE]
   relocated <- if (method == "nearest") {
     .human_relocate_nearest(reachable, sink_cells, kept)
   } else {
     .human_relocate_polity(reachable, sink_cells)
   }
-  dplyr::bind_rows(kept, relocated, .human_mark_stranded(stranded))
+  out <- data.table::rbindlist(
+    list(kept, relocated, .human_mark_stranded(stranded)),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
 }
 
 .human_mark_stranded <- function(rows) {
-  dplyr::mutate(rows, route = "stranded")
+  rows$route <- rep("stranded", nrow(rows))
+  rows
 }
 
 # "nearest": the transport step's own rule, widened. Each undelivered cell
@@ -749,144 +801,173 @@ build_urban_n <- function(...) {
 # next to Jeddah (3,985 kg N/ha) and lifted the 99th percentile of human N per
 # cropland hectare from 182 to 4,141 kg N/ha (measured in whep#1224).
 .human_relocate_nearest <- function(undelivered, sink_cells, kept) {
-  sinks <- .human_sink_room(sink_cells, kept)
-  pairs <- .human_nearest_pairs(undelivered, sinks)
-  remaining <- undelivered |>
-    dplyr::transmute(
-      .source = dplyr::row_number(),
-      rem_n = .data$applied_n,
-      rem_n0 = .data$applied_n
-    )
-  room <- dplyr::transmute(
-    sinks,
-    .data$.sink,
-    .data$room_left,
-    room_left0 = .data$room_left
-  )
-  # Seeded with a zero-row frame so a polity with cropland but no room left
-  # anywhere, where no pass runs, relocates nothing instead of failing.
-  placed <- list(tibble::tibble(.sink = integer(), applied_n = numeric()))
-  # Sequential by construction: each ring sees the room the previous one left.
-  # Every pass either places a source's whole load or fills every sink in its
-  # nearest ring with room, so the loop ends within the number of rings.
-  while (nrow(pairs) > 0L) {
-    step <- .human_ring_step(pairs, remaining, room)
-    placed[[length(placed) + 1L]] <- step$flows
-    remaining <- step$remaining
-    room <- step$room
-    pairs <- .human_prune_pairs(pairs, remaining, room)
+  if (nrow(undelivered) == 0L) {
+    return(.nbrp_empty_relocated())
   }
-  relocated <- dplyr::bind_rows(placed) |>
-    dplyr::inner_join(dplyr::select(sinks, -"room_left"), by = ".sink") |>
-    .human_relocated_rows()
-  left <- undelivered |>
-    dplyr::mutate(.source = dplyr::row_number()) |>
-    dplyr::inner_join(remaining, by = ".source") |>
-    dplyr::filter(.data$rem_n > .human_live_tol() * .data$rem_n0) |>
-    dplyr::mutate(applied_n = .data$rem_n) |>
-    dplyr::select(-".source", -"rem_n", -"rem_n0")
-  dplyr::bind_rows(relocated, .human_mark_stranded(left))
+  sinks <- .human_sink_room(sink_cells, kept)
+  pos_idx <- which(sinks$room_left > 0)
+  if (length(pos_idx) == 0L) {
+    return(.human_mark_stranded(undelivered))
+  }
+  sinks_pos <- sinks[pos_idx, , drop = FALSE]
+  n_src <- nrow(undelivered)
+  n_snk <- nrow(sinks_pos)
+  s_xy <- .parse_cell_id(undelivered$sub_territory)
+  src_dt <- data.table::setDT(list(
+    .source = seq_len(n_src),
+    year = undelivered$year,
+    territory = undelivered$territory,
+    slon = s_xy$lon,
+    slat = s_xy$lat
+  ))
+  snk_dt <- data.table::setDT(list(
+    .sink = seq_len(n_snk),
+    year = sinks_pos$year,
+    territory = sinks_pos$territory,
+    lon = sinks_pos$lon,
+    lat = sinks_pos$lat
+  ))
+  joined <- snk_dt[
+    src_dt,
+    on = c("year", "territory"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  rem_n <- undelivered$applied_n
+  rem_n0 <- rem_n
+  room_left <- sinks_pos$room_left
+  room_left0 <- room_left
+  tol <- .human_live_tol()
+  placed_snk <- list()
+  placed_app <- list()
+  if (nrow(joined) > 0L) {
+    pairs_dt <- data.table::setDT(list(
+      src = joined[[".source"]],
+      snk = joined[[".sink"]],
+      ring = .human_ring_distance(
+        joined$slon,
+        joined$slat,
+        joined$lon,
+        joined$lat
+      )
+    ))
+    data.table::setorderv(pairs_dt, c("src", "ring"))
+    k <- 0L
+    while (nrow(pairs_dt) > 0L) {
+      p_src <- pairs_dt$src
+      p_snk <- pairs_dt$snk
+      p_ring <- pairs_dt$ring
+      first_src <- !duplicated(p_src)
+      min_ring <- numeric(n_src)
+      min_ring[p_src[first_src]] <- p_ring[first_src]
+      act <- p_ring == min_ring[p_src]
+      a_src <- p_src[act]
+      a_snk <- p_snk[act]
+      a_room <- room_left[a_snk]
+      src_dt_r <- data.table::setDT(list(src = a_src, r = a_room))[,
+        lapply(.SD, sum),
+        by = "src",
+        .SDcols = "r"
+      ]
+      src_room <- numeric(n_src)
+      src_room[src_dt_r$src] <- src_dt_r$r
+      offer <- rem_n[a_src] * a_room / src_room[a_src]
+      snk_dt_o <- data.table::setDT(list(snk = a_snk, off = offer))[,
+        lapply(.SD, sum),
+        by = "snk",
+        .SDcols = "off"
+      ]
+      snk_off <- numeric(n_snk)
+      snk_off[snk_dt_o$snk] <- snk_dt_o$off
+      applied <- offer * pmin(1, a_room / snk_off[a_snk])
+      k <- k + 1L
+      placed_snk[[k]] <- a_snk
+      placed_app[[k]] <- applied
+      sent_dt <- data.table::setDT(list(src = a_src, v = applied))[,
+        lapply(.SD, sum),
+        by = "src",
+        .SDcols = "v"
+      ]
+      rem_n[sent_dt$src] <- pmax(rem_n[sent_dt$src] - sent_dt$v, 0)
+      took_dt <- data.table::setDT(list(snk = a_snk, v = applied))[,
+        lapply(.SD, sum),
+        by = "snk",
+        .SDcols = "v"
+      ]
+      room_left[took_dt$snk] <- pmax(room_left[took_dt$snk] - took_dt$v, 0)
+      keep <- (rem_n[p_src] > tol * rem_n0[p_src]) &
+        (room_left[p_snk] > tol * room_left0[p_snk])
+      if (!any(keep)) {
+        break
+      }
+      pairs_dt <- pairs_dt[keep]
+    }
+  }
+  relocated <- if (length(placed_snk) > 0L) {
+    all_snk <- unlist(placed_snk, use.names = FALSE)
+    all_app <- unlist(placed_app, use.names = FALSE)
+    p_dt <- data.table::setDT(list(
+      year = sinks_pos$year[all_snk],
+      territory = sinks_pos$territory[all_snk],
+      sub_territory = sinks_pos$sub_territory[all_snk],
+      applied_n = all_app
+    ))
+    agg <- p_dt[,
+      lapply(.SD, sum),
+      by = c("year", "territory", "sub_territory"),
+      .SDcols = "applied_n"
+    ]
+    data.table::set(agg, j = "route", value = rep("relocated", nrow(agg)))
+    tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  } else {
+    .nbrp_empty_relocated()
+  }
+  left_idx <- which(rem_n > tol * rem_n0)
+  if (length(left_idx) == 0L) {
+    return(relocated)
+  }
+  left <- undelivered[left_idx, , drop = FALSE]
+  left$applied_n <- rem_n[left_idx]
+  out <- data.table::rbindlist(
+    list(relocated, .human_mark_stranded(left)),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
+}
+
+.nbrp_empty_relocated <- function() {
+  tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    applied_n = numeric(),
+    route = character()
+  )
 }
 
 # Room left on each cropland cell once the transport step has run.
 .human_sink_room <- function(sink_cells, kept) {
-  landed <- dplyr::summarise(
-    kept,
-    landed_n = sum(.data$applied_n),
-    .by = c("year", "territory", "sub_territory")
-  )
+  keys <- c("year", "territory", "sub_territory")
+  if (nrow(kept) > 0L) {
+    k_dt <- data.table::setDT(as.list(kept[c(keys, "applied_n")]))
+    landed <- k_dt[, lapply(.SD, sum), by = keys, .SDcols = "applied_n"]
+    s_key <- data.table::setDT(as.list(sink_cells[keys]))
+    idx <- landed[s_key, on = keys, which = TRUE]
+    landed_n <- landed$applied_n[idx]
+    landed_n[is.na(landed_n)] <- 0
+  } else {
+    landed_n <- numeric(nrow(sink_cells))
+  }
   xy <- .parse_cell_id(sink_cells$sub_territory)
-  sink_cells |>
-    dplyr::mutate(lon = xy$lon, lat = xy$lat) |>
-    dplyr::left_join(landed, by = c("year", "territory", "sub_territory")) |>
-    dplyr::transmute(
-      .sink = dplyr::row_number(),
-      year = .data$year,
-      territory = .data$territory,
-      sub_territory = .data$sub_territory,
-      lon = .data$lon,
-      lat = .data$lat,
-      room_left = pmax(.data$room_n - dplyr::coalesce(.data$landed_n, 0), 0)
-    )
-}
-
-# Every (undelivered source, same-polity sink with room) pair, with its ring.
-.human_nearest_pairs <- function(undelivered, sinks) {
-  xy <- .parse_cell_id(undelivered$sub_territory)
-  undelivered |>
-    dplyr::transmute(
-      .source = dplyr::row_number(),
-      year = .data$year,
-      territory = .data$territory,
-      slon = xy$lon,
-      slat = xy$lat
-    ) |>
-    dplyr::inner_join(
-      dplyr::filter(sinks, .data$room_left > 0),
-      by = c("year", "territory"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::transmute(
-      .data$.source,
-      .data$.sink,
-      ring = .human_ring_distance(.data$slon, .data$slat, .data$lon, .data$lat)
-    )
-}
-
-# One pass of the transport rule: each source's nearest ring that still has
-# room, room-weighted offers, over-subscribed sinks scaled to their room.
-.human_ring_step <- function(pairs, remaining, room) {
-  flows <- pairs |>
-    dplyr::filter(.data$ring == min(.data$ring), .by = ".source") |>
-    dplyr::inner_join(
-      dplyr::select(remaining, ".source", "rem_n"),
-      by = ".source"
-    ) |>
-    dplyr::inner_join(
-      dplyr::select(room, ".sink", "room_left"),
-      by = ".sink"
-    ) |>
-    dplyr::mutate(
-      offer = .data$rem_n * .data$room_left / sum(.data$room_left),
-      .by = ".source"
-    ) |>
-    dplyr::mutate(
-      applied_n = .data$offer *
-        pmin(1, .data$room_left / sum(.data$offer)),
-      .by = ".sink"
-    )
-  sent <- dplyr::summarise(flows, sent = sum(.data$applied_n), .by = ".source")
-  took <- dplyr::summarise(flows, took = sum(.data$applied_n), .by = ".sink")
-  list(
-    flows = dplyr::select(flows, ".sink", "applied_n"),
-    remaining = .human_subtract(remaining, sent, ".source", "rem_n", "sent"),
-    room = .human_subtract(room, took, ".sink", "room_left", "took")
-  )
-}
-
-.human_subtract <- function(x, delta, key, value, by_value) {
-  x |>
-    dplyr::left_join(delta, by = key) |>
-    dplyr::mutate(
-      !!value := pmax(
-        .data[[value]] - dplyr::coalesce(.data[[by_value]], 0),
-        0
-      )
-    ) |>
-    dplyr::select(-dplyr::all_of(by_value))
-}
-
-# Drop the pairs whose source is placed or whose sink is full. "Placed" and
-# "full" are relative to the starting amount, so the rounding residue of the
-# room scaling (~1e-16 of the load) cannot keep the loop alive.
-.human_prune_pairs <- function(pairs, remaining, room) {
-  tol <- .human_live_tol()
-  live_sources <- remaining$.source[remaining$rem_n > tol * remaining$rem_n0]
-  live_sinks <- room$.sink[room$room_left > tol * room$room_left0]
-  dplyr::filter(
-    pairs,
-    .data$.source %in% live_sources,
-    .data$.sink %in% live_sinks
+  tibble::tibble(
+    .sink = seq_len(nrow(sink_cells)),
+    year = sink_cells$year,
+    territory = sink_cells$territory,
+    sub_territory = sink_cells$sub_territory,
+    lon = xy$lon,
+    lat = xy$lat,
+    room_left = pmax(sink_cells$room_n - landed_n, 0)
   )
 }
 
@@ -908,69 +989,111 @@ build_urban_n <- function(...) {
 # area -- the rule build_n_inputs(method_unsupported = "reallocate") applies to
 # the same rows further down the chain.
 .human_relocate_polity <- function(undelivered, sink_cells) {
-  sinks <- dplyr::select(
-    sink_cells,
-    "year",
-    "territory",
+  if (nrow(undelivered) == 0L || nrow(sink_cells) == 0L) {
+    return(.nbrp_empty_relocated())
+  }
+  by <- c("year", "territory")
+  u_dt <- data.table::setDT(as.list(undelivered[c(by, "applied_n")]))
+  u_agg <- u_dt[, lapply(.SD, base::sum), by = by, .SDcols = "applied_n"]
+  s_dt <- data.table::setDT(as.list(sink_cells[c(
+    by,
     "sub_territory",
     "room_n"
+  )]))
+  u_key <- data.table::setDT(as.list(u_agg[, by, with = FALSE]))
+  s_key <- data.table::setDT(as.list(s_dt[, by, with = FALSE]))
+  idx <- u_key[s_key, on = by, which = TRUE]
+  keep <- !is.na(idx)
+  if (!any(keep)) {
+    return(.nbrp_empty_relocated())
+  }
+  sub <- s_dt[keep]
+  data.table::set(sub, j = "pool_n", value = u_agg$applied_n[idx[keep]])
+  sub[, ("room_tot") := lapply(.SD, base::sum), by = by, .SDcols = "room_n"]
+  data.table::set(
+    sub,
+    j = "applied_n",
+    value = sub$pool_n * sub$room_n / sub$room_tot
   )
-  undelivered |>
-    dplyr::summarise(
-      applied_n = sum(.data$applied_n),
-      .by = c("year", "territory")
-    ) |>
-    dplyr::inner_join(sinks, by = c("year", "territory")) |>
-    dplyr::mutate(
-      applied_n = .data$applied_n * .data$room_n / sum(.data$room_n),
-      .by = c("year", "territory")
-    ) |>
-    .human_relocated_rows()
+  .human_relocated_rows(sub)
 }
 
 .human_relocated_rows <- function(x) {
-  x |>
-    dplyr::summarise(
-      applied_n = sum(.data$applied_n),
-      .by = c("year", "territory", "sub_territory")
-    ) |>
-    dplyr::mutate(route = "relocated")
+  dt <- data.table::setDT(as.list(x)[c(
+    "year",
+    "territory",
+    "sub_territory",
+    "applied_n"
+  )])
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "territory", "sub_territory"),
+    .SDcols = "applied_n"
+  ]
+  data.table::set(agg, j = "route", value = rep("relocated", nrow(agg)))
+  tibble::new_tibble(as.list(agg), nrow = nrow(agg))
 }
 
 # One row per year: how much human N the transport step could not deliver to
 # any cropland, and what `method_residual` did with it. Attached to the output
 # as the "human_n_undelivered" attribute, and reported.
 .human_undelivered_summary <- function(flows, placed, methods) {
-  totals <- dplyr::summarise(
-    flows,
-    human_n_t = sum(.data$applied_n),
-    n_cells = sum(.data$route == "undelivered"),
-    undelivered_t = sum(.data$applied_n[.data$route == "undelivered"]),
-    over_room_t = sum(
-      .data$applied_n[.data$route == "undelivered" & .data$over_room]
+  is_und <- flows$route == "undelivered"
+  f_dt <- data.table::setDT(list(
+    year = flows$year,
+    human_n_t = flows$applied_n,
+    n_cells = as.integer(is_und),
+    undelivered_t = data.table::fifelse(is_und, flows$applied_n, 0),
+    over_room_t = data.table::fifelse(
+      is_und & flows$over_room,
+      flows$applied_n,
+      0
+    )
+  ))
+  totals <- f_dt[,
+    lapply(.SD, base::sum),
+    by = "year",
+    .SDcols = c("human_n_t", "n_cells", "undelivered_t", "over_room_t")
+  ]
+  p_dt <- data.table::setDT(list(
+    year = placed$year,
+    relocated_t = data.table::fifelse(
+      placed$route == "relocated",
+      placed$applied_n,
+      0
     ),
-    .by = "year"
+    stranded_t = data.table::fifelse(
+      placed$route == "stranded",
+      placed$applied_n,
+      0
+    )
+  ))
+  outcome <- p_dt[,
+    lapply(.SD, base::sum),
+    by = "year",
+    .SDcols = c("relocated_t", "stranded_t")
+  ]
+  ord <- order(totals$year)
+  totals <- totals[ord]
+  o_idx <- match(totals$year, outcome$year)
+  reloc <- outcome$relocated_t[o_idx]
+  reloc[is.na(reloc)] <- 0
+  strand <- outcome$stranded_t[o_idx]
+  strand[is.na(strand)] <- 0
+  n_yr <- nrow(totals)
+  summary <- tibble::tibble(
+    year = totals$year,
+    human_n_t = totals$human_n_t,
+    n_cells = totals$n_cells,
+    undelivered_t = totals$undelivered_t,
+    over_room_t = totals$over_room_t,
+    relocated_t = reloc,
+    stranded_t = strand,
+    dropped_t = pmax(totals$undelivered_t - reloc - strand, 0),
+    undelivered_share = totals$undelivered_t / totals$human_n_t,
+    method_human_residual = rep(methods$residual, n_yr),
+    method_human_local_residual = rep(methods$local_residual, n_yr)
   )
-  outcome <- dplyr::summarise(
-    placed,
-    relocated_t = sum(.data$applied_n[.data$route == "relocated"]),
-    stranded_t = sum(.data$applied_n[.data$route == "stranded"]),
-    .by = "year"
-  )
-  summary <- totals |>
-    dplyr::left_join(outcome, by = "year") |>
-    dplyr::mutate(
-      relocated_t = dplyr::coalesce(.data$relocated_t, 0),
-      stranded_t = dplyr::coalesce(.data$stranded_t, 0),
-      dropped_t = pmax(
-        .data$undelivered_t - .data$relocated_t - .data$stranded_t,
-        0
-      ),
-      undelivered_share = .data$undelivered_t / .data$human_n_t,
-      method_human_residual = methods$residual,
-      method_human_local_residual = methods$local_residual
-    ) |>
-    dplyr::arrange(.data$year)
   .human_report_undelivered(summary, methods$residual)
   summary
 }
@@ -1024,24 +1147,38 @@ build_urban_n <- function(...) {
 # the room of the cell's own cropland.
 .human_finalise <- function(flows, basis, methods) {
   coords <- .parse_cell_id(flows$sub_territory)
-  flows |>
-    dplyr::mutate(
-      lon = coords$lon,
-      lat = coords$lat,
-      polity_code = as.character(.data$territory)
-    ) |>
-    dplyr::summarise(
-      human_n_t = sum(.data$applied_n),
-      human_n_relocated_t = sum(.data$applied_n[.data$route == "relocated"]),
-      human_n_stranded_t = sum(.data$applied_n[.data$route == "stranded"]),
-      .by = c("lon", "lat", "polity_code", "year")
-    ) |>
-    dplyr::mutate(
-      method_human = "calibration_rate|room_weighted",
-      !!!.human_basis_stamps(basis),
-      method_human_residual = methods$residual,
-      method_human_local_residual = methods$local_residual
-    )
+  app <- flows$applied_n
+  rt <- flows$route
+  dt <- data.table::setDT(list(
+    lon = coords$lon,
+    lat = coords$lat,
+    polity_code = as.character(flows$territory),
+    year = flows$year,
+    human_n_t = app,
+    human_n_relocated_t = data.table::fifelse(rt == "relocated", app, 0),
+    human_n_stranded_t = data.table::fifelse(rt == "stranded", app, 0)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "polity_code", "year"),
+    .SDcols = c("human_n_t", "human_n_relocated_t", "human_n_stranded_t")
+  ]
+  stamps <- .human_basis_stamps(basis)
+  n_out <- nrow(agg)
+  tibble::tibble(
+    lon = agg$lon,
+    lat = agg$lat,
+    polity_code = agg$polity_code,
+    year = agg$year,
+    human_n_t = agg$human_n_t,
+    human_n_relocated_t = agg$human_n_relocated_t,
+    human_n_stranded_t = agg$human_n_stranded_t,
+    method_human = rep("calibration_rate|room_weighted", n_out),
+    method_human_population = rep(stamps$method_human_population, n_out),
+    method_human_kgn_cap = rep(stamps$method_human_kgn_cap, n_out),
+    method_human_residual = rep(methods$residual, n_out),
+    method_human_local_residual = rep(methods$local_residual, n_out)
+  )
 }
 
 # The two provenance stamps a basis writes: which population the load was

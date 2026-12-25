@@ -1546,3 +1546,96 @@ testthat::test_that("build_grassland_intensity_classes() runs natively on polity
     class = "whep_grassland_input"
   )
 })
+
+testthat::test_that(".nearest_class_rate matches brute-force haversine on grid ties and antimeridian", {
+  # Build a 5x5 grid plus an antimeridian pair with deliberate equidistant ties.
+  grid_cells <- tidyr::expand_grid(
+    lon = c(-179.75, 179.75, 0.25, 0.75, 1.25),
+    lat = c(10.25, 10.75, 11.25)
+  ) |>
+    dplyr::mutate(
+      cell_id = seq_len(dplyr::n()) * 10L,
+      country = dplyr::if_else(.data$lon < 0 | .data$lon > 170, 1L, 2L),
+      image_region = 1L,
+      managed_rate = dplyr::case_when(
+        .data$cell_id %in% c(10L, 40L, 80L, 120L, 140L) ~ .data$cell_id * 0.5,
+        .default = NA_real_
+      ),
+      extensive_rate = dplyr::case_when(
+        .data$country == 2L & .data$cell_id %in% c(70L, 130L) ~
+          .data$cell_id * 0.25,
+        .default = NA_real_
+      )
+    )
+  out <- whep:::.nearest_class_rate(grid_cells)
+
+  # Brute-force reference using .haversine_km_matrix() directly.
+  ref_one <- function(df, rate_col) {
+    df <- dplyr::arrange(df, .data$cell_id)
+    own <- df[is.finite(df[[rate_col]]), ]
+    rate_out <- df[[rate_col]]
+    meth_out <- ifelse(is.finite(rate_out), "archive", "none")
+    for (i in which(!is.finite(rate_out))) {
+      cand <- own[!is.na(own$country) & own$country == df$country[[i]], ]
+      lbl <- "nearest_country"
+      if (nrow(cand) == 0L) {
+        cand <- own[
+          !is.na(own$image_region) & own$image_region == df$image_region[[i]],
+        ]
+        lbl <- "nearest_region"
+      }
+      if (nrow(cand) > 0L) {
+        d <- round(
+          whep:::.haversine_km_matrix(
+            df$lon[[i]],
+            df$lat[[i]],
+            cand$lon,
+            cand$lat
+          ),
+          6
+        )
+        rate_out[[i]] <- cand[[rate_col]][[which.min(d)]]
+        meth_out[[i]] <- lbl
+      }
+    }
+    list(rate = rate_out, method = meth_out)
+  }
+  ref_m <- ref_one(grid_cells, "managed_rate")
+  ref_e <- ref_one(grid_cells, "extensive_rate")
+
+  testthat::expect_identical(out$managed_rate, ref_m$rate)
+  testthat::expect_identical(out$managed_method, ref_m$method)
+  testthat::expect_identical(out$extensive_rate, ref_e$rate)
+  testthat::expect_identical(out$extensive_method, ref_e$method)
+
+  # .classify_grassland_cells() must never mutate caller inputs in place.
+  cells_in <- tibble::tibble(
+    cell_id = c(20L, 10L),
+    country_2010 = c("B", "A"),
+    grass_ha = c(50, 100),
+    image_class_2010 = c("extensive", "intensive"),
+    manure_n_kg_ha = c(5, 20)
+  )
+  cells_orig <- data.table::copy(cells_in)
+  ratios_in <- tibble::tibble(
+    cell_id = c(20L, 10L),
+    year = c(2010L, 2010L),
+    density_ratio = c(1, 1)
+  )
+  whep:::.classify_grassland_cells(cells_in, ratios_in)
+  testthat::expect_identical(cells_in, cells_orig)
+
+  # Empty input returns an empty typed tibble without error.
+  empty_out <- whep:::.nearest_class_rate(grid_cells[0L, ])
+  testthat::expect_equal(nrow(empty_out), 0L)
+  testthat::expect_identical(
+    names(empty_out),
+    c(
+      "cell_id",
+      "managed_rate",
+      "managed_method",
+      "extensive_rate",
+      "extensive_method"
+    )
+  )
+})

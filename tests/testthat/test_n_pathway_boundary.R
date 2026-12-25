@@ -428,3 +428,61 @@ testthat::test_that("build_n_pathway_exceedance runs on pure polity_code with pa
   testthat::expect_equal(tot_pol[num_cols], tot_area[num_cols])
   testthat::expect_equal(tot_mixed[num_cols], tot_area[num_cols])
 })
+
+testthat::test_that("pathway aggregation preserves multi-method stamps, NA sums, and regime manure conservation", {
+  bal <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~water_regime, ~year,
+    ~area_ha, ~n_input_std_t, ~nh3_n_t, ~no3_n_t, ~method_nh3, ~method_leaching,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          "rainfed",     2010L,
+    60,       3,              1.2,      1.8,      "m_b",       "l_1",
+    0.25, 0.25, "ARM-1991-2025", 2511L,          "irrigated",   2010L,
+    40,       7,              0.8,      1.2,      "m_a",       "l_1",
+    0.75, 0.25, "ARM-1991-2025", 2513L,          "rainfed",     2010L,
+    0,        0,              0.1,      0.1,      "m_a",       NA_character_
+  )
+  manure <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(0.25, 0.25),
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = c(2511L, 2513L),
+    year = 2010L,
+    manure_mgmt_nh3_n_t = c(5.0, 2.0)
+  )
+  loads <- .npb_loads_fixture()
+
+  grid_out <- whep::build_n_pathway_exceedance(
+    bal,
+    loads,
+    nh3_source = "total_agricultural",
+    resolution = "grid",
+    data = list(manure_mgmt_nh3_n_t = manure)
+  )
+  # Crop 2511: 60/40 area split books 3 t rainfed + 2 t irrigated (sum = 5 t).
+  c2511 <- dplyr::filter(grid_out, .data$item_cbs_code == 2511L)
+  testthat::expect_equal(
+    sum(c2511$actual_air_n_t),
+    sum(bal$nh3_n_t[1:2]) + 5.0,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    c2511$exceedance_air_n_t + c2511$within_air_n_t,
+    c2511$actual_air_n_t,
+    tolerance = 1e-12
+  )
+
+  pol_out <- whep::build_n_pathway_exceedance(
+    bal,
+    loads,
+    nh3_source = "total_agricultural",
+    resolution = "polity",
+    data = list(manure_mgmt_nh3_n_t = manure)
+  )
+  p2511 <- dplyr::filter(pol_out, .data$item_cbs_code == 2511L)
+  p2513 <- dplyr::filter(pol_out, .data$item_cbs_code == 2513L)
+  testthat::expect_identical(p2511$method_nh3, "m_a|m_b")
+  testthat::expect_identical(p2511$method_leaching, "l_1")
+  # Zero-area crop 2513 has NA air/water mass -> .sum_if_any() keeps NA_real_.
+  testthat::expect_true(is.na(p2513$actual_air_n_t))
+  testthat::expect_identical(p2513$method_leaching, "")
+  testthat::expect_null(attr(pol_out, ".internal.selfref"))
+})

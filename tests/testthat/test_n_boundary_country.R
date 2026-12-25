@@ -1114,3 +1114,57 @@ testthat::test_that("build_n_boundary_country handles separate regime on polity_
     cmp_area[c("exceedance_n_t", "input_std_n_t", "positive_surplus_n_t")]
   )
 })
+
+testthat::test_that("build_n_boundary_country collapses regimes accurately and rejects intra-regime duplicates", {
+  surplus <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~water_regime,
+    ~area_ha, ~surplus_n_t, ~n_input_std_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2015L, "rainfed",
+    50,       2.0,          4.0,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2015L, "irrigated",
+    30,       6.0,          8.0,
+    0.25, 0.25, "AFG-1919-2025", 3000L,          2015L, "rainfed",
+    20,       1.0,          3.0
+  )
+  critical <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 50,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+  ag_land <- tibble::tibble(
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
+    year = 2015L,
+    area_ha = c(80, 20)
+  )
+  grid_net <- whep::build_n_boundary_exceedance(
+    surplus = surplus,
+    critical = critical,
+    land_use = "ara",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    regime_comparison = "netted"
+  )
+  surplus_orig <- data.table::copy(surplus)
+  res <- whep::build_n_boundary_country(grid_net, surplus, ag_land)
+  testthat::expect_identical(surplus, surplus_orig)
+  testthat::expect_equal(res$diagnostics$exceedance_gap_n_t, 0)
+  # Only ara crop (2511) counts in all_input_n_t, excluding grass 3000.
+  testthat::expect_equal(res$diagnostics$all_input_n_t, 12)
+  testthat::expect_equal(res$country$input_std_n_t, 12)
+  testthat::expect_null(attr(res$country, ".internal.selfref"))
+  testthat::expect_null(attr(res$diagnostics, ".internal.selfref"))
+
+  # Duplicate row within the same regime aborts loudly instead of summing away.
+  dup_surplus <- dplyr::bind_rows(surplus, surplus[1L, ])
+  testthat::expect_error(
+    whep::build_n_boundary_country(grid_net, dup_surplus, ag_land),
+    class = "whep_nbc_duplicate_surplus"
+  )
+})

@@ -224,26 +224,40 @@ build_grassland_intensity_classes <- function(
   targets <- .grassland_targets(ratios, ranked)
   .inform_no_density(targets)
 
-  ratios |>
-    dplyr::select("cell_id", "year", "density_ratio") |>
-    dplyr::inner_join(ranked, by = "cell_id", relationship = "many-to-one") |>
-    dplyr::inner_join(
-      targets,
-      by = c("country_2010", "year"),
-      relationship = "many-to-one"
-    ) |>
-    .reclassify_ranked() |>
-    dplyr::arrange(.data$cell_id, .data$year) |>
-    dplyr::select(
-      "cell_id",
-      "year",
-      "country_2010",
-      "image_class_2010",
-      "grassland_class",
-      "density_ratio",
-      "target_share",
-      "method_grassland_split"
-    )
+  r_idx <- match(ratios$cell_id, ranked$cell_id)
+  c2010 <- ranked$country_2010[r_idx]
+  t_dt <- data.table::setDT(list(
+    country_2010 = targets$country_2010,
+    year = targets$year
+  ))
+  q_dt <- data.table::setDT(list(country_2010 = c2010, year = ratios$year))
+  t_idx <- t_dt[q_dt, on = c("country_2010", "year"), which = TRUE]
+  rows <- tibble::tibble(
+    cell_id = ratios$cell_id,
+    year = ratios$year,
+    density_ratio = ratios$density_ratio,
+    country_2010 = c2010,
+    image_class_2010 = ranked$image_class_2010[r_idx],
+    int_ha_2010 = ranked$int_ha_2010[r_idx],
+    switch_rank = ranked$switch_rank[r_idx],
+    cum_ha = ranked$cum_ha[r_idx],
+    cum_prev_ha = ranked$cum_prev_ha[r_idx],
+    defined = targets$defined[t_idx],
+    target_share = targets$target_share[t_idx],
+    target_ha = targets$target_ha[t_idx]
+  ) |>
+    .reclassify_ranked()
+  ord <- order(rows$cell_id, rows$year)
+  tibble::tibble(
+    cell_id = rows$cell_id[ord],
+    year = rows$year[ord],
+    country_2010 = rows$country_2010[ord],
+    image_class_2010 = rows$image_class_2010[ord],
+    grassland_class = rows$grassland_class[ord],
+    density_ratio = rows$density_ratio[ord],
+    target_share = rows$target_share[ord],
+    method_grassland_split = rows$method_grassland_split[ord]
+  )
 }
 
 # Validate the static per-cell table.
@@ -287,7 +301,10 @@ build_grassland_intensity_classes <- function(
 .check_grassland_ratios <- function(ratios, cells) {
   .check_columns(ratios, c("cell_id", "year", "density_ratio"), "ratios")
   unknown <- sum(!ratios$cell_id %in% cells$cell_id)
-  dup_rows <- sum(duplicated(ratios[c("cell_id", "year")]))
+  dup_rows <- sum(duplicated(data.table::setDT(list(
+    cell_id = ratios$cell_id,
+    year = ratios$year
+  ))))
   negative <- sum(is.finite(ratios$density_ratio) & ratios$density_ratio < 0)
   # Valid only once unknown cells and duplicates are ruled out.
   n_missing <- length(unique(ratios$year)) * nrow(cells) - nrow(ratios)
@@ -331,26 +348,53 @@ build_grassland_intensity_classes <- function(
 # cells the prefix is the set kept intensive; for extensive cells it is the
 # set promoted.
 .rank_grassland_cells <- function(cells) {
-  cells |>
-    dplyr::mutate(
-      total_ha = sum(.data$grass_ha),
-      int_ha_2010 = sum(
-        .data$grass_ha[.data$image_class_2010 == "intensive"]
-      ),
-      .by = "country_2010"
-    ) |>
-    dplyr::arrange(
-      .data$country_2010,
-      .data$image_class_2010,
-      dplyr::desc(.data$manure_n_kg_ha),
-      .data$cell_id
-    ) |>
-    dplyr::mutate(
-      switch_rank = dplyr::row_number(),
-      cum_ha = cumsum(.data$grass_ha),
-      cum_prev_ha = dplyr::lag(.data$cum_ha, default = 0),
-      .by = c("country_2010", "image_class_2010")
-    )
+  int_ha <- data.table::fifelse(
+    cells$image_class_2010 == "intensive",
+    cells$grass_ha,
+    0
+  )
+  dt <- data.table::data.table(
+    cell_id = cells$cell_id,
+    country_2010 = cells$country_2010,
+    grass_ha = cells$grass_ha,
+    image_class_2010 = cells$image_class_2010,
+    manure_n_kg_ha = cells$manure_n_kg_ha,
+    .int_ha = int_ha
+  )
+  dt[,
+    c("total_ha", "int_ha_2010") := lapply(.SD, base::sum),
+    by = "country_2010",
+    .SDcols = c("grass_ha", ".int_ha")
+  ]
+  data.table::setorderv(
+    dt,
+    c("country_2010", "image_class_2010", "manure_n_kg_ha", "cell_id"),
+    order = c(1L, 1L, -1L, 1L)
+  )
+  dt[,
+    ("switch_rank") := seq_len(.N),
+    by = c("country_2010", "image_class_2010")
+  ]
+  dt[,
+    ("cum_ha") := lapply(.SD, cumsum),
+    by = c("country_2010", "image_class_2010"),
+    .SDcols = "grass_ha"
+  ]
+  n <- nrow(dt)
+  cum_prev <- if (n > 0L) c(0, dt$cum_ha[-n]) else numeric(0L)
+  cum_prev[dt$switch_rank == 1L] <- 0
+  tibble::tibble(
+    cell_id = dt$cell_id,
+    country_2010 = dt$country_2010,
+    grass_ha = dt$grass_ha,
+    image_class_2010 = dt$image_class_2010,
+    manure_n_kg_ha = dt$manure_n_kg_ha,
+    total_ha = dt$total_ha,
+    int_ha_2010 = dt$int_ha_2010,
+    switch_rank = dt$switch_rank,
+    cum_ha = dt$cum_ha,
+    cum_prev_ha = cum_prev
+  )
 }
 
 # National target per 2010 country and year. `target_ha` is computed as
@@ -358,28 +402,29 @@ build_grassland_intensity_classes <- function(
 # equal in exact arithmetic, and the first reproduces the IMAGE intensive
 # area bit-for-bit when m = 1.
 .grassland_targets <- function(ratios, ranked) {
-  ratios |>
-    dplyr::inner_join(
-      dplyr::select(
-        ranked,
-        "cell_id",
-        "country_2010",
-        "grass_ha",
-        "total_ha",
-        "int_ha_2010"
-      ),
-      by = "cell_id"
-    ) |>
-    dplyr::mutate(finite = is.finite(.data$density_ratio)) |>
-    dplyr::summarise(
-      finite_ha = sum(.data$grass_ha[.data$finite]),
-      ratio_ha = sum(
-        .data$grass_ha[.data$finite] * .data$density_ratio[.data$finite]
-      ),
-      total_ha = dplyr::first(.data$total_ha),
-      int_ha_2010 = dplyr::first(.data$int_ha_2010),
-      .by = c("country_2010", "year")
-    ) |>
+  idx <- match(ratios$cell_id, ranked$cell_id)
+  fin <- is.finite(ratios$density_ratio)
+  gh <- ranked$grass_ha[idx]
+  dt <- data.table::setDT(list(
+    country_2010 = ranked$country_2010[idx],
+    year = ratios$year,
+    finite_ha = data.table::fifelse(fin, gh, 0),
+    ratio_ha = data.table::fifelse(fin, gh * ratios$density_ratio, 0)
+  ))
+  agg <- dt[,
+    lapply(.SD, base::sum),
+    by = c("country_2010", "year"),
+    .SDcols = c("finite_ha", "ratio_ha")
+  ]
+  c_idx <- match(agg$country_2010, ranked$country_2010)
+  tibble::tibble(
+    country_2010 = agg$country_2010,
+    year = agg$year,
+    finite_ha = agg$finite_ha,
+    ratio_ha = agg$ratio_ha,
+    total_ha = ranked$total_ha[c_idx],
+    int_ha_2010 = ranked$int_ha_2010[c_idx]
+  ) |>
     .grassland_target_share()
 }
 
@@ -447,46 +492,60 @@ build_grassland_intensity_classes <- function(
 # ha at 3.2e9 ha) would stall it. The smallest positive IMAGE grassland
 # cell is 3.5e-5 ha, so the archive cannot trigger this.
 .reclassify_ranked <- function(rows) {
-  rows |>
-    dplyr::mutate(
-      is_int = .data$image_class_2010 == "intensive",
-      offset = dplyr::if_else(.data$is_int, 0, .data$int_ha_2010),
-      gap_now = abs(.data$offset + .data$cum_ha - .data$target_ha),
-      gap_prev = abs(.data$offset + .data$cum_prev_ha - .data$target_ha),
-      step_ok = dplyr::if_else(
-        .data$is_int,
-        .data$gap_now <= .data$gap_prev,
-        .data$gap_now < .data$gap_prev
-      )
-    ) |>
-    dplyr::arrange(
-      .data$country_2010,
-      .data$year,
-      .data$image_class_2010,
-      .data$switch_rank
-    ) |>
-    dplyr::mutate(
-      in_prefix = dplyr::cumall(.data$step_ok),
-      .by = c("country_2010", "year", "image_class_2010")
-    ) |>
-    .stamp_grassland_class()
-}
-
-# Final class and method per cell-year.
-.stamp_grassland_class <- function(rows) {
-  rows |>
-    dplyr::mutate(
-      grassland_class = dplyr::case_when(
-        !.data$defined ~ .data$image_class_2010,
-        .data$in_prefix ~ "intensive",
-        .default = "extensive"
-      ),
-      method_grassland_split = dplyr::if_else(
-        .data$defined,
-        "image2010_density_rank",
-        "image2010_fixed_no_density"
-      )
+  n <- nrow(rows)
+  if (n == 0L) {
+    rows$grassland_class <- character(0L)
+    rows$method_grassland_split <- character(0L)
+    return(rows)
+  }
+  dt <- data.table::as.data.table(rows)
+  data.table::setorderv(
+    dt,
+    c("country_2010", "year", "image_class_2010", "switch_rank")
+  )
+  is_int <- dt$image_class_2010 == "intensive"
+  offset <- data.table::fifelse(is_int, 0, dt$int_ha_2010)
+  gap_now <- abs(offset + dt$cum_ha - dt$target_ha)
+  gap_prev <- abs(offset + dt$cum_prev_ha - dt$target_ha)
+  step_ok <- data.table::fifelse(
+    is_int,
+    gap_now <= gap_prev,
+    gap_now < gap_prev
+  )
+  c2 <- dt$country_2010
+  yr <- dt$year
+  cl <- dt$image_class_2010
+  grp_start <- if (n == 1L) {
+    TRUE
+  } else {
+    c(TRUE, c2[-1L] != c2[-n] | yr[-1L] != yr[-n] | cl[-1L] != cl[-n])
+  }
+  grp_id <- cumsum(grp_start)
+  bad <- is.na(step_ok) | !step_ok
+  bad_cum <- cumsum(bad)
+  starts <- which(grp_start)
+  bad_before <- c(0L, bad_cum[starts[-1L] - 1L])
+  in_prefix <- bad_cum == bad_before[grp_id]
+  defined <- dt$defined
+  data.table::set(
+    dt,
+    j = "grassland_class",
+    value = data.table::fifelse(
+      !defined,
+      cl,
+      data.table::fifelse(in_prefix, "intensive", "extensive")
     )
+  )
+  data.table::set(
+    dt,
+    j = "method_grassland_split",
+    value = data.table::fifelse(
+      defined,
+      "image2010_density_rank",
+      "image2010_fixed_no_density"
+    )
+  )
+  tibble::new_tibble(as.list(dt), nrow = n)
 }
 
 # National grazing livestock density: livestock units of grazer species
@@ -572,7 +631,10 @@ build_grassland_intensity_classes <- function(
 
 # Abort when grassland_ha has a duplicated (polity_code, year) key.
 .check_grazing_density_keys <- function(grassland_ha) {
-  dup <- sum(duplicated(grassland_ha[c("polity_code", "year")]))
+  dup <- sum(duplicated(data.table::setDT(list(
+    polity_code = grassland_ha$polity_code,
+    year = grassland_ha$year
+  ))))
   if (dup == 0) {
     return(invisible(NULL))
   }
@@ -625,24 +687,207 @@ build_grassland_intensity_classes <- function(
     "cells"
   )
   .check_nearest_rate_keys(cells)
+  if (nrow(cells) == 0L) {
+    return(tibble::tibble(
+      cell_id = cells$cell_id,
+      managed_rate = numeric(),
+      managed_method = character(),
+      extensive_rate = numeric(),
+      extensive_method = character()
+    ))
+  }
+  ord <- order(cells$cell_id)
+  cid <- cells$cell_id[ord]
+  lon <- cells$lon[ord]
+  lat <- cells$lat[ord]
+  country <- cells$country[ord]
+  region <- cells$image_region[ord]
+  xyz <- .nbrp_unit_sphere_xyz(lon, lat)
+  managed <- .nbrp_nearest_one_class(
+    lon,
+    lat,
+    xyz,
+    country,
+    region,
+    cells$managed_rate[ord]
+  )
+  extensive <- .nbrp_nearest_one_class(
+    lon,
+    lat,
+    xyz,
+    country,
+    region,
+    cells$extensive_rate[ord]
+  )
+  tibble::tibble(
+    cell_id = cid,
+    managed_rate = managed$rate,
+    managed_method = managed$method,
+    extensive_rate = extensive$rate,
+    extensive_method = extensive$method
+  )
+}
 
-  managed <- .nearest_rate_one_class(cells, "managed_rate") |>
-    dplyr::rename(managed_rate = "rate", managed_method = "method")
-  extensive <- .nearest_rate_one_class(cells, "extensive_rate") |>
-    dplyr::rename(extensive_rate = "rate", extensive_method = "method")
+.nbrp_unit_sphere_xyz <- function(lon, lat) {
+  rad <- pi / 180
+  lon_r <- lon * rad
+  lat_r <- lat * rad
+  cos_lat <- cos(lat_r)
+  cbind(cos_lat * cos(lon_r), cos_lat * sin(lon_r), sin(lat_r))
+}
 
-  cells |>
-    dplyr::select("cell_id") |>
-    dplyr::arrange(.data$cell_id) |>
-    dplyr::left_join(managed, by = "cell_id") |>
-    dplyr::left_join(extensive, by = "cell_id") |>
-    dplyr::select(
-      "cell_id",
-      "managed_rate",
-      "managed_method",
-      "extensive_rate",
-      "extensive_method"
+.nbrp_nearest_one_class <- function(lon, lat, xyz, country, region, rate) {
+  n <- length(rate)
+  is_own <- is.finite(rate)
+  out_rate <- data.table::fifelse(is_own, rate, NA_real_)
+  out_method <- data.table::fifelse(is_own, "archive", "none")
+  don_idx <- which(is_own)
+  rec_idx <- which(!is_own)
+  if (length(rec_idx) == 0L || length(don_idx) == 0L) {
+    return(list(rate = out_rate, method = out_method))
+  }
+  res <- .nbrp_fill_nearest_group(
+    rec_idx,
+    don_idx,
+    country,
+    "nearest_country",
+    lon,
+    lat,
+    xyz,
+    rate,
+    out_rate,
+    out_method
+  )
+  left_idx <- which(res$method == "none")
+  if (length(left_idx) == 0L) {
+    return(res)
+  }
+  .nbrp_fill_nearest_group(
+    left_idx,
+    don_idx,
+    region,
+    "nearest_region",
+    lon,
+    lat,
+    xyz,
+    rate,
+    res$rate,
+    res$method
+  )
+}
+
+.nbrp_fill_nearest_group <- function(
+  rec_idx,
+  don_idx,
+  group_vec,
+  method_label,
+  lon,
+  lat,
+  xyz,
+  rate,
+  out_rate,
+  out_method
+) {
+  rg <- group_vec[rec_idx]
+  dg <- group_vec[don_idx]
+  rec_ok <- !is.na(rg)
+  don_ok <- !is.na(dg)
+  if (!any(rec_ok) || !any(don_ok)) {
+    return(list(rate = out_rate, method = out_method))
+  }
+  rec_by_g <- split(rec_idx[rec_ok], rg[rec_ok])
+  don_by_g <- split(don_idx[don_ok], dg[don_ok])
+  shared <- intersect(names(rec_by_g), names(don_by_g))
+  for (g in shared) {
+    ri <- rec_by_g[[g]]
+    di <- don_by_g[[g]]
+    pos <- .nbrp_nearest_donor_pos(
+      lon[ri],
+      lat[ri],
+      xyz[ri, , drop = FALSE],
+      lon[di],
+      lat[di],
+      xyz[di, , drop = FALSE]
     )
+    out_rate[ri] <- rate[di[pos]]
+    out_method[ri] <- method_label
+  }
+  list(rate = out_rate, method = out_method)
+}
+
+# Exact nearest donor index (1..nrow(dxyz)) matching round(.haversine_km_matrix,
+# 6) with smallest-index (smallest cell_id) tie breaking. Uses BLAS unit-sphere
+# dot product to prune non-candidates and runs exact haversine on any ties or
+# donors within a 50 m safety margin of the nearest donor.
+.nbrp_nearest_donor_pos <- function(
+  rlon,
+  rlat,
+  rxyz,
+  dlon,
+  dlat,
+  dxyz,
+  chunk_size = 1000L
+) {
+  n_rec <- length(rlon)
+  n_don <- length(dlon)
+  if (n_don == 1L) {
+    return(rep(1L, n_rec))
+  }
+  earth_r <- 6371
+  rad <- pi / 180
+  out <- integer(n_rec)
+  starts <- seq.int(1L, n_rec, by = chunk_size)
+  for (s in starts) {
+    e <- min(s + chunk_size - 1L, n_rec)
+    rows <- seq.int(s, e)
+    m <- length(rows)
+    rlon_c <- rlon[rows]
+    rlat_c <- rlat[rows]
+    dot <- tcrossprod(rxyz[rows, , drop = FALSE], dxyz)
+    best_j <- max.col(dot, ties.method = "first")
+    dlat_b <- (rlat_c - dlat[best_j]) * rad
+    dlon_b <- (rlon_c - dlon[best_j]) * rad
+    hav_b <- sin(dlat_b / 2)^2 +
+      cos(rlat_c * rad) * cos(dlat[best_j] * rad) * sin(dlon_b / 2)^2
+    d_best <- 2 * earth_r * asin(sqrt(pmin(1, pmax(0, hav_b))))
+    d_hi <- d_best + 0.05
+    cos_thr <- data.table::fifelse(
+      d_hi >= pi * earth_r,
+      -2,
+      cos(d_hi / earth_r)
+    )
+    cand <- dot >= cos_thr
+    n_cand <- rowSums(cand)
+    best_in <- cand[cbind(seq_len(m), best_j)]
+    ambig <- which(n_cand != 1L | !best_in)
+    if (length(ambig) > 0L) {
+      empty_ambig <- ambig[n_cand[ambig] == 0L]
+      non_empty <- ambig[n_cand[ambig] > 0L]
+      if (length(non_empty) > 0L) {
+        hits <- which(cand[non_empty, , drop = FALSE], arr.ind = TRUE)
+        ai <- non_empty[hits[, 1L]]
+        aj <- hits[, 2L]
+        dlat_a <- (rlat_c[ai] - dlat[aj]) * rad
+        dlon_a <- (rlon_c[ai] - dlon[aj]) * rad
+        hav_a <- sin(dlat_a / 2)^2 +
+          cos(rlat_c[ai] * rad) * cos(dlat[aj] * rad) * sin(dlon_a / 2)^2
+        d_a <- round(2 * earth_r * asin(sqrt(pmin(1, pmax(0, hav_a)))), 6)
+        ord_a <- order(ai, d_a, aj)
+        ai_s <- ai[ord_a]
+        first_a <- !duplicated(ai_s)
+        best_j[ai_s[first_a]] <- aj[ord_a[first_a]]
+      }
+      for (i in empty_ambig) {
+        d_vec <- round(
+          .haversine_km_matrix(rlon_c[[i]], rlat_c[[i]], dlon, dlat),
+          6
+        )
+        best_j[[i]] <- which.min(d_vec)
+      }
+    }
+    out[rows] <- best_j
+  }
+  out
 }
 
 # Abort when `cells` has a duplicated cell_id.
@@ -686,93 +931,23 @@ build_grassland_intensity_classes <- function(
 # "first" tie rule resolves an exact distance tie to the smallest donor
 # cell_id.
 .nearest_donor_id <- function(recipients, donors, chunk_size = 1000L) {
-  donors <- dplyr::arrange(donors, .data$cell_id)
-  idx <- seq_len(nrow(recipients))
-  chunk <- ceiling(idx / chunk_size)
-  purrr::map(split(idx, chunk), \(rows) {
-    rec <- recipients[rows, ]
-    # Rounded to 1e-6 km (1 mm) so geometrically equal distances tie: two
-    # donors 0.5 degrees either side of a recipient in one grid row come
-    # out ~1e-13 km apart in floating point, and the smallest-cell_id rule
-    # would otherwise never fire. round() keeps the matrix dim.
-    d <- round(
-      .haversine_km_matrix(rec$lon, rec$lat, donors$lon, donors$lat),
-      6
-    )
-    nearest <- max.col(-d, ties.method = "first")
-    tibble::tibble(
-      cell_id = rec$cell_id,
-      donor_cell_id = donors$cell_id[nearest]
-    )
-  }) |>
-    dplyr::bind_rows()
-}
-
-# Rate and method for one class ("managed_rate" or "extensive_rate"):
-# the cell's own rate where finite, else the nearest same-country donor,
-# else the nearest same-region donor, else NA with method "none".
-.nearest_rate_one_class <- function(cells, rate_col) {
-  base <- tibble::tibble(
-    cell_id = cells$cell_id,
-    lon = cells$lon,
-    lat = cells$lat,
-    country = cells$country,
-    image_region = cells$image_region,
-    rate = cells[[rate_col]]
+  ord <- order(donors$cell_id)
+  dlon <- donors$lon[ord]
+  dlat <- donors$lat[ord]
+  dcid <- donors$cell_id[ord]
+  pos <- .nbrp_nearest_donor_pos(
+    recipients$lon,
+    recipients$lat,
+    .nbrp_unit_sphere_xyz(recipients$lon, recipients$lat),
+    dlon,
+    dlat,
+    .nbrp_unit_sphere_xyz(dlon, dlat),
+    chunk_size = chunk_size
   )
-  own <- dplyr::filter(base, is.finite(.data$rate))
-  recipients <- dplyr::filter(base, !is.finite(.data$rate))
-
-  country_hits <- .nearest_by_group(recipients, own, "country")
-  left <- dplyr::anti_join(recipients, country_hits, by = "cell_id")
-  region_hits <- .nearest_by_group(left, own, "image_region")
-  none_hits <- left |>
-    dplyr::anti_join(region_hits, by = "cell_id") |>
-    dplyr::transmute(.data$cell_id, rate = NA_real_, method = "none")
-
-  dplyr::bind_rows(
-    dplyr::transmute(own, .data$cell_id, .data$rate, method = "archive"),
-    country_hits,
-    region_hits,
-    none_hits
+  tibble::tibble(
+    cell_id = recipients$cell_id,
+    donor_cell_id = dcid[pos]
   )
-}
-
-# Nearest donor rate within each non-NA value of `group_col` shared by a
-# recipient and at least one donor. Recipients whose own `group_col`
-# value is NA, or has no matching donor group, are absent from the
-# result (left to the caller's next fallback stage).
-.nearest_by_group <- function(recipients, donors, group_col) {
-  method_label <- if (group_col == "country") {
-    "nearest_country"
-  } else {
-    "nearest_region"
-  }
-  empty <- tibble::tibble(
-    cell_id = integer(),
-    rate = double(),
-    method = character()
-  )
-  rec_group <- recipients[[group_col]]
-  don_group <- donors[[group_col]]
-  groups <- intersect(
-    unique(rec_group[!is.na(rec_group)]),
-    unique(don_group[!is.na(don_group)])
-  )
-
-  purrr::map(groups, \(g) {
-    rec_g <- recipients[!is.na(rec_group) & rec_group == g, ]
-    don_g <- donors[!is.na(don_group) & don_group == g, ]
-    nearest <- .nearest_donor_id(rec_g, don_g)
-    nearest |>
-      dplyr::left_join(
-        dplyr::select(don_g, donor_cell_id = "cell_id", rate = "rate"),
-        by = "donor_cell_id"
-      ) |>
-      dplyr::transmute(.data$cell_id, .data$rate, method = method_label)
-  }) |>
-    c(list(empty)) |>
-    dplyr::bind_rows()
 }
 
 # ---- build_grassland_intensity_classes() wiring ----------------------------
@@ -1002,9 +1177,14 @@ build_grassland_intensity_classes <- function(
     c("lon", "lat", "year", "pasture_ha", "rangeland_ha"),
     "data$gridded_pasture"
   )
-  rows <- tibble::as_tibble(pasture) |>
-    dplyr::select("lon", "lat", "year", "pasture_ha", "rangeland_ha") |>
-    dplyr::filter(.data$year >= min(base_years))
+  keep <- !is.na(pasture$year) & pasture$year >= min(base_years)
+  rows <- tibble::tibble(
+    lon = pasture$lon[keep],
+    lat = pasture$lat[keep],
+    year = pasture$year[keep],
+    pasture_ha = pasture$pasture_ha[keep],
+    rangeland_ha = pasture$rangeland_ha[keep]
+  )
   check_inputs_supplied(
     rows,
     c(pasture = "pasture_ha", rangeland = "rangeland_ha"),
@@ -1015,16 +1195,18 @@ build_grassland_intensity_classes <- function(
     )
   )
   .gic_check_year_coverage(rows$year, base_years, "gridded grassland")
-  keyed <- rows |>
-    .nbx_add_cell_key("gridded pasture surface") |>
-    dplyr::transmute(
-      cell_id = .data$cell_id,
-      lon = .data$lon,
-      lat = .data$lat,
-      year = as.integer(.data$year),
-      whep_grass_ha = .data$pasture_ha + .data$rangeland_ha
-    )
-  dup <- sum(duplicated(keyed[c("cell_id", "year")]))
+  keyed_raw <- .nbx_add_cell_key(rows, "gridded pasture surface")
+  keyed <- tibble::tibble(
+    cell_id = keyed_raw$cell_id,
+    lon = keyed_raw$lon,
+    lat = keyed_raw$lat,
+    year = as.integer(keyed_raw$year),
+    whep_grass_ha = keyed_raw$pasture_ha + keyed_raw$rangeland_ha
+  )
+  dup <- sum(duplicated(data.table::setDT(list(
+    cell_id = keyed$cell_id,
+    year = keyed$year
+  ))))
   if (dup > 0L) {
     cli::cli_abort(
       "{dup} duplicated cell-year{?s} in the gridded pasture surface.",
@@ -1309,27 +1491,62 @@ build_grassland_intensity_classes <- function(
 # WHEP grassland per reporting polity and year. A present-day polity mapped to
 # no reporting polity adds to none.
 .gic_polity_grassland <- function(inputs, map) {
-  inputs$cell_polity |>
-    dplyr::rename(present_polity = "polity_code") |>
-    dplyr::inner_join(
-      dplyr::select(inputs$pasture, "cell_id", "year", "whep_grass_ha"),
-      by = "cell_id",
-      relationship = "many-to-many"
-    ) |>
-    dplyr::summarise(
-      grassland_ha = sum(.data$whep_grass_ha * .data$polity_frac),
-      .by = c("present_polity", "year")
-    ) |>
-    dplyr::inner_join(
-      dplyr::select(map, "present_polity", "year", "polity_code"),
-      by = c("present_polity", "year"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::summarise(
-      grassland_ha = sum(.data$grassland_ha),
-      .by = c("polity_code", "year")
-    )
+  cp_dt <- data.table::setDT(list(
+    cell_id = inputs$cell_polity$cell_id,
+    present_polity = inputs$cell_polity$polity_code,
+    polity_frac = inputs$cell_polity$polity_frac
+  ))
+  p_dt <- data.table::setDT(list(
+    cell_id = inputs$pasture$cell_id,
+    year = inputs$pasture$year,
+    whep_grass_ha = inputs$pasture$whep_grass_ha
+  ))
+  joined <- p_dt[cp_dt, on = "cell_id", nomatch = NULL, allow.cartesian = TRUE]
+  if (nrow(joined) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      year = integer(),
+      grassland_ha = numeric()
+    ))
+  }
+  data.table::set(
+    joined,
+    j = "grassland_ha",
+    value = joined$whep_grass_ha * joined$polity_frac
+  )
+  by_pres <- joined[,
+    lapply(.SD, base::sum),
+    by = c("present_polity", "year"),
+    .SDcols = "grassland_ha"
+  ]
+  m_dt <- data.table::setDT(list(
+    present_polity = map$present_polity,
+    year = map$year
+  ))
+  bp_key <- data.table::setDT(list(
+    present_polity = by_pres$present_polity,
+    year = by_pres$year
+  ))
+  m_idx <- m_dt[bp_key, on = c("present_polity", "year"), which = TRUE]
+  pol <- map$polity_code[m_idx]
+  keep <- !is.na(pol)
+  if (!any(keep)) {
+    return(tibble::tibble(
+      polity_code = character(),
+      year = integer(),
+      grassland_ha = numeric()
+    ))
+  }
+  out <- data.table::setDT(list(
+    polity_code = pol[keep],
+    year = by_pres$year[keep],
+    grassland_ha = by_pres$grassland_ha[keep]
+  ))[,
+    lapply(.SD, base::sum),
+    by = c("polity_code", "year"),
+    .SDcols = "grassland_ha"
+  ]
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
 }
 
 # Grazing density per present-day polity and year, and its basis. Years the
@@ -1339,91 +1556,134 @@ build_grassland_intensity_classes <- function(
 # predecessor's trend onto the polity's own later level (.gic_chain_code()).
 # Returns `present_polity`, `year`, `code_density`, `density_basis`.
 .gic_code_density <- function(map, density) {
-  density <- dplyr::select(density, "polity_code", "year", "grazing_density")
-  rows <- map |>
-    dplyr::left_join(
-      density,
-      by = c("polity_code", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      own_family = dplyr::coalesce(
-        .polity_family(.data$polity_code) ==
-          .polity_family(.data$present_polity),
-        FALSE
-      ),
-      level = .data$method_polity_lineage %in%
-        c("anchor", "bucket_fold") |
-        (.data$method_polity_lineage == "sibling_interval" & .data$own_family)
-    )
-  # One series per present-day polity with the year as its axis, the shape of
-  # the fill_*() helpers: the walk runs along the years of one polity, so the
-  # split is on `present_polity` alone.
-  split(rows, rows$present_polity) |>
-    purrr::map(\(code_rows) .gic_chain_code(code_rows, density)) |>
-    dplyr::bind_rows()
-}
-
-# One polity's series. Level-bearing years keep their own (or bucket) density.
-# The other resolved years form runs of one predecessor polity each, and each
-# run is linked, latest first, to the polity's first later year with a positive
-# density: D(t) = D(t0) * D_pred(t) / D_pred(t0_pred), with t0_pred the last
-# year up to t0 - 1 the predecessor has a positive density. Linking latest
-# first lets an older run chain onto a newer run's chained values.
-.gic_chain_code <- function(code_rows, density) {
-  rows <- code_rows |>
-    dplyr::arrange(.data$year) |>
-    dplyr::mutate(
-      run = dplyr::consecutive_id(.data$polity_code, .data$level)
-    )
-  start <- list(
-    value = dplyr::if_else(rows$level, rows$grazing_density, NA_real_),
-    basis = dplyr::case_when(
-      rows$level & rows$method_polity_lineage == "bucket_fold" ~ "bucket",
-      rows$level ~ "own",
-      .default = NA_character_
-    )
+  n <- nrow(map)
+  if (n == 0L) {
+    return(tibble::tibble(
+      present_polity = character(),
+      year = integer(),
+      code_density = numeric(),
+      density_basis = character()
+    ))
+  }
+  d_key <- data.table::setDT(list(
+    polity_code = density$polity_code,
+    year = density$year
+  ))
+  m_key <- data.table::setDT(list(
+    polity_code = map$polity_code,
+    year = map$year
+  ))
+  d_idx <- d_key[m_key, on = c("polity_code", "year"), which = TRUE]
+  gd <- density$grazing_density[d_idx]
+  u_pol <- unique(c(map$polity_code, map$present_polity))
+  u_fam <- .polity_family(u_pol)
+  f_pol <- u_fam[match(map$polity_code, u_pol)]
+  f_pres <- u_fam[match(map$present_polity, u_pol)]
+  own_family <- !is.na(f_pol) & !is.na(f_pres) & f_pol == f_pres
+  meth <- map$method_polity_lineage
+  level <- meth %in%
+    c("anchor", "bucket_fold") |
+    (meth == "sibling_interval" & own_family)
+  ord <- order(map$present_polity, map$year)
+  pres_s <- map$present_polity[ord]
+  yr_s <- map$year[ord]
+  pol_s <- map$polity_code[ord]
+  meth_s <- meth[ord]
+  lvl_s <- level[ord]
+  gd_s <- gd[ord]
+  # Pre-index positive finite densities by polity_code once.
+  pos_d <- is.finite(density$grazing_density) & density$grazing_density > 0
+  pred_by_pol <- if (any(pos_d)) {
+    p_ord <- order(density$polity_code[pos_d], density$year[pos_d])
+    p_idx <- which(pos_d)[p_ord]
+    split(p_idx, density$polity_code[p_idx])
+  } else {
+    list()
+  }
+  d_yr_all <- density$year
+  d_val_all <- density$grazing_density
+  val_out <- data.table::fifelse(lvl_s, gd_s, NA_real_)
+  bas_out <- data.table::fifelse(
+    lvl_s & meth_s == "bucket_fold",
+    "bucket",
+    data.table::fifelse(lvl_s, "own", NA_character_)
   )
-  chained <- sort(
-    unique(rows$run[!rows$level & !is.na(rows$polity_code)]),
-    decreasing = TRUE
-  )
-  out <- purrr::reduce(
-    chained,
-    \(acc, run) .gic_chain_run(acc, rows, run, density),
-    .init = start
-  )
+  starts <- c(1L, which(pres_s[-1L] != pres_s[-n]) + 1L)
+  ends <- c(starts[-1L] - 1L, n)
+  for (g in seq_along(starts)) {
+    s <- starts[[g]]
+    e <- ends[[g]]
+    idx_g <- seq.int(s, e)
+    need <- !lvl_s[idx_g] & !is.na(pol_s[idx_g])
+    if (!any(need)) {
+      next
+    }
+    res <- .nbrp_chain_polity_vec(
+      yr_s[idx_g],
+      pol_s[idx_g],
+      lvl_s[idx_g],
+      gd_s[idx_g],
+      val_out[idx_g],
+      bas_out[idx_g],
+      pred_by_pol,
+      d_yr_all,
+      d_val_all
+    )
+    val_out[idx_g] <- res$value
+    bas_out[idx_g] <- res$basis
+  }
   tibble::tibble(
-    present_polity = rows$present_polity,
-    year = rows$year,
-    code_density = out$value,
-    density_basis = out$basis
+    present_polity = pres_s,
+    year = yr_s,
+    code_density = val_out,
+    density_basis = bas_out
   )
 }
 
-# Link one predecessor run onto the polity's first later positive density.
-# Without such a year, or without a positive predecessor density up to the
-# year before it, the run's densities stay NA.
-.gic_chain_run <- function(acc, rows, run, density) {
-  idx <- which(rows$run == run)
-  acc$basis[idx] <- "chained_predecessor_trend"
-  later <- which(
-    rows$year > max(rows$year[idx]) & is.finite(acc$value) & acc$value > 0
-  )
-  if (length(later) == 0L) {
-    return(acc)
+.nbrp_chain_polity_vec <- function(
+  yr,
+  pol,
+  lvl,
+  gd,
+  val,
+  bas,
+  pred_by_pol,
+  d_yr_all,
+  d_val_all
+) {
+  m <- length(yr)
+  run_chg <- if (m == 1L) {
+    TRUE
+  } else {
+    same_p <- (is.na(pol[-1L]) & is.na(pol[-m])) |
+      (!is.na(pol[-1L]) & !is.na(pol[-m]) & pol[-1L] == pol[-m])
+    c(TRUE, !same_p | lvl[-1L] != lvl[-m])
   }
-  t0 <- rows$year[later[1L]]
-  pred <- density[density$polity_code == rows$polity_code[idx[1L]], ]
-  usable <- pred$year <= t0 - 1L &
-    is.finite(pred$grazing_density) &
-    pred$grazing_density > 0
-  if (!any(usable)) {
-    return(acc)
+  runs <- cumsum(run_chg)
+  chained <- sort(unique(runs[!lvl & !is.na(pol)]), decreasing = TRUE)
+  for (r in chained) {
+    r_idx <- which(runs == r)
+    bas[r_idx] <- "chained_predecessor_trend"
+    max_yr <- max(yr[r_idx])
+    later <- which(yr > max_yr & is.finite(val) & val > 0)
+    if (length(later) == 0L) {
+      next
+    }
+    l1 <- later[[1L]]
+    t0 <- yr[[l1]]
+    p_rows <- pred_by_pol[[pol[[r_idx[[1L]]]]]]
+    if (is.null(p_rows)) {
+      next
+    }
+    py <- d_yr_all[p_rows]
+    ok <- which(py <= t0 - 1L)
+    if (length(ok) == 0L) {
+      next
+    }
+    pred_t0 <- d_val_all[p_rows[[ok[[length(ok)]]]]]
+    val[r_idx] <- val[[l1]] * gd[r_idx] / pred_t0
   }
-  pred_t0 <- pred$grazing_density[usable][which.max(pred$year[usable])]
-  acc$value[idx] <- acc$value[later[1L]] * rows$grazing_density[idx] / pred_t0
-  acc
+  list(value = val, basis = bas)
 }
 
 # One density ratio per cell and requested year: the density of the cell's
@@ -1585,37 +1845,35 @@ build_grassland_intensity_classes <- function(
 # the pasture surface carries no row for has no WHEP grassland: the surface
 # is WHEP's own lattice, so the missing row is a structural zero.
 .gic_attach_cells <- function(rows, cells, pasture) {
-  rows |>
-    dplyr::left_join(
-      dplyr::select(cells, -"manure_n_kg_ha"),
-      by = "cell_id",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      dplyr::select(pasture, "cell_id", "year", "whep_grass_ha"),
-      by = c("cell_id", "year"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::mutate(
-      country_2010 = as.integer(.polity_reporting_area_code(.data$polity_2010)),
-      whep_grass_ha = dplyr::coalesce(.data$whep_grass_ha, 0)
-    ) |>
-    dplyr::arrange(.data$cell_id, .data$year) |>
-    dplyr::select(
-      "cell_id",
-      "lon",
-      "lat",
-      "year",
-      "country_2010",
-      "image_region",
-      "a_crop_ha",
-      "grass_ha_image",
-      "whep_grass_ha",
-      "image_class_2010",
-      "grassland_class",
-      "density_ratio",
-      "target_share",
-      "method_grassland_split",
-      "density_basis"
-    )
+  c_idx <- match(rows$cell_id, cells$cell_id)
+  p_key <- data.table::setDT(list(
+    cell_id = pasture$cell_id,
+    year = pasture$year
+  ))
+  r_key <- data.table::setDT(list(cell_id = rows$cell_id, year = rows$year))
+  p_idx <- p_key[r_key, on = c("cell_id", "year"), which = TRUE]
+  whep_gh <- pasture$whep_grass_ha[p_idx]
+  whep_gh[is.na(whep_gh)] <- 0
+  u_pol <- unique(cells$polity_2010)
+  u_code <- as.integer(.polity_reporting_area_code(u_pol))
+  c2010_cells <- u_code[match(cells$polity_2010, u_pol)]
+  ord <- order(rows$cell_id, rows$year)
+  ci <- c_idx[ord]
+  tibble::tibble(
+    cell_id = rows$cell_id[ord],
+    lon = cells$lon[ci],
+    lat = cells$lat[ci],
+    year = rows$year[ord],
+    country_2010 = c2010_cells[ci],
+    image_region = cells$image_region[ci],
+    a_crop_ha = cells$a_crop_ha[ci],
+    grass_ha_image = cells$grass_ha_image[ci],
+    whep_grass_ha = whep_gh[ord],
+    image_class_2010 = cells$image_class_2010[ci],
+    grassland_class = rows$grassland_class[ord],
+    density_ratio = rows$density_ratio[ord],
+    target_share = rows$target_share[ord],
+    method_grassland_split = rows$method_grassland_split[ord],
+    density_basis = rows$density_basis[ord]
+  )
 }
