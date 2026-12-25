@@ -1227,3 +1227,257 @@ testthat::test_that("build_historical_land_areas propagates attribute-only restr
     tolerance = 1e-12
   )
 })
+
+# ---- Mechanical bug regressions (W672 bugs 13-18) --------------------------
+
+testthat::test_that("extra land_use classes in data$cell_areas are filtered and never corrupt Cropland/Pasture", {
+  ca_clean <- .two_cell_areas()
+  forest_rows <- ca_clean[land_use == "cropland"]
+  forest_rows[, `:=`(land_use = "forest", area_ha = 2e6)]
+  urban_rows <- ca_clean[land_use == "cropland"]
+  urban_rows[, `:=`(land_use = "urban", area_ha = 5e5)]
+  ca_extra <- data.table::rbindlist(list(ca_clean, forest_rows, urban_rows))
+
+  ref <- whep::build_historical_land_areas(
+    years = 1:4,
+    boundary_step = "level_step",
+    data = list(
+      polity_areas = .two_cell_polity_areas(),
+      cover = .two_cell_cover(),
+      cell_areas = ca_clean
+    )
+  )
+  got <- whep::build_historical_land_areas(
+    years = 1:4,
+    boundary_step = "level_step",
+    data = list(
+      polity_areas = .two_cell_polity_areas(),
+      cover = .two_cell_cover(),
+      cell_areas = ca_extra
+    )
+  )
+  testthat::expect_identical(got, ref)
+  testthat::expect_equal(got$Cropland, c(1, 1.1, 1.71, 1.831), tolerance = 1e-9)
+})
+
+testthat::test_that("restricted provenance propagates from mocked polycell, LUH2 states, and terrestrial readers", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  pa <- tibble::tibble(year = 1950L, polity_code = "ESP-1800-2025")
+  sup <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    lon = -3.75,
+    lat = 40.25,
+    polity_area_ha = 100,
+    cell_area_ha = 100,
+    support_role = "partition"
+  )
+  cov <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    lon = -3.75,
+    lat = 40.25,
+    frac = 100,
+    cell_area_ha = 100,
+    support_role = "partition"
+  )
+  ca <- tibble::tribble(
+    ~year, ~lon,  ~lat,  ~land_use,   ~area_ha,
+    1950L, -3.75, 40.25, "cropland",  2e6,
+    1950L, -3.75, 40.25, "grassland", 1e6
+  )
+  cl <- tibble::tibble(lon = -3.75, lat = 40.25, terrestrial_ha = 100)
+  st <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~land_use, ~fraction,
+    -3.75, 40.25, 1950L, "c3ann",   0.10,
+    -3.75, 40.25, 1950L, "pastr",   0.20
+  )
+
+  # 1. Restricted read_polycell_support()
+  testthat::with_mocked_bindings(
+    {
+      out_sup <- whep::build_historical_land_areas(
+        years = 1950L,
+        data = list(polity_areas = pa, cell_areas = ca, cell_land = cl)
+      )
+      testthat::expect_identical(whep::whep_data_access(out_sup), "restricted")
+    },
+    read_polycell_support = function(...) mark_res(sup),
+    .package = "whep"
+  )
+
+  # 2. Restricted .luh2_read_states_source()
+  testthat::with_mocked_bindings(
+    {
+      out_st <- whep::build_historical_land_areas(
+        years = 1950L,
+        data = list(polity_areas = pa, cover = cov, cell_land = cl)
+      )
+      testthat::expect_identical(whep::whep_data_access(out_st), "restricted")
+    },
+    .luh2_read_states_source = function(...) mark_res(st),
+    .package = "whep"
+  )
+
+  # 3. Restricted .hist_land_cell_terrestrial() (read_luh2_terrestrial path)
+  testthat::with_mocked_bindings(
+    {
+      out_cl <- whep::build_historical_land_areas(
+        years = 1950L,
+        data = list(polity_areas = pa, cover = cov)
+      )
+      testthat::expect_identical(whep::whep_data_access(out_cl), "restricted")
+    },
+    .luh2_read_states_source = function(...) st,
+    .hist_land_cell_terrestrial = function(...) mark_res(cl),
+    .package = "whep"
+  )
+})
+
+testthat::test_that("relink preserves genuine zero land in earlier years without turning them into NA", {
+  pa <- tibble::tibble(year = 1:3, polity_code = "OLD")
+  cov <- tibble::tibble(polity_code = "OLD", lon = 0.25, lat = 0.25, frac = 1)
+  ca <- tibble::tribble(
+    ~year, ~lon, ~lat, ~land_use,   ~area_ha,
+    1L,    0.25, 0.25, "cropland",  0,
+    2L,    0.25, 0.25, "cropland",  0,
+    3L,    0.25, 0.25, "cropland",  2e6,
+    1L,    0.25, 0.25, "grassland", 1e6,
+    2L,    0.25, 0.25, "grassland", 1e6,
+    3L,    0.25, 0.25, "grassland", 1e6
+  )
+  rel <- whep::build_historical_land_areas(
+    years = 1:3,
+    boundary_step = "relink",
+    data = list(polity_areas = pa, cover = cov, cell_areas = ca)
+  )
+  testthat::expect_equal(rel$Cropland, c(0, 0, 2), tolerance = 1e-12)
+  testthat::expect_equal(rel$Pasture, c(1, 1, 1), tolerance = 1e-12)
+  testthat::expect_equal(rel$agriland, c(1, 1, 3), tolerance = 1e-12)
+
+  # All-zero multi-year series also stays 0 (not NA).
+  ca_zero <- dplyr::mutate(ca, area_ha = 0)
+  rel_z <- whep::build_historical_land_areas(
+    years = 1:3,
+    boundary_step = "relink",
+    data = list(polity_areas = pa, cover = cov, cell_areas = ca_zero)
+  )
+  testthat::expect_equal(rel_z$Cropland, c(0, 0, 0), tolerance = 1e-12)
+  testthat::expect_equal(rel_z$agriland, c(0, 0, 0), tolerance = 1e-12)
+})
+
+testthat::test_that("relink uses the next requested year rather than hardcoding yr + 1L", {
+  pa <- tibble::tribble(
+    ~year, ~polity_code,
+    1L,    "OLD",
+    3L,    "OLD",
+    3L,    "NEW"
+  )
+  ca <- tidyr::expand_grid(
+    year = c(1L, 3L),
+    lon = c(0.25, 0.75),
+    land_use = c("cropland", "grassland")
+  ) |>
+    dplyr::mutate(lat = 0.25, area_ha = 1e6)
+
+  rel <- whep::build_historical_land_areas(
+    years = c(1L, 3L),
+    boundary_step = "relink",
+    data = list(
+      polity_areas = pa,
+      cover = .two_cell_cover(),
+      cell_areas = ca
+    )
+  )
+  old_rel <- dplyr::filter(rel, .data$polity_code == "OLD") |>
+    dplyr::arrange(.data$year)
+  testthat::expect_equal(old_rel$Cropland, c(0.5, 0.5), tolerance = 1e-12)
+  testthat::expect_equal(old_rel$Pasture, c(0.5, 0.5), tolerance = 1e-12)
+})
+
+testthat::test_that(".polity_cell_cover handles NA cell_area_ha and .share_cell_weights guards frac=0, terrestrial_ha=0, and caller DT mutation", {
+  # (a) max(cell_area_ha) ignores NA when a finite value exists.
+  sup_na <- tibble::tibble(
+    polity_code = "OLD",
+    lon = 0.25,
+    lat = 0.25,
+    polity_area_ha = c(100, 100),
+    cell_area_ha = c(100, NA_real_)
+  )
+  cov_na <- whep:::.polity_cell_cover("OLD", sup_na)
+  testthat::expect_equal(cov_na$cell_area_ha, 100)
+  sup_all_na <- dplyr::mutate(sup_na, cell_area_ha = NA_real_)
+  cov_all_na <- testthat::expect_no_warning(
+    whep:::.polity_cell_cover("OLD", sup_all_na)
+  )
+  testthat::expect_true(is.na(cov_all_na$cell_area_ha))
+
+  # (b) frac = 0 produces finite 0 (never NaN) in .share_cell_weights and build.
+  sh_zero <- data.table::data.table(
+    polity_code = "OLD",
+    lon = 0.25,
+    lat = 0.25,
+    frac = 0
+  )
+  w_zero <- whep:::.share_cell_weights(sh_zero)
+  testthat::expect_true(all(is.finite(w_zero$share)))
+  testthat::expect_equal(w_zero$share, 0)
+
+  cov_zero <- data.table::copy(.two_cell_cover())
+  cov_zero[, frac := 0]
+  out_zero <- whep::build_historical_land_areas(
+    years = 1L,
+    data = list(
+      polity_areas = .two_cell_polity_areas()[year == 1L],
+      cover = cov_zero,
+      cell_areas = .two_cell_areas()[year == 1L]
+    )
+  )
+  testthat::expect_true(all(is.finite(out_zero$Cropland)))
+  testthat::expect_equal(out_zero$Cropland, 0)
+
+  # (c) terrestrial_ha = 0 does not inflate shares past 100%.
+  sh_pair <- data.table::data.table(
+    polity_code = c("A", "B"),
+    lon = c(0.25, 0.25),
+    lat = c(0.25, 0.25),
+    frac = c(40, 60)
+  )
+  cl_zero <- tibble::tibble(lon = 0.25, lat = 0.25, terrestrial_ha = 0)
+  w_terr0 <- whep:::.share_cell_weights(sh_pair, cell_land = cl_zero)
+  testthat::expect_equal(w_terr0$share, c(0.4, 0.6), tolerance = 1e-12)
+  testthat::expect_equal(sum(w_terr0$share), 1, tolerance = 1e-12)
+
+  # (d) .share_cell_weights does not mutate the caller's data.table in place.
+  expected_cols <- c("polity_code", "lon", "lat", "frac")
+  invisible(whep:::.share_cell_weights(sh_pair))
+  testthat::expect_identical(names(sh_pair), expected_cols)
+})
+
+testthat::test_that(".land_series_to_wide zero-fills per-polity absent class so agriland is not NA", {
+  pa <- tibble::tribble(
+    ~year, ~polity_code,
+    1L,    "A",
+    1L,    "B"
+  )
+  cov <- tibble::tribble(
+    ~polity_code, ~lon, ~lat, ~frac,
+    "A",          0.25, 0.25, 1,
+    "B",          0.75, 0.25, 1
+  )
+  ca <- tibble::tribble(
+    ~year, ~lon, ~lat, ~land_use,   ~area_ha,
+    1L,    0.25, 0.25, "cropland",  1e6,
+    1L,    0.75, 0.25, "cropland",  2e6,
+    1L,    0.75, 0.25, "grassland", 5e5
+  )
+  out <- whep::build_historical_land_areas(
+    years = 1L,
+    data = list(polity_areas = pa, cover = cov, cell_areas = ca)
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(out$Cropland, c(1, 2), tolerance = 1e-12)
+  testthat::expect_equal(out$Pasture, c(0, 0.5), tolerance = 1e-12)
+  testthat::expect_equal(out$agriland, c(1, 2.5), tolerance = 1e-12)
+})
