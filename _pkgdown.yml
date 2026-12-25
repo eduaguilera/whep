@@ -750,6 +750,7 @@ reference:
   - summarise_conservation
   - assert_footprint_invariants
   - check_supply_use_balance
+  - diagnose_fbs_trade_mechanisms
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps
