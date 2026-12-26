@@ -913,7 +913,9 @@
   prev_year <- yr - 1L
   path <- .nbd_retained_pool_path(root, prev_year)
   if (file.exists(path)) {
-    return(.nbd_check_retained_pool(arrow::read_parquet(path), path))
+    src <- arrow::ReadableFile$create(path)
+    on.exit(src$close(), add = TRUE)
+    return(.nbd_check_retained_pool(arrow::read_parquet(src), path))
   }
   if (
     !is.null(march_root) &&
@@ -1559,9 +1561,12 @@
 }
 
 .nbd_carbon_slice_build_id <- function(path) {
+  src <- NULL
+  on.exit(if (!is.null(src)) try(src$close(), silent = TRUE), add = TRUE)
   tryCatch(
     {
-      rdr <- arrow::ParquetFileReader$create(path)
+      src <- arrow::ReadableFile$create(path)
+      rdr <- arrow::ParquetFileReader$create(src)
       rdr$GetSchema()$metadata$whep_carbon_build_id
     },
     error = function(e) NULL
