@@ -217,3 +217,223 @@ test_that(".lpjml_npp_slice rejects reordered or unrecognized axes (#1643)", {
     )
   })
 })
+
+# ---- mechanical invariant regressions ---------------------------------------
+
+testthat::test_that("read_lpjml_npp never leaks data.table .internal.selfref", {
+  cube <- .lpjml_npp_fixture_cube()
+  out_nc <- whep::read_lpjml_npp("npp", run_dir = cube$dir, years = 1901L)
+  testthat::expect_false(".internal.selfref" %in% names(attributes(out_nc)))
+
+  dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    npft = 1L,
+    name_pft = "grass",
+    value = 100
+  )
+  out_dt <- whep::read_lpjml_npp(data = dt)
+  testthat::expect_false(".internal.selfref" %in% names(attributes(out_dt)))
+  testthat::expect_s3_class(out_dt, "tbl_df")
+})
+
+testthat::test_that("read_lpjml_npp keeps restricted provenance & ungroups", {
+  upstream <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  base_tbl <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(0.25, 0.25),
+    year = c(2000L, 2001L),
+    npft = c(1L, 1L),
+    name_pft = c("a", "a"),
+    value = c(10, 20)
+  )
+  res_dt <- whep::whep_carry_access(
+    data.table::as.data.table(base_tbl),
+    upstream
+  )
+  out_dt <- whep::read_lpjml_npp(data = res_dt, years = 2000L)
+  testthat::expect_s3_class(out_dt, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_dt), "restricted")
+  testthat::expect_false(".internal.selfref" %in% names(attributes(out_dt)))
+
+  out_dt_empty <- whep::read_lpjml_npp(data = res_dt, years = 1999L)
+  testthat::expect_identical(nrow(out_dt_empty), 0L)
+  testthat::expect_s3_class(out_dt_empty, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_dt_empty), "restricted")
+  testthat::expect_false(
+    ".internal.selfref" %in% names(attributes(out_dt_empty))
+  )
+
+  res_df <- as.data.frame(base_tbl)
+  attr(res_df, "whep_access") <- "restricted"
+  out_df <- whep::read_lpjml_npp(data = res_df, years = 2000L)
+  testthat::expect_s3_class(out_df, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_df), "restricted")
+
+  res_grp <- whep::whep_carry_access(
+    dplyr::group_by(base_tbl, name_pft),
+    upstream
+  )
+  out_grp <- whep::read_lpjml_npp(data = res_grp, years = 2000L)
+  testthat::expect_false(dplyr::is_grouped_df(out_grp))
+  testthat::expect_s3_class(out_grp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_grp), "restricted")
+})
+
+testthat::test_that("read_lpjml_npp validates data type and required columns", {
+  testthat::expect_error(
+    whep::read_lpjml_npp(data = 1:3),
+    "data frame|data"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_npp(data = tibble::tibble(lon = 0.25, lat = 0.25)),
+    "year|column|missing"
+  )
+})
+
+testthat::test_that("read_lpjml_npp guards ncdf4 before run_dir resolution", {
+  withr::local_envvar(WHEP_LPJML_RUN_DIR = "")
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      cli::cli_abort("Stubbed missing Suggests.", class = "whep_npp_sg_stub")
+    },
+    .package = "rlang"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_npp("npp"),
+    class = "whep_npp_sg_stub"
+  )
+  testthat::expect_error(
+    whep:::.lpjml_npp_names(list()),
+    class = "whep_npp_sg_stub"
+  )
+  testthat::expect_error(
+    whep:::.lpjml_npp_slice(list(), "NPP", "a", 1901L, 1L),
+    class = "whep_npp_sg_stub"
+  )
+
+  # example = TRUE and supplied data must not require ncdf4.
+  testthat::expect_s3_class(whep::read_lpjml_npp(example = TRUE), "tbl_df")
+  d <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    npft = 1L,
+    name_pft = "grass",
+    value = 50
+  )
+  testthat::expect_identical(nrow(whep::read_lpjml_npp(data = d)), 1L)
+})
+
+testthat::test_that("npp slice checks band count, int year, trimmed names", {
+  testthat::skip_if_not_installed("ncdf4")
+  path <- .test_lpjml_band_file(n_lat = 2L)
+  nc <- ncdf4::nc_open(path)
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
+
+  # Wrong length of names_pft must abort instead of truncating or crashing in C.
+  testthat::expect_error(
+    whep:::.lpjml_npp_slice(nc, "depth", "only_one", 1750L, 1L),
+    "band|NamePFT|names_pft"
+  )
+  testthat::expect_error(
+    whep:::.lpjml_npp_slice(nc, "depth", c("a", "b", "c"), 1750L, 1L),
+    "band|NamePFT|names_pft"
+  )
+  # Out-of-bounds time_index aborts cleanly.
+  testthat::expect_error(
+    whep:::.lpjml_npp_slice(nc, "depth", c("a", "b"), 1750L, 5L),
+    "time_index|time"
+  )
+
+  # Double first_year / time_index still produces integer year.
+  out <- whep:::.lpjml_npp_slice(nc, "depth", c("a", "b"), 1750, 1)
+  testthat::expect_type(out$year, "integer")
+  testthat::expect_identical(unique(out$year), 1750L)
+
+  # Padded NamePFT strings are trimmed.
+  cube <- .lpjml_npp_fixture_cube(
+    pft_names = c("  rainfed grassland  ", "irrigated grassland   ")
+  )
+  read_pad <- whep::read_lpjml_npp("npp", run_dir = cube$dir, years = 1901L)
+  testthat::expect_setequal(
+    read_pad$name_pft,
+    c("rainfed grassland", "irrigated grassland")
+  )
+})
+
+testthat::test_that("read_lpjml_npp rejects bad years/first_year/dir/var", {
+  testthat::skip_if_not_installed("ncdf4")
+  cube <- .lpjml_npp_fixture_cube()
+
+  for (bad_y in list(
+    NA,
+    NaN,
+    Inf,
+    1901.5,
+    1e12,
+    "1901",
+    c(1901L, NA_integer_)
+  )) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_lpjml_npp("npp", run_dir = cube$dir, years = bad_y)
+      )
+    )
+  }
+
+  # Also reject bad years when data = is supplied (NA must not match NA year).
+  d_na <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = NA_integer_,
+    npft = 1L,
+    name_pft = "a",
+    value = 10
+  )
+  testthat::expect_error(whep::read_lpjml_npp(data = d_na, years = NA_integer_))
+
+  for (bad_fy in list(
+    NA,
+    NaN,
+    Inf,
+    c(1901L, 1902L),
+    integer(0L),
+    1901.5,
+    1e12,
+    "1901"
+  )) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_lpjml_npp("npp", run_dir = cube$dir, first_year = bad_fy)
+      )
+    )
+  }
+
+  for (bad_dir in list(c("a", "b"), character(0L), 123, NA_character_)) {
+    testthat::expect_error(
+      whep::read_lpjml_npp("npp", run_dir = bad_dir)
+    )
+  }
+
+  # Directory named pft_npp.nc must abort cleanly.
+  dir_sub <- withr::local_tempdir()
+  dir.create(file.path(dir_sub, "pft_npp.nc"))
+  testthat::expect_error(
+    whep::read_lpjml_npp("npp", run_dir = dir_sub),
+    "pft_npp\\.nc"
+  )
+
+  # Direct .lpjml_npp_read_cube rejects invalid var and missing time dim.
+  testthat::expect_error(
+    whep:::.lpjml_npp_read_cube("bad_var", cube$dir, 1901L, NULL),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.lpjml_npp_keep_years(list(dim = list()), 1901L, NULL),
+    "time"
+  )
+})

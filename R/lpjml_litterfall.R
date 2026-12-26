@@ -62,8 +62,11 @@ read_lpjml_litterfall <- function(
     return(.example_lpjml_litterfall())
   }
   rlang::check_installed("ncdf4")
-  path <- file.path(.resolve_run_dir(run_dir), .litfall_file(class))
-  if (!file.exists(path)) {
+  years <- .litfall_check_years(years)
+  first_year <- .litfall_check_first_year(first_year)
+  dir <- .resolve_run_dir(.litfall_check_dir(run_dir))
+  path <- file.path(dir, .litfall_file(class))
+  if (!file.exists(path) || dir.exists(path)) {
     output <- .litfall_output(class)
     cli::cli_abort(c(
       "LPJmL litterfall file not found: {.file {path}}.",
@@ -73,7 +76,7 @@ read_lpjml_litterfall <- function(
     ))
   }
   nc <- ncdf4::nc_open(path)
-  on.exit(ncdf4::nc_close(nc))
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
   .litfall_read(nc, class, years, first_year)
 }
 
@@ -103,32 +106,46 @@ read_lpjml_litterfall <- function(
 }
 
 .litfall_read <- function(nc, class, years, first_year) {
-  lon <- ncdf4::ncvar_get(nc, "lon")
-  lat <- ncdf4::ncvar_get(nc, "lat")
+  rlang::check_installed("ncdf4")
+  years <- .litfall_check_years(years)
+  first_year <- .litfall_check_first_year(first_year)
+  var <- .litfall_var(nc)
+  .check_lpjml_axes(nc, var, n_dims = 3L)
+  steps <- nc$dim[["time"]]$len
+  if (is.null(steps) || !is.numeric(steps) || length(steps) != 1L) {
+    cli::cli_abort(
+      "LPJmL litterfall file is missing a valid {.field time} dimension."
+    )
+  }
+  lon <- as.numeric(ncdf4::ncvar_get(nc, "lon"))
+  lat <- as.numeric(ncdf4::ncvar_get(nc, "lat"))
   # Sizes are captured BEFORE the tibble. Inside tibble() a later expression
   # sees the columns already defined, so `length(lon)` there would be the
   # 199440-row lon COLUMN rather than the 720-value axis, and the grid would
   # silently expand to 55 million rows.
   nlon <- length(lon)
   nlat <- length(lat)
-  var <- .litfall_var(nc)
   first_year <- .lpjml_resolve_first_year(
     nc,
     first_year,
     "this litterfall file"
   )
-  keep <- .fpc_year_index(years, first_year, nc$dim$time$len)
+  years_dedup <- if (is.null(years)) NULL else unique(years)
+  keep <- .fpc_year_index(years_dedup, first_year, as.integer(steps))
+  if (length(keep) == 0L || nlon == 0L || nlat == 0L) {
+    return(.litfall_empty_tbl())
+  }
   purrr::list_rbind(purrr::map(keep, \(i) {
     a <- ncdf4::ncvar_get(
       nc,
       var,
-      start = c(1, 1, i),
-      count = c(nlon, nlat, 1)
+      start = c(1L, 1L, i),
+      count = c(nlon, nlat, 1L)
     )
     tibble::tibble(
       lon = rep(lon, times = nlat),
       lat = rep(lat, each = nlon),
-      year = first_year + i - 1L,
+      year = as.integer(first_year) + as.integer(i) - 1L,
       class = class,
       # LPJmL writes grams of carbon per square metre per year; WHEP works in
       # megagrams per hectare per year, so one gram per square metre is a
@@ -137,6 +154,66 @@ read_lpjml_litterfall <- function(
     ) |>
       dplyr::filter(is.finite(.data$litterfall_c_mgc_ha_yr))
   }))
+}
+
+.litfall_empty_tbl <- function() {
+  tibble::tibble(
+    lon = double(),
+    lat = double(),
+    year = integer(),
+    class = character(),
+    litterfall_c_mgc_ha_yr = double()
+  )
+}
+
+.litfall_check_dir <- function(run_dir) {
+  if (is.null(run_dir)) {
+    return(NULL)
+  }
+  if (!is.character(run_dir) || length(run_dir) != 1L || is.na(run_dir)) {
+    cli::cli_abort(
+      "{.arg run_dir} must be a single non-missing directory path or
+       {.code NULL}."
+    )
+  }
+  run_dir
+}
+
+.litfall_check_years <- function(years) {
+  if (is.null(years)) {
+    return(NULL)
+  }
+  if (
+    !is.numeric(years) ||
+      is.logical(years) ||
+      any(!is.finite(years)) ||
+      any(years != trunc(years)) ||
+      any(abs(years) > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "{.arg years} must be a vector of finite whole-number calendar years."
+    )
+  }
+  as.integer(years)
+}
+
+.litfall_check_first_year <- function(first_year) {
+  if (is.null(first_year)) {
+    return(NULL)
+  }
+  if (
+    !is.numeric(first_year) ||
+      is.logical(first_year) ||
+      length(first_year) != 1L ||
+      !is.finite(first_year) ||
+      first_year != trunc(first_year) ||
+      abs(first_year) > .Machine$integer.max
+  ) {
+    cli::cli_abort(
+      "{.arg first_year} must be a single finite whole-number calendar year."
+    )
+  }
+  as.integer(first_year)
 }
 
 # Toy fixture for a runnable example: two natural cells, a wet one shedding

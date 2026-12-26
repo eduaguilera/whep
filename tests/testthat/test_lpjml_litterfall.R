@@ -251,3 +251,143 @@ testthat::test_that("a file that cannot say its year is refused, not guessed", {
     "Cannot tell which year"
   )
 })
+
+# ---- mechanical invariant regressions ---------------------------------------
+
+testthat::test_that("litterfall rejects transposed and wrong-rank axes", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  dlon <- ncdf4::ncdim_def("lon", "degrees_east", c(0.25, 0.75))
+  dlat <- ncdf4::ncdim_def("lat", "degrees_north", c(10.25, 10.75))
+  dtim <- ncdf4::ncdim_def("time", "days since 1901-1-1 0:0:0", 182)
+
+  # Transposed (lat, lon, time).
+  v_tr <- ncdf4::ncvar_def(
+    "litfallc_nv",
+    "gC/m2/yr",
+    list(dlat, dlon, dtim),
+    -9999
+  )
+  nc <- ncdf4::nc_create(file.path(dir, "litfallc_nv.nc"), list(v_tr))
+  ncdf4::ncvar_put(nc, v_tr, array(c(100, 200, 300, 400), c(2L, 2L, 1L)))
+  ncdf4::nc_close(nc)
+  testthat::expect_error(
+    whep::read_lpjml_litterfall("nv", run_dir = dir),
+    class = "whep_lpjml_band_dimensions"
+  )
+
+  # 2D (lon, lat) without time axis.
+  dir2 <- withr::local_tempdir()
+  v_2d <- ncdf4::ncvar_def("litfallc_nv", "gC/m2/yr", list(dlon, dlat), -9999)
+  nc2 <- ncdf4::nc_create(file.path(dir2, "litfallc_nv.nc"), list(v_2d))
+  ncdf4::ncvar_put(nc2, v_2d, array(1:4, c(2L, 2L)))
+  ncdf4::nc_close(nc2)
+  testthat::expect_error(
+    whep::read_lpjml_litterfall("nv", run_dir = dir2, first_year = 1901L),
+    class = "whep_lpjml_band_dimensions"
+  )
+})
+
+testthat::test_that("empty years keep schema and duplicate years dedup", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  .write_litfall_nc(
+    file.path(dir, "litfallc_nv.nc"),
+    nlon = 2,
+    nlat = 3,
+    nyear = 2,
+    since = 1901
+  )
+
+  empty <- whep::read_lpjml_litterfall("nv", run_dir = dir, years = integer(0L))
+  testthat::expect_s3_class(empty, "tbl_df")
+  testthat::expect_identical(nrow(empty), 0L)
+  testthat::expect_named(
+    empty,
+    c("lon", "lat", "year", "class", "litterfall_c_mgc_ha_yr")
+  )
+  testthat::expect_type(empty$year, "integer")
+
+  one <- whep::read_lpjml_litterfall("nv", run_dir = dir, years = 1901L)
+  dup <- whep::read_lpjml_litterfall(
+    "nv",
+    run_dir = dir,
+    years = c(1901L, 1901L)
+  )
+  testthat::expect_identical(dup, one)
+})
+
+testthat::test_that("litterfall rejects bad years/first_year/dir-as-file", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  .write_litfall_nc(
+    file.path(dir, "litfallc_nv.nc"),
+    nlon = 2,
+    nlat = 2,
+    nyear = 2,
+    since = 1901
+  )
+
+  for (bad_y in list(
+    NA,
+    NaN,
+    Inf,
+    1901.5,
+    1e12,
+    "1901",
+    c(1901L, NA_integer_)
+  )) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_lpjml_litterfall("nv", run_dir = dir, years = bad_y)
+      )
+    )
+  }
+
+  for (bad_fy in list(
+    NA,
+    NaN,
+    Inf,
+    c(1901L, 1902L),
+    integer(0L),
+    1901.5,
+    1e12,
+    "1901"
+  )) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_lpjml_litterfall("nv", run_dir = dir, first_year = bad_fy)
+      )
+    )
+  }
+
+  for (bad_dir in list(c("a", "b"), character(0L), 123, NA_character_)) {
+    testthat::expect_error(
+      whep::read_lpjml_litterfall("nv", run_dir = bad_dir)
+    )
+  }
+
+  dir_sub <- withr::local_tempdir()
+  dir.create(file.path(dir_sub, "litfallc_nv.nc"))
+  testthat::expect_error(
+    whep::read_lpjml_litterfall("nv", run_dir = dir_sub),
+    "litfallc_nv\\.nc"
+  )
+})
+
+testthat::test_that(".litfall_read guards ncdf4 while example stays light", {
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      cli::cli_abort("Stubbed missing Suggests.", class = "whep_lit_sg_stub")
+    },
+    .package = "rlang"
+  )
+  testthat::expect_s3_class(
+    whep::read_lpjml_litterfall(example = TRUE),
+    "tbl_df"
+  )
+  testthat::expect_error(
+    whep:::.litfall_read(list(), "nv", NULL, 1901L),
+    class = "whep_lit_sg_stub"
+  )
+})
