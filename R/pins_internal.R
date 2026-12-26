@@ -11,7 +11,30 @@
 # `httr::stop_for_status()` on a request that had actually succeeded
 # (whep#172).
 .pins_is_success_status <- function(status) {
-  status >= 200L & status < 300L
+  if (is.null(status)) {
+    return(FALSE)
+  }
+  if (!is.numeric(status)) {
+    return(rep(FALSE, length(status)))
+  }
+  !is.na(status) & is.finite(status) & status >= 200L & status < 300L
+}
+
+.pins_valid_cache_entry <- function(cache) {
+  if (!is.list(cache)) {
+    return(NULL)
+  }
+  p <- cache$path
+  ok_path <- is.character(p) &&
+    length(p) == 1L &&
+    !is.na(p) &&
+    nzchar(p) &&
+    fs::file_exists(p) &&
+    !fs::is_dir(p)
+  if (!ok_path) {
+    return(NULL)
+  }
+  cache
 }
 
 .pins_http_download <- function(
@@ -24,7 +47,7 @@
   on_failure = NULL
 ) {
   cache_path <- fs::path(path_dir, "download-cache.yaml")
-  cache <- .pins_read_cache(cache_path)[[url]]
+  cache <- .pins_valid_cache_entry(.pins_read_cache(cache_path)[[url]])
 
   if (!is.null(cache)) {
     if (!.pins_has_expired(cache$expires)) {
@@ -42,12 +65,13 @@
   path <- fs::path(path_dir, path_file)
   # only want to replace existing cache path if request is successful
   tmp_path <- tempfile()
+  on.exit(unlink(tmp_path), add = TRUE)
   write_out <- httr::write_disk(tmp_path)
 
   req <- tryCatch(
     httr::GET(url, httr::add_headers(headers), ..., write_out),
     error = function(e) {
-      if (!is.null(cache) && use_cache_on_failure) {
+      if (!is.null(cache) && isTRUE(use_cache_on_failure)) {
         NULL
       } else {
         stop(e)
@@ -55,13 +79,16 @@
     }
   )
 
+  status <- if (is.null(req)) NA_integer_ else httr::status_code(req)
+
   if (is.null(req)) {
     cli::cli_warn(
       "Downloading '{path_file}' failed; falling back to cached version"
     )
     cache$path
-  } else if (.pins_is_success_status(httr::status_code(req))) {
+  } else if (.pins_is_success_status(status)) {
     rlang::signal("", "pins_cache_downloaded")
+    fs::dir_create(fs::path_dir(path))
     if (fs::file_exists(path)) {
       fs::file_chmod(path, "u+w")
     }
@@ -69,7 +96,7 @@
     fs::file_chmod(path, "u=r")
 
     info <- httr::cache_info(req)
-    if (info$cacheable) {
+    if (isTRUE(info$cacheable)) {
       .pins_update_cache(
         cache_path,
         url,
@@ -85,11 +112,11 @@
     }
 
     path
-  } else if (httr::status_code(req) == 304) {
+  } else if (isTRUE(status == 304L) && !is.null(cache)) {
     rlang::signal("", "pins_cache_not_modified")
     cache$path
   } else {
-    if (!is.null(cache) && use_cache_on_failure) {
+    if (!is.null(cache) && isTRUE(use_cache_on_failure)) {
       cli::cli_warn(
         "Downloading '{path_file}' failed; falling back to cached version"
       )
@@ -106,11 +133,29 @@
 }
 
 .pins_read_cache <- function(path) {
-  if (file.exists(path)) {
-    yaml::read_yaml(path, eval.expr = FALSE)
-  } else {
-    list()
+  if (dir.exists(path)) {
+    cli::cli_abort("{.path {path}} is a directory, not a cache file.")
   }
+  if (!file.exists(path)) {
+    return(list())
+  }
+  res <- tryCatch(
+    yaml::read_yaml(path, eval.expr = FALSE),
+    error = function(e) {
+      cli::cli_warn(
+        "Ignoring unreadable pins cache {.path {path}}: {conditionMessage(e)}."
+      )
+      list()
+    }
+  )
+  if (is.null(res)) {
+    return(list())
+  }
+  if (!is.list(res)) {
+    cli::cli_warn("Ignoring malformed pins cache {.path {path}}.")
+    return(list())
+  }
+  res
 }
 
 .pins_update_cache <- function(path, key, value) {
@@ -123,7 +168,20 @@
 
 .pins_write_yaml <- function(x, path) {
   x <- .pins_to_utf8(x)
-  yaml::write_yaml(x, path)
+  fs::dir_create(fs::path_dir(path))
+  tmp <- paste0(path, ".tmp")
+  on.exit(unlink(tmp), add = TRUE)
+  yaml::write_yaml(x, tmp)
+  if (file.rename(tmp, path)) {
+    return(invisible(path))
+  }
+  if (file.exists(path)) {
+    unlink(path)
+  }
+  if (!file.rename(tmp, path)) {
+    cli::cli_abort("Could not write cache file {.path {path}}.")
+  }
+  invisible(path)
 }
 
 # On Windows, yaml::write_yaml() crashes with Latin1 data
@@ -142,15 +200,26 @@
 }
 
 .pins_has_expired <- function(x) {
-  if (is.null(x)) {
+  if (
+    is.null(x) ||
+      length(x) != 1L ||
+      (!is.numeric(x) && !inherits(x, "POSIXt")) ||
+      is.na(x)
+  ) {
     TRUE
   } else {
-    unclass(Sys.time()) > x
+    unclass(Sys.time()) > as.numeric(x)
   }
 }
 
 .pins_http_date <- function(x = Sys.time(), tz = "UTC") {
-  if (is.null(x)) {
+  if (
+    is.null(x) ||
+      length(x) == 0L ||
+      (!is.numeric(x) && !inherits(x, "POSIXt")) ||
+      anyNA(x) ||
+      any(!is.finite(as.numeric(x)))
+  ) {
     return(NULL)
   }
 
@@ -159,13 +228,19 @@
 }
 
 .pins_cache_touch <- function(board, meta, time = Sys.time()) {
-  path <- fs::path(meta$local$dir, "data.txt")
+  dir <- if (is.list(meta) && is.list(meta$local)) meta$local$dir else NULL
+  if (!is.character(dir) || length(dir) != 1L || is.na(dir) || !nzchar(dir)) {
+    cli::cli_abort("{.arg meta$local$dir} must be a single non-empty path.")
+  }
+  fs::dir_create(dir)
+  path <- fs::path(dir, "data.txt")
   if (fs::file_exists(path)) {
     fs::file_chmod(path, "u+w")
+    on.exit(fs::file_chmod(path, "u=r"), add = TRUE)
     fs::file_touch(path, access_time = time)
-    fs::file_chmod(path, "u=r")
   } else {
     fs::file_create(path)
+    fs::file_touch(path, access_time = time)
   }
 }
 
@@ -179,10 +254,17 @@
 
 .pins_show_progress <- function(size = 0) {
   if (is.character(size)) {
-    size <- as.integer(size)
+    size <- suppressWarnings(as.numeric(size))
   }
 
   large_file <- getOption("pins.progress.size", 10^7)
-  identical(getOption("pins.progress", size > large_file), TRUE) &&
+  is_large <- is.numeric(size) &&
+    length(size) == 1L &&
+    is.finite(size) &&
+    is.numeric(large_file) &&
+    length(large_file) == 1L &&
+    is.finite(large_file) &&
+    size > large_file
+  identical(getOption("pins.progress", is_large), TRUE) &&
     interactive()
 }
