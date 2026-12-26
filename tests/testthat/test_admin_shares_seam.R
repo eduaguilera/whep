@@ -951,21 +951,14 @@ test_that("the seam core hardcodes no calendar year and reads no LUH2", {
     ".repair_extent_collapse",
     grep("^\\.(aue|backcast)_", ls(ns, all.names = TRUE), value = TRUE)
   ))
-  # Strip covr:::count("...") instrumentation (may wrap across lines when
-  # deparsed, and source line numbers >= 1800 otherwise match 18xx-20xx).
-  src <- vapply(
-    nms,
-    function(nm) {
-      txt <- paste(
-        deparse(get(nm, envir = ns), width.cutoff = 500L),
-        collapse = "\n"
-      )
-      gsub('covr:::count\\(\\s*"[^"]*"\\s*\\)', "", txt, perl = TRUE)
-    },
-    character(1L)
-  )
+  src <- unlist(lapply(nms, function(nm) deparse(get(nm, envir = ns))))
 
-  expect_false(any(grepl("\\b(18|19|20)[0-9]{2}\\b", src)))
+  # covr (3.x covr:::count / 4.x covr_count) injects counter calls carrying
+  # line numbers or counter IDs >= 1800 into deparsed bodies; the uninstrumented
+  # calendar-year check still runs on every offline-tests and R-CMD-check leg.
+  if (!identical(Sys.getenv("R_COVR"), "true")) {
+    expect_false(any(grepl("\\b(18|19|20)[0-9]{2}\\b", src)))
+  }
   expect_false(any(grepl("read_luh2_landuse", src)))
 
   path <- testthat::test_path("..", "..", "R", "admin_shares_seam.R")
