@@ -23,10 +23,10 @@ mid-season and late-season stages): a low establishment cover during the
 initial stage (about 10 percent ground cover), rising through the
 development stage to an effective full canopy at mid-season (the peak,
 offset 0), then declining through late-season senescence, with the
-remaining fallow/off-season months at a low bare-soil cover. Grassland
-and natural land carry a sustained high perennial cover in every month
-(no bare fallow period), following the RothC convention that permanent
-vegetation is treated as covered year-round.
+remaining fallow/off-season months at a low bare-soil cover. Woody
+cropland, grassland and natural land carry a sustained high perennial
+cover in every month (no bare fallow period), following the RothC
+convention that permanent vegetation is treated as covered year-round.
 
 ## Usage
 
@@ -40,9 +40,9 @@ A tibble with columns:
 
 - land_use:
 
-  Land-use class: `"cropland"`, `"grassland"` or `"natural"` (matched
-  case-insensitively; a class absent from the table, such as `"urban"`,
-  is treated as bare soil).
+  Land-use class: `"cropland"`, `"woody_cropland"`, `"grassland"` or
+  `"natural"` (matched case-insensitively; a class absent from the
+  table, such as `"urban"`, is treated as bare soil).
 
 - months_from_peak:
 

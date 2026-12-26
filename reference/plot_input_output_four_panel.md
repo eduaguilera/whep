@@ -44,9 +44,4 @@ if (
 ) {
   plot_input_output_four_panel(example = TRUE)
 }
-#> Warning: no non-missing arguments to min; returning Inf
-#> Warning: Position guide is perpendicular to the intended axis.
-#> ℹ Did you mean to specify a different guide `position`?
-#> Warning: No shared levels found between `names(values)` of the manual scale and the
-#> data's fill values.
 ```

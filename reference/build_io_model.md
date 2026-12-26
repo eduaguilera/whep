@@ -172,10 +172,7 @@ su <- build_supply_use(example = TRUE)
 btd <- get_bilateral_trade(example = TRUE)
 cbs <- get_wide_cbs(example = TRUE)
 build_io_model(su, btd, cbs)
-#> Warning: no non-missing arguments to min; returning Inf
-#> Warning: no non-missing arguments to max; returning -Inf
 #> ℹ Building IO model for 0 years.
-#>   Year range: Inf--Inf.
 #>   Final demand columns: food, other_uses, and stock_addition.
 #> ✔ IO model complete.
 #> # A tibble: 0 × 8

@@ -15,7 +15,11 @@ runoff below which it moves no water through the root zone, the
 calibration factor of its surface runoff nitrogen and the four constants
 of its erosion slope factor. water_flux_floor_mm is the lowest
 drainage or total runoff accepted as a float residue of zero, shared by
-the Meisinger and IMAGE-GNM checks of calculate_n_leaching()."><meta property="og:description" content="Scalar constants for the nitrogen-loss cascade: the input C:N leaching
+the Meisinger and IMAGE-GNM checks of calculate_n_leaching().
+som_soc_factor_pribyl and som_soc_factor_conventional
+convert soil organic carbon to soil organic matter, and
+root_depth_topsoil_cm gives the HWSD v1.2 topsoil root-zone
+depth option for the Meisinger transport method."><meta property="og:description" content="Scalar constants for the nitrogen-loss cascade: the input C:N leaching
 attenuation parameters (a_cn_*), the IPCC indirect-emission
 factors and the constants of the nitrate transport factors of
 calculate_n_leaching(). The C:N attenuation reduces nitrate leaching for
@@ -31,7 +35,11 @@ runoff below which it moves no water through the root zone, the
 calibration factor of its surface runoff nitrogen and the four constants
 of its erosion slope factor. water_flux_floor_mm is the lowest
 drainage or total runoff accepted as a float residue of zero, shared by
-the Meisinger and IMAGE-GNM checks of calculate_n_leaching()."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
+the Meisinger and IMAGE-GNM checks of calculate_n_leaching().
+som_soc_factor_pribyl and som_soc_factor_conventional
+convert soil organic carbon to soil organic matter, and
+root_depth_topsoil_cm gives the HWSD v1.2 topsoil root-zone
+depth option for the Meisinger transport method."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -87,7 +95,11 @@ runoff below which it moves no water through the root zone, the
 calibration factor of its surface runoff nitrogen and the four constants
 of its erosion slope factor. <code>water_flux_floor_mm</code> is the lowest
 drainage or total runoff accepted as a float residue of zero, shared by
-the Meisinger and IMAGE-GNM checks of <code><a href="calculate_n_leaching.html">calculate_n_leaching()</a></code>.</p>
+the Meisinger and IMAGE-GNM checks of <code><a href="calculate_n_leaching.html">calculate_n_leaching()</a></code>.
+<code>som_soc_factor_pribyl</code> and <code>som_soc_factor_conventional</code>
+convert soil organic carbon to soil organic matter, and
+<code>root_depth_topsoil_cm</code> gives the HWSD v1.2 topsoil root-zone
+depth option for the Meisinger transport method.</p>
     </div>
 
     <div class="section level2">
@@ -113,7 +125,10 @@ the Meisinger and IMAGE-GNM checks of <code><a href="calculate_n_leaching.html">
 <code>"image_gnm_erosion_slope_offset"</code>,
 <code>"image_gnm_erosion_slope_range"</code>,
 <code>"image_gnm_erosion_slope_intercept"</code>,
-<code>"image_gnm_erosion_slope_rate"</code>.</p></dd>
+<code>"image_gnm_erosion_slope_rate"</code>,
+<code>"som_soc_factor_pribyl"</code>,
+<code>"som_soc_factor_conventional"</code>,
+<code>"root_depth_topsoil_cm"</code>.</p></dd>
 
 <dt>value</dt>
 <dd><p>Numeric value of the constant.</p></dd>
@@ -158,7 +173,12 @@ eq. 9, p. 4052, and <code>C_sro,N</code> of Table 3, p. 4056. The erosion
 slope factor <code>a + b / (1 + exp(c - d S / 1000))</code> with
 <code>a = -1.5</code>, <code>b = 17</code>, <code>c = 2.3</code> and <code>d = 6.1</code>: the
 authors' code, <code>n_erosion.py</code>, line 50, for the soil loss of
-Cerdan et al. (2010) the paper cites on p. 4052.</p>
+Cerdan et al. (2010) the paper cites on p. 4052. SOM-to-SOC conversion
+factors 2 and 1.724: Pribyl, D. W. (2010), <em>Geoderma</em>, 156, 75-83,
+<a href="https://doi.org/10.1016/j.geoderma.2010.02.003" class="external-link">doi:10.1016/j.geoderma.2010.02.003</a>
+; Minasny et al. (2020), <em>Geoderma
+Regional</em>, 22, e00306, p. 4. Topsoil root-zone depth 30 cm: HWSD v1.2
+topsoil layer (0-30 cm; FAO/IIASA/ISRIC/ISSCAS/JRC 2012).</p>
     </div>
 
     <div class="section level2">

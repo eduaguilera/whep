@@ -623,7 +623,7 @@ extra column.
 
 ``` r
 build_n_inputs(example = TRUE)
-#> # A tibble: 9 × 22
+#> # A tibble: 9 × 23
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
@@ -635,11 +635,11 @@ build_n_inputs(example = TRUE)
 #> 7  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> 8  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> 9  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
-#> # ℹ 18 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
+#> # ℹ 19 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, item_cbs_code <int>, fert_type <chr>, n_input_t <dbl>,
-#> #   method_recycling_n <chr>, method_synthetic <chr>, method_deposition <chr>,
+#> #   method_recycling_n <chr>, method_synthetic <chr>,
+#> #   method_crop_components <chr>, method_deposition <chr>,
 #> #   method_deposition_scope <chr>, method_human_population <chr>,
 #> #   method_human_kgn_cap <chr>, method_unsupported <chr>, method_manure <chr>,
-#> #   method_manure_disposal <chr>, excreta_cpp_share <dbl>,
-#> #   method_excreta_species <chr>, method_unattributed <chr>
+#> #   method_manure_disposal <chr>, excreta_cpp_share <dbl>, …
 ```

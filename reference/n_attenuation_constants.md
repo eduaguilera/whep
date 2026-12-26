@@ -18,6 +18,10 @@ runoff nitrogen and the four constants of its erosion slope factor.
 `water_flux_floor_mm` is the lowest drainage or total runoff accepted as
 a float residue of zero, shared by the Meisinger and IMAGE-GNM checks of
 [`calculate_n_leaching()`](https://eduaguilera.github.io/whep/reference/calculate_n_leaching.md).
+`som_soc_factor_pribyl` and `som_soc_factor_conventional` convert soil
+organic carbon to soil organic matter, and `root_depth_topsoil_cm` gives
+the HWSD v1.2 topsoil root-zone depth option for the Meisinger transport
+method.
 
 ## Usage
 
@@ -42,7 +46,8 @@ A tibble with columns:
   `"water_flux_floor_mm"`, `"image_gnm_runoff_calibration"`,
   `"image_gnm_erosion_slope_offset"`, `"image_gnm_erosion_slope_range"`,
   `"image_gnm_erosion_slope_intercept"`,
-  `"image_gnm_erosion_slope_rate"`.
+  `"image_gnm_erosion_slope_rate"`, `"som_soc_factor_pribyl"`,
+  `"som_soc_factor_conventional"`, `"root_depth_topsoil_cm"`.
 
 - value:
 
@@ -86,7 +91,13 @@ factor 0.3: the same paper, `f_cal` of eq. 9, p. 4052, and `C_sro,N` of
 Table 3, p. 4056. The erosion slope factor
 `a + b / (1 + exp(c - d S / 1000))` with `a = -1.5`, `b = 17`, `c = 2.3`
 and `d = 6.1`: the authors' code, `n_erosion.py`, line 50, for the soil
-loss of Cerdan et al. (2010) the paper cites on p. 4052.
+loss of Cerdan et al. (2010) the paper cites on p. 4052. SOM-to-SOC
+conversion factors 2 and 1.724: Pribyl, D. W. (2010), *Geoderma*, 156,
+75-83,
+[doi:10.1016/j.geoderma.2010.02.003](https://doi.org/10.1016/j.geoderma.2010.02.003)
+; Minasny et al. (2020), *Geoderma Regional*, 22, e00306, p. 4. Topsoil
+root-zone depth 30 cm: HWSD v1.2 topsoil layer (0-30 cm;
+FAO/IIASA/ISRIC/ISSCAS/JRC 2012).
 
 ## Examples
 

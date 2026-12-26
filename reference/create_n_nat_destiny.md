@@ -57,7 +57,7 @@ includes the following columns:
 
 ``` r
 create_n_nat_destiny(example = TRUE)
-#> # A tibble: 12 × 8
+#> # A tibble: 14 × 8
 #>     year item                irrig_cat box   origin destiny   mg_n province_name
 #>    <dbl> <chr>               <chr>     <chr> <chr>  <chr>    <dbl> <chr>        
 #>  1  1863 Hard Fibres, Other  Irrigated NA    Lives… Cropla… 5.21e1 Spain        
@@ -72,4 +72,6 @@ create_n_nat_destiny(example = TRUE)
 #> 10  1997 Barley and products Rainfed   Crop… Cropl… livest… 1.75e4 Spain        
 #> 11  1958 Grasses, Other      NA        NA    Fixat… semi_n… 8.12e2 Spain        
 #> 12  1958 Grasses, Other      NA        semi… semi_… livest… 1.34e3 Spain        
+#> 13  1988 Grasses, Other      NA        NA    Fixat… semi_n… 9.1 e2 Spain        
+#> 14  1988 Grasses, Other      NA        semi… semi_… livest… 1.21e3 Spain        
 ```

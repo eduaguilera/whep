@@ -18,9 +18,10 @@ late-season stages): a low establishment cover during the initial stage
 (about 10 percent ground cover), rising through the development stage to an
 effective full canopy at mid-season (the peak, offset 0), then declining
 through late-season senescence, with the remaining fallow/off-season months
-at a low bare-soil cover. Grassland and natural land carry a sustained high
-perennial cover in every month (no bare fallow period), following the RothC
-convention that permanent vegetation is treated as covered year-round."><meta property="og:description" content="Monthly vegetated soil-cover fraction (0 bare, 1 fully covered) by land-use
+at a low bare-soil cover. Woody cropland, grassland and natural land carry a
+sustained high perennial cover in every month (no bare fallow period),
+following the RothC convention that permanent vegetation is treated as
+covered year-round."><meta property="og:description" content="Monthly vegetated soil-cover fraction (0 bare, 1 fully covered) by land-use
 class, driving the plant-cover term of the RothC and HSOC decomposition
 modifier (soc_rate_modifier_rothc, where the cover factor is
 0.6 + 0.4 * (1 - soil_cover): covered soil decomposes more slowly than
@@ -39,9 +40,10 @@ late-season stages): a low establishment cover during the initial stage
 (about 10 percent ground cover), rising through the development stage to an
 effective full canopy at mid-season (the peak, offset 0), then declining
 through late-season senescence, with the remaining fallow/off-season months
-at a low bare-soil cover. Grassland and natural land carry a sustained high
-perennial cover in every month (no bare fallow period), following the RothC
-convention that permanent vegetation is treated as covered year-round."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
+at a low bare-soil cover. Woody cropland, grassland and natural land carry a
+sustained high perennial cover in every month (no bare fallow period),
+following the RothC convention that permanent vegetation is treated as
+covered year-round."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -100,9 +102,10 @@ late-season stages): a low establishment cover during the initial stage
 (about 10 percent ground cover), rising through the development stage to an
 effective full canopy at mid-season (the peak, offset 0), then declining
 through late-season senescence, with the remaining fallow/off-season months
-at a low bare-soil cover. Grassland and natural land carry a sustained high
-perennial cover in every month (no bare fallow period), following the RothC
-convention that permanent vegetation is treated as covered year-round.</p>
+at a low bare-soil cover. Woody cropland, grassland and natural land carry a
+sustained high perennial cover in every month (no bare fallow period),
+following the RothC convention that permanent vegetation is treated as
+covered year-round.</p>
     </div>
 
     <div class="section level2">
@@ -113,9 +116,10 @@ convention that permanent vegetation is treated as covered year-round.</p>
     <div class="section level2">
     <h2 id="format">Format<a class="anchor" aria-label="anchor" href="#format"></a></h2>
     <p>A tibble with columns:</p><dl><dt>land_use</dt>
-<dd><p>Land-use class: <code>"cropland"</code>, <code>"grassland"</code> or
-<code>"natural"</code> (matched case-insensitively; a class absent from the
-table, such as <code>"urban"</code>, is treated as bare soil).</p></dd>
+<dd><p>Land-use class: <code>"cropland"</code>,
+<code>"woody_cropland"</code>, <code>"grassland"</code> or <code>"natural"</code>
+(matched case-insensitively; a class absent from the table, such as
+<code>"urban"</code>, is treated as bare soil).</p></dd>
 
 <dt>months_from_peak</dt>
 <dd><p>Signed month offset from the warmest month of the

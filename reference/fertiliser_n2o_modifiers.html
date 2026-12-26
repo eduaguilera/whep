@@ -5,17 +5,19 @@ the climate-by-irrigation emission factor up or down according to the
 nitrogen source. Mediterranean factors follow the Cayuela et al.
 (2017) meta-analysis for synthetic, solid and liquid sources and the
 IPCC (2019) dry-area values for excreta; Atlantic factors follow the
-IPCC (2019) wet-area values. Missing factors mark sources whose N2O
-is not modelled through this pathway in the Mediterranean (recycled
-organic fertilisers, soil organic matter, human-population N)."><meta property="og:description" content="Multiplicative modifying factors applied to the disaggregated direct
+IPCC (2019) wet-area values. Mediterranean solid-organic pathways
+(recycled organic fertilisers, soil organic matter, and
+human-population N) carry a modifying factor of 0 rather than
+NA."><meta property="og:description" content="Multiplicative modifying factors applied to the disaggregated direct
 N2O emission factor by fertiliser type and climate zone. They scale
 the climate-by-irrigation emission factor up or down according to the
 nitrogen source. Mediterranean factors follow the Cayuela et al.
 (2017) meta-analysis for synthetic, solid and liquid sources and the
 IPCC (2019) dry-area values for excreta; Atlantic factors follow the
-IPCC (2019) wet-area values. Missing factors mark sources whose N2O
-is not modelled through this pathway in the Mediterranean (recycled
-organic fertilisers, soil organic matter, human-population N)."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
+IPCC (2019) wet-area values. Mediterranean solid-organic pathways
+(recycled organic fertilisers, soil organic matter, and
+human-population N) carry a modifying factor of 0 rather than
+NA."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -61,9 +63,10 @@ the climate-by-irrigation emission factor up or down according to the
 nitrogen source. Mediterranean factors follow the Cayuela et al.
 (2017) meta-analysis for synthetic, solid and liquid sources and the
 IPCC (2019) dry-area values for excreta; Atlantic factors follow the
-IPCC (2019) wet-area values. Missing factors mark sources whose N2O
-is not modelled through this pathway in the Mediterranean (recycled
-organic fertilisers, soil organic matter, human-population N).</p>
+IPCC (2019) wet-area values. Mediterranean solid-organic pathways
+(recycled organic fertilisers, soil organic matter, and
+human-population N) carry a modifying factor of <code>0</code> rather than
+<code>NA</code>.</p>
     </div>
 
     <div class="section level2">
@@ -86,8 +89,8 @@ read, with a deprecation warning).</p></dd>
 
 <dt>mf</dt>
 <dd><p>Multiplicative modifying factor on the N2O emission
-factor; <code>NA</code> where the source is not modelled through this
-pathway.</p></dd>
+factor (<code>0</code> for Mediterranean solid-organic streams:
+<code>"Recycling"</code>, <code>"SOM"</code>, and <code>"Human"</code>).</p></dd>
 
 <dt>source</dt>
 <dd><p>Provenance note transcribed from the coefficient

@@ -6,9 +6,9 @@ climate-by-irrigation emission factor up or down according to the
 nitrogen source. Mediterranean factors follow the Cayuela et al. (2017)
 meta-analysis for synthetic, solid and liquid sources and the IPCC
 (2019) dry-area values for excreta; Atlantic factors follow the IPCC
-(2019) wet-area values. Missing factors mark sources whose N2O is not
-modelled through this pathway in the Mediterranean (recycled organic
-fertilisers, soil organic matter, human-population N).
+(2019) wet-area values. Mediterranean solid-organic pathways (recycled
+organic fertilisers, soil organic matter, and human-population N) carry
+a modifying factor of `0` rather than `NA`.
 
 ## Usage
 
@@ -33,8 +33,9 @@ A tibble with columns:
 
 - mf:
 
-  Multiplicative modifying factor on the N2O emission factor; `NA` where
-  the source is not modelled through this pathway.
+  Multiplicative modifying factor on the N2O emission factor (`0` for
+  Mediterranean solid-organic streams: `"Recycling"`, `"SOM"`, and
+  `"Human"`).
 
 - source:
 

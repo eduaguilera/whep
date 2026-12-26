@@ -117,8 +117,8 @@ Two forms of that factor exist. Urea always takes the absolute form,
 
 ``` r
 calculate_manner_nh3(example = TRUE)
-#> # A tibble: 1 × 4
-#>   n_applied_t     ef nh3_n_t method_manner        
-#>         <dbl>  <dbl>   <dbl> <chr>                
-#> 1          10 0.0333   0.333 manner_synthetic_Urea
+#> # A tibble: 1 × 5
+#>   n_applied_t     ef nh3_n_t method_manner         method_manner_temp
+#>         <dbl>  <dbl>   <dbl> <chr>                 <chr>             
+#> 1          10 0.0333   0.333 manner_synthetic_Urea misselbrook_2004  
 ```
