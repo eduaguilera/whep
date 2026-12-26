@@ -36,6 +36,10 @@
   )
   summary_tbl <- .fodder_diag_summary(arable_excess, flat_backfills)
 
+  arable_excess <- whep_carry_access(arable_excess, production, arable_land)
+  flat_backfills <- whep_carry_access(flat_backfills, production, arable_land)
+  summary_tbl <- whep_carry_access(summary_tbl, production, arable_land)
+
   if (isTRUE(warn)) {
     .warn_fodder_vs_arable(arable_excess, flat_backfills, summary_tbl)
   }
@@ -89,13 +93,14 @@
       class = "whep_fodder_diag_missing_cols"
     )
   }
-  if (
-    !is.numeric(fodder_cbs_codes) ||
-      length(fodder_cbs_codes) == 0L ||
-      anyNA(fodder_cbs_codes)
-  ) {
+  valid_codes <- is.numeric(fodder_cbs_codes) &&
+    length(fodder_cbs_codes) > 0L &&
+    all(is.finite(fodder_cbs_codes)) &&
+    all(abs(fodder_cbs_codes) <= .Machine$integer.max) &&
+    all(fodder_cbs_codes == floor(fodder_cbs_codes))
+  if (!valid_codes) {
     cli::cli_abort(
-      "{.arg fodder_cbs_codes} must be a non-empty numeric vector without NA.",
+      "{.arg fodder_cbs_codes} must be a non-empty vector of whole numbers in integer range.",
       class = "whep_fodder_diag_invalid_arg"
     )
   }
@@ -103,7 +108,8 @@
     rlang::is_scalar_double(min_flat_years)) &&
     is.finite(min_flat_years) &&
     min_flat_years >= 2 &&
-    min_flat_years == as.integer(min_flat_years)
+    min_flat_years <= .Machine$integer.max &&
+    min_flat_years == floor(min_flat_years)
   if (!valid_min) {
     cli::cli_abort(
       "{.arg min_flat_years} must be a single integer >= 2.",
@@ -130,15 +136,15 @@
   fodder_codes,
   items_prod_full
 ) {
-  ha_rows <- production |>
+  ha_rows <- tibble::as_tibble(production) |>
     dplyr::filter(
       .data$unit == "ha",
       !is.na(.data$polity_code),
       !is.na(.data$year),
-      !is.na(.data$value)
+      is.finite(as.numeric(.data$value))
     )
   if (nrow(ha_rows) == 0L) {
-    return(.empty_arable_excess())
+    return(whep_carry_access(.empty_arable_excess(), production, arable_land))
   }
 
   has_source <- rlang::has_name(ha_rows, "source")
@@ -158,7 +164,8 @@
       } else {
         FALSE
       },
-      is_other_arable = !.data$is_fodder &
+      is_other_arable = !is.na(.data$item_cbs_int) &
+        !.data$is_fodder &
         !.data$item_cbs_int %in% perennial_codes &
         !.data$item_cbs_int %in% grass_codes
     )
@@ -179,10 +186,10 @@
     dplyr::filter(.data$fodder_ha > 0 | .data$non_fodder_arable_ha > 0)
 
   if (nrow(by_py) == 0L) {
-    return(.empty_arable_excess())
+    return(whep_carry_access(.empty_arable_excess(), production, arable_land))
   }
 
-  arable_clean <- arable_land |>
+  arable_clean <- tibble::as_tibble(arable_land) |>
     dplyr::filter(!is.na(.data$polity_code), !is.na(.data$year)) |>
     dplyr::mutate(
       year = as.integer(.data$year),
@@ -250,22 +257,23 @@
       dplyr::desc(.data$fodder_excess_ha),
       .data$polity_code,
       .data$year
-    )
+    ) |>
+    whep_carry_access(production, arable_land)
 }
 
 .fodder_flat_backfills <- function(production, fodder_codes, min_flat_years) {
-  fod_rows <- production |>
+  fod_rows <- tibble::as_tibble(production) |>
     dplyr::filter(
       .data$unit == "ha",
       as.integer(.data$item_cbs_code) %in% fodder_codes,
       !is.na(.data$polity_code),
       !is.na(.data$item_prod_code),
       !is.na(.data$year),
-      !is.na(.data$value),
+      is.finite(as.numeric(.data$value)),
       as.numeric(.data$value) > 0
     )
   if (nrow(fod_rows) == 0L) {
-    return(.empty_flat_backfills())
+    return(whep_carry_access(.empty_flat_backfills(), production))
   }
 
   has_source <- rlang::has_name(fod_rows, "source")
@@ -292,6 +300,7 @@
     dplyr::summarise(
       item_cbs_code = .data$item_cbs_code[[1L]],
       ha = sum(.data$val_num, na.rm = TRUE),
+      carried_ha = sum(.data$val_num[.data$is_carried], na.rm = TRUE),
       is_carried = any(.data$is_carried),
       is_carried_fwd = any(.data$is_carried_fwd),
       .by = c("year", "polity_code", "item_prod_code")
@@ -307,7 +316,7 @@
   )
   hits <- hits[!vapply(hits, is.null, logical(1))]
   if (length(hits) == 0L) {
-    return(.empty_flat_backfills())
+    return(whep_carry_access(.empty_flat_backfills(), production))
   }
 
   dplyr::bind_rows(hits) |>
@@ -315,12 +324,18 @@
       dplyr::desc(.data$backfilled_ha_yr),
       .data$polity_code,
       .data$item_prod_code
-    )
+    ) |>
+    whep_carry_access(production)
 }
 
 .fodder_series_backfill <- function(sub, min_flat_years, rel_tol = 1e-9) {
   yrs <- sub$year
   vals <- sub$ha
+  carried_vals <- if (rlang::has_name(sub, "carried_ha")) {
+    sub$carried_ha
+  } else {
+    vals
+  }
   tagged <- sub$is_carried
 
   if (any(tagged)) {
@@ -335,10 +350,11 @@
     anchor_ha <- if (length(obs_after) > 0L) {
       vals[[obs_after[[1L]]]]
     } else {
-      vals[[carried_idx[[1L]]]]
+      carried_vals[[carried_idx[[1L]]]]
     }
     is_flat <- all(
-      abs(vals[carried_idx] - anchor_ha) <= rel_tol * pmax(1, abs(anchor_ha))
+      abs(carried_vals[carried_idx] - anchor_ha) <=
+        rel_tol * pmax(1, abs(anchor_ha))
     )
     n_bf <- length(carried_idx)
     method <- if (is_flat && n_bf >= min_flat_years) "both" else "source_tag"
@@ -351,7 +367,7 @@
       anchor_year = anchor_yr,
       n_backfill_years = as.integer(n_bf),
       anchor_ha = as.numeric(anchor_ha),
-      backfilled_ha_yr = sum(vals[carried_idx], na.rm = TRUE),
+      backfilled_ha_yr = sum(carried_vals[carried_idx], na.rm = TRUE),
       detected_by = method
     ))
   }

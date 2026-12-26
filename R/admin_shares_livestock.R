@@ -156,8 +156,12 @@ assemble_admin_livestock <- function(
   heads <- .lsk_is_head_row(rows)
   if (nrow(rows) == 0L || !any(heads)) {
     return(list(
-      rows = whep_carry_access(rows, rows_in),
-      diagnostics = .lsk_empty_diagnostics(),
+      rows = whep_carry_access(rows, rows_in, species_map),
+      diagnostics = whep_carry_access(
+        .lsk_empty_diagnostics(),
+        rows_in,
+        species_map
+      ),
       counts = .lsk_zero_counts(nrow(rows)),
       policies = policies
     ))
@@ -197,11 +201,12 @@ assemble_admin_livestock <- function(
     use.names = TRUE
   )
   out_rows <- tibble::new_tibble(as.list(out_dt)[out_cols], nrow = nrow(out_dt))
-  out_rows <- whep_carry_access(out_rows, rows_in)
+  out_rows <- whep_carry_access(out_rows, rows_in, species_map)
 
   unmapped_audit <- .lsk_unmapped_audit(unmapped_mask, raw_code, raw_name)
   audit_events <- dplyr::bind_rows(unmapped_audit, grouped$audit)
-  diagnostics <- .lsk_build_diagnostics(rows, audit_events, cols)
+  diagnostics <- .lsk_build_diagnostics(rows, audit_events, cols) |>
+    whep_carry_access(rows_in, species_map)
 
   dropped_unmapped <- sum(unmapped_mask)
   dropped_share <- grouped$dropped_share

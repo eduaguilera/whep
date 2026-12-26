@@ -45,6 +45,7 @@
     file.path(dir, paste0("cru_ts4.09.1901.2024.", var_name, ".dat.nc")),
     list(var)
   )
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
   vals <- .cru_cube_values(
     steps,
     value_fn,
@@ -54,7 +55,6 @@
     length(lat)
   )
   ncdf4::ncvar_put(nc, var, vals)
-  ncdf4::nc_close(nc)
   list(dir = dir, lon = lon, lat = lat, years = as.integer(years))
 }
 
@@ -71,11 +71,23 @@
   })
   vals <- array(unlist(slabs), dim = c(nlon, nlat, nrow(steps)))
   vals[1L, 1L, ] <- fill
-  if (!is.null(holes)) {
+  if (!is.null(holes) && nrow(holes) > 0L) {
+    max_cell <- nlon * nlat
+    bad_cell <- is.na(holes$cell) | holes$cell < 1L | holes$cell > max_cell
+    if (any(bad_cell)) {
+      cli::cli_abort("All `holes$cell` indices must be in 1..{max_cell}.")
+    }
+    step_idx <- match(
+      paste(holes$year, holes$month),
+      paste(steps$year, steps$month)
+    )
+    if (anyNA(step_idx)) {
+      cli::cli_abort("All `holes` (year, month) pairs must exist in `years`.")
+    }
     vals[cbind(
       (holes$cell - 1L) %% nlon + 1L,
       (holes$cell - 1L) %/% nlon + 1L,
-      match(paste(holes$year, holes$month), paste(steps$year, steps$month))
+      step_idx
     )] <- fill
   }
   vals

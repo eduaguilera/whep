@@ -3210,3 +3210,439 @@ testthat::test_that("soil carbon helpers handle zero-area, NA, duplicate, empty,
   testthat::expect_equal(fast, direct, tolerance = 1e-12)
   testthat::expect_identical(nrow(whep:::.sci_crop_npp(grid_aff[0L, ])), 0L)
 })
+
+testthat::test_that("data.table fodder_patterns and duplicate crop/fodder pattern rows work cleanly", {
+  # C2: data.table fodder_patterns must not crash .sci_fodder_merge/.sci_fodder_placed.
+  cg <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+    0.25, 0.25, "ESP-1800-2025", 1,
+    0.75, 0.25, "ESP-1800-2025", 1
+  )
+  cp <- tibble::tribble(
+    ~lon, ~lat, ~item_prod_code, ~crop_area_ha,
+    0.25, 0.25, "15",            30,
+    0.75, 0.25, "15",            10
+  )
+  fp_tbl <- tibble::tribble(
+    ~lon, ~lat, ~item_prod_code, ~crop_area_ha,
+    0.75, 0.25, "641",           8
+  )
+  fp_dt <- data.table::as.data.table(fp_tbl)
+  fp_snap <- serialize(fp_dt, NULL)
+
+  w_ref <- whep:::.sci_grid_weights(cg, cp)
+  merged_dt <- whep:::.sci_fodder_merge(w_ref, cg, fp_dt)
+  testthat::expect_s3_class(merged_dt$added, "tbl_df")
+  testthat::expect_identical(nrow(merged_dt$added), 1L)
+  testthat::expect_identical(merged_dt$added$item_prod_code, "641")
+  testthat::expect_identical(serialize(fp_dt, NULL), fp_snap)
+  testthat::expect_null(attr(merged_dt$weights, ".internal.selfref"))
+
+  base_d <- list(
+    npp = tibble::tribble(
+      ~polity_code,    ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t, ~weed_npp_c_t,
+      "ESP-1800-2025", "15",            2020L, 60,                40,        10,
+      "ESP-1800-2025", "641",           2020L, 40,                20,        0
+    ),
+    manure = tibble::tribble(
+      ~year, ~territory,      ~sub_territory, ~land_use,  ~crop, ~applied_c,
+      2020L, "ESP-1800-2025", NA_character_,  "Cropland", "15",  20
+    ),
+    country_grid = cg,
+    crop_patterns = cp,
+    fodder_patterns = fp_tbl,
+    harvested_area = tibble::tribble(
+      ~polity_code,    ~item_prod_code, ~year, ~faostat_area_ha,
+      "ESP-1800-2025", "15",            2020L, 40,
+      "ESP-1800-2025", "641",           2020L, 16
+    ),
+    residue_humification = whep::residue_humification
+  )
+  ref_out <- suppressWarnings(suppressMessages(
+    .sci_static(
+      resolution = "grid",
+      data = base_d,
+      method_unspatialized = "fodder_pattern"
+    )
+  ))
+  dt_d <- base_d
+  dt_d$fodder_patterns <- fp_dt
+  dt_out <- suppressWarnings(suppressMessages(
+    .sci_static(
+      resolution = "grid",
+      data = dt_d,
+      method_unspatialized = "fodder_pattern"
+    )
+  ))
+  testthat::expect_identical(dt_out, ref_out)
+  testthat::expect_identical(serialize(fp_dt, NULL), fp_snap)
+
+  # C4: duplicate (lon, lat, item_prod_code) rows aggregate instead of duplicating grid keys.
+  cp_dup <- tibble::tribble(
+    ~lon, ~lat, ~item_prod_code, ~crop_area_ha,
+    0.25, 0.25, "15",            10,
+    0.25, 0.25, "15",            20,
+    0.75, 0.25, "15",            10
+  )
+  w_dup <- whep:::.sci_grid_weights(cg, cp_dup)
+  testthat::expect_identical(nrow(w_dup), 2L)
+  testthat::expect_equal(w_dup$crop_area_ha, c(30, 10))
+  testthat::expect_equal(w_dup$area_weight, c(0.75, 0.25))
+
+  fp_dup <- tibble::tribble(
+    ~lon, ~lat, ~item_prod_code, ~crop_area_ha,
+    0.75, 0.25, "641",           3,
+    0.75, 0.25, "641",           5
+  )
+  fw_dup <- whep:::.sci_fodder_polity_weights(cg, fp_dup)
+  testthat::expect_identical(nrow(fw_dup), 1L)
+  testthat::expect_equal(fw_dup$crop_area_ha, 8)
+  testthat::expect_equal(fw_dup$area_weight, 1)
+
+  dup_d <- base_d
+  dup_d$crop_patterns <- cp_dup
+  dup_d$fodder_patterns <- fp_dup
+  dup_out <- suppressWarnings(suppressMessages(
+    .sci_static(
+      resolution = "grid",
+      data = dup_d,
+      method_unspatialized = "fodder_pattern"
+    )
+  ))
+  testthat::expect_identical(dup_out, ref_out)
+})
+
+testthat::test_that("duplicate harvested_area, NA manure territory, and negative/non-finite carbon abort", {
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    item_prod_code = "15",
+    crop_area_ha = 40
+  )
+  npp <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2020L,
+    residue_soil_c_t = 60,
+    root_c_t = 40,
+    weed_npp_c_t = 10
+  )
+  man <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP-1800-2025",
+    sub_territory = NA_character_,
+    land_use = "Cropland",
+    crop = "15",
+    applied_c = 20
+  )
+
+  # C3: duplicate (polity_code, item_prod_code, year) rows in harvested_area abort.
+  ha_dup <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_prod_code = c("15", "15"),
+    year = c(2020L, 2020L),
+    faostat_area_ha = c(40, 40)
+  )
+  testthat::expect_error(
+    whep:::.sci_faostat_area(ha_dup),
+    class = "whep_sci_duplicate_harvested_area"
+  )
+  testthat::expect_error(
+    whep::build_soil_carbon_inputs(
+      "grid",
+      data = list(
+        npp = npp,
+        manure = man,
+        country_grid = cg,
+        crop_patterns = cp,
+        harvested_area = ha_dup
+      ),
+      method_crop_weights = "static",
+      method_unspatialized = "drop",
+      method_manure_placement = "crop_area"
+    ),
+    class = "whep_sci_duplicate_harvested_area"
+  )
+
+  # C6: missing or blank territory in cropland manure aborts instead of returning NA.
+  for (bad_terr in c(NA_character_, "", "   ")) {
+    man_na <- dplyr::mutate(man, territory = bad_terr)
+    testthat::expect_error(
+      whep:::.sci_manure_components(man_na),
+      class = "rlang_error"
+    )
+    testthat::expect_error(
+      whep::build_soil_carbon_inputs(
+        "polity",
+        data = list(
+          npp = npp,
+          manure = man_na,
+          country_grid = cg,
+          crop_patterns = cp
+        ),
+        method_crop_weights = "static",
+        method_unspatialized = "drop",
+        method_manure_placement = "crop_area"
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  # C7: negative or non-finite carbon inputs abort instead of distorting humified_fraction.
+  for (bad_val in c(-59, Inf, -Inf, NaN, NA_real_)) {
+    npp_bad <- dplyr::mutate(npp, residue_soil_c_t = bad_val)
+    testthat::expect_error(
+      whep::build_soil_carbon_inputs(
+        "polity",
+        data = list(
+          npp = npp_bad,
+          manure = man,
+          country_grid = cg,
+          crop_patterns = cp
+        ),
+        method_crop_weights = "static",
+        method_unspatialized = "drop",
+        method_manure_placement = "crop_area"
+      ),
+      class = "whep_sci_invalid_carbon_mass"
+    )
+    man_bad <- dplyr::mutate(man, applied_c = bad_val)
+    testthat::expect_error(
+      whep::build_soil_carbon_inputs(
+        "polity",
+        data = list(
+          npp = npp,
+          manure = man_bad,
+          country_grid = cg,
+          crop_patterns = cp
+        ),
+        method_crop_weights = "static",
+        method_unspatialized = "drop",
+        method_manure_placement = "crop_area"
+      ),
+      class = "whep_sci_invalid_carbon_mass"
+    )
+    man_cell_bad <- dplyr::mutate(
+      man,
+      sub_territory = "0.25_0.25",
+      applied_c = bad_val
+    )
+    testthat::expect_error(
+      whep::build_soil_carbon_inputs(
+        "grid",
+        data = list(
+          npp = npp,
+          manure = man_cell_bad,
+          country_grid = cg,
+          crop_patterns = cp
+        ),
+        method_crop_weights = "static",
+        method_unspatialized = "drop",
+        method_manure_placement = "livestock"
+      ),
+      class = "whep_sci_invalid_carbon_mass"
+    )
+  }
+  bad_wide <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2020L,
+    crop_area_ha = 40,
+    residue_c_mg = -59,
+    root_c_mg = 40,
+    weed_c_mg = 0,
+    manure_c_mg = 20,
+    input_n_mg = 0,
+    input_c_with_n_mg = 0,
+    residue_n_mg = 0,
+    root_n_mg = 0
+  )
+  testthat::expect_error(
+    whep:::.sci_humified_fraction(
+      whep:::.sci_per_hectare(bad_wide),
+      c("polity_code", "item_prod_code", "year"),
+      whep::residue_humification
+    ),
+    class = "whep_sci_invalid_carbon_mass"
+  )
+})
+
+testthat::test_that("0-row inputs preserve full schema and livestock placement keeps manure-only years", {
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    item_prod_code = "15",
+    crop_area_ha = 40
+  )
+  npp0 <- tibble::tibble(
+    polity_code = character(),
+    item_prod_code = character(),
+    year = integer(),
+    residue_soil_c_t = numeric(),
+    root_c_t = numeric(),
+    weed_npp_c_t = numeric()
+  )
+  man0 <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    land_use = character(),
+    crop = character(),
+    applied_c = numeric()
+  )
+
+  # C5a: 0-row inputs return full documented schema at grid and polity resolutions.
+  ref_grid <- whep::build_soil_carbon_inputs(
+    "grid",
+    data = list(
+      npp = tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        item_prod_code = "15",
+        year = 2020L,
+        residue_soil_c_t = 60,
+        root_c_t = 40,
+        weed_npp_c_t = 10
+      ),
+      manure = man0,
+      country_grid = cg,
+      crop_patterns = cp
+    ),
+    method_crop_weights = "static",
+    method_unspatialized = "drop",
+    method_manure_placement = "crop_area"
+  )
+  ref_pol <- whep::build_soil_carbon_inputs(
+    "polity",
+    data = list(
+      npp = tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        item_prod_code = "15",
+        year = 2020L,
+        residue_soil_c_t = 60,
+        root_c_t = 40,
+        weed_npp_c_t = 10
+      ),
+      manure = man0,
+      country_grid = cg,
+      crop_patterns = cp
+    ),
+    method_crop_weights = "static",
+    method_unspatialized = "drop",
+    method_manure_placement = "crop_area"
+  )
+
+  for (mp in c("crop_area", "livestock")) {
+    out_g0 <- whep::build_soil_carbon_inputs(
+      "grid",
+      data = list(
+        npp = npp0,
+        manure = man0,
+        country_grid = cg,
+        crop_patterns = cp
+      ),
+      method_crop_weights = "static",
+      method_unspatialized = "drop",
+      method_manure_placement = mp
+    )
+    testthat::expect_identical(nrow(out_g0), 0L)
+    testthat::expect_identical(names(out_g0), names(ref_grid))
+    testthat::expect_identical(
+      vapply(out_g0, typeof, character(1L)),
+      vapply(ref_grid, typeof, character(1L))
+    )
+
+    out_p0 <- whep::build_soil_carbon_inputs(
+      "polity",
+      data = list(
+        npp = npp0,
+        manure = man0,
+        country_grid = cg,
+        crop_patterns = cp
+      ),
+      method_crop_weights = "static",
+      method_unspatialized = "drop",
+      method_manure_placement = mp
+    )
+    testthat::expect_identical(nrow(out_p0), 0L)
+    testthat::expect_identical(names(out_p0), names(ref_pol))
+    testthat::expect_identical(
+      vapply(out_p0, typeof, character(1L)),
+      vapply(ref_pol, typeof, character(1L))
+    )
+  }
+
+  # C5b: under livestock placement, manure-only years are retained (not dropped).
+  man_2020 <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP-1800-2025",
+    sub_territory = "0.25_0.25",
+    land_use = "Cropland",
+    crop = "15",
+    applied_c = 20
+  )
+  out_man_only <- whep::build_soil_carbon_inputs(
+    "grid",
+    data = list(
+      npp = npp0,
+      manure = man_2020,
+      country_grid = cg,
+      crop_patterns = cp
+    ),
+    method_crop_weights = "static",
+    method_unspatialized = "drop",
+    method_manure_placement = "livestock"
+  )
+  testthat::expect_identical(nrow(out_man_only), 1L)
+  testthat::expect_identical(out_man_only$year, 2020L)
+  testthat::expect_equal(
+    out_man_only$manure_c_mgc_ha_yr * out_man_only$crop_area_ha,
+    20
+  )
+  testthat::expect_equal(
+    out_man_only$total_c_input_mgc_ha_yr * out_man_only$crop_area_ha,
+    20
+  )
+
+  # Also test manure-only year (2020) alongside NPP in a different year (2019)
+  # under spatialized weights so .sci_year_weights() handles empty chunk cleanly.
+  npp_2019 <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2019L,
+    residue_soil_c_t = 60,
+    root_c_t = 40,
+    weed_npp_c_t = 10
+  )
+  gc_2yr <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.25, 0.25, "ESP-1800-2025", "15",            2019L, 40,          0,
+    0.25, 0.25, "ESP-1800-2025", "15",            2020L, 40,          0
+  )
+  out_2yr <- whep::build_soil_carbon_inputs(
+    "grid",
+    data = list(
+      npp = npp_2019,
+      manure = man_2020,
+      country_grid = cg,
+      gridded_crops = gc_2yr
+    ),
+    method_crop_weights = "spatialized",
+    method_unspatialized = "drop",
+    method_manure_placement = "livestock"
+  )
+  testthat::expect_setequal(out_2yr$year, c(2019L, 2020L))
+  r2020 <- out_2yr[out_2yr$year == 2020L, ]
+  testthat::expect_equal(r2020$manure_c_mgc_ha_yr * r2020$crop_area_ha, 20)
+})

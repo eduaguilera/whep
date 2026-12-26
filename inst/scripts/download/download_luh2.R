@@ -36,10 +36,16 @@
 }
 
 download_luh2 <- function(dest_dir) {
-  target_dir <- file.path(dest_dir, "LUH2", "LUH2-GCB2022")
-  if (!dir.exists(target_dir)) {
-    dir.create(target_dir, recursive = TRUE)
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
   }
+  target_dir <- file.path(dest_dir, "LUH2", "LUH2-GCB2022")
+  dir.create(target_dir, recursive = TRUE, showWarnings = FALSE)
   # 6.7 GB over the default 60 s timeout never finishes, and any finite budget is
   # a guess about someone else's bandwidth. 0 disables the timeout in libcurl.
   # download_all() raises it too, but this script is also run on its own.
@@ -81,31 +87,46 @@ download_luh2 <- function(dest_dir) {
   cli::cli_alert(
     "Downloading LUH2-GCB2022 {asset} ({round(bytes / 1e9, 1)} GB)..."
   )
-  utils::download.file(url, fpath, mode = "wb")
-  .luh2_check_md5(fpath, md5)
+  tmp_path <- paste0(fpath, ".tmp")
+  on.exit(unlink(tmp_path), add = TRUE)
+  status <- utils::download.file(url, tmp_path, mode = "wb")
+  if (
+    !identical(as.integer(status), 0L) ||
+      !file.exists(tmp_path) ||
+      file.size(tmp_path) <= 0
+  ) {
+    cli::cli_abort(
+      "LUH2 {asset} download failed (status {.val {status}})."
+    )
+  }
+  .luh2_check_md5(tmp_path, md5, label = local_name)
+  if (!isTRUE(file.rename(tmp_path, fpath))) {
+    cli::cli_abort("Could not move LUH2 {local_name} into {.path {fpath}}.")
+  }
   invisible(fpath)
 }
 
-.luh2_check_md5 <- function(fpath, md5) {
-  cli::cli_alert("Verifying {basename(fpath)} against its published MD5...")
+.luh2_check_md5 <- function(fpath, md5, label = basename(fpath)) {
+  cli::cli_alert("Verifying {label} against its published MD5...")
   if (!identical(unname(tools::md5sum(fpath)), md5)) {
     unlink(fpath)
     cli::cli_abort(c(
-      "{.file {basename(fpath)}} does not match the MD5 published on Zenodo.",
+      "{.file {label}} does not match the MD5 published on Zenodo.",
       x = "The partial or corrupt file was removed.",
       i = "Re-run to download it again."
     ))
   }
-  cli::cli_alert_success("{basename(fpath)}: MD5 verified")
+  cli::cli_alert_success("{label}: MD5 verified")
 }
 
 # The static grid is only published under luh.umd.edu/LUH2/LUH2_v2h/, whose TLS
-# chain does not verify, so the -k retry stays for this one small file. It is
+# chain has intermittently failed verification. Try verified TLS first, then
+# fall back to curl -k when available (libcurl ignores `extra`). It is
 # vintage-independent, so taking it from the v2h path is correct for GCB2022.
 .luh2_fetch_static_grid <- function(target_dir) {
   fname <- "staticData_quarterdeg.nc"
   fpath <- file.path(target_dir, fname)
-  if (file.exists(fpath)) {
+  if (file.exists(fpath) && file.size(fpath) > 0) {
     cli::cli_alert_info(
       "LUH2 {fname}: already present ({round(file.size(fpath) / 1024)} KB)"
     )
@@ -113,18 +134,41 @@ download_luh2 <- function(dest_dir) {
   }
   url <- paste0("https://luh.umd.edu/LUH2/LUH2_v2h/", fname)
   cli::cli_alert("Downloading LUH2 {fname} from luh.umd.edu...")
+  tmp_path <- paste0(fpath, ".tmp")
+  on.exit(unlink(tmp_path), add = TRUE)
   dl_result <- tryCatch(
-    utils::download.file(
-      url,
-      fpath,
-      mode = "wb",
-      method = "libcurl",
-      extra = "-k"
-    ),
+    utils::download.file(url, tmp_path, mode = "wb"),
     error = function(e) 1L
   )
-  if (dl_result != 0) {
-    utils::download.file(url, fpath, mode = "wb")
+  if (
+    (!identical(as.integer(dl_result), 0L) ||
+      !file.exists(tmp_path) ||
+      file.size(tmp_path) <= 0) &&
+      nzchar(Sys.which("curl"))
+  ) {
+    unlink(tmp_path)
+    dl_result <- tryCatch(
+      utils::download.file(
+        url,
+        tmp_path,
+        mode = "wb",
+        method = "curl",
+        extra = c("-k", "-L", "-f")
+      ),
+      error = function(e) 1L
+    )
+  }
+  if (
+    !identical(as.integer(dl_result), 0L) ||
+      !file.exists(tmp_path) ||
+      file.size(tmp_path) <= 0
+  ) {
+    cli::cli_abort(
+      "LUH2 {fname} download failed (status {.val {dl_result}})."
+    )
+  }
+  if (!isTRUE(file.rename(tmp_path, fpath))) {
+    cli::cli_abort("Could not move LUH2 {fname} into {.path {fpath}}.")
   }
   cli::cli_alert_success("LUH2 {fname}: saved")
   invisible(fpath)

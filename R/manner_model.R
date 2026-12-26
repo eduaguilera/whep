@@ -213,9 +213,8 @@ calculate_manner_nh3_default <- function(
     ef_i <- ef_i * 0.4
   }
   inorg <- .manner_inorganic_n_fraction(fertiliser, drivers$species)
-  nh3_i <- ef_i * n_applied_t * inorg
   ef <- sum(ef_i * mix$shares)
-  nh3_n_t <- sum(nh3_i * mix$shares)
+  nh3_n_t <- ef * n_applied_t * inorg
   if (length(n_applied_t) == 1L && length(ef) == 1L && length(nh3_n_t) == 1L) {
     return(tibble::new_tibble(
       list(
@@ -344,8 +343,30 @@ calculate_manner_nh3_default <- function(
 }
 
 .manner_inc_from_entry <- function(entry, incorporation_delay_h) {
-  if (is.na(incorporation_delay_h) || is.infinite(incorporation_delay_h)) {
+  valid_na <- length(incorporation_delay_h) == 1L &&
+    (is.numeric(incorporation_delay_h) || is.logical(incorporation_delay_h)) &&
+    is.na(incorporation_delay_h) &&
+    !is.nan(incorporation_delay_h)
+  is_pos_inf <- is.numeric(incorporation_delay_h) &&
+    length(incorporation_delay_h) == 1L &&
+    !is.na(incorporation_delay_h) &&
+    incorporation_delay_h == Inf
+  if (valid_na || is_pos_inf) {
     return(entry$no_inc)
+  }
+  if (
+    !is.numeric(incorporation_delay_h) ||
+      length(incorporation_delay_h) != 1L ||
+      !is.finite(incorporation_delay_h) ||
+      incorporation_delay_h < 0
+  ) {
+    cli::cli_abort(c(
+      "Missing or invalid {.field incorporation_delay_h} value {.val {incorporation_delay_h}}.",
+      i = paste0(
+        "Supply a nonnegative numeric delay in hours, {.val Inf}, ",
+        "or {.val NA} for no incorporation."
+      )
+    ))
   }
   hrs <- entry$hours
   pos <- which(hrs >= incorporation_delay_h)
@@ -355,12 +376,19 @@ calculate_manner_nh3_default <- function(
   entry$factors[[pos[[1L]]]]
 }
 
-.manner_val_or_empty <- function(vec, key) {
-  if (is.null(key) || length(key) != 1L || is.na(key)) {
-    return(numeric(0L))
+.manner_lookup_factor <- function(vec, key, field) {
+  if (
+    !is.character(key) ||
+      length(key) != 1L ||
+      is.na(key) ||
+      !key %in% names(vec)
+  ) {
+    cli::cli_abort(c(
+      "Unknown or missing {.field {field}} value {.val {key}}.",
+      i = "Expected one of {.val {names(vec)}}."
+    ))
   }
-  idx <- match(key, names(vec))
-  if (is.na(idx)) numeric(0L) else vec[[idx]]
+  vec[[key]]
 }
 
 # ---- Private helpers: synthetic-fertiliser path -----------------------
@@ -403,6 +431,12 @@ calculate_manner_nh3_default <- function(
 # rain_factor: soil_ph <= 7 -> "pH<7" (also "non-calcareous" for the rate
 # table), otherwise "other pH" (also "calcareous").
 .manner_ph_class <- function(soil_ph) {
+  if (!is.numeric(soil_ph) || length(soil_ph) != 1L || !is.finite(soil_ph)) {
+    cli::cli_abort(c(
+      "Missing or invalid {.field soil_ph} value {.val {soil_ph}}.",
+      i = "Supply a single finite numeric {.field soil_ph}."
+    ))
+  }
   if (soil_ph <= 7) "pH<7" else "other pH"
 }
 
@@ -473,10 +507,24 @@ calculate_manner_nh3_default <- function(
   drivers,
   temp_method = "misselbrook_2004"
 ) {
+  tc <- drivers$temp_c
+  if (is.null(tc) || length(tc) == 0L || !is.numeric(tc)) {
+    cli::cli_abort(c(
+      "Missing or invalid {.field temp_c} for {.val {fertiliser}}.",
+      i = "Supply numeric {.field temp_c} in {.arg drivers}."
+    ))
+  }
   raw <- if (.manner_temp_absolute(fertiliser, ph_class, temp_method)) {
-    exp(0.1386 * (drivers$temp_c - 8.4)) / 3
+    exp(0.1386 * (tc - 8.4)) / 3
   } else {
-    exp(0.2197225 * (drivers$temp_c - drivers$temp_c_annual_mean)) / 3
+    tca <- drivers$temp_c_annual_mean
+    if (is.null(tca) || length(tca) == 0L || !is.numeric(tca)) {
+      cli::cli_abort(c(
+        "Missing or invalid {.field temp_c_annual_mean} for {.val {fertiliser}}.",
+        i = "Supply numeric {.field temp_c_annual_mean} in {.arg drivers} for anomaly-form fertilisers."
+      ))
+    }
+    exp(0.2197225 * (tc - tca)) / 3
   }
   if (length(raw) == 1L && !is.na(raw)) {
     return(if (raw > 1) 1 else raw)
@@ -513,7 +561,7 @@ calculate_manner_nh3_default <- function(
   wind_cls <- .manner_windspeed_class(drivers$windspeed_ms)
   ef_raw <- tbl$rainfall_wet[[rain_cls]] *
     ag *
-    .manner_val_or_empty(tbl$technique, drivers$technique) *
+    .manner_lookup_factor(tbl$technique, drivers$technique, "technique") *
     tbl$windspeed[[wind_cls]] *
     .manner_system_factor(drivers$system) *
     .manner_inc_from_entry(tbl$inc[[manure_key]], drivers$incorporation_delay_h)
@@ -648,14 +696,13 @@ calculate_manner_nh3_default <- function(
   if (fertiliser == "urban") {
     return(0.5)
   }
-  species <- if (is.null(species) || is.na(species)) {
-    .manner_default_species[[fertiliser]]
-  } else {
-    species
+  if (is.null(species) || (length(species) == 1L && is.na(species))) {
+    species <- .manner_default_species[[fertiliser]]
   }
-  .manner_val_or_empty(
+  .manner_lookup_factor(
     .manner_get_tables()$inorg[[.manner_stream_map[[fertiliser]]]],
-    species
+    species,
+    "species"
   )
 }
 
@@ -663,7 +710,7 @@ calculate_manner_nh3_default <- function(
 
 # days_rain / wetness / rain_level classification shared by both paths.
 .manner_rainfall_class <- function(rainfall_mm, irrigated) {
-  if (length(rainfall_mm) == 1L) {
+  if (length(rainfall_mm) == 1L && length(irrigated) <= 1L) {
     days_rain <- if (isTRUE(irrigated)) {
       30
     } else if (is.na(rainfall_mm)) {
@@ -692,11 +739,34 @@ calculate_manner_nh3_default <- function(
     }
     return(.manner_rain_classes[[rain_idx + wet_idx]])
   }
-  days_rain <- if (isTRUE(irrigated)) {
-    30
-  } else {
-    min(rainfall_mm / 100 * 15, 15)
+  if (is.null(irrigated)) {
+    irrigated <- FALSE
   }
+  n_r <- length(rainfall_mm)
+  n_i <- length(irrigated)
+  if (n_r == 0L && n_i <= 1L) {
+    return(character(0L))
+  }
+  if (n_r != n_i && n_r != 1L && n_i != 1L) {
+    cli::cli_abort(c(
+      "{.arg rainfall_mm} and {.arg irrigated} must have compatible lengths.",
+      i = "Got lengths {n_r} and {n_i}."
+    ))
+  }
+  if (n_r == 0L || n_i == 0L) {
+    return(character(0L))
+  }
+  if (n_r == 1L && n_i > 1L) {
+    rainfall_mm <- rep_len(rainfall_mm, n_i)
+  } else if (n_i == 1L && n_r > 1L) {
+    irrigated <- rep_len(irrigated, n_r)
+  }
+  is_irr <- !is.na(irrigated) & as.logical(irrigated)
+  days_rain <- dplyr::if_else(
+    is_irr,
+    30,
+    pmin(rainfall_mm / 100 * 15, 15)
+  )
   wetness <- data.table::fcase(
     days_rain > 11 ,
     "wet"          ,
@@ -751,8 +821,8 @@ calculate_manner_nh3_default <- function(
 # Toy fixture for a runnable example (one synthetic-fertiliser call).
 .example_manner_nh3 <- function() {
   tibble::tribble(
-    ~n_applied_t, ~ef, ~nh3_n_t, ~method_manner,
-    10, 0.033284475, 0.33284475, "manner_synthetic_Urea"
+    ~n_applied_t, ~ef,         ~nh3_n_t,   ~method_manner,          ~method_manner_temp,
+    10,           0.033284475, 0.33284475, "manner_synthetic_Urea", "misselbrook_2004"
   )
 }
 

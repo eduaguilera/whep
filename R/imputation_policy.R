@@ -95,7 +95,9 @@ compute_aggregate_flags <- function(
   if (nrow(tbl) == 0L) {
     return(whep_carry_access(
       .imp_empty_agg_output(.imp_as_tibble(tbl), group_cols),
-      tbl
+      tbl,
+      reliability,
+      rel
     ))
   }
 
@@ -151,7 +153,7 @@ compute_aggregate_flags <- function(
   out_list[["n_components"]] <- agg$n_components
   out_list[["flag_rule"]] <- rep(rule, n_grp)
   out <- tibble::new_tibble(out_list, nrow = n_grp)
-  whep_carry_access(out, tbl)
+  whep_carry_access(out, tbl, reliability, rel)
 }
 
 #' Diagnose headline selection and beyond-cap policies side by side
@@ -341,14 +343,14 @@ diagnose_headline_policy <- function(
   )
   summary_tbl <- dplyr::bind_rows(summary_rows) |>
     tibble::as_tibble() |>
-    whep_carry_access(candidates, truth)
+    whep_carry_access(candidates, truth, opt$scores)
   pairwise_tbl <- .imp_build_pairwise(runs, val_nm) |>
-    whep_carry_access(candidates, truth)
+    whep_carry_access(candidates, truth, opt$scores)
   shift_tbl <- .imp_build_flag_shifts(runs) |>
-    whep_carry_access(candidates, truth)
+    whep_carry_access(candidates, truth, opt$scores)
   headlines <- purrr::map(
     runs,
-    function(r) whep_carry_access(r$headline, candidates, truth)
+    function(r) whep_carry_access(r$headline, candidates, truth, opt$scores)
   )
 
   structure(
@@ -380,15 +382,24 @@ diagnose_headline_policy <- function(
 }
 
 .imp_col_as_char <- function(col_nm, df) {
-  as.character(df[[col_nm]])
+  x <- as.character(df[[col_nm]])
+  if (length(x) == 0L) {
+    return(character(0))
+  }
+  out <- paste0(nchar(x, type = "bytes", allowNA = TRUE), ":", x)
+  out[is.na(x)] <- "N"
+  out
 }
 
 .imp_composite_key <- function(df, cols) {
+  if (nrow(df) == 0L) {
+    return(character(0))
+  }
   if (length(cols) == 0L) {
     return(rep("__all__", nrow(df)))
   }
   if (length(cols) == 1L) {
-    return(as.character(df[[cols]]))
+    return(.imp_col_as_char(cols, df))
   }
   parts <- lapply(cols, .imp_col_as_char, df = df)
   do.call(paste, c(parts, list(sep = "\x1f")))
@@ -459,7 +470,18 @@ diagnose_headline_policy <- function(
       "{.arg reliability} must have unique non-missing {.field flag} entries."
     )
   }
-  sd_val <- as.numeric(rel$obs_sd_log)
+  sd_raw <- rel$obs_sd_log
+  if (!is.numeric(sd_raw) && !(is.logical(sd_raw) && all(is.na(sd_raw)))) {
+    cli::cli_abort(
+      "Column {.field obs_sd_log} in {.arg reliability} must be numeric."
+    )
+  }
+  sd_val <- as.numeric(sd_raw)
+  if (any(is.nan(sd_val))) {
+    cli::cli_abort(
+      "Column {.field obs_sd_log} in {.arg reliability} must not contain NaN."
+    )
+  }
   bad_sd <- !is.na(sd_val) & (!is.finite(sd_val) | sd_val <= 0)
   if (any(bad_sd)) {
     cli::cli_abort(

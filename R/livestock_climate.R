@@ -122,11 +122,25 @@ build_cell_climate_zone <- function(
   if (is.null(years)) {
     return(covered)
   }
-  years <- sort(unique(as.integer(years)))
+  if (!is.numeric(years)) {
+    cli::cli_abort(
+      "{.arg years} must be {.code NULL} or a numeric vector of whole years."
+    )
+  }
   if (length(years) == 0L) {
     cli::cli_abort("{.arg years} must name at least one year.")
   }
-  years
+  if (
+    any(!is.finite(years)) ||
+      any(years != trunc(years)) ||
+      any(years < -.Machine$integer.max | years > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "{.arg years} must contain finite whole-number years within integer
+       range."
+    )
+  }
+  sort(unique(as.integer(years)))
 }
 
 # Split the requested years into measured, backcast and forward-held sets, and
@@ -135,6 +149,16 @@ build_cell_climate_zone <- function(
 # which CRU does not have: that can only mean a truncated or wrong file, so it
 # aborts rather than being quietly climatologised.
 .climate_year_plan <- function(years, covered) {
+  if (length(covered) == 0L) {
+    return(list(
+      measured = integer(),
+      back = integer(),
+      forward = integer(),
+      back_window = integer(),
+      forward_window = integer(),
+      read_years = integer()
+    ))
+  }
   measured <- intersect(years, covered)
   back <- years[years < min(covered)]
   forward <- years[years > max(covered)]
@@ -297,7 +321,8 @@ build_cell_climate_zone <- function(
 }
 
 .clim_assemble_core <- function(annual, plan, stamp_zone = FALSE) {
-  val_cols <- setdiff(names(annual), c("lon", "lat", "year"))
+  cand_cols <- setdiff(names(annual), c("lon", "lat", "year", "data_access"))
+  val_cols <- cand_cols[vapply(annual[cand_cols], is.numeric, logical(1L))]
   col_order <- if (stamp_zone) {
     c(
       "lon",
@@ -308,7 +333,7 @@ build_cell_climate_zone <- function(
       "method_climate_zone"
     )
   } else {
-    c(names(annual), "climate_record")
+    c("lon", "lat", "year", val_cols, "climate_record")
   }
   rec_col <- if (stamp_zone) "method_climate_zone" else "climate_record"
   parts <- list()
@@ -331,7 +356,7 @@ build_cell_climate_zone <- function(
     meas_names <- if (stamp_zone) {
       c("lon", "lat", "year", "mean_annual_temp_c")
     } else {
-      names(annual)
+      c("lon", "lat", "year", val_cols)
     }
     meas_cols <- lapply(
       stats::setNames(meas_names, meas_names),
@@ -544,8 +569,31 @@ build_cell_climate_zone <- function(
   val_cols,
   stamp_zone = FALSE
 ) {
-  label <- paste0("climatology_", min(window), "_", max(window))
   use_cols <- if (stamp_zone) "mean_annual_temp_c" else val_cols
+  if (length(window) == 0L || length(years) == 0L) {
+    empty_cols <- if (stamp_zone) {
+      list(
+        lon = annual[["lon"]][0L],
+        lat = annual[["lat"]][0L],
+        year = annual[["year"]][0L],
+        mean_annual_temp_c = annual[["mean_annual_temp_c"]][0L],
+        climate_zone = character(0L),
+        method_climate_zone = character(0L)
+      )
+    } else {
+      c(
+        list(
+          lon = annual[["lon"]][0L],
+          lat = annual[["lat"]][0L],
+          year = annual[["year"]][0L]
+        ),
+        lapply(stats::setNames(use_cols, use_cols), \(nm) annual[[nm]][0L]),
+        list(climate_record = character(0L))
+      )
+    }
+    return(tibble::new_tibble(empty_cols, nrow = 0L))
+  }
+  label <- paste0("climatology_", min(window), "_", max(window))
   clim <- .clim_window_mean(annual, window, use_cols)
   n_cells <- length(clim$lon)
   yrs_sorted <- sort(years)
@@ -580,8 +628,15 @@ build_cell_climate_zone <- function(
 
 # Validate a caller-supplied annual-mean table before it stands in for CRU.
 .check_supplied_mat <- function(data) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort("{.arg data} must be a data frame.")
+  }
   out <- if (data.table::is.data.table(data)) {
-    tibble::new_tibble(as.list(data.table::copy(data)), nrow = nrow(data))
+    dt_copy <- data.table::copy(data)
+    tibble::new_tibble(
+      .subset(dt_copy, seq_along(dt_copy)),
+      nrow = nrow(dt_copy)
+    )
   } else {
     tibble::as_tibble(data)
   }
@@ -592,16 +647,56 @@ build_cell_climate_zone <- function(
       "{.arg data} is missing required column{?s}: {.field {missing}}."
     )
   }
-  if (anyNA(out[["mean_annual_temp_c"]])) {
+  non_num <- required[!vapply(out[required], is.numeric, logical(1L))]
+  if (length(non_num) > 0L) {
+    cli::cli_abort(
+      "Column{?s} {.field {non_num}} in {.arg data} must be numeric."
+    )
+  }
+  n_bad_mat <- sum(!is.finite(out[["mean_annual_temp_c"]]))
+  if (n_bad_mat > 0L) {
     cli::cli_abort(c(
-      "{.arg data} carries {sum(is.na(out$mean_annual_temp_c))} missing
+      "{.arg data} carries {n_bad_mat} missing or non-finite
        {.field mean_annual_temp_c} value{?s}.",
-      i = "A missing temperature would become a missing climate zone, which
-           the manure CH4 model cannot resolve."
+      i = "A missing or non-finite temperature would become an invalid climate
+           zone, which the manure CH4 model cannot resolve."
     ))
   }
-  if (!is.integer(out[["year"]])) {
-    out[["year"]] <- as.integer(out[["year"]])
+  bad_coord <- c("lon", "lat")[
+    vapply(out[c("lon", "lat")], \(x) any(!is.finite(x)), logical(1L))
+  ]
+  if (length(bad_coord) > 0L) {
+    cli::cli_abort(
+      "Column{?s} {.field {bad_coord}} in {.arg data} must contain only
+       finite, non-missing coordinates."
+    )
+  }
+  yr_vals <- out[["year"]]
+  if (
+    any(!is.finite(yr_vals)) ||
+      any(yr_vals != trunc(yr_vals)) ||
+      any(yr_vals < -.Machine$integer.max | yr_vals > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "Column {.field year} in {.arg data} must contain finite whole-number
+       years within integer range."
+    )
+  }
+  if (!is.integer(yr_vals)) {
+    out[["year"]] <- as.integer(yr_vals)
+  }
+  if (nrow(out) > 1L) {
+    key_dt <- data.table::data.table(
+      lon = out[["lon"]],
+      lat = out[["lat"]],
+      year = out[["year"]]
+    )
+    if (anyDuplicated(key_dt) > 0L) {
+      cli::cli_abort(
+        "{.arg data} contains {sum(duplicated(key_dt))} duplicate
+         {.field (lon, lat, year)} key{?s}."
+      )
+    }
   }
   whep_carry_access(out, data)
 }

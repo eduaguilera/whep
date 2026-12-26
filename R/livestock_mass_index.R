@@ -486,7 +486,7 @@ scale_animal_mass_by_year <- function(
       )
     }
     cw <- as.double(cw)
-    bad <- !is.na(cw) & (!is.finite(cw) | cw <= 0)
+    bad <- is.nan(cw) | (!is.na(cw) & (!is.finite(cw) | cw <= 0))
     if (any(bad)) {
       cli::cli_warn(
         "Set {sum(bad)} row{?s} with non-positive or non-finite {.field carcass_weight_kg} to {.val NA}.",
@@ -507,19 +507,24 @@ scale_animal_mass_by_year <- function(
   }
   meat <- as.double(meat)
   heads <- as.double(heads)
-  bad_meat <- !is.na(meat) & (!is.finite(meat) | meat <= 0)
-  bad_heads <- !is.na(heads) & (!is.finite(heads) | heads <= 0)
+  bad_meat <- is.nan(meat) | (!is.na(meat) & (!is.finite(meat) | meat <= 0))
+  bad_heads <- is.nan(heads) |
+    (!is.na(heads) & (!is.finite(heads) | heads <= 0))
   bad <- bad_meat | bad_heads
-  if (any(bad)) {
-    cli::cli_warn(
-      "Set {sum(bad)} row{?s} with non-positive or non-finite {.field meat_production_t} or {.field slaughtered_heads} to {.val NA}.",
-      class = "whep_warn_invalid_slaughter"
-    )
-  }
   valid <- !bad & !is.na(meat) & !is.na(heads)
   cw <- rep(NA_real_, length(meat))
   cw[valid] <- meat[valid] * 1000 / heads[valid]
-  cw[!is.finite(cw)] <- NA_real_
+  bad_ratio <- valid & (!is.finite(cw) | cw <= 0)
+  if (any(bad_ratio)) {
+    cw[bad_ratio] <- NA_real_
+  }
+  bad_all <- bad | bad_ratio
+  if (any(bad_all)) {
+    cli::cli_warn(
+      "Set {sum(bad_all)} row{?s} with non-positive, non-finite, or overflowing {.field meat_production_t} or {.field slaughtered_heads} to {.val NA}.",
+      class = "whep_warn_invalid_slaughter"
+    )
+  }
   cw
 }
 
@@ -942,7 +947,7 @@ scale_animal_mass_by_year <- function(
     )
   }
   vals <- as.double(idx$mass_index)
-  bad <- !is.na(vals) & (!is.finite(vals) | vals <= 0)
+  bad <- is.nan(vals) | (!is.na(vals) & (!is.finite(vals) | vals <= 0))
   if (any(bad)) {
     cli::cli_abort(
       "Non-missing {.field mass_index} values must be finite and strictly positive.",
@@ -1112,10 +1117,11 @@ scale_animal_mass_by_year <- function(
     n_pol <- length(pol_u)
     n_sp <- length(sp_u)
     yr_min <- min(v_yr)
-    yr_span <- max(v_yr) - yr_min + 1L
+    yr_span_dbl <- as.double(max(v_yr)) - as.double(yr_min) + 1
     box_size <- as.double(n_pol) * as.double(n_sp)
 
-    if (box_size <= 1e7 && box_size * as.double(yr_span) <= 5e6) {
+    if (box_size <= 1e7 && box_size * yr_span_dbl <= 5e6) {
+      yr_span <- as.integer(yr_span_dbl)
       v_pi <- match(v_pol, pol_u)
       v_si <- match(v_sp, sp_u)
       v_pair <- (v_pi - 1L) * n_sp + v_si
@@ -1137,11 +1143,13 @@ scale_animal_mass_by_year <- function(
         p_pair <- (p_pi[bi] - 1L) * n_sp + p_si[bi]
         first_year[bi] <- first_yr_tbl[p_pair]
         first_idx[bi] <- first_val_tbl[p_pair]
-        y_off <- p_yr[bi] - yr_min + 1L
-        in_yr <- !is.na(y_off) & y_off >= 1L & y_off <= yr_span
+        y_off <- as.double(p_yr[bi]) - as.double(yr_min) + 1
+        in_yr <- !is.na(y_off) & y_off >= 1 & y_off <= yr_span
         if (any(in_yr)) {
           yi <- which(in_yr)
-          obs_idx[bi[yi]] <- obs_tbl[(p_pair[yi] - 1L) * yr_span + y_off[yi]]
+          obs_idx[bi[yi]] <- obs_tbl[
+            (p_pair[yi] - 1L) * yr_span + as.integer(y_off[yi])
+          ]
         }
       }
     } else {

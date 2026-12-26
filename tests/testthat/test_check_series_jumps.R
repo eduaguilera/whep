@@ -425,7 +425,8 @@ testthat::test_that("check_series_jumps handles empty, NA keys, dt immutability,
   testthat::expect_identical(nrow(out_emp), 0L)
   testthat::expect_null(attr(out_emp, ".internal.selfref"))
 
-  # NA group key and NA time value do not crash and keep caller immutable
+  # NA group key and NA time value do not crash, keep caller immutable,
+  # and still detect genuine dropouts in valid years of the series with NA time
   na_tbl <- tibble::tibble(
     category = c("a", "a", NA_character_, NA_character_, "b", "b"),
     year = c(2000L, 2001L, 2000L, 2001L, 2000L, NA_integer_),
@@ -440,7 +441,10 @@ testthat::test_that("check_series_jumps handles empty, NA keys, dt immutability,
     verbose = FALSE
   )
   testthat::expect_identical(serialize(na_tbl, NULL), snap_na)
-  testthat::expect_identical(nrow(out_na), 2L)
+  testthat::expect_identical(nrow(out_na), 3L)
+  b_row <- dplyr::filter(out_na, .data$category == "b")
+  testthat::expect_identical(b_row$year, 2001L)
+  testthat::expect_equal(b_row$ratio, 0)
   testthat::expect_null(attr(out_na, ".internal.selfref"))
 
   # Caller data.table immutability & output isolation
@@ -1029,4 +1033,191 @@ testthat::test_that("bands subsets, allowlist edges, verbose messages, validatio
       "dropouts"
     )
   }
+})
+
+testthat::test_that("check_series_jumps fixes keyless bands, band validation, NA time dropouts, and arg checks", {
+  # Bug 19: empty keyless bands falls back to ratio_bounds like 0-row keyed bands
+  empty_kl <- tibble::tibble(lo = double(), hi = double())
+  kl_grp <- whep::check_series_jumps(
+    .step_series(),
+    value,
+    .by = "category",
+    bands = empty_kl,
+    verbose = FALSE
+  )
+  testthat::expect_identical(nrow(kl_grp), 1L)
+  testthat::expect_identical(kl_grp$year, 2003L)
+
+  ung <- tibble::tibble(year = 2000L:2002L, value = c(100, 100, 180))
+  kl_ung <- whep::check_series_jumps(
+    ung,
+    value,
+    bands = empty_kl,
+    verbose = FALSE
+  )
+  testthat::expect_identical(nrow(kl_ung), 1L)
+
+  # Bug 20: duplicate keyless bands rows use last-row-wins matching keyed bands
+  dup_kl_wide_last <- tibble::tibble(lo = c(0.9, 0.4), hi = c(1.1, 2.5))
+  dup_kl_tight_last <- tibble::tibble(lo = c(0.4, 0.9), hi = c(2.5, 1.1))
+  testthat::expect_identical(
+    nrow(whep::check_series_jumps(
+      ung,
+      value,
+      bands = dup_kl_wide_last,
+      verbose = FALSE
+    )),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep::check_series_jumps(
+      ung,
+      value,
+      bands = dup_kl_tight_last,
+      verbose = FALSE
+    )),
+    1L
+  )
+
+  # Bug 21: .validate_bands validates lo/hi types, finiteness, positivity, and lo < hi
+  bad_bands <- list(
+    list(lo = 0.5, hi = 2),
+    tibble::tibble(lo = NA_real_, hi = 2),
+    tibble::tibble(lo = 0.5, hi = NA_real_),
+    tibble::tibble(lo = 2, hi = 1),
+    tibble::tibble(lo = 1, hi = 1),
+    tibble::tibble(lo = 0, hi = 2),
+    tibble::tibble(lo = -0.5, hi = 2),
+    tibble::tibble(lo = 0.5, hi = Inf),
+    tibble::tibble(lo = NaN, hi = 2),
+    tibble::tibble(lo = "0.5", hi = 2),
+    tibble::tibble(lo = 0.5, hi = "2"),
+    tibble::tibble(lo = character(), hi = double())
+  )
+  for (bb in bad_bands) {
+    testthat::expect_error(
+      whep::check_series_jumps(
+        .step_series(),
+        value,
+        .by = "category",
+        bands = bb,
+        verbose = FALSE
+      ),
+      "bands"
+    )
+  }
+
+  # Bug 22: single NA time_col row does not hide dropouts in valid years
+  df_na_t <- tibble::tribble(
+    ~category, ~year,       ~value,
+    "wheat",   2018L,       100,
+    "wheat",   2019L,       100,
+    "wheat",   2020L,       100,
+    "fodder",  2018L,       50,
+    "fodder",  2019L,       50,
+    "fodder",  NA_integer_, 50,
+    "midgap",  2018L,       80,
+    "midgap",  2020L,       80,
+    "midgap",  NA_integer_, 80,
+    "all_na",  NA_integer_, 50
+  )
+  fl_na_t <- whep::check_series_jumps(
+    df_na_t,
+    value,
+    .by = "category",
+    dropouts = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_identical(fl_na_t$category, c("fodder", "midgap"))
+  testthat::expect_identical(fl_na_t$year, c(2020L, 2019L))
+  testthat::expect_equal(fl_na_t$ratio, c(0, 0))
+
+  only_na_t <- tibble::tibble(
+    category = c("a", "a"),
+    year = c(NA_integer_, NA_integer_),
+    value = c(100, 300)
+  )
+  testthat::expect_identical(
+    nrow(whep::check_series_jumps(
+      only_na_t,
+      value,
+      .by = "category",
+      dropouts = TRUE,
+      verbose = FALSE
+    )),
+    0L
+  )
+
+  # Bug 23: validate verbose/consecutive_only bools, reject .by == time_col, dedup .by
+  for (bad_flag in list(NA, c(TRUE, FALSE), "yes", 1)) {
+    testthat::expect_error(
+      whep::check_series_jumps(
+        .step_series(),
+        value,
+        .by = "category",
+        verbose = bad_flag
+      ),
+      "verbose"
+    )
+    testthat::expect_error(
+      whep::check_series_jumps(
+        .step_series(),
+        value,
+        .by = "category",
+        consecutive_only = bad_flag,
+        verbose = FALSE
+      ),
+      "consecutive_only"
+    )
+  }
+  testthat::expect_error(
+    whep::check_series_jumps(
+      .step_series(),
+      value,
+      .by = "year",
+      verbose = FALSE
+    ),
+    "time_col"
+  )
+  testthat::expect_error(
+    whep::check_series_jumps(
+      .step_series(),
+      value,
+      .by = c("category", "year"),
+      verbose = FALSE
+    ),
+    "time_col"
+  )
+  testthat::expect_error(
+    whep::check_series_jumps(
+      .step_series(),
+      value,
+      .by = NA_character_,
+      verbose = FALSE
+    ),
+    "\\.by"
+  )
+
+  fl_dup_by <- whep::check_series_jumps(
+    .step_series(),
+    value,
+    .by = c("category", "category"),
+    verbose = FALSE
+  )
+  testthat::expect_identical(
+    names(fl_dup_by),
+    c("category", "year", "prev_value", "value", "ratio", "allowlisted")
+  )
+  testthat::expect_identical(nrow(fl_dup_by), 1L)
+
+  fl_dup_empty <- whep::check_series_jumps(
+    .step_series()[1L, ],
+    value,
+    .by = c("category", "category"),
+    verbose = FALSE
+  )
+  testthat::expect_identical(
+    names(fl_dup_empty),
+    c("category", "year", "prev_value", "value", "ratio", "allowlisted")
+  )
 })

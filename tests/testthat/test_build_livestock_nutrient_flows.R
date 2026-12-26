@@ -955,3 +955,743 @@ test_that("build_livestock_nutrient_flows preserves restricted provenance across
   bal <- .balance_n(sub_sf)
   expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-10)
 })
+
+# ---- Additional offline invariants and edge cases ----
+
+.balance_c_vs <- function(res, bedding = NULL) {
+  bed_c <- if (is.null(bedding)) 0 else sum(bedding$bedding_c_t)
+  c(
+    c_out = sum(res$applied$applied_c) + sum(res$losses$c_lost),
+    c_in = sum(res$excretion$c_excretion) + bed_c,
+    vs_out = sum(res$applied$applied_vs) + sum(res$losses$vs_destroyed),
+    vs_in = sum(res$excretion$vs_excretion)
+  )
+}
+
+test_that("global, national, and subnational runs conserve N, C, and VS", {
+  bed <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP",
+    bedding_dm_t = 150,
+    bedding_c_t = 68.7,
+    bedding_n_t = 0.888
+  )
+
+  for (res_mode in c("global", "national")) {
+    out <- whep::build_livestock_nutrient_flows(
+      .toy_intake_nat(),
+      resolution = res_mode,
+      gridded = .toy_gridded_nat()
+    )
+    bal_n <- .balance_n(out)
+    bal_cv <- .balance_c_vs(out)
+    expect_equal(bal_n[["out"]], bal_n[["excreted"]], tolerance = 1e-9)
+    expect_equal(bal_cv[["c_out"]], bal_cv[["c_in"]], tolerance = 1e-9)
+    expect_equal(bal_cv[["vs_out"]], bal_cv[["vs_in"]], tolerance = 1e-9)
+    expect_true(all(out$applied$applied_n >= 0))
+    expect_true(all(out$applied$applied_c >= 0))
+    expect_true(all(out$applied$applied_vs >= 0))
+    expect_true(all(out$applied$resolution == res_mode))
+    expect_true(all(is.na(out$applied$method_transport)))
+    expect_true(all(is.na(out$applied$method_transport_land_use)))
+
+    out_bed <- whep::build_livestock_nutrient_flows(
+      .toy_intake_nat(),
+      resolution = res_mode,
+      gridded = .toy_gridded_nat(),
+      bedding = bed
+    )
+    bal_bn <- .balance_n(out_bed)
+    bal_bcv <- .balance_c_vs(out_bed, bed)
+    expect_equal(
+      bal_bn[["out"]],
+      bal_bn[["excreted"]] + sum(bed$bedding_n_t),
+      tolerance = 1e-9
+    )
+    expect_equal(bal_bcv[["c_out"]], bal_bcv[["c_in"]], tolerance = 1e-9)
+    expect_equal(bal_bcv[["vs_out"]], bal_bcv[["vs_in"]], tolerance = 1e-9)
+  }
+
+  setup <- .toy_trace_cell_setup(far_crop_ha = 1000)
+  sub_bed <- whep::build_livestock_nutrient_flows(
+    setup$intake,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        cap_method = "fixed_ceiling",
+        disposal_method = "polity_room"
+      )
+    ),
+    gridded = setup$gridded,
+    bedding = bed
+  )
+  bal_sn <- .balance_n(sub_bed)
+  bal_scv <- .balance_c_vs(sub_bed, bed)
+  expect_equal(
+    bal_sn[["out"]],
+    bal_sn[["excreted"]] + sum(bed$bedding_n_t),
+    tolerance = 1e-9
+  )
+  expect_equal(bal_scv[["c_out"]], bal_scv[["c_in"]], tolerance = 1e-9)
+  expect_equal(bal_scv[["vs_out"]], bal_scv[["vs_in"]], tolerance = 1e-9)
+})
+
+test_that("grazing excreta_cpp_share separates CPP from sheep and fallback rows", {
+  intake_mix <- tibble::tribble(
+    ~year , ~territory , ~sub_territory , ~livestock_category , ~item_cbs_code , ~feed_quality , ~intake_dm_t ,
+    2020L , "ESP"      , NA_character_  , "Sheep"             , NA_integer_    , "grass"       ,          500 ,
+    2020L , "ESP"      , NA_character_  , "Cattle_milk"       , NA_integer_    , "grass"       ,          500
+  )
+  res_sheep <- whep::build_livestock_nutrient_flows(
+    intake_mix[1L, ],
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+  res_cattle <- whep::build_livestock_nutrient_flows(
+    intake_mix[2L, ],
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+  res_mix <- whep::build_livestock_nutrient_flows(
+    intake_mix,
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+
+  graz_sh <- dplyr::filter(
+    res_sheep$applied,
+    .data$manure_type == "Excreta",
+    .data$source_stream == "grazing"
+  )
+  graz_ct <- dplyr::filter(
+    res_cattle$applied,
+    .data$manure_type == "Excreta",
+    .data$source_stream == "grazing"
+  )
+  graz_mx <- dplyr::filter(
+    res_mix$applied,
+    .data$manure_type == "Excreta",
+    .data$source_stream == "grazing"
+  )
+  expect_equal(graz_sh$excreta_cpp_share, 0, tolerance = 1e-12)
+  expect_equal(graz_ct$excreta_cpp_share, 1, tolerance = 1e-12)
+  expect_true(all(
+    graz_mx$excreta_cpp_share > 0 & graz_mx$excreta_cpp_share < 1
+  ))
+  expect_equal(
+    graz_mx$excreta_cpp_share,
+    sum(graz_ct$applied_n) / (sum(graz_ct$applied_n) + sum(graz_sh$applied_n)),
+    tolerance = 1e-12
+  )
+  expect_true(all(
+    graz_mx$method_excreta_species == "engine_livestock_category"
+  ))
+
+  non_ex <- dplyr::filter(res_mix$applied, .data$manure_type != "Excreta")
+  expect_true(all(is.na(non_ex$excreta_cpp_share)))
+  expect_true(all(is.na(non_ex$method_excreta_species)))
+
+  # Missing type mix falls back to Excreta label with no grazing species share.
+  pooled <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP",
+    sub_territory = "1_40",
+    land_use = "Cropland",
+    crop = NA_character_,
+    source_stream = "transported",
+    applied_n = 10,
+    applied_c = 50,
+    applied_vs = 30,
+    over_cap = FALSE
+  )
+  empty_bt <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    manure_type = character(),
+    applied_n = numeric()
+  )
+  fallback <- whep:::.apply_type_split(pooled, empty_bt)
+  expect_identical(fallback$manure_type, "Excreta")
+  expect_equal(fallback$applied_n, 10)
+})
+
+test_that("subnational transport isolates years and territories and conserves mass per group", {
+  intake_mt <- tibble::tribble(
+    ~year , ~territory , ~sub_territory , ~livestock_category , ~item_cbs_code , ~feed_quality  , ~intake_dm_t ,
+    2019L , "ESP"      , "1.5_40"       , "Pigs"              , 2513L          , "high_quality" ,          100 ,
+    2020L , "ESP"      , "1.5_40"       , "Pigs"              , 2513L          , "high_quality" ,          200 ,
+    2020L , "FRA"      , "1.5_40"       , "Pigs"              , 2513L          , "high_quality" ,          150
+  )
+  gridded_mt <- list(
+    crops = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~crop , ~manure_n_receptivity , ~crop_n_cap ,
+      2019L , "ESP"      , "1.5_40"       , "44"  ,                     6 ,         0.1 ,
+      2019L , "ESP"      , "1_40"         , "44"  ,                     6 ,         500 ,
+      2020L , "ESP"      , "1.5_40"       , "44"  ,                     6 ,         0.1 ,
+      2020L , "FRA"      , "1.5_40"       , "44"  ,                     6 ,         0.1 ,
+      2020L , "FRA"      , "1_40"         , "44"  ,                     6 ,         500
+    )
+  )
+  res <- whep::build_livestock_nutrient_flows(
+    intake_mt,
+    resolution = "subnational",
+    gridded = gridded_mt
+  )
+
+  # ESP 2020 has no sink on 1_40 and must not borrow FRA 2020 or ESP 2019 room.
+  esp20_sink <- dplyr::filter(
+    res$applied,
+    .data$year == 2020L,
+    .data$territory == "ESP",
+    .data$sub_territory == "1_40"
+  )
+  expect_equal(nrow(esp20_sink), 0L)
+
+  app_g <- dplyr::summarise(
+    res$applied,
+    app_n = sum(.data$applied_n),
+    app_c = sum(.data$applied_c),
+    app_vs = sum(.data$applied_vs),
+    .by = c("year", "territory")
+  )
+  los_g <- dplyr::summarise(
+    res$losses,
+    los_n = sum(
+      .data$n_volatilized +
+        .data$n_leached +
+        .data$n2o_direct_n +
+        .data$n2_n
+    ),
+    los_c = sum(.data$c_lost),
+    los_vs = sum(.data$vs_destroyed),
+    .by = c("year", "territory")
+  )
+  exc_g <- dplyr::summarise(
+    res$excretion,
+    exc_n = sum(.data$n_excretion),
+    exc_c = sum(.data$c_excretion),
+    exc_vs = sum(.data$vs_excretion),
+    .by = c("year", "territory")
+  )
+  chk <- app_g |>
+    dplyr::left_join(los_g, by = c("year", "territory")) |>
+    dplyr::left_join(exc_g, by = c("year", "territory"))
+  expect_equal(chk$app_n + chk$los_n, chk$exc_n, tolerance = 1e-9)
+  expect_equal(chk$app_c + chk$los_c, chk$exc_c, tolerance = 1e-9)
+  expect_equal(chk$app_vs + chk$los_vs, chk$exc_vs, tolerance = 1e-9)
+})
+
+test_that("subnational disposal modes and grass-only sink land splits conserve mass", {
+  intake_sub <- dplyr::mutate(.toy_intake_nat(), sub_territory = "0.25_0.25")
+  grid_far <- list(
+    crops = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~crop , ~manure_n_receptivity , ~crop_n_cap ,
+      2020L , "ESP"      , "0.25_0.25"    , "44"  ,                     6 ,         0.1 ,
+      2020L , "ESP"      , "10.25_0.25"   , "44"  ,                     6 ,         500
+    )
+  )
+
+  for (dm in c("unmanaged_disposal", "retain_unallocated")) {
+    out <- whep::build_livestock_nutrient_flows(
+      intake_sub,
+      resolution = "subnational",
+      methods = list(allocation = list(disposal_method = dm)),
+      gridded = grid_far
+    )
+    expected_lu <- if (dm == "unmanaged_disposal") "Disposal" else "Unallocated"
+    expect_true(expected_lu %in% out$applied$land_use)
+    expect_false(any(out$applied$over_cap))
+    expect_true(all(out$applied$disposal_method == dm))
+    bal <- .balance_n(out)
+    expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-9)
+  }
+
+  # Zero-share fate emits no zero-value rows while conserving mass.
+  sf_zero <- whep::build_livestock_nutrient_flows(
+    intake_sub,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = c(cropland = 0.5, grassland = 0, disposal = 0.5)
+      )
+    ),
+    gridded = grid_far
+  )
+  over_sf <- dplyr::filter(sf_zero$applied, .data$over_cap)
+  expect_setequal(unique(over_sf$land_use), c("Cropland", "Disposal"))
+  expect_true(all(over_sf$applied_n > 0))
+  bal_sf <- .balance_n(sf_zero)
+  expect_equal(bal_sf[["out"]], bal_sf[["excreted"]], tolerance = 1e-9)
+
+  # Grass-only sink (zero cropland room on sink 1_40) routes under all splits.
+  intake_gs <- dplyr::mutate(.toy_intake_nat(), sub_territory = "1.5_40")
+  grid_gs <- list(
+    crops = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~crop , ~manure_n_receptivity , ~crop_n_cap ,
+      2020L , "ESP"      , "1.5_40"       , "44"  ,                     6 ,        0.01
+    ),
+    grass = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~grass_n_cap ,
+      2020L , "ESP"      , "1.5_40"       ,         0.01 ,
+      2020L , "ESP"      , "1_40"         ,         1000
+    )
+  )
+  expected_map <- c(
+    cropland_first = "Grassland",
+    room_share = "Grassland",
+    cropland_only = "Cropland"
+  )
+  tr_totals <- numeric(length(expected_map))
+  for (i in seq_along(expected_map)) {
+    ls <- names(expected_map)[[i]]
+    out_ls <- whep::build_livestock_nutrient_flows(
+      intake_gs,
+      resolution = "subnational",
+      methods = list(transport = list(land_split = ls)),
+      gridded = grid_gs
+    )
+    tr <- dplyr::filter(out_ls$applied, .data$source_stream == "transported")
+    expect_identical(unique(tr$land_use), expected_map[[i]])
+    tr_totals[[i]] <- sum(tr$applied_n)
+  }
+  expect_equal(tr_totals, rep(tr_totals[[1L]], 3L), tolerance = 1e-12)
+})
+
+test_that("polity_room multi-polity and zero-weight fallback conserve N, C, VS, and type", {
+  intake_2p <- tibble::tribble(
+    ~year , ~territory , ~sub_territory , ~livestock_category , ~item_cbs_code , ~feed_quality  , ~intake_dm_t ,
+    2020L , "ESP"      , "0.25_0.25"    , "Cattle_milk"       , 2513L          , "high_quality" ,          300 ,
+    2020L , "ESP"      , "5.25_0.25"    , "Pigs"              , 2513L          , "high_quality" ,          300 ,
+    2020L , "FRA"      , "2.25_45.25"   , "Pigs"              , 2513L          , "high_quality" ,          100
+  )
+  grid_2p <- list(
+    crops = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~crop , ~crop_area_ha , ~manure_n_receptivity ,
+      2020L , "ESP"      , "0.25_0.25"    , "44"  ,          0.01 ,                  0.01 ,
+      2020L , "ESP"      , "5.25_0.25"    , "44"  ,          0.01 ,                  0.01 ,
+      2020L , "ESP"      , "10.25_0.25"   , "44"  ,             5 ,                     5 ,
+      2020L , "ESP"      , "15.25_0.25"   , "44"  ,            15 ,                    15
+    )
+  )
+  res <- testthat::with_mocked_bindings(
+    whep::build_livestock_nutrient_flows(
+      intake_2p,
+      resolution = "subnational",
+      methods = list(
+        allocation = list(
+          cap_method = "fixed_ceiling",
+          fixed_ceiling_kg_ha = 170,
+          disposal_method = "polity_room"
+        )
+      ),
+      gridded = grid_2p
+    ),
+    check_inputs_supplied = function(data, ...) invisible(data),
+    .package = "whep"
+  )
+  bal_n <- .balance_n(res)
+  bal_cv <- .balance_c_vs(res)
+  expect_equal(bal_n[["out"]], bal_n[["excreted"]], tolerance = 1e-9)
+  expect_equal(bal_cv[["c_out"]], bal_cv[["c_in"]], tolerance = 1e-9)
+  expect_equal(bal_cv[["vs_out"]], bal_cv[["vs_in"]], tolerance = 1e-9)
+
+  # Direct helper check: empty cell_area falls back to rem_room weights.
+  rf <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP",
+    sub_territory = "0.25_0.25",
+    applied_n = 20,
+    applied_c = 100,
+    applied_vs = 60
+  )
+  tr0 <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    land_use = character(),
+    applied_n = numeric()
+  )
+  landing_zw <- list(
+    room = tibble::tibble(
+      year = 2020L,
+      territory = "ESP",
+      sub_territory = c("10.25_0.25", "15.25_0.25"),
+      room_n = c(2, 6),
+      crop_room_n = c(2, 6),
+      grass_room_n = c(0, 0)
+    ),
+    land_split = "cropland_first",
+    cell_area = tibble::tibble(
+      year = integer(),
+      territory = character(),
+      sub_territory = character(),
+      crop_wt = numeric()
+    )
+  )
+  bt <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP",
+    sub_territory = "0.25_0.25",
+    manure_type = c("Solid", "Liquid"),
+    applied_n = c(8, 12)
+  )
+  out_zw <- whep:::.polity_room_landing(rf, tr0, landing_zw, bt)
+  expect_equal(sum(out_zw$applied_n), 20, tolerance = 1e-12)
+  expect_equal(sum(out_zw$applied_c), 100, tolerance = 1e-12)
+  expect_equal(sum(out_zw$applied_vs), 60, tolerance = 1e-12)
+  expect_equal(
+    sum(out_zw$applied_n[out_zw$manure_type == "Solid"]),
+    8,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(out_zw$applied_n[out_zw$manure_type == "Liquid"]),
+    12,
+    tolerance = 1e-12
+  )
+  expect_setequal(unique(out_zw$over_cap), c(FALSE, TRUE))
+  expect_null(attr(out_zw, ".internal.selfref"))
+})
+
+test_that("empty, zero-intake, single-row, duplicate, NA, and Inf edge cases behave cleanly", {
+  # 0-row intake with character sub_territory across all resolutions keeps
+  # full schema and restricted mark.
+  in0 <- .toy_intake_nat()[0L, ] |>
+    dplyr::mutate(sub_territory = character())
+  attr(in0, "whep_access") <- "restricted"
+  in0 <- whep::whep_carry_access(in0)
+  for (res_mode in c("global", "national", "subnational")) {
+    r0 <- whep::build_livestock_nutrient_flows(
+      in0,
+      resolution = res_mode,
+      gridded = .toy_gridded_nat()
+    )
+    expect_equal(nrow(r0$applied), 0L)
+    expect_equal(nrow(r0$losses), 0L)
+    expect_equal(nrow(r0$excretion), 0L)
+    expect_identical(whep::whep_data_access(r0$applied), "restricted")
+    expect_identical(whep::whep_data_access(r0$losses), "restricted")
+    expect_identical(whep::whep_data_access(r0$excretion), "restricted")
+    expect_null(attr(r0$applied, ".internal.selfref"))
+    expect_null(attr(r0$losses, ".internal.selfref"))
+  }
+
+  # Zero intake_dm_t yields zero applied mass with no error.
+  z_nat <- whep::build_livestock_nutrient_flows(
+    dplyr::mutate(.toy_intake_nat(), intake_dm_t = 0),
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+  expect_equal(nrow(z_nat$applied), 0L)
+  expect_equal(sum(z_nat$applied$applied_n), 0)
+
+  # 0-row bedding matches bare run.
+  bed0 <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    bedding_dm_t = numeric(),
+    bedding_c_t = numeric(),
+    bedding_n_t = numeric()
+  )
+  r_bare <- whep::build_livestock_nutrient_flows(
+    .toy_intake_nat(),
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+  r_bed0 <- whep::build_livestock_nutrient_flows(
+    .toy_intake_nat(),
+    resolution = "national",
+    gridded = .toy_gridded_nat(),
+    bedding = bed0
+  )
+  expect_equal(
+    sum(r_bed0$applied$applied_n),
+    sum(r_bare$applied$applied_n),
+    tolerance = 1e-12
+  )
+
+  # Single-row linearity: duplicating an intake row doubles fluxes cleanly.
+  one <- .toy_intake_nat()[3L, ]
+  r1 <- whep::build_livestock_nutrient_flows(
+    one,
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+  r2 <- whep::build_livestock_nutrient_flows(
+    dplyr::bind_rows(one, one),
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+  expect_equal(
+    sum(r2$applied$applied_n),
+    2 * sum(r1$applied$applied_n),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(r2$applied$applied_c),
+    2 * sum(r1$applied$applied_c),
+    tolerance = 1e-12
+  )
+
+  # NA in one intake_dm_t row drops cleanly without NaN/NA in applied_n.
+  na_in <- .toy_intake_nat()
+  na_in$intake_dm_t[1L] <- NA_real_
+  r_na <- whep::build_livestock_nutrient_flows(
+    na_in,
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+  expect_false(anyNA(r_na$applied$applied_n))
+  bal_na <- .balance_n(r_na)
+  expect_equal(bal_na[["out"]], bal_na[["excreted"]], tolerance = 1e-9)
+
+  # Inf in intake_dm_t aborts cleanly on non-finite applied values.
+  inf_in <- .toy_intake_nat()
+  inf_in$intake_dm_t[1L] <- Inf
+  expect_error(
+    whep::build_livestock_nutrient_flows(
+      inf_in,
+      resolution = "national",
+      gridded = .toy_gridded_nat()
+    ),
+    class = "whep_manure_applied_non_finite"
+  )
+
+  # Invalid resolution types and NULL gridded abort cleanly.
+  for (bad_res in list(NA_character_, c("national", "global"), 1L, NULL)) {
+    expect_error(
+      whep::build_livestock_nutrient_flows(
+        .toy_intake_nat(),
+        resolution = bad_res,
+        gridded = .toy_gridded_nat()
+      ),
+      "resolution"
+    )
+  }
+  expect_error(
+    whep::build_livestock_nutrient_flows(.toy_intake_nat(), gridded = NULL),
+    "crops"
+  )
+})
+
+test_that("data.table inputs and selective restricted provenance behave cleanly", {
+  dt_in <- data.table::as.data.table(.toy_intake_nat())
+  dt_grid <- list(
+    crops = data.table::as.data.table(.toy_gridded_nat()$crops),
+    grass = data.table::as.data.table(.toy_gridded_nat()$grass)
+  )
+  ref <- whep::build_livestock_nutrient_flows(
+    .toy_intake_nat(),
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+  res_dt <- whep::build_livestock_nutrient_flows(
+    dt_in,
+    resolution = "national",
+    gridded = dt_grid
+  )
+  expect_s3_class(res_dt$applied, "tbl_df")
+  expect_s3_class(res_dt$losses, "tbl_df")
+  expect_null(attr(res_dt$applied, ".internal.selfref"))
+  expect_null(attr(res_dt$losses, ".internal.selfref"))
+  expect_equal(res_dt$applied, ref$applied, tolerance = 1e-12)
+  expect_equal(res_dt$losses, ref$losses, tolerance = 1e-12)
+
+  # Restricted gridded$crops marks applied only; restricted bedding marks
+  # applied and losses, leaving excretion unmarked.
+  g_r <- .toy_gridded_nat()
+  g_r$crops <- g_r$crops |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access")
+  r_crop <- whep::build_livestock_nutrient_flows(
+    .toy_intake_nat(),
+    resolution = "national",
+    gridded = g_r
+  )
+  expect_identical(whep::whep_data_access(r_crop$applied), "restricted")
+  expect_identical(whep::whep_data_access(r_crop$losses), "unknown")
+  expect_identical(whep::whep_data_access(r_crop$excretion), "unknown")
+
+  bed_r <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP",
+    bedding_dm_t = 100,
+    bedding_c_t = 45,
+    bedding_n_t = 0.6,
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access")
+  r_bed <- whep::build_livestock_nutrient_flows(
+    .toy_intake_nat(),
+    resolution = "national",
+    gridded = .toy_gridded_nat(),
+    bedding = bed_r
+  )
+  expect_identical(whep::whep_data_access(r_bed$applied), "restricted")
+  expect_identical(whep::whep_data_access(r_bed$losses), "restricted")
+  expect_identical(whep::whep_data_access(r_bed$excretion), "unknown")
+
+  # .summarise_losses handles mixed NA/non-NA sub_territory and 0 rows cleanly.
+  ls_mix <- tibble::tibble(
+    year = c(2020L, 2020L),
+    territory = c("ESP", "ESP"),
+    sub_territory = c(NA_character_, "1_40"),
+    n_volatilized = c(1, 2),
+    n_leached = c(0.1, 0.2),
+    n2o_direct_n = c(0.01, 0.02),
+    n2_n = c(0.05, 0.05),
+    n2o_indirect_n = c(0.001, 0.002),
+    c_lost = c(5, 6),
+    vs_destroyed = c(3, 4)
+  )
+  sum_mix <- whep:::.summarise_losses(ls_mix)
+  expect_equal(nrow(sum_mix), 2L)
+  expect_null(attr(sum_mix, ".internal.selfref"))
+  sum_empty <- whep:::.summarise_losses(ls_mix[0L, ])
+  expect_equal(nrow(sum_empty), 0L)
+  expect_null(attr(sum_empty, ".internal.selfref"))
+})
+
+# ---- Regression tests for W666 mechanical bugs (Bugs 6, 7, 8) ----
+
+test_that("0-row intake with logical sub_territory works across resolutions", {
+  intake_lgl <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_quality, ~intake_dm_t,
+    2020L, "ESP", NA, "Cattle_milk", 2513L, "high_quality", 200
+  )
+  g <- list(
+    crops = tibble::tribble(
+      ~year, ~territory, ~sub_territory, ~crop, ~manure_n_receptivity, ~crop_n_cap,
+      2020L, "ESP", NA, "44", 6, 200
+    )
+  )
+  for (res_mode in c("global", "national", "subnational")) {
+    r0 <- whep::build_livestock_nutrient_flows(
+      intake_lgl[0L, ],
+      resolution = res_mode,
+      gridded = g
+    )
+    expect_equal(nrow(r0$applied), 0L)
+    expect_equal(nrow(r0$losses), 0L)
+    expect_equal(nrow(r0$excretion), 0L)
+    expect_identical(typeof(r0$applied$sub_territory), "character")
+    expect_true("excreta_cpp_share" %in% names(r0$applied))
+  }
+})
+
+test_that(".manure_methods rejects unnamed elements and non-list inputs cleanly", {
+  expect_error(
+    whep:::.manure_methods(list(list(cap_method = "fixed_ceiling"))),
+    class = "whep_invalid_manure_methods"
+  )
+  expect_error(
+    whep:::.manure_methods(list(allocation = list(), list(x = 1))),
+    class = "whep_invalid_manure_methods"
+  )
+  for (bad in list("excretion", 1L, NULL, tibble::tibble(allocation = 1))) {
+    expect_error(
+      whep:::.manure_methods(bad),
+      class = "whep_invalid_manure_methods"
+    )
+  }
+  expect_error(
+    whep::build_livestock_nutrient_flows(
+      .toy_intake_nat(),
+      methods = list(list(cap_method = "fixed_ceiling")),
+      gridded = .toy_gridded_nat()
+    ),
+    class = "whep_invalid_manure_methods"
+  )
+})
+
+test_that(".polity_room_landing conserves C and VS when applied_n is zero", {
+  rf <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP",
+    sub_territory = "0.25_0.25",
+    applied_n = 0,
+    applied_c = 10,
+    applied_vs = 5
+  )
+  tr0 <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    land_use = character(),
+    applied_n = numeric()
+  )
+  bt0 <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    manure_type = character(),
+    applied_n = numeric()
+  )
+
+  # Positive remaining room: lands under cap with 100% C and VS conserved.
+  landing_room <- list(
+    room = tibble::tibble(
+      year = 2020L,
+      territory = "ESP",
+      sub_territory = c("10.25_0.25", "15.25_0.25"),
+      room_n = c(25, 75),
+      crop_room_n = c(25, 75),
+      grass_room_n = c(0, 0)
+    ),
+    land_split = "cropland_first",
+    cell_area = tibble::tibble(
+      year = 2020L,
+      territory = "ESP",
+      sub_territory = c("10.25_0.25", "15.25_0.25"),
+      crop_wt = c(100, 100)
+    )
+  )
+  out_room <- whep:::.polity_room_landing(rf, tr0, landing_room, bt0)
+  expect_equal(nrow(out_room), 2L)
+  expect_false(any(is.nan(out_room$applied_c)))
+  expect_false(any(is.nan(out_room$applied_vs)))
+  expect_equal(sum(out_room$applied_n), 0, tolerance = 1e-12)
+  expect_equal(sum(out_room$applied_c), 10, tolerance = 1e-12)
+  expect_equal(sum(out_room$applied_vs), 5, tolerance = 1e-12)
+  expect_true(all(!out_room$over_cap))
+
+  # Zero remaining room with positive crop_wt: overflows proportionally by area.
+  landing_ov <- list(
+    room = tibble::tibble(
+      year = 2020L,
+      territory = "ESP",
+      sub_territory = c("10.25_0.25", "15.25_0.25"),
+      room_n = c(0, 0),
+      crop_room_n = c(0, 0),
+      grass_room_n = c(0, 0)
+    ),
+    land_split = "cropland_first",
+    cell_area = tibble::tibble(
+      year = 2020L,
+      territory = "ESP",
+      sub_territory = c("10.25_0.25", "15.25_0.25"),
+      crop_wt = c(25, 75)
+    )
+  )
+  out_ov <- whep:::.polity_room_landing(rf, tr0, landing_ov, bt0)
+  expect_equal(nrow(out_ov), 2L)
+  expect_equal(sum(out_ov$applied_c), 10, tolerance = 1e-12)
+  expect_equal(sum(out_ov$applied_vs), 5, tolerance = 1e-12)
+  expect_true(all(out_ov$over_cap))
+
+  # Zero-N by_type entry must not zero out C and VS mass.
+  bt_zero <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP",
+    sub_territory = "0.25_0.25",
+    manure_type = "Solid",
+    applied_n = 0
+  )
+  out_bt0 <- whep:::.polity_room_landing(rf, tr0, landing_room, bt_zero)
+  expect_equal(sum(out_bt0$applied_c), 10, tolerance = 1e-12)
+  expect_equal(sum(out_bt0$applied_vs), 5, tolerance = 1e-12)
+})

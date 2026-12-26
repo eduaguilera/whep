@@ -25,20 +25,37 @@
 #' )
 #' expand_trade_sources(trade_sources)
 expand_trade_sources <- function(trade_sources) {
+  tbl <- .sources_as_tibble(trade_sources, "trade_sources")
+  if (dplyr::is_grouped_df(tbl)) {
+    tbl <- dplyr::ungroup(tbl) |> whep_carry_access(tbl)
+  }
+  req_cols <- c(
+    "Name",
+    "Trade",
+    "Info_Format",
+    "Timeline_Start",
+    "Timeline_End",
+    "Timeline_Freq",
+    "Imp/Exp",
+    "SACO_link"
+  )
+  .require_cols(tbl, req_cols, "trade_sources")
   non_na_cols <- c("Trade", "Timeline_Start", "Timeline_End", "Timeline_Freq")
-  trade_sources |>
+  out <- tbl |>
     dplyr::filter(!.any_na_col(non_na_cols)) |>
     .expand_trade_years() |>
     dplyr::mutate(
       Name = dplyr::if_else(
-        Info_Format == "year",
-        paste(Name, Year, sep = "_"),
-        Name
+        .data$Info_Format == "year",
+        paste(.data$Name, .data$Year, sep = "_"),
+        as.character(.data$Name),
+        missing = as.character(.data$Name)
       ),
-      ImpExp = `Imp/Exp`,
-      In_Saco = as.integer(!is.na(SACO_link)),
+      ImpExp = .data$`Imp/Exp`,
+      In_Saco = as.integer(!is.na(.data$SACO_link)),
     ) |>
     .add_reporter_polity()
+  whep_carry_access(out, trade_sources)
 }
 
 # Attach the polity each expanded row's reporter names IN THAT YEAR.
@@ -69,58 +86,152 @@ expand_trade_sources <- function(trade_sources) {
 # with an example that has no such column, so a missing reporter yields NA rather
 # than an error.
 .add_reporter_polity <- function(x) {
-  if (!all(c("Reporter", "Year") %in% names(x))) {
-    return(.no_reporter_polity(x))
+  out <- .sources_as_tibble(x, "x")
+  if (!all(c("Reporter", "Year") %in% names(out))) {
+    return(.no_reporter_polity(out))
   }
-  years <- unique(stats::na.omit(as.integer(x$Year)))
+  yr <- .safe_year_int(out$Year)
+  valid <- !is.na(yr)
   # Nothing to resolve the reporter IN, so nothing to resolve it to.
-  if (length(years) == 0L) {
-    return(.no_reporter_polity(x))
+  if (!any(valid)) {
+    return(.no_reporter_polity(out))
   }
-  x$.yr <- as.integer(x$Year)
-  x$.lbl <- as.character(x$Reporter)
-  # ONE vectorised call over the reporter-year pairs the table holds. The
-  # resolver answers each element from that element's label and year alone, so
-  # this is the same answer as one call per year; but every call rebuilds the
-  # polity indices first, and one call per year spent ~14 s on the shipped
-  # trade_sources.csv's 206 years doing exactly that (whep#1349). A row with no
-  # year joins no key, as before.
-  key <- dplyr::distinct(tibble::tibble(.yr = x$.yr, .lbl = x$.lbl))
-  key <- key[!is.na(key$.yr), , drop = FALSE]
-  key$reporting_polity_code <- resolve_polity_label(
+  # ONE vectorised call over the distinct reporter-year pairs the table holds.
+  # Matching via vctrs avoids mutating `x` or colliding with caller columns.
+  pairs <- tibble::tibble(.yr = yr, .lbl = as.character(out$Reporter))
+  key <- dplyr::distinct(pairs[valid, , drop = FALSE])
+  resolved <- resolve_polity_label(
     key$.lbl,
     source = "trade-sources",
     year = key$.yr
   )
-  out <- dplyr::left_join(x, key, by = c(".yr", ".lbl"))
-  dplyr::select(out, -".yr", -".lbl")
+  idx <- vctrs::vec_match(pairs, key)
+  polity <- rep(NA_character_, nrow(out))
+  matched <- !is.na(idx)
+  polity[matched] <- resolved[idx[matched]]
+  out[["reporting_polity_code"]] <- polity
+  whep_carry_access(out, x)
 }
 
 .no_reporter_polity <- function(x) {
-  dplyr::mutate(x, reporting_polity_code = NA_character_)
+  out <- .sources_as_tibble(x, "x")
+  out[["reporting_polity_code"]] <- rep(NA_character_, nrow(out))
+  whep_carry_access(out, x)
 }
 
 .expand_trade_years <- function(trade_sources) {
-  # A non-positive Timeline_Freq makes `seq()` fail deep inside
-  # tidyr::expand() with a cryptic "invalid '(to - from)/by'" that names
-  # neither the source nor the column at fault (whep#172). No row in the
-  # shipped trade_sources.csv currently has one (Timeline_Freq is always a
-  # positive divisor there), but a future data-entry typo should fail loud
-  # and clear instead.
-  bad_freq <- trade_sources$Timeline_Freq <= 0
-  if (any(bad_freq)) {
+  tbl <- .sources_as_tibble(trade_sources, "trade_sources")
+  if (dplyr::is_grouped_df(tbl)) {
+    tbl <- dplyr::ungroup(tbl) |> whep_carry_access(tbl)
+  }
+  .require_cols(
+    tbl,
+    c("Timeline_Start", "Timeline_End", "Timeline_Freq"),
+    "trade_sources"
+  )
+  if (nrow(tbl) == 0L) {
+    year_empty <- if (
+      is.integer(tbl$Timeline_Start) &&
+        is.integer(tbl$Timeline_End) &&
+        is.integer(tbl$Timeline_Freq)
+    ) {
+      integer()
+    } else {
+      numeric()
+    }
+    rest_cols <- setdiff(names(tbl), c("No", "Year"))
+    out <- dplyr::select(tbl, dplyr::all_of(rest_cols)) |>
+      dplyr::mutate(No = integer(), Year = year_empty, .before = 1L) |>
+      dplyr::group_by(.data$No)
+    return(whep_carry_access(out, trade_sources))
+  }
+  .check_trade_timelines(tbl)
+
+  tbl <- dplyr::mutate(tbl, No = dplyr::row_number())
+  out <- tbl |>
+    dplyr::group_by(.data$No) |>
+    tidyr::expand(
+      Year = seq(.data$Timeline_Start, .data$Timeline_End, .data$Timeline_Freq)
+    ) |>
+    dplyr::inner_join(tbl, by = "No")
+  whep_carry_access(out, trade_sources)
+}
+
+.sources_as_tibble <- function(x, arg) {
+  if (!is.data.frame(x)) {
     cli::cli_abort(
-      "{.field Timeline_Freq} must be positive for {.val
-      {trade_sources$Name[bad_freq]}}."
+      "{.arg {arg}} must be a data frame.",
+      class = "whep_sources_input_error"
     )
   }
+  if (data.table::is.data.table(x)) {
+    out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+    return(whep_carry_access(out, x))
+  }
+  x
+}
 
-  trade_sources <- dplyr::mutate(trade_sources, No = dplyr::row_number())
+.safe_year_int <- function(year) {
+  if (is.integer(year)) {
+    return(year)
+  }
+  num <- suppressWarnings(as.numeric(year))
+  out <- rep(NA_integer_, length(num))
+  ok <- is.finite(num) &
+    num >= -.Machine$integer.max &
+    num <= .Machine$integer.max
+  out[ok] <- as.integer(num[ok])
+  out
+}
 
-  trade_sources |>
-    dplyr::group_by(No) |>
-    tidyr::expand(Year = seq(Timeline_Start, Timeline_End, Timeline_Freq)) |>
-    dplyr::inner_join(trade_sources, by = "No")
+.check_trade_timelines <- function(tbl) {
+  start <- tbl$Timeline_Start
+  end <- tbl$Timeline_End
+  freq <- tbl$Timeline_Freq
+  if (!is.numeric(start) || !is.numeric(end) || !is.numeric(freq)) {
+    cli::cli_abort(
+      "{.field Timeline_Start}, {.field Timeline_End}, and
+       {.field Timeline_Freq} must be numeric.",
+      class = "whep_sources_invalid_timeline"
+    )
+  }
+  bad_freq <- is.na(freq) | !is.finite(freq) | freq <= 0
+  if (any(bad_freq)) {
+    .abort_trade_timeline(
+      "{.field Timeline_Freq} must be finite and positive",
+      .trade_row_labels(tbl, bad_freq)
+    )
+  }
+  bad_bounds <- is.na(start) | !is.finite(start) | is.na(end) | !is.finite(end)
+  if (any(bad_bounds)) {
+    .abort_trade_timeline(
+      "{.field Timeline_Start} and {.field Timeline_End} must be finite",
+      .trade_row_labels(tbl, bad_bounds)
+    )
+  }
+  bad_order <- start > end
+  if (any(bad_order)) {
+    .abort_trade_timeline(
+      "{.field Timeline_Start} must be <= {.field Timeline_End}",
+      .trade_row_labels(tbl, bad_order)
+    )
+  }
+  invisible(tbl)
+}
+
+.abort_trade_timeline <- function(msg, labels) {
+  cli::cli_abort(
+    paste0(msg, " for {.val {labels}}."),
+    class = "whep_sources_invalid_timeline"
+  )
+}
+
+.trade_row_labels <- function(tbl, mask) {
+  if (rlang::has_name(tbl, "Name")) {
+    tbl$Name[mask]
+  } else {
+    which(mask)
+  }
 }
 
 .any_na_col <- function(cols_to_check) {

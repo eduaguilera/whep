@@ -106,9 +106,15 @@ polity_identity_conventions <- function(kind = NULL) {
   if (is.null(kind)) {
     return(registry)
   }
+  if (!is.character(kind) || !is.null(dim(kind))) {
+    cli::cli_abort(
+      "{.arg kind} must be a character vector or {.code NULL}.",
+      class = "whep_invalid_kind"
+    )
+  }
   known <- unique(registry$kind)
   unknown <- setdiff(kind, known)
-  if (length(unknown) > 0) {
+  if (length(unknown) > 0L) {
     cli::cli_abort(c(
       "{.arg kind} must name a registered kind.",
       "x" = "Unknown: {.val {unknown}}.",
@@ -274,7 +280,15 @@ polity_identity_conventions <- function(kind = NULL) {
 # `sentinel - 1` keeps resolving to the same open period whether or not the
 # label route ever gains the inclusive-open-end rule.
 .present_day_polity_year <- function() {
-  as.integer(max(polities$end_year, na.rm = TRUE)) - 1L
+  end_years <- polities$end_year
+  valid <- end_years[is.finite(end_years)]
+  if (length(valid) == 0L) {
+    cli::cli_abort(
+      "{.code polities$end_year} must contain at least one finite year.",
+      class = "whep_polities_invalid"
+    )
+  }
+  as.integer(max(valid)) - 1L
 }
 
 # The column names that make a table say which *territory* a row is about.
@@ -314,9 +328,10 @@ polity_identity_conventions <- function(kind = NULL) {
 .yearless_territorial_datasets <- function() {
   names <- .exposed_dataset_names()
   ns <- asNamespace("whep")
+  lazy <- .getNamespaceInfo(ns, "lazydata")
   keys <- purrr::map(names, \(name) {
-    value <- try(get(name, envir = ns), silent = TRUE)
-    if (inherits(value, "try-error") || !is.data.frame(value)) {
+    value <- .get_pkg_dataset(name, ns, lazy)
+    if (!is.data.frame(value)) {
       return(character())
     }
     columns <- names(value)
@@ -329,13 +344,29 @@ polity_identity_conventions <- function(kind = NULL) {
   stats::setNames(keys[keep], names[keep])
 }
 
+.get_pkg_dataset <- function(name, ns, lazy) {
+  if (!is.null(lazy) && exists(name, envir = lazy, inherits = FALSE)) {
+    value <- try(get(name, envir = lazy, inherits = FALSE), silent = TRUE)
+    return(if (inherits(value, "try-error")) NULL else value)
+  }
+  if (exists(name, envir = ns, inherits = FALSE)) {
+    value <- try(get(name, envir = ns, inherits = FALSE), silent = TRUE)
+    return(if (inherits(value, "try-error")) NULL else value)
+  }
+  NULL
+}
+
 # `utils::data()` indexes the .rda FILES, so it cannot see the 45 coefficient
 # tables that share data/livestock_coefs.rda; the lazy-data environment holds
 # every object a caller can actually reach. Union both so neither route's blind
 # spot can hide a dataset from the register.
 .exposed_dataset_names <- function() {
   listed <- utils::data(package = "whep")$results
-  from_index <- if (is.null(listed)) character() else listed[, "Item"]
+  from_index <- if (is.null(listed) || nrow(listed) == 0L) {
+    character()
+  } else {
+    listed[, "Item"]
+  }
   lazy <- .getNamespaceInfo(asNamespace("whep"), "lazydata")
   from_lazy <- if (is.null(lazy)) character() else ls(lazy)
   sort(unique(sub("\\s.*$", "", c(from_index, from_lazy))))

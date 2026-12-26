@@ -2378,3 +2378,1053 @@ testthat::test_that(".hwsd_band_counts and .hwsd_band_means match terra::classif
     tibble::as_tibble()
   testthat::expect_equal(fast_m, ref_m, tolerance = 0)
 })
+
+# ---- Offline invariants, edge cases, and mocked readers --------------------
+
+testthat::test_that("HWSD map-unit derivations satisfy share-scaling, depth, gravel, and ratio invariants", {
+  # Scale all component shares by 0.4 (unnormalized sum = 40) and by 0.8:
+  # every weighted mean and dominant-class derivation is homogeneous of degree 0.
+  soc_base <- .hwsd_soc_fixture()
+  soc_scaled <- dplyr::mutate(soc_base, share = .data$share * 0.4)
+  for (bd in c("measured", "reference")) {
+    soc_a <- whep:::.derive_map_unit_soc(soc_base, bd)
+    soc_b <- whep:::.derive_map_unit_soc(soc_scaled, bd)
+    testthat::expect_equal(soc_b, soc_a, tolerance = 1e-12)
+
+    mass_a <- whep:::.derive_map_unit_soil_mass(soc_base, bd)
+    mass_b <- whep:::.derive_map_unit_soil_mass(soc_scaled, bd)
+    testthat::expect_equal(mass_b, mass_a, tolerance = 1e-12)
+
+    # Exact parity: soc_obs_mgc_ha in soil_mass matches .derive_map_unit_soc().
+    joined <- dplyr::inner_join(
+      soc_a,
+      mass_a,
+      by = "mu_global",
+      suffix = c("_soc", "_mass")
+    )
+    testthat::expect_equal(nrow(joined), nrow(soc_a))
+    testthat::expect_equal(
+      joined$soc_obs_mgc_ha_mass,
+      joined$soc_obs_mgc_ha_soc,
+      tolerance = 1e-12
+    )
+    # Organic carbon cannot exceed fine-earth mass (t_oc <= 100%).
+    testthat::expect_true(all(
+      joined$soc_obs_mgc_ha_mass <= joined$soil_mass_mg_ha + 1e-12
+    ))
+    testthat::expect_true(all(joined$soil_mass_mg_ha >= 0))
+    testthat::expect_true(all(joined$soc_obs_mgc_ha_mass >= 0))
+  }
+
+  # Depth linearity: scaling topsoil_depth_cm scales mass and SOC identically
+  # while keeping the observed carbon fraction soc_obs_mgc_ha / soil_mass_mg_ha
+  # strictly invariant (20 cm HWSD2 vs 30 cm HWSD v1.2).
+  soc_20 <- dplyr::mutate(soc_base, topsoil_depth_cm = 20)
+  m30 <- whep:::.derive_map_unit_soil_mass(soc_base, "measured")
+  m20 <- whep:::.derive_map_unit_soil_mass(soc_20, "measured")
+  testthat::expect_equal(
+    m20$soil_mass_mg_ha / m30$soil_mass_mg_ha,
+    rep(2 / 3, nrow(m30)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    m20$soc_obs_mgc_ha / m30$soc_obs_mgc_ha,
+    rep(2 / 3, nrow(m30)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    m20$soc_obs_mgc_ha / m20$soil_mass_mg_ha,
+    m30$soc_obs_mgc_ha / m30$soil_mass_mg_ha,
+    tolerance = 1e-12
+  )
+
+  # Single-component identity: soc / soil_mass == t_oc / 100 for all gravel < 100.
+  gravel_seq <- c(0, 15, 50, 90)
+  grav_tbl <- tibble::tibble(
+    mu_global = seq_along(gravel_seq),
+    share = 100,
+    t_oc = 2.4,
+    t_bulk_density = 1.35,
+    t_ref_bulk_density = 1.40,
+    t_gravel = gravel_seq,
+    topsoil_depth_cm = 30
+  )
+  grav_out <- whep:::.derive_map_unit_soil_mass(grav_tbl, "measured")
+  testthat::expect_true(all(diff(grav_out$soil_mass_mg_ha) < 0))
+  testthat::expect_true(all(diff(grav_out$soc_obs_mgc_ha) < 0))
+  testthat::expect_equal(
+    grav_out$soc_obs_mgc_ha / grav_out$soil_mass_mg_ha,
+    rep(0.024, length(gravel_seq)),
+    tolerance = 1e-12
+  )
+
+  # Clay convex hull and share-scaling invariance.
+  clay_in <- tibble::tribble(
+    ~mu_global, ~share, ~t_clay,
+    1L,         70,     12,
+    1L,         30,     48,
+    2L,         40,     NA_real_,
+    2L,         60,     33
+  )
+  clay_a <- whep:::.derive_map_unit_clay(clay_in)
+  clay_b <- whep:::.derive_map_unit_clay(
+    dplyr::mutate(clay_in, share = .data$share * 0.5)
+  )
+  testthat::expect_equal(clay_b, clay_a, tolerance = 1e-12)
+  testthat::expect_true(all(clay_a$clay_pct >= 0 & clay_a$clay_pct <= 100))
+  testthat::expect_gte(clay_a$clay_pct[clay_a$mu_global == 1L], 12)
+  testthat::expect_lte(clay_a$clay_pct[clay_a$mu_global == 1L], 48)
+  testthat::expect_equal(clay_a$clay_pct[clay_a$mu_global == 2L], 33)
+
+  # Share-scaling invariance for dominant texture, pH, drainage, and FAO texture.
+  attr_base <- .hwsd_attr_fixture()
+  attr_sc <- dplyr::mutate(attr_base, share = .data$share * 0.25)
+  testthat::expect_identical(
+    whep:::.derive_dominant_texture(attr_sc),
+    whep:::.derive_dominant_texture(attr_base)
+  )
+  testthat::expect_identical(
+    whep:::.derive_dominant_soil(attr_sc),
+    whep:::.derive_dominant_soil(attr_base)
+  )
+  cls_base <- .class_attr_fixture()
+  cls_sc <- dplyr::mutate(cls_base, share = .data$share * 0.5)
+  testthat::expect_identical(
+    whep:::.derive_mu_drainage_class(cls_sc),
+    whep:::.derive_mu_drainage_class(cls_base)
+  )
+  testthat::expect_identical(
+    whep:::.derive_mu_texture_fao(cls_sc),
+    whep:::.derive_mu_texture_fao(cls_base)
+  )
+})
+
+testthat::test_that("hydraulic and modal count reconstructions satisfy bounds, homogeneity, and NA/0 parity", {
+  classes <- whep:::.hwsd_texture_classes()
+  coef <- whep::soil_hydraulic_by_texture
+
+  # One pure row per USDA class plus two mixed rows.
+  n_cls <- length(classes)
+  mat <- diag(10, nrow = n_cls, ncol = n_cls)
+  mix1 <- rep(0, n_cls)
+  mix1[c(1L, n_cls)] <- c(3, 7)
+  mix2 <- rep(1, n_cls)
+  all_m <- rbind(mat, mix1, mix2)
+  counts <- tibble::tibble(
+    lon = -0.25 + (seq_len(nrow(all_m)) - 1L) * 0.5,
+    lat = 0.25
+  )
+  for (j in seq_along(classes)) {
+    counts[[paste0("n_", classes[[j]])]] <- all_m[, j]
+  }
+
+  hyd <- whep:::.hydraulic_from_class_counts(counts)
+  # Physical water-retention ordering across every pure and mixed cell.
+  testthat::expect_true(all(hyd$t_wilt > 0))
+  testthat::expect_true(all(hyd$t_field > hyd$t_wilt))
+  testthat::expect_true(all(hyd$porosity > hyd$t_field))
+  testthat::expect_true(all(hyd$porosity < 1))
+  testthat::expect_true(all(
+    hyd$t_field >= round(min(coef$field_capacity), 2) &
+      hyd$t_field <= round(max(coef$field_capacity), 2)
+  ))
+  testthat::expect_true(all(
+    hyd$porosity >= round(min(coef$porosity), 2) &
+      hyd$porosity <= round(max(coef$porosity), 2)
+  ))
+
+  # Homogeneity of degree 0: scaling pixel counts leaves outputs unchanged.
+  counts_x7 <- counts
+  for (cl in classes) {
+    counts_x7[[paste0("n_", cl)]] <- counts_x7[[paste0("n_", cl)]] * 7
+  }
+  testthat::expect_identical(
+    whep:::.hydraulic_from_class_counts(counts_x7),
+    hyd
+  )
+
+  # NA counts in absent classes match explicit 0 counts identically.
+  counts_na <- counts
+  for (cl in classes) {
+    col_nm <- paste0("n_", cl)
+    counts_na[[col_nm]][counts_na[[col_nm]] == 0] <- NA_real_
+  }
+  testthat::expect_identical(
+    whep:::.hydraulic_from_class_counts(counts_na),
+    hyd
+  )
+
+  # Error branches: zero-pixel cell and missing count column.
+  zero_row <- counts[1L, ]
+  for (cl in classes) {
+    zero_row[[paste0("n_", cl)]] <- 0
+  }
+  testthat::expect_error(
+    whep:::.hydraulic_from_class_counts(zero_row),
+    "no classified"
+  )
+  testthat::expect_error(
+    whep:::.hydraulic_from_class_counts(
+      dplyr::select(counts, -paste0("n_", classes[[1L]]))
+    ),
+    classes[[1L]]
+  )
+
+  # Modal class count scaling preserves winning class and tie marker.
+  d_cls <- c("coarse", "medium", "fine", "organic")
+  d_cnt <- tibble::tribble(
+    ~lon, ~lat, ~n_coarse, ~n_medium, ~n_fine, ~n_organic,
+    0.25, 0.25, 0,         4,         4,       NA_real_,
+    0.75, 0.25, 1,         0,         5,       2
+  )
+  d_x5 <- dplyr::mutate(
+    d_cnt,
+    dplyr::across(dplyr::starts_with("n_"), \(v) v * 5)
+  )
+  m_base <- whep:::.modal_class_from_counts(d_cnt, d_cls, "cls", "m", "src")
+  m_x5 <- whep:::.modal_class_from_counts(d_x5, d_cls, "cls", "m", "src")
+  testthat::expect_identical(m_x5, m_base)
+  testthat::expect_identical(m_base$cls, c("medium", "fine"))
+  testthat::expect_identical(
+    m_base$m,
+    c("src;tied_dominant_class", "src")
+  )
+})
+
+testthat::test_that("0-row, all-NA, single-row, and data.table attribute inputs return clean tibbles", {
+  # 0-row inputs preserve exact schemas and leak no data.table selfref.
+  empty_soc <- tibble::tibble(
+    mu_global = integer(),
+    share = numeric(),
+    t_oc = numeric(),
+    t_bulk_density = numeric(),
+    t_ref_bulk_density = numeric(),
+    t_gravel = numeric(),
+    topsoil_depth_cm = numeric()
+  )
+  out_soc0 <- whep:::.derive_map_unit_soc(empty_soc, "measured")
+  testthat::expect_identical(nrow(out_soc0), 0L)
+  testthat::expect_identical(names(out_soc0), c("mu_global", "soc_obs_mgc_ha"))
+  testthat::expect_null(attr(out_soc0, ".internal.selfref"))
+
+  out_mass0 <- whep:::.derive_map_unit_soil_mass(empty_soc, "reference")
+  testthat::expect_identical(nrow(out_mass0), 0L)
+  testthat::expect_identical(
+    names(out_mass0),
+    c("mu_global", "soil_mass_mg_ha", "soc_obs_mgc_ha")
+  )
+  testthat::expect_null(attr(out_mass0, ".internal.selfref"))
+
+  empty_clay <- tibble::tibble(
+    mu_global = integer(),
+    share = numeric(),
+    t_clay = numeric()
+  )
+  out_clay0 <- whep:::.derive_map_unit_clay(empty_clay)
+  testthat::expect_identical(nrow(out_clay0), 0L)
+  testthat::expect_identical(names(out_clay0), c("mu_global", "clay_pct"))
+  testthat::expect_null(attr(out_clay0, ".internal.selfref"))
+
+  empty_ph <- .hwsd_attr_fixture()[0L, ]
+  testthat::expect_identical(
+    nrow(whep:::.derive_dominant_texture(empty_ph)),
+    0L
+  )
+  testthat::expect_identical(nrow(whep:::.derive_dominant_soil(empty_ph)), 0L)
+
+  empty_cls <- .class_attr_fixture()[0L, ]
+  testthat::expect_identical(
+    nrow(whep:::.derive_mu_drainage_class(empty_cls)),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.derive_mu_texture_fao(empty_cls)),
+    0L
+  )
+
+  # 0-row count tables return exact 0-row schemas.
+  tex_cls <- whep:::.hwsd_texture_classes()
+  empty_cnt <- tibble::tibble(lon = numeric(), lat = numeric())
+  for (cl in tex_cls) {
+    empty_cnt[[paste0("n_", cl)]] <- numeric()
+  }
+  hyd0 <- whep:::.hydraulic_from_class_counts(empty_cnt)
+  testthat::expect_identical(nrow(hyd0), 0L)
+  testthat::expect_identical(
+    names(hyd0),
+    c("lon", "lat", "t_field", "t_wilt", "porosity")
+  )
+  mod0 <- whep:::.modal_class_from_counts(
+    tibble::tibble(lon = numeric(), lat = numeric(), n_a = numeric()),
+    "a",
+    "cls",
+    "m",
+    "src"
+  )
+  testthat::expect_identical(nrow(mod0), 0L)
+  testthat::expect_identical(names(mod0), c("lon", "lat", "cls", "m"))
+
+  # All-NA attributes drop out cleanly without error.
+  na_soc <- dplyr::mutate(
+    .hwsd_soc_fixture(),
+    t_bulk_density = NA_real_,
+    t_ref_bulk_density = NA_real_
+  )
+  testthat::expect_identical(
+    nrow(whep:::.derive_map_unit_soc(na_soc, "measured")),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.derive_map_unit_soil_mass(na_soc, "measured")),
+    0L
+  )
+  # All-NA t_oc with valid bulk keeps soil_mass_mg_ha and stamps NA carbon.
+  na_oc <- dplyr::mutate(.hwsd_soc_fixture(), t_oc = NA_real_)
+  mass_na_oc <- whep:::.derive_map_unit_soil_mass(na_oc, "measured")
+  testthat::expect_equal(nrow(mass_na_oc), 3L)
+  testthat::expect_true(all(is.finite(mass_na_oc$soil_mass_mg_ha)))
+  testthat::expect_true(all(is.na(mass_na_oc$soc_obs_mgc_ha)))
+
+  na_ph <- dplyr::mutate(.hwsd_attr_fixture(), t_ph_h2o = NA_real_)
+  testthat::expect_identical(nrow(whep:::.derive_dominant_soil(na_ph)), 0L)
+
+  # data.table inputs produce identical tibbles to tibble inputs with no selfref.
+  soc_tbl <- .hwsd_soc_fixture()
+  soc_dt <- data.table::as.data.table(soc_tbl)
+  res_soc_dt <- whep:::.derive_map_unit_soc(soc_dt, "measured")
+  testthat::expect_identical(
+    res_soc_dt,
+    whep:::.derive_map_unit_soc(soc_tbl, "measured")
+  )
+  testthat::expect_s3_class(res_soc_dt, "tbl_df")
+  testthat::expect_null(attr(res_soc_dt, ".internal.selfref"))
+
+  res_mass_dt <- whep:::.derive_map_unit_soil_mass(soc_dt, "measured")
+  testthat::expect_identical(
+    res_mass_dt,
+    whep:::.derive_map_unit_soil_mass(soc_tbl, "measured")
+  )
+  testthat::expect_null(attr(res_mass_dt, ".internal.selfref"))
+
+  attr_tbl <- .hwsd_attr_fixture()
+  attr_dt <- data.table::as.data.table(attr_tbl)
+  testthat::expect_identical(
+    whep:::.derive_dominant_soil(attr_dt),
+    whep:::.derive_dominant_soil(attr_tbl)
+  )
+  testthat::expect_identical(
+    whep:::.derive_dominant_texture(attr_dt),
+    whep:::.derive_dominant_texture(attr_tbl)
+  )
+
+  cls_tbl <- .class_attr_fixture()
+  cls_dt <- data.table::as.data.table(cls_tbl)
+  testthat::expect_identical(
+    whep:::.derive_mu_drainage_class(cls_dt),
+    whep:::.derive_mu_drainage_class(cls_tbl)
+  )
+  testthat::expect_identical(
+    whep:::.derive_mu_texture_fao(cls_dt),
+    whep:::.derive_mu_texture_fao(cls_tbl)
+  )
+})
+
+testthat::test_that("HWSD range, fraction, grid, and missing-file validation covers Inf and boundary guards", {
+  # Inf and -Inf values abort with whep_hwsd_value.
+  for (inf_val in c(Inf, -Inf)) {
+    bad_soc <- .hwsd_soc_fixture()
+    bad_soc$t_oc[1L] <- inf_val
+    testthat::expect_error(
+      whep:::.derive_map_unit_soc(bad_soc, "measured"),
+      class = "whep_hwsd_value"
+    )
+    bad_clay <- tibble::tibble(mu_global = 1L, share = 100, t_clay = inf_val)
+    testthat::expect_error(
+      whep:::.derive_map_unit_clay(bad_clay),
+      class = "whep_hwsd_value"
+    )
+    bad_ph <- .hwsd_attr_fixture()
+    bad_ph$t_ph_h2o[1L] <- inf_val
+    testthat::expect_error(
+      whep:::.derive_dominant_soil(bad_ph),
+      class = "whep_hwsd_value"
+    )
+  }
+
+  # Inclusive pH endpoints (0 and 14) pass; outside fails.
+  ph_edge <- tibble::tribble(
+    ~mu_global, ~t_usda_tex, ~share, ~t_ph_h2o,
+    1L,         7L,          100,    0,
+    2L,         7L,          100,    14
+  )
+  testthat::expect_equal(
+    whep:::.derive_dominant_soil(ph_edge)$t_ph_h2o,
+    c(0, 14)
+  )
+
+  # .check_hwsd_fractions() rejects negative, >100, and Inf clay/sand.
+  for (bad_pair in list(
+    c(-0.1, 50),
+    c(50, -0.1),
+    c(0, 100.1),
+    c(Inf, 0),
+    c(0, Inf),
+    c(60, 40.1)
+  )) {
+    bad_f <- tibble::tibble(t_clay = bad_pair[[1L]], t_sand = bad_pair[[2L]])
+    testthat::expect_error(
+      whep:::.check_hwsd_fractions(bad_f),
+      class = "whep_hwsd_value"
+    )
+  }
+  ok_f <- tibble::tibble(t_clay = c(0, 100, 35), t_sand = c(100, 0, 65))
+  testthat::expect_identical(whep:::.check_hwsd_fractions(ok_f), ok_f)
+
+  # .check_hwsd_grid() rejects empty grid, missing column, and off-grid lat.
+  testthat::expect_error(
+    whep:::.check_hwsd_grid(
+      tibble::tibble(lon = numeric(), lat = numeric(), clay_pct = numeric()),
+      "clay_pct",
+      "empty grid"
+    ),
+    "no cells"
+  )
+  testthat::expect_error(
+    whep:::.check_hwsd_grid(
+      tibble::tibble(lon = 0.25, lat = 0.25),
+      "clay_pct",
+      "missing col"
+    ),
+    "clay_pct"
+  )
+  testthat::expect_error(
+    whep:::.check_hwsd_grid(
+      tibble::tibble(lon = 0.25, lat = 0.1, clay_pct = 20),
+      "clay_pct",
+      "bad lat"
+    ),
+    "not on"
+  )
+
+  # Missing hwsd_data.csv and missing hwsd.bil abort cleanly.
+  empty_dir <- withr::local_tempdir()
+  testthat::expect_error(
+    whep:::.read_hwsd_attributes_local(empty_dir),
+    "HWSD CSV not found"
+  )
+  testthat::expect_error(
+    whep:::.aggregate_hwsd_multi(
+      empty_dir,
+      tibble::tibble(mu_global = 1L, t_ph_h2o = 6.5),
+      target_res = 0.5
+    ),
+    "HWSD raster not found"
+  )
+})
+
+testthat::test_that("read_hwsd_topsoil_soc and mass work end-to-end offline and handle empty rasters", {
+  testthat::skip_if_not_installed("terra")
+  testthat::skip_if_not_installed("pointblank")
+
+  dir <- .write_hwsd_extract(withr::local_tempdir(), .hwsd_soc_fixture())
+  # Uniform map unit 1 everywhere on the 2x2 degree raster (16 half-degree cells).
+  .write_hwsd_raster(dir, rep(1L, 144L))
+
+  soc_m <- whep::read_hwsd_topsoil_soc(
+    hwsd_dir = dir,
+    bulk_density = "measured"
+  )
+  soc_r <- whep::read_hwsd_topsoil_soc(
+    hwsd_dir = dir,
+    bulk_density = "reference"
+  )
+  mass_m <- whep::read_hwsd_topsoil_mass(
+    hwsd_dir = dir,
+    bulk_density = "measured"
+  )
+
+  testthat::expect_equal(nrow(soc_m), 16L)
+  testthat::expect_equal(nrow(mass_m), 16L)
+  testthat::expect_true(all(soc_m$method_soc_obs == "measured"))
+  testthat::expect_true(all(soc_r$method_soc_obs == "reference"))
+  testthat::expect_true(all(mass_m$method_soil_mass == "measured"))
+  testthat::expect_equal(mass_m$soc_obs_mgc_ha, soc_m$soc_obs_mgc_ha)
+
+  expected_mass <- 0.75 * (1.30 * 30 * 100 * 0.9) + 0.25 * (1.20 * 30 * 100)
+  expected_soc <- 0.75 * (1.0 * 1.30 * 30 * 0.9) + 0.25 * (2.0 * 1.20 * 30)
+  testthat::expect_equal(
+    mass_m$soil_mass_mg_ha,
+    rep(expected_mass, 16L),
+    tolerance = 0.01
+  )
+  testthat::expect_equal(
+    mass_m$soc_obs_mgc_ha,
+    rep(expected_soc, 16L),
+    tolerance = 0.01
+  )
+  # Reference density (1.40) exceeds measured (1.30/1.20) on unit 1.
+  testthat::expect_true(all(soc_r$soc_obs_mgc_ha > soc_m$soc_obs_mgc_ha))
+
+  # Target-grid cropping returns only cells inside the padded target bbox.
+  sub_target <- tibble::tibble(lon = c(-0.25, 0.25), lat = c(-0.25, 0.25))
+  soc_sub <- whep::read_hwsd_topsoil_soc(
+    hwsd_dir = dir,
+    data = list(cell_polity = sub_target)
+  )
+  testthat::expect_equal(nrow(soc_sub), 4L)
+  testthat::expect_setequal(unique(soc_sub$lon), c(-0.25, 0.25))
+  testthat::expect_setequal(unique(soc_sub$lat), c(-0.25, 0.25))
+
+  # A raster whose map units have no matching attributes aborts and never caches.
+  cache_dir <- withr::local_tempdir()
+  withr::local_envvar(WHEP_HWSD_CACHE_DIR = cache_dir)
+  dir_empty <- .write_hwsd_extract(withr::local_tempdir(), .hwsd_soc_fixture())
+  .write_hwsd_raster(dir_empty, rep(999L, 144L))
+  testthat::expect_error(
+    whep::read_hwsd_topsoil_soc(hwsd_dir = dir_empty),
+    "produced no cells"
+  )
+  testthat::expect_length(list.files(cache_dir), 0L)
+
+  # High map-unit ID (> 500000L) exercises non-LUT match() fallback identically.
+  hi_soc <- dplyr::mutate(
+    .hwsd_soc_fixture(),
+    mu_global = .data$mu_global + 600000L
+  )
+  dir_hi <- .write_hwsd_extract(withr::local_tempdir(), hi_soc)
+  .write_hwsd_raster(dir_hi, rep(600001L, 144L))
+  soc_hi <- whep::read_hwsd_topsoil_soc(hwsd_dir = dir_hi)
+  testthat::expect_equal(soc_hi$soc_obs_mgc_ha, soc_m$soc_obs_mgc_ha)
+})
+
+testthat::test_that("HWSD resolution precedence, mocked pin errors, cache-key invariance, and gapfill edge paths hold", {
+  # Explicit data_grid short-circuits both pin and local archive.
+  classes <- whep:::.hwsd_texture_classes()
+  cnt <- tibble::tibble(lon = 0.25, lat = 0.25)
+  for (cl in classes) {
+    cnt[[paste0("n_", cl)]] <- if (cl == "loam") 5 else 0
+  }
+  state <- new.env(parent = emptyenv())
+  state$pin_calls <- 0L
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) {
+      state$pin_calls <- state$pin_calls + 1L
+      stop("pin must not be called")
+    },
+    .package = "whep"
+  )
+  out_data <- whep::read_soil_hydraulic(data = list(texture_counts = cnt))
+  testthat::expect_identical(state$pin_calls, 0L)
+  testthat::expect_equal(out_data$t_field, 0.29)
+
+  # Invalid source arg aborts; combining hwsd_dir + source = "pin" aborts.
+  testthat::expect_error(
+    whep::read_soil_hydraulic(source = "bogus"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::read_soil_drainage(hwsd_dir = "x", source = "pin"),
+    "cannot be combined"
+  )
+  testthat::expect_error(
+    whep::read_soil_texture_fao(hwsd_dir = "x", source = "pin"),
+    "cannot be combined"
+  )
+
+  # Failed pin read reports both alias and local fallback instruction.
+  withr::local_envvar(WHEP_HWSD_DIR = "")
+  testthat::expect_error(
+    whep::read_soil_hydraulic(source = "pin"),
+    "hwsd-texture-class-grid"
+  )
+  testthat::expect_error(
+    whep::read_soil_hydraulic(source = "pin"),
+    "WHEP_HWSD_DIR"
+  )
+
+  # source = "auto" with WHEP_HWSD_DIR set informs and still reads the pin.
+  withr::local_envvar(WHEP_HWSD_DIR = withr::local_tempdir())
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) cnt,
+    .package = "whep"
+  )
+  testthat::expect_message(
+    out_auto <- whep::read_soil_hydraulic(),
+    "WHEP_HWSD_DIR"
+  )
+  testthat::expect_equal(out_auto$t_field, 0.29)
+
+  # Cache key invariance to target_grid row order, duplicate coords, extra cols,
+  # and sensitivity to `reduce`.
+  bil <- .fake_hwsd()
+  tg_a <- tibble::tibble(lon = c(0.25, 0.75), lat = c(1.25, 1.75))
+  tg_b <- tibble::tibble(
+    lon = c(0.75, 0.25, 0.75),
+    lat = c(1.75, 1.25, 1.75),
+    polity_code = c("AAA", "BBB", "CCC")
+  )
+  mu_ex <- tibble::tibble(mu_global = c(1L, 2L), t_field = c(0.3, 0.4))
+  k_a <- whep:::.hwsd_cache_key(
+    bil,
+    0.5,
+    c(t_field = "t_field"),
+    tg_a,
+    mu_ex,
+    reduce = "mean"
+  )
+  k_b <- whep:::.hwsd_cache_key(
+    bil,
+    0.5,
+    c(t_field = "t_field"),
+    tg_b,
+    mu_ex,
+    reduce = "mean"
+  )
+  k_c <- whep:::.hwsd_cache_key(
+    bil,
+    0.5,
+    c(t_field = "t_field"),
+    tg_a,
+    mu_ex,
+    reduce = "counts"
+  )
+  testthat::expect_identical(k_a, k_b)
+  testthat::expect_false(identical(k_a, k_c))
+
+  # Gapfill idempotency, empty/zero-search/far-ring/duplicate-source scan parity,
+  # and restricted provenance propagation from either input.
+  soil <- tibble::tribble(
+    ~lon, ~lat, ~soil_ph,
+    0.25, 0.25, 6.2
+  )
+  cg <- tibble::tribble(
+    ~lon, ~lat,
+    0.25, 0.25,
+    0.75, 0.25,
+    7.75, 0.25
+  )
+  gf1 <- suppressMessages(whep:::.gapfill_soil(soil, cg, max_search = 20L))
+  gf2 <- suppressMessages(whep:::.gapfill_soil(gf1, cg, max_search = 20L))
+  testthat::expect_identical(gf2, gf1)
+  # Ring 15 (> 12 lattice cap) still fills via scan handoff to 6.2.
+  testthat::expect_equal(gf1$soil_ph[gf1$lon == 7.75], 6.2)
+
+  # max_search = 0L, 0 missing cells, 0 source cells, and all-NA coords.
+  fb <- c(soil_ph = 7.0)
+  testthat::expect_equal(
+    whep:::.fill_soil_cells_multi(
+      0.75,
+      0.25,
+      0.25,
+      0.25,
+      list(soil_ph = 5.5),
+      max_search = 0L,
+      fallbacks = fb
+    )$soil_ph,
+    7.0
+  )
+  testthat::expect_equal(
+    whep:::.fill_soil_cells_multi(
+      numeric(),
+      numeric(),
+      0.25,
+      0.25,
+      list(soil_ph = 5.5),
+      max_search = 10L,
+      fallbacks = fb
+    )$soil_ph,
+    numeric()
+  )
+  testthat::expect_equal(
+    whep:::.fill_soil_cells_multi(
+      0.75,
+      0.25,
+      numeric(),
+      numeric(),
+      list(soil_ph = numeric()),
+      max_search = 10L,
+      fallbacks = fb
+    )$soil_ph,
+    7.0
+  )
+  testthat::expect_equal(
+    whep:::.fill_soil_cells_multi(
+      NA_real_,
+      0.25,
+      0.25,
+      0.25,
+      list(soil_ph = 5.5),
+      max_search = 10L,
+      fallbacks = fb
+    )$soil_ph,
+    7.0
+  )
+  # Duplicate source coords trigger scan fallback cleanly.
+  dup_s <- whep:::.fill_soil_cells_multi(
+    0.75,
+    0.25,
+    c(0.25, 0.25),
+    c(0.25, 0.25),
+    list(soil_ph = c(5.0, 7.0)),
+    max_search = 5L,
+    fallbacks = fb
+  )
+  testthat::expect_equal(dup_s$soil_ph, 6.0)
+
+  # Restricted provenance propagates from country_grid or soil_grid and from
+  # texture/FAO derivation helpers.
+  cg_r <- whep::whep_carry_access(dplyr::mutate(cg, data_access = "restricted"))
+  cg_r$data_access <- NULL
+  gf_r <- suppressMessages(whep:::.gapfill_soil(soil, cg_r))
+  testthat::expect_identical(whep::whep_data_access(gf_r), "restricted")
+
+  hyd_in <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    t_field = 0.29,
+    t_wilt = 0.14,
+    porosity = 0.43
+  )
+  gfh_r <- suppressMessages(whep:::.gapfill_soil_hydraulic(hyd_in, cg_r))
+  testthat::expect_identical(whep::whep_data_access(gfh_r), "restricted")
+
+  cls_r <- whep::whep_carry_access(
+    dplyr::mutate(.class_attr_fixture(), data_access = "restricted")
+  )
+  cls_r$data_access <- NULL
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.derive_mu_texture_fao(cls_r)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.derive_dominant_texture(cls_r)),
+    "restricted"
+  )
+})
+
+testthat::test_that(".check_hwsd_grid handles negative-side tolerance and non-finite coords (H1)", {
+  # Within 1e-6 on the negative side of a 0.5-degree centre must pass.
+  near_neg <- tibble::tibble(
+    lon = c(0.25 - 1e-12, -0.25 - 1e-12),
+    lat = c(0.25 - 1e-12, -0.25 - 1e-12),
+    clay_pct = c(20, 30)
+  )
+  checked <- whep:::.check_hwsd_grid(near_neg, "clay_pct", "near_neg")
+  testthat::expect_s3_class(checked, "tbl_df")
+  testthat::expect_identical(nrow(checked), 2L)
+
+  # Outside 1e-6 on the negative side must still abort as off-grid.
+  off_neg <- tibble::tibble(lon = 0.25 - 2e-6, lat = 0.25, clay_pct = 20)
+  testthat::expect_error(
+    whep:::.check_hwsd_grid(off_neg, "clay_pct", "off_neg"),
+    "degree centres",
+    class = "rlang_error"
+  )
+
+  # NA, Inf, and NaN coordinates abort cleanly via cli, not base-R if(any(NA)).
+  for (bad_v in c(NA_real_, Inf, -Inf, NaN)) {
+    bad_lon <- tibble::tibble(lon = bad_v, lat = 0.25, clay_pct = 20)
+    bad_lat <- tibble::tibble(lon = 0.25, lat = bad_v, clay_pct = 20)
+    testthat::expect_error(
+      whep:::.check_hwsd_grid(bad_lon, "clay_pct", "bad_lon"),
+      "non-finite",
+      class = "rlang_error"
+    )
+    testthat::expect_error(
+      whep:::.check_hwsd_grid(bad_lat, "clay_pct", "bad_lat"),
+      "non-finite",
+      class = "rlang_error"
+    )
+  }
+})
+
+testthat::test_that("HWSD readers and helpers accept data.table inputs cleanly (H2)", {
+  tex_cls <- whep:::.hwsd_texture_classes()
+  tex_tbl <- tibble::tibble(lon = c(0.25, 0.75), lat = c(0.25, 0.25))
+  for (cl in tex_cls) {
+    tex_tbl[[paste0("n_", cl)]] <- if (cl == "sand") c(4, 2) else c(0, 1)
+  }
+  tex_dt <- data.table::as.data.table(tex_tbl)
+  cg_tbl <- tibble::tibble(lon = c(0.25, 0.75, 1.25), lat = c(0.25, 0.25, 0.25))
+  cg_dt <- data.table::as.data.table(cg_tbl)
+
+  hyd_tbl <- suppressMessages(whep::read_soil_hydraulic(
+    data = list(texture_counts = tex_tbl, cell_polity = cg_tbl)
+  ))
+  hyd_dt <- suppressMessages(whep::read_soil_hydraulic(
+    data = list(texture_counts = tex_dt, cell_polity = cg_dt)
+  ))
+  testthat::expect_identical(hyd_dt, hyd_tbl)
+  testthat::expect_null(attr(hyd_dt, ".internal.selfref"))
+
+  dr_cls <- whep:::.hwsd_drainage_classes()
+  dr_tbl <- tibble::tibble(lon = 0.25, lat = 0.25)
+  for (cl in dr_cls) {
+    dr_tbl[[paste0("n_", cl)]] <- if (cl == "well_drained") 5 else 0
+  }
+  dr_dt <- data.table::as.data.table(dr_tbl)
+  testthat::expect_identical(
+    whep::read_soil_drainage(data = list(drainage_counts = dr_dt)),
+    whep::read_soil_drainage(data = list(drainage_counts = dr_tbl))
+  )
+
+  fao_cls <- whep:::.hwsd_texture_fao_classes()
+  fao_tbl <- tibble::tibble(lon = 0.25, lat = 0.25)
+  for (cl in fao_cls) {
+    fao_tbl[[paste0("n_", cl)]] <- if (cl == "coarse") 5 else 0
+  }
+  fao_dt <- data.table::as.data.table(fao_tbl)
+  testthat::expect_identical(
+    whep::read_soil_texture_fao(data = list(texture_fao_counts = fao_dt)),
+    whep::read_soil_texture_fao(data = list(texture_fao_counts = fao_tbl))
+  )
+
+  ph_tbl <- tibble::tibble(lon = 0.25, lat = 0.25, soil_ph = 6.4)
+  ph_dt <- data.table::as.data.table(ph_tbl)
+  checked_dt <- whep:::.check_hwsd_grid(ph_dt, "soil_ph", "ph_dt")
+  testthat::expect_identical(checked_dt, ph_tbl)
+  testthat::expect_null(attr(checked_dt, ".internal.selfref"))
+
+  gf_tbl <- suppressMessages(whep:::.gapfill_soil(ph_tbl, cg_tbl))
+  gf_dt <- suppressMessages(whep:::.gapfill_soil(ph_dt, cg_dt))
+  testthat::expect_identical(gf_dt, gf_tbl)
+  testthat::expect_null(attr(gf_dt, ".internal.selfref"))
+
+  fake_bil <- .fake_hwsd()
+  mu_tbl <- tibble::tibble(mu_global = 1L, t_ph_h2o = 6.5)
+  testthat::expect_identical(
+    whep:::.hwsd_cache_key(
+      fake_bil,
+      0.5,
+      c(soil_ph = "t_ph_h2o"),
+      cg_dt,
+      mu_tbl
+    ),
+    whep:::.hwsd_cache_key(
+      fake_bil,
+      0.5,
+      c(soil_ph = "t_ph_h2o"),
+      cg_tbl,
+      mu_tbl
+    )
+  )
+
+  if (requireNamespace("terra", quietly = TRUE)) {
+    withr::local_envvar(WHEP_HWSD_CACHE_DIR = withr::local_tempdir())
+    rdir <- withr::local_tempdir()
+    .write_hwsd_raster(rdir, rep(1L, 144L))
+    mu_dt <- data.table::data.table(mu_global = 1L, t_ph_h2o = 6.5)
+    agg_dt <- whep:::.aggregate_hwsd_multi(
+      rdir,
+      mu_dt,
+      target_res = 0.5,
+      cols = c(soil_ph = "t_ph_h2o")
+    )
+    testthat::expect_s3_class(agg_dt, "tbl_df")
+    testthat::expect_equal(agg_dt$soil_ph, rep(6.5, 16L))
+  }
+})
+
+testthat::test_that("HWSD count helpers reject negative, Inf, and NaN pixel counts (H3)", {
+  tex_cls <- whep:::.hwsd_texture_classes()
+  mk_tex <- function(sand_v, clay_v) {
+    tbl <- tibble::tibble(lon = 0.25, lat = 0.25)
+    for (cl in tex_cls) {
+      tbl[[paste0("n_", cl)]] <- switch(cl, sand = sand_v, clay = clay_v, 0)
+    }
+    tbl
+  }
+  for (bad in list(c(10, -9), c(Inf, 0), c(-Inf, 10), c(NaN, 5))) {
+    testthat::expect_error(
+      whep:::.hydraulic_from_class_counts(mk_tex(bad[[1L]], bad[[2L]])),
+      class = "whep_hwsd_value"
+    )
+  }
+
+  dr_cls <- whep:::.hwsd_drainage_classes()
+  mk_dr <- function(v1, v2) {
+    tbl <- tibble::tibble(lon = 0.25, lat = 0.25)
+    for (cl in dr_cls) {
+      tbl[[paste0("n_", cl)]] <- switch(
+        cl,
+        well_drained = v1,
+        poorly_drained = v2,
+        0
+      )
+    }
+    tbl
+  }
+  for (bad in list(c(10, -9), c(Inf, 0), c(NaN, 5))) {
+    testthat::expect_error(
+      whep:::.modal_class_from_counts(
+        mk_dr(bad[[1L]], bad[[2L]]),
+        dr_cls,
+        "soil_drainage_class",
+        "method_soil_drainage",
+        "hwsd_v1.2_drainage_code"
+      ),
+      class = "whep_hwsd_value"
+    )
+  }
+})
+
+testthat::test_that("HWSD count-to-value readers preserve restricted provenance (H4)", {
+  mark_restricted <- function(tbl) {
+    out <- whep::whep_carry_access(
+      dplyr::mutate(tbl, data_access = "restricted")
+    )
+    out$data_access <- NULL
+    out
+  }
+
+  tex_tbl <- tibble::tibble(lon = 0.25, lat = 0.25)
+  for (cl in whep:::.hwsd_texture_classes()) {
+    tex_tbl[[paste0("n_", cl)]] <- if (cl == "sand") 4 else 0
+  }
+  tex_r <- mark_restricted(tex_tbl)
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.hydraulic_from_class_counts(tex_r)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::read_soil_hydraulic(data = list(texture_counts = tex_r))
+    ),
+    "restricted"
+  )
+
+  dr_tbl <- tibble::tibble(lon = 0.25, lat = 0.25)
+  for (cl in whep:::.hwsd_drainage_classes()) {
+    dr_tbl[[paste0("n_", cl)]] <- if (cl == "well_drained") 4 else 0
+  }
+  dr_r <- mark_restricted(dr_tbl)
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::read_soil_drainage(data = list(drainage_counts = dr_r))
+    ),
+    "restricted"
+  )
+
+  fao_tbl <- tibble::tibble(lon = 0.25, lat = 0.25)
+  for (cl in whep:::.hwsd_texture_fao_classes()) {
+    fao_tbl[[paste0("n_", cl)]] <- if (cl == "coarse") 4 else 0
+  }
+  fao_r <- mark_restricted(fao_tbl)
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::read_soil_texture_fao(data = list(texture_fao_counts = fao_r))
+    ),
+    "restricted"
+  )
+})
+
+testthat::test_that(".hwsd_agg_factor aborts cleanly on non-positive, non-finite, or overflowing ratios (H5)", {
+  bad_pairs <- list(
+    c(0.5, 0),
+    c(0.5, -0.5),
+    c(0.5, NA_real_),
+    c(0.5, NaN),
+    c(0.5, Inf),
+    c(NA_real_, 0.5),
+    c(0, 0.5),
+    c(Inf, 0.5),
+    c(1, 1e-12)
+  )
+  for (pair in bad_pairs) {
+    testthat::expect_error(
+      whep:::.hwsd_agg_factor(pair[[1L]], pair[[2L]]),
+      class = "rlang_error"
+    )
+  }
+})
+
+testthat::test_that(".hwsd_crop_to_target handles 0-row target_grid without warnings (H6)", {
+  grid <- tibble::tibble(lon = 0.25, lat = 0.25, clay_pct = 20)
+  grid_r <- whep::whep_carry_access(
+    dplyr::mutate(grid, data_access = "restricted")
+  )
+  grid_r$data_access <- NULL
+  empty_target <- tibble::tibble(lon = numeric(), lat = numeric())
+
+  cropped <- testthat::expect_no_warning(
+    whep:::.hwsd_crop_to_target(grid_r, empty_target)
+  )
+  testthat::expect_s3_class(cropped, "tbl_df")
+  testthat::expect_identical(nrow(cropped), 0L)
+  testthat::expect_identical(names(cropped), names(grid_r))
+  testthat::expect_identical(whep::whep_data_access(cropped), "restricted")
+
+  bad_inf <- tibble::tibble(lon = Inf, lat = 0.25)
+  testthat::expect_error(
+    whep:::.hwsd_crop_to_target(grid, bad_inf),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that(".fill_soil_cells_multi validates max_search and ignores NA source values (H8)", {
+  for (bad_ms in list(NA_integer_, NA_real_, Inf, -Inf, NaN, "10")) {
+    testthat::expect_error(
+      whep:::.fill_soil_cells_multi(
+        0.75,
+        0.25,
+        0.25,
+        0.25,
+        list(a = 6),
+        max_search = bad_ms,
+        fallbacks = c(a = 7)
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  # Large finite max_search > .Machine$integer.max runs cleanly without warning.
+  big_res <- testthat::expect_no_warning(
+    whep:::.fill_soil_cells_multi(
+      0.75,
+      0.25,
+      0.25,
+      0.25,
+      list(a = 6),
+      max_search = 3e9,
+      fallbacks = c(a = 7)
+    )
+  )
+  testthat::expect_equal(big_res$a, 6)
+
+  # NA source cell does not poison valid neighbor in the same ring.
+  res_one <- whep:::.fill_soil_cells_multi(
+    0.75,
+    0.25,
+    c(0.25, 1.25),
+    c(0.25, 0.25),
+    list(a = c(6, NA_real_)),
+    max_search = 10L,
+    fallbacks = c(a = 7)
+  )
+  testthat::expect_equal(res_one$a, 6)
+
+  # Multi-column: NA in column a does not exclude cell 2 from column b.
+  res_two <- whep:::.fill_soil_cells_multi(
+    0.75,
+    0.25,
+    c(0.25, 1.25),
+    c(0.25, 0.25),
+    list(a = c(6, NA_real_), b = c(1, 3)),
+    max_search = 10L,
+    fallbacks = c(a = 7, b = 9)
+  )
+  testthat::expect_equal(res_two$a, 6)
+  testthat::expect_equal(res_two$b, 2)
+
+  # All-NA source column falls back cleanly.
+  res_all_na <- whep:::.fill_soil_cells_multi(
+    0.75,
+    0.25,
+    c(0.25, 1.25),
+    c(0.25, 0.25),
+    list(a = c(NA_real_, NA_real_)),
+    max_search = 10L,
+    fallbacks = c(a = 7)
+  )
+  testthat::expect_equal(res_all_na$a, 7)
+})

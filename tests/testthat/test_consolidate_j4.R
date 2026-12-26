@@ -1288,7 +1288,7 @@ testthat::test_that("j4 helpers and diagnose_precision_pooling handle zero, NA, 
     source_col = source,
     priority = prio,
     .by = c("polity_code", "item"),
-    drop_at = list(FAOSTAT_FBS_Old_rebased = 2010L)
+    drop_at = 50L
   )
   testthat::expect_identical(nrow(d_mb$cells), 2L)
   maize_row <- dplyr::filter(d_mb$cells, .data$item == "maize")
@@ -1483,4 +1483,177 @@ testthat::test_that("diagnose_precision_pooling supports data.table, restricted 
   testthat::expect_equal(esp_m$sd_inflation_corr_vs_indep, 0.07 / 0.05)
   testthat::expect_equal(fra_m$value_priority, 200)
   testthat::expect_equal(fra_m$value_corr, 200)
+})
+
+testthat::test_that("diagnose_precision_pooling carries restricted access from source_correlation (J1)", {
+  panel <- j4_fbs_fixture()
+  prio <- j4_fbs_priority()
+
+  corr_col <- dplyr::mutate(
+    whep::default_source_correlations(),
+    data_access = "restricted"
+  )
+  d_col <- whep::diagnose_precision_pooling(
+    panel,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = "polity_code",
+    source_correlation = corr_col
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(d_col$summary),
+    "restricted"
+  )
+  testthat::expect_identical(whep::whep_data_access(d_col$cells), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(d_col$summary),
+    class = "whep_restricted_publish"
+  )
+  testthat::expect_error(
+    whep::whep_assert_publishable(d_col$cells),
+    class = "whep_restricted_publish"
+  )
+
+  # Attribute-only restricted mark on source_correlation, including 0-row panel
+  corr_attr <- whep::whep_carry_access(
+    whep::default_source_correlations(),
+    tibble::tibble(data_access = "restricted")
+  )
+  d_empty <- whep::diagnose_precision_pooling(
+    panel[0L, ],
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = "polity_code",
+    source_correlation = corr_attr
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(d_empty$summary),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(d_empty$cells),
+    "restricted"
+  )
+})
+
+testthat::test_that(".cj4_combine_log_corr handles all-non-positive values without warnings (J2)", {
+  sp <- whep:::.cj4_parse_source_corr(
+    tibble::tibble(source_a = "A", source_b = "B", rho = 0.5)
+  )
+
+  # Negative + zero: pos_scale falls back to max(abs(v)) = 10, equal sd_lin = 1
+  res_nz <- testthat::expect_no_warning(
+    whep:::.cj4_combine_log_corr(
+      v = c(-10, 0),
+      s = c(0.1, 0.1),
+      src = c("A", "B"),
+      conflict_z = 3,
+      corr_spec = sp
+    )
+  )
+  testthat::expect_true(is.finite(res_nz$value))
+  testthat::expect_true(is.finite(res_nz$sd_out))
+  testthat::expect_equal(res_nz$value, -5, tolerance = 1e-12)
+  testthat::expect_equal(
+    res_nz$sd_out,
+    (1 * sqrt((1 + 0.5) / 2)) / 5,
+    tolerance = 1e-12
+  )
+
+  # All negative values
+  res_neg <- testthat::expect_no_warning(
+    whep:::.cj4_combine_log_corr(
+      v = c(-10, -4),
+      s = c(0.1, 0.1),
+      src = c("A", "B"),
+      conflict_z = 3,
+      corr_spec = sp
+    )
+  )
+  testthat::expect_true(is.finite(res_neg$value))
+  testthat::expect_equal(res_neg$value, -7, tolerance = 1e-12)
+})
+
+testthat::test_that("diagnose_precision_pooling classifies correlated cells with commas in source names (J3)", {
+  # True positive: correlated source names contain commas
+  panel_comma <- tibble::tribble(
+    ~year, ~polity_code,    ~source, ~fao_flag, ~value,
+    2010L, "ESP-1978-2025", "A,1",   "A",       100,
+    2010L, "ESP-1978-2025", "B,2",   "A",       106,
+    2011L, "ESP-1978-2025", "A,1",   "A",       100,
+    2011L, "ESP-1978-2025", "B,2",   "A",       NA_real_,
+    2011L, "ESP-1978-2025", "C",     "A",       105
+  )
+  corr_comma <- tibble::tibble(source_a = "A,1", source_b = "B,2", rho = 0.6)
+  prio_comma <- c("A,1" = 1L, "B,2" = 2L, C = 3L)
+
+  d_comma <- whep::diagnose_precision_pooling(
+    panel_comma,
+    value_col = value,
+    source_col = source,
+    priority = prio_comma,
+    .by = "polity_code",
+    source_correlation = corr_comma
+  )
+  c2010 <- dplyr::filter(d_comma$cells, .data$year == 2010L)
+  c2011 <- dplyr::filter(d_comma$cells, .data$year == 2011L)
+  testthat::expect_true(c2010$has_correlation)
+  testthat::expect_false(c2011$has_correlation)
+  testthat::expect_identical(
+    d_comma$summary$n_correlated_cells[
+      d_comma$summary$regime == "precision_corr"
+    ],
+    1L
+  )
+
+  # False positive guard: source "A,B" + "C" must NOT match ("A", "B") pair
+  panel_fp <- tibble::tribble(
+    ~year, ~polity_code,    ~source, ~fao_flag, ~value,
+    2010L, "ESP-1978-2025", "A,B",   "A",       100,
+    2010L, "ESP-1978-2025", "C",     "A",       104
+  )
+  corr_ab <- tibble::tibble(source_a = "A", source_b = "B", rho = 0.6)
+  d_fp <- whep::diagnose_precision_pooling(
+    panel_fp,
+    value_col = value,
+    source_col = source,
+    priority = c("A,B" = 1L, C = 2L),
+    .by = "polity_code",
+    source_correlation = corr_ab
+  )
+  testthat::expect_false(d_fp$cells$has_correlation)
+  testthat::expect_identical(
+    d_fp$summary$n_correlated_cells[d_fp$summary$regime == "precision_corr"],
+    0L
+  )
+
+  # Hard-dropped (drop_at) and measure-demoted sources do not count as correlated
+  panel_drop <- tibble::tribble(
+    ~year, ~polity_code,    ~source, ~fao_flag, ~value,
+    2010L, "ESP-1978-2025", "A,1",   "A",       100,
+    2010L, "ESP-1978-2025", "C",     "A",       104,
+    2010L, "ESP-1978-2025", "B,2",   "A",       108
+  )
+  d_drop <- whep::diagnose_precision_pooling(
+    panel_drop,
+    value_col = value,
+    source_col = source,
+    priority = c("A,1" = 1L, C = 2L, "B,2" = 100L),
+    .by = "polity_code",
+    source_correlation = corr_comma
+  )
+  testthat::expect_false(d_drop$cells$has_correlation)
+
+  d_dem <- whep::diagnose_precision_pooling(
+    panel_drop,
+    value_col = value,
+    source_col = source,
+    priority = prio_comma,
+    .by = "polity_code",
+    measure = list(basis = tibble::tibble(source = "B,2")),
+    source_correlation = corr_comma
+  )
+  testthat::expect_false(d_dem$cells$has_correlation)
 })

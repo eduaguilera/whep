@@ -12,8 +12,16 @@
 # publisher-supplied checksum.
 # SHA256: 90aee535410b3e6c7e9456073564d08c6ca5e2e204632d922e571de29c5e3045.
 download_fishstat_production <- function(dest_dir, overwrite = FALSE) {
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
+  }
   output_dir <- file.path(dest_dir, "FISHSTAT_PROD")
-  if (dir.exists(output_dir) && !isTRUE(overwrite)) {
+  if (file.exists(output_dir) && !isTRUE(overwrite)) {
     cli::cli_abort(c(
       "Refusing to overwrite existing {.path {output_dir}}.",
       "i" = "Pass {.code overwrite = TRUE} to replace the extracted archive."
@@ -27,7 +35,16 @@ download_fishstat_production <- function(dest_dir, overwrite = FALSE) {
     "GlobalProduction_2026.1.0.zip"
   )
   cli::cli_alert("Downloading FAO FishStat Global Production (2026.1.0)...")
-  utils::download.file(url, archive, mode = "wb")
+  status <- utils::download.file(url, archive, mode = "wb")
+  if (
+    !identical(as.integer(status), 0L) ||
+      !file.exists(archive) ||
+      file.size(archive) <= 0
+  ) {
+    cli::cli_abort(
+      "FishStat Global Production download failed (status {.val {status}})."
+    )
+  }
   .fsp_extract_archive(
     archive = archive,
     output_dir = output_dir,
@@ -46,7 +63,7 @@ download_fishstat_production <- function(dest_dir, overwrite = FALSE) {
   expected_md5,
   overwrite = FALSE
 ) {
-  if (dir.exists(output_dir) && !isTRUE(overwrite)) {
+  if (file.exists(output_dir) && !isTRUE(overwrite)) {
     cli::cli_abort("Refusing to overwrite {.path {output_dir}}.")
   }
   actual_md5 <- unname(tools::md5sum(archive))
@@ -77,10 +94,31 @@ download_fishstat_production <- function(dest_dir, overwrite = FALSE) {
       "x" = "Missing: {.val {missing_files}}."
     ))
   }
-  if (dir.exists(output_dir) && isTRUE(overwrite)) {
-    unlink(output_dir, recursive = TRUE)
+  parent_dir <- dirname(output_dir)
+  dir.create(parent_dir, recursive = TRUE, showWarnings = FALSE)
+  staging <- tempfile("fsp-extract-", tmpdir = parent_dir)
+  dir.create(staging, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(staging, recursive = TRUE), add = TRUE)
+  utils::unzip(archive, files = required_files, exdir = staging)
+  if (!all(file.exists(file.path(staging, required_files)))) {
+    cli::cli_abort(
+      "FishStat Global Production extraction did not produce required files."
+    )
   }
-  dir.create(output_dir, recursive = TRUE)
-  utils::unzip(archive, files = required_files, exdir = output_dir)
+  if (file.exists(output_dir) && isTRUE(overwrite)) {
+    backup <- tempfile("fsp-old-", tmpdir = parent_dir)
+    if (!isTRUE(file.rename(output_dir, backup))) {
+      cli::cli_abort(
+        "Could not stage existing {.path {output_dir}} for replace."
+      )
+    }
+    if (!isTRUE(file.rename(staging, output_dir))) {
+      file.rename(backup, output_dir)
+      cli::cli_abort("Could not move FishStat data into {.path {output_dir}}.")
+    }
+    unlink(backup, recursive = TRUE)
+  } else if (!isTRUE(file.rename(staging, output_dir))) {
+    cli::cli_abort("Could not move FishStat data into {.path {output_dir}}.")
+  }
   invisible(output_dir)
 }

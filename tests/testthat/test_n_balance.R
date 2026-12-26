@@ -4357,3 +4357,1391 @@ testthat::test_that("gridded multi-year Meisinger closes balance, carries pool, 
   ))
   testthat::expect_identical(whep::whep_data_access(out_r_drv), "restricted")
 })
+
+# Offline invariants and edge-case hardening ----------------------------------
+
+.nb_inv_base_data <- function(scale = 1, years = c(2010L, 2011L)) {
+  grid <- tidyr::expand_grid(
+    lon = c(0.25, 0.75),
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = c(2511L, 3000L),
+    year = years
+  )
+  fert_weights <- tibble::tribble(
+    ~fert_type,           ~amt,
+    "bnf",                4,
+    "deposition",         2,
+    "human",              1,
+    "manure_liquid",      3,
+    "manure_solid",       8,
+    "som_mineralization", 5,
+    "synthetic",          30,
+    "recycling",          6
+  )
+  n_inputs <- tidyr::crossing(grid, fert_weights) |>
+    dplyr::mutate(
+      n_input_t = dplyr::if_else(
+        .data$item_cbs_code == 3000L & .data$fert_type == "synthetic",
+        0,
+        .data$amt *
+          dplyr::if_else(.data$lon == 0.25, 1, 1.4) *
+          dplyr::if_else(.data$year == min(years), 1, 0.8) *
+          scale
+      )
+    ) |>
+    dplyr::select(-"amt")
+  npp <- grid |>
+    dplyr::filter(.data$item_cbs_code == 2511L) |>
+    dplyr::mutate(
+      item_prod_code = "15",
+      area_ha = 25,
+      product_dm_t = 35 * scale,
+      residue_dm_t = 18 * scale,
+      root_dm_t = 9 * scale,
+      residue_soil_dm_t = 6 * scale
+    )
+  ag_land <- grid |>
+    dplyr::mutate(
+      land_use = dplyr::if_else(
+        .data$item_cbs_code == 3000L,
+        "grassland",
+        "cropland"
+      ),
+      area_ha = 25
+    )
+  res_dest <- grid |>
+    dplyr::filter(.data$item_cbs_code == 2511L) |>
+    dplyr::mutate(
+      item_prod_code = "15",
+      residue_dm_t = 18 * scale,
+      region_krausmann = "Western Europe",
+      region_un_sub = "Southern Europe"
+    )
+  intake <- tibble::tibble(
+    year = years,
+    territory = "ESP-1800-2025",
+    sub_territory = "0.25_40.25",
+    livestock_category = "Cattle_milk",
+    item_cbs_code = NA_integer_,
+    feed_quality = "grass",
+    intake_dm_t = 40 * scale
+  )
+  carbon_bal <- tidyr::expand_grid(
+    lon = c(0.25, 0.75),
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = years
+  ) |>
+    dplyr::mutate(
+      land_use = "Cropland",
+      area_ha = 25,
+      son_change_kgn_ha = -2 * scale
+    )
+  drivers <- tidyr::crossing(
+    grid,
+    fert_type = c(
+      "Excreta",
+      "Liquid",
+      "Solid",
+      "SOM",
+      "Synthetic",
+      "Human",
+      "Recycling"
+    )
+  ) |>
+    dplyr::mutate(moisture_regime = "wet")
+  leach_drv <- grid |>
+    dplyr::mutate(
+      moisture_regime = "wet",
+      climate = "ATL",
+      irrig_cat = "Rainfed",
+      land_use = dplyr::if_else(
+        .data$item_cbs_code == 3000L,
+        "Grassland",
+        "Cropland"
+      ),
+      cn_input = 15,
+      tillage = "Tillage",
+      som_share = 0.03,
+      root_depth_cm = 100,
+      soil_porosity = 0.45,
+      drainage_mm = 400
+    )
+  list(
+    n_inputs = n_inputs,
+    npp_n_input = npp,
+    ag_land_support = ag_land,
+    residue_destiny_input = res_dest,
+    livestock_intake = intake,
+    carbon_balance = carbon_bal,
+    n_balance_drivers = drivers,
+    n_balance_leaching_drivers = leach_drv
+  )
+}
+
+.nb_inv_gnm_drivers <- function(leach_drv) {
+  leach_drv |>
+    dplyr::mutate(
+      runoff_mm = 250,
+      surface_runoff_fraction = 0.2,
+      slope_m_per_km = 5,
+      temp_c_annual_mean = 12,
+      soil_field_capacity = 0.3,
+      soil_wilting_point = 0.12,
+      soil_texture_class = "medium",
+      soil_drainage_class = "well_drained",
+      soil_organic_carbon_pct = 2.0
+    )
+}
+
+.nb_inv_assert_identities <- function(out, leaching_method, gwp = "ar6") {
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_false(inherits(out, "data.table"))
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+
+  # Output aggregate identities
+  testthat::expect_equal(
+    out$n_output_residues_t,
+    out$prod_n_t + out$used_residue_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$n_output_som_t,
+    out$prod_n_t + out$som_sequestration_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$n_output_useful_t,
+    out$prod_n_t +
+      out$used_residue_n_t +
+      out$grazed_weeds_n_t +
+      out$som_sequestration_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$n_output_std_t,
+    out$prod_n_t + out$grazed_weeds_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$n_output_full_t,
+    out$prod_n_t +
+      out$used_residue_n_t +
+      out$bedding_residue_n_t +
+      out$burnt_residue_n_t +
+      out$grazed_weeds_n_t +
+      out$nh3_n_t +
+      out$som_sequestration_n_t,
+    tolerance = 1e-12
+  )
+
+  # Balance closure, surplus non-negativity, and post-cap SOM invariant
+  testthat::expect_equal(
+    out$n_balance_t,
+    out$n_input_full_t - out$n_output_full_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$surplus_t,
+    pmax(0, out$n_balance_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(out$surplus_t >= 0))
+  testthat::expect_false(any(
+    out$som_sequestration_n_t > 0 & out$n_balance_t < -1e-12
+  ))
+
+  # Leaching mass-balance conservation
+  if (leaching_method == "meisinger_drainage") {
+    testthat::expect_equal(
+      out$no3_n_t + out$denitrification_n_t + out$retained_profile_n_t,
+      out$surplus_t + out$retained_carried_in_n_t,
+      tolerance = 1e-11
+    )
+  } else if (leaching_method %in% c("ipcc_fracleach", "fracleach_surplus")) {
+    testthat::expect_equal(
+      out$no3_n_t + out$denitrification_n_t + out$retained_profile_n_t,
+      out$surplus_t,
+      tolerance = 1e-11
+    )
+  } else if (leaching_method == "image_gnm") {
+    testthat::expect_equal(
+      out$no3_n_t +
+        out$denitrification_n_t +
+        out$retained_profile_n_t +
+        pmin(out$surface_runoff_n_t, out$surplus_t),
+      out$surplus_t,
+      tolerance = 1e-11
+    )
+  }
+
+  # NUE and surplus_share formulas
+  ratio <- whep:::.nb_ratio
+  testthat::expect_equal(
+    out$surplus_share,
+    ratio(out$surplus_t, out$n_input_full_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$nue_std,
+    ratio(out$prod_n_t, out$n_input_std_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$nue_residues,
+    ratio(out$n_output_residues_t, out$n_input_std_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$nue_som,
+    ratio(out$n_output_som_t, out$n_input_full_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$nue_useful,
+    ratio(out$n_output_useful_t, out$n_input_full_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$nue_full,
+    ratio(out$n_output_full_t, out$n_input_som_t),
+    tolerance = 1e-12
+  )
+
+  # GWP formula
+  gwp_n2o <- switch(gwp, ar6 = 273, ar5 = 265, ar4 = 298)
+  testthat::expect_equal(
+    out$total_gwp_co2e_kg,
+    (out$n2o_direct_n_t +
+      out$n2o_indirect_nh3_n_t +
+      out$n2o_indirect_no3_n_t) *
+      (44 / 28) *
+      gwp_n2o *
+      1000,
+    tolerance = 1e-9
+  )
+}
+
+testthat::test_that("mass-balance and conservation invariants hold across all leaching methods and resolutions", {
+  base_d <- .nb_inv_base_data(scale = 1, years = c(2010L, 2011L))
+
+  for (lm in c(
+    "ipcc_fracleach",
+    "fracleach_surplus",
+    "meisinger_drainage",
+    "image_gnm"
+  )) {
+    d <- base_d
+    if (lm == "image_gnm") {
+      d$n_balance_leaching_drivers <- .nb_inv_gnm_drivers(
+        d$n_balance_leaching_drivers
+      )
+    }
+    m <- list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = lm,
+      regime = "none"
+    )
+    out <- whep::build_nitrogen_balance(
+      methods = m,
+      resolution = "grid",
+      data = d,
+      som_seq_allocation = "mirror_unattributed"
+    )
+    .nb_inv_assert_identities(out, lm)
+    testthat::expect_true(all(out$n_input_std_t == out$n_input_full_nosom_t))
+    testthat::expect_true(all(out$n_input_full_t >= out$n_input_full_nosom_t))
+  }
+
+  # Polity resolution with pointblank expectations
+  pol_d <- list(
+    n_inputs = dplyr::summarise(
+      base_d$n_inputs,
+      n_input_t = sum(.data$n_input_t),
+      .by = c("polity_code", "item_cbs_code", "year", "fert_type")
+    ),
+    npp_n_input = dplyr::summarise(
+      base_d$npp_n_input,
+      area_ha = sum(.data$area_ha),
+      product_dm_t = sum(.data$product_dm_t),
+      residue_dm_t = sum(.data$residue_dm_t),
+      root_dm_t = sum(.data$root_dm_t),
+      residue_soil_dm_t = sum(.data$residue_soil_dm_t),
+      .by = c("polity_code", "item_prod_code", "item_cbs_code", "year")
+    ),
+    ag_land_support = base_d$ag_land_support,
+    residue_destiny_input = dplyr::summarise(
+      base_d$residue_destiny_input,
+      residue_dm_t = sum(.data$residue_dm_t),
+      .by = c(
+        "polity_code",
+        "item_cbs_code",
+        "year",
+        "item_prod_code",
+        "region_krausmann",
+        "region_un_sub"
+      )
+    ),
+    livestock_intake = base_d$livestock_intake,
+    carbon_balance = dplyr::summarise(
+      base_d$carbon_balance,
+      area_ha = sum(.data$area_ha),
+      son_change_kgn_ha = mean(.data$son_change_kgn_ha),
+      .by = c("polity_code", "land_use", "year")
+    ),
+    n_balance_drivers = dplyr::distinct(
+      base_d$n_balance_drivers,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$year,
+      .data$fert_type,
+      .keep_all = TRUE
+    ) |>
+      dplyr::select(-"lon", -"lat"),
+    n_balance_leaching_drivers = dplyr::distinct(
+      base_d$n_balance_leaching_drivers,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$year,
+      .keep_all = TRUE
+    ) |>
+      dplyr::select(-"lon", -"lat")
+  )
+  out_pol <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "meisinger_drainage",
+      regime = "none"
+    ),
+    resolution = "polity",
+    data = pol_d,
+    gwp = "ar5",
+    som_seq_allocation = "mirror_unattributed"
+  )
+  .nb_inv_assert_identities(out_pol, "meisinger_drainage", gwp = "ar5")
+
+  # GWP standard monotonicity: AR4 (298) > AR6 (273) > AR5 (265)
+  out_ar6 <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "meisinger_drainage",
+      regime = "none"
+    ),
+    resolution = "polity",
+    data = pol_d,
+    gwp = "ar6",
+    som_seq_allocation = "mirror_unattributed"
+  )
+  out_ar4 <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "meisinger_drainage",
+      regime = "none"
+    ),
+    resolution = "polity",
+    data = pol_d,
+    gwp = "ar4",
+    som_seq_allocation = "mirror_unattributed"
+  )
+  testthat::expect_true(all(
+    out_ar4$total_gwp_co2e_kg > out_ar6$total_gwp_co2e_kg
+  ))
+  testthat::expect_true(all(
+    out_ar6$total_gwp_co2e_kg > out_pol$total_gwp_co2e_kg
+  ))
+
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_exists(
+    out_pol,
+    columns = c(
+      "polity_code",
+      "item_cbs_code",
+      "year",
+      "n_input_full_t",
+      "n_output_full_t",
+      "n_balance_t",
+      "surplus_t",
+      "total_gwp_co2e_kg"
+    )
+  )
+  pointblank::expect_col_vals_not_null(
+    out_pol,
+    columns = c("n_input_full_t", "n_output_full_t", "n_balance_t", "surplus_t")
+  )
+  pointblank::expect_col_vals_gte(out_pol, columns = "surplus_t", value = 0)
+})
+
+testthat::test_that("linear balance flows scale homogeneously while NUE ratios are scale-invariant", {
+  k <- 3.5
+  d1 <- .nb_inv_base_data(scale = 1, years = c(2010L, 2011L))
+  dk <- .nb_inv_base_data(scale = k, years = c(2010L, 2011L))
+  flow_cols <- c(
+    "n_input_full_t",
+    "n_input_full_nosom_t",
+    "n_input_std_t",
+    "n_input_som_t",
+    "n_input_for_n2o_t",
+    "prod_n_t",
+    "used_residue_n_t",
+    "bedding_residue_n_t",
+    "burnt_residue_n_t",
+    "grazed_weeds_n_t",
+    "som_sequestration_n_t",
+    "n_output_full_t",
+    "nh3_n_t",
+    "n2o_direct_n_t",
+    "no3_n_t",
+    "denitrification_n_t",
+    "retained_profile_n_t",
+    "n2o_indirect_no3_n_t",
+    "n2o_indirect_nh3_n_t",
+    "n_balance_t",
+    "surplus_t",
+    "total_gwp_co2e_kg"
+  )
+  ratio_cols <- c(
+    "surplus_share",
+    "nue_std",
+    "nue_residues",
+    "nue_som",
+    "nue_useful",
+    "nue_full"
+  )
+
+  for (lm in c("ipcc_fracleach", "fracleach_surplus", "meisinger_drainage")) {
+    m <- list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = lm,
+      regime = "none"
+    )
+    b1 <- whep::build_nitrogen_balance(
+      methods = m,
+      data = d1,
+      som_seq_allocation = "mirror_unattributed"
+    ) |>
+      dplyr::arrange(.data$lon, .data$lat, .data$item_cbs_code, .data$year)
+    bk <- whep::build_nitrogen_balance(
+      methods = m,
+      data = dk,
+      som_seq_allocation = "mirror_unattributed"
+    ) |>
+      dplyr::arrange(.data$lon, .data$lat, .data$item_cbs_code, .data$year)
+
+    for (col in flow_cols) {
+      testthat::expect_equal(
+        bk[[col]],
+        k * b1[[col]],
+        tolerance = 1e-9,
+        info = paste(lm, col)
+      )
+    }
+    for (col in ratio_cols) {
+      testthat::expect_equal(
+        bk[[col]],
+        b1[[col]],
+        tolerance = 1e-12,
+        info = paste(lm, col)
+      )
+    }
+  }
+})
+
+testthat::test_that("build_nitrogen_balance is permutation-invariant across rows and years", {
+  d_asc <- .nb_inv_base_data(scale = 1, years = c(2010L, 2011L, 2012L))
+  rev_rows <- function(tbl) {
+    if (nrow(tbl) <= 1L) {
+      return(tbl)
+    }
+    tbl[rev(seq_len(nrow(tbl))), , drop = FALSE]
+  }
+  d_rev <- lapply(d_asc, rev_rows)
+  m <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "meisinger_drainage",
+    regime = "none"
+  )
+
+  out_asc <- whep::build_nitrogen_balance(
+    methods = m,
+    data = d_asc,
+    som_seq_allocation = "mirror_unattributed"
+  ) |>
+    dplyr::arrange(
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$year
+    )
+  out_rev <- whep::build_nitrogen_balance(
+    methods = m,
+    data = d_rev,
+    som_seq_allocation = "mirror_unattributed"
+  ) |>
+    dplyr::arrange(
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$year
+    )
+
+  pool_asc <- attr(out_asc, "retained_pool") |>
+    dplyr::arrange(
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$fert_type
+    )
+  pool_rev <- attr(out_rev, "retained_pool") |>
+    dplyr::arrange(
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$fert_type
+    )
+
+  attr(out_asc, "retained_pool") <- NULL
+  attr(out_rev, "retained_pool") <- NULL
+  testthat::expect_equal(out_rev, out_asc, tolerance = 1e-12)
+  testthat::expect_equal(pool_rev, pool_asc, tolerance = 1e-12)
+})
+
+testthat::test_that("zero-input identity holds and carried pool still conserves mass at zero input", {
+  zero_d <- list(
+    n_inputs = tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      year = 2010L,
+      fert_type = "synthetic",
+      n_input_t = 0
+    ),
+    n_balance_drivers = tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      year = 2010L,
+      fert_type = "Synthetic",
+      moisture_regime = "wet"
+    ),
+    n_balance_leaching_drivers = tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      year = 2010L,
+      moisture_regime = "wet",
+      climate = "ATL",
+      irrig_cat = "Rainfed",
+      land_use = "Cropland",
+      cn_input = 15,
+      tillage = "Tillage",
+      som_share = 0.03,
+      root_depth_cm = 100,
+      soil_porosity = 0.45,
+      drainage_mm = 400
+    )
+  )
+
+  for (lm in c("ipcc_fracleach", "fracleach_surplus", "meisinger_drainage")) {
+    out <- whep::build_nitrogen_balance(
+      methods = list(
+        nh3 = "ipcc",
+        n2o = "ipcc2019",
+        n2o_indirect = "ipcc2019",
+        leaching = lm,
+        regime = "none"
+      ),
+      data = zero_d
+    )
+    testthat::expect_equal(out$n_input_full_t, 0)
+    testthat::expect_equal(out$n_output_full_t, 0)
+    testthat::expect_equal(out$n_balance_t, 0)
+    testthat::expect_equal(out$surplus_t, 0)
+    testthat::expect_equal(out$nh3_n_t, 0)
+    testthat::expect_equal(out$n2o_direct_n_t, 0)
+    testthat::expect_equal(out$no3_n_t, 0)
+    testthat::expect_equal(out$denitrification_n_t, 0)
+    testthat::expect_equal(out$retained_profile_n_t, 0)
+    testthat::expect_equal(out$total_gwp_co2e_kg, 0)
+    ratios <- c(
+      out$surplus_share,
+      out$nue_std,
+      out$nue_residues,
+      out$nue_som,
+      out$nue_useful,
+      out$nue_full
+    )
+    testthat::expect_true(all(is.na(ratios)))
+    testthat::expect_false(any(is.nan(ratios)))
+    if (lm == "meisinger_drainage") {
+      testthat::expect_identical(
+        out$method_leaching,
+        "meisinger_drainage_no_input"
+      )
+    }
+  }
+
+  # Zero current-year input with positive initial_retained_pool cascades and
+  # conserves the carried pool strictly.
+  carry_d <- zero_d
+  carry_d$initial_retained_pool <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    fert_type = "Synthetic",
+    retained_profile_n_t = 10
+  )
+  out_carry <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "meisinger_drainage",
+      regime = "none"
+    ),
+    data = carry_d
+  )
+  testthat::expect_equal(out_carry$retained_carried_in_n_t, 10)
+  testthat::expect_equal(
+    out_carry$no3_n_t +
+      out_carry$denitrification_n_t +
+      out_carry$retained_profile_n_t,
+    10,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("0-row inputs return empty schema-complete tibbles across methods and keys", {
+  base_d <- .nb_inv_base_data(scale = 1, years = 2010L)
+  empty_d <- lapply(base_d, \(tbl) tbl[0L, , drop = FALSE])
+
+  for (lm in c(
+    "ipcc_fracleach",
+    "fracleach_surplus",
+    "meisinger_drainage",
+    "image_gnm"
+  )) {
+    d <- empty_d
+    if (lm == "image_gnm") {
+      d$n_balance_leaching_drivers <- .nb_inv_gnm_drivers(
+        base_d$n_balance_leaching_drivers
+      )[0L, , drop = FALSE]
+    }
+    out <- whep::build_nitrogen_balance(
+      methods = list(
+        nh3 = "ipcc",
+        n2o = "ipcc2019",
+        n2o_indirect = "ipcc2019",
+        leaching = lm,
+        regime = "none"
+      ),
+      data = d,
+      som_seq_allocation = "mirror_unattributed"
+    )
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_equal(nrow(out), 0L)
+    testthat::expect_true(all(
+      c(
+        "lon",
+        "lat",
+        "polity_code",
+        "item_cbs_code",
+        "year",
+        "n_input_full_t",
+        "n_output_full_t",
+        "n_balance_t",
+        "surplus_t",
+        "total_gwp_co2e_kg",
+        "method_som_seq_allocation"
+      ) %in%
+        names(out)
+    ))
+  }
+
+  # 0-row native polity_code balance preserves untouched initial_retained_pool
+  pool_keep <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    fert_type = "Synthetic",
+    retained_profile_n_t = 7.5
+  )
+  empty_pool_d <- empty_d
+  empty_pool_d$initial_retained_pool <- pool_keep
+  out_ep <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "meisinger_drainage",
+      regime = "none"
+    ),
+    data = empty_pool_d
+  )
+  testthat::expect_equal(nrow(out_ep), 0L)
+  testthat::expect_equal(attr(out_ep, "retained_pool"), pool_keep)
+
+  # 0-row polity resolution (without gridded ag_land_support)
+  empty_pol <- list(
+    n_inputs = dplyr::select(empty_d$n_inputs, -"lon", -"lat"),
+    n_balance_drivers = dplyr::select(
+      empty_d$n_balance_drivers,
+      -"lon",
+      -"lat"
+    ),
+    n_balance_leaching_drivers = dplyr::select(
+      empty_d$n_balance_leaching_drivers,
+      -"lon",
+      -"lat"
+    )
+  )
+  out_pol0 <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "none"
+    ),
+    resolution = "polity",
+    data = empty_pol
+  )
+  testthat::expect_equal(nrow(out_pol0), 0L)
+  testthat::expect_false(any(c("lon", "lat") %in% names(out_pol0)))
+
+  # 0-row legacy area_code balance
+  to_area0 <- function(tbl) {
+    if ("polity_code" %in% names(tbl)) {
+      tbl |>
+        dplyr::mutate(area_code = integer()) |>
+        dplyr::select(-"polity_code")
+    } else {
+      tbl
+    }
+  }
+  empty_leg <- lapply(empty_d, to_area0)
+  out_leg0 <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "meisinger_drainage",
+      regime = "none"
+    ),
+    data = empty_leg
+  )
+  testthat::expect_equal(nrow(out_leg0), 0L)
+  testthat::expect_true("area_code" %in% names(out_leg0))
+})
+
+testthat::test_that("duplicate input rows aggregate identically without double counting", {
+  base_d <- .nb_inv_base_data(scale = 1, years = 2010L)
+  split_half <- function(tbl, col) {
+    a <- dplyr::mutate(tbl, "{col}" := .data[[col]] * 0.4)
+    b <- dplyr::mutate(tbl, "{col}" := .data[[col]] * 0.6)
+    dplyr::bind_rows(a, b)
+  }
+  dup_d <- base_d
+  dup_d$n_inputs <- split_half(base_d$n_inputs, "n_input_t")
+  dup_d$ag_land_support <- split_half(base_d$ag_land_support, "area_ha")
+  dup_d$carbon_balance <- split_half(base_d$carbon_balance, "area_ha")
+
+  m <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "meisinger_drainage",
+    regime = "none"
+  )
+  out_one <- whep::build_nitrogen_balance(
+    methods = m,
+    data = base_d,
+    som_seq_allocation = "mirror_unattributed"
+  )
+  out_dup <- whep::build_nitrogen_balance(
+    methods = m,
+    data = dup_d,
+    som_seq_allocation = "mirror_unattributed"
+  )
+  testthat::expect_equal(out_dup, out_one, tolerance = 1e-12)
+})
+
+testthat::test_that(".nb_cap_som is idempotent and .nb_ratio guards zero, negative, NA, and 0-length denominators", {
+  df <- tibble::tribble(
+    ~n_input_full_t, ~prod_n_t, ~used_residue_n_t, ~bedding_residue_n_t,
+    ~burnt_residue_n_t, ~grazed_weeds_n_t, ~nh3_n_t, ~som_sequestration_n_t,
+    10,              8,         0,                 0,
+    0,               0,         0,                 5,
+    10,              12,        0,                 0,
+    0,               0,         0,                 5,
+    20,              8,         0,                 0,
+    0,               0,         0,                 5,
+    10,              NA_real_,  0,                 0,
+    0,               0,         0,                 5,
+    10,              12,        0,                 0,
+    0,               0,         0,                 NA_real_
+  )
+  pass1 <- whep:::.nb_indicators_pass1(df)
+  cap1 <- whep:::.nb_cap_som(pass1)
+  testthat::expect_equal(
+    cap1$som_sequestration_n_t,
+    c(2, 0, 5, 5, NA_real_)
+  )
+  # Applying pass1 + cap_som a second time is strictly idempotent
+  pass1_again <- whep:::.nb_indicators_pass1(cap1)
+  cap2 <- whep:::.nb_cap_som(pass1_again)
+  testthat::expect_equal(cap2$som_sequestration_n_t, cap1$som_sequestration_n_t)
+  testthat::expect_equal(pass1_again$n_balance_t[1:3], c(0, -2, 7))
+  testthat::expect_equal(pass1_again$surplus_t[1:3], pass1$surplus_t[1:3])
+
+  # .nb_ratio edge cases
+  testthat::expect_equal(
+    whep:::.nb_ratio(c(10, 10, 10, 10), c(5, 0, -2, NA_real_)),
+    c(2, NA_real_, NA_real_, NA_real_)
+  )
+  testthat::expect_identical(
+    whep:::.nb_ratio(numeric(), numeric()),
+    numeric()
+  )
+})
+
+testthat::test_that("argument, method, wind-source, grain, drainage, and C-density guards validate inputs", {
+  # nh3_wind_source = "lpjml" with MANNER at polity resolution aborts
+  testthat::expect_error(
+    whep::build_nitrogen_balance(
+      methods = list(nh3 = "manner", nh3_wind_source = "lpjml"),
+      resolution = "polity"
+    ),
+    class = "whep_error_nh3_wind_resolution"
+  )
+
+  # Invalid method values abort
+  testthat::expect_error(whep:::.nb_methods(list(nh3_wind_source = "bogus")))
+  testthat::expect_error(whep:::.nb_methods(list(uncovered_ratio = "bogus")))
+  testthat::expect_error(whep:::.nb_methods(list(residue_anchor = "bogus")))
+  testthat::expect_error(whep:::.nb_methods(list(
+    leaching_initial_pool = "bogus"
+  )))
+  testthat::expect_error(
+    whep::build_nitrogen_balance(som_seq_allocation = "bogus")
+  )
+
+  # nh3_wind_source = "lpjml" at grid resolution stamps method_windspeed on
+  # both mixed volatile/non-volatile and 0-loss-row (BNF-only) balances
+  drv_manner <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    fert_type = c("Synthetic", "Recycling"),
+    moisture_regime = "wet",
+    manner_fertiliser = "Urea",
+    soil_ph = 7,
+    rate_kg_ha = 100,
+    rainfall_mm = 10,
+    irrigated = FALSE,
+    temp_c = 15,
+    temp_c_annual_mean = 15,
+    technique = "Broadcast",
+    system = "arable",
+    incorporation_delay_h = 24,
+    species = "cattle"
+  )
+  ldrv_w <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    moisture_regime = "wet"
+  )
+  wind_tbl <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    year = 2010L,
+    month = seq_len(12L),
+    windspeed_ms = rep(3.0, 12L)
+  )
+  out_w <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "manner",
+      nh3_wind_source = "lpjml",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "none"
+    ),
+    data = list(
+      n_inputs = tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        polity_code = "ESP-1800-2025",
+        item_cbs_code = 2511L,
+        year = 2010L,
+        fert_type = c("synthetic", "recycling"),
+        n_input_t = c(40, 10)
+      ),
+      n_balance_drivers = drv_manner,
+      n_balance_leaching_drivers = ldrv_w,
+      wind = wind_tbl
+    )
+  )
+  testthat::expect_true("method_windspeed" %in% names(out_w))
+  testthat::expect_gt(out_w$nh3_n_t, 0)
+
+  out_w_bnf <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "manner",
+      nh3_wind_source = "lpjml",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "none"
+    ),
+    data = list(
+      n_inputs = tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        polity_code = "ESP-1800-2025",
+        item_cbs_code = 2511L,
+        year = 2010L,
+        fert_type = "bnf",
+        n_input_t = 20
+      ),
+      n_balance_drivers = drv_manner[0L, , drop = FALSE],
+      n_balance_leaching_drivers = ldrv_w
+    )
+  )
+  testthat::expect_identical(out_w_bnf$method_windspeed, "lpjml_no_loss_row")
+  testthat::expect_identical(
+    out_w_bnf$method_soil_n2o,
+    "ipcc2019_no_loss_row"
+  )
+
+  # .nb_validate_input_grain missing column and NA key guards
+  testthat::expect_error(
+    whep:::.nb_validate_input_grain(
+      tibble::tibble(lon = 0.25, polity_code = "ESP-1800-2025"),
+      "grid"
+    )
+  )
+  testthat::expect_error(
+    whep:::.nb_validate_input_grain(
+      tibble::tibble(
+        lon = 0.25,
+        lat = NA_real_,
+        polity_code = "ESP-1800-2025",
+        item_cbs_code = 2511L,
+        year = 2010L
+      ),
+      "grid"
+    )
+  )
+
+  # .nb_attach_drainage length recycling and mismatch abort
+  j3 <- tibble::tibble(id = seq_len(3L))
+  testthat::expect_equal(
+    whep:::.nb_attach_drainage(j3, list(drainage_mm = 250))$drainage_mm,
+    rep(250, 3L)
+  )
+  testthat::expect_equal(
+    nrow(whep:::.nb_attach_drainage(j3[0L, ], list(drainage_mm = 250))),
+    0L
+  )
+  testthat::expect_error(
+    whep:::.nb_attach_drainage(j3, list(drainage_mm = c(100, 200)))
+  )
+
+  # .nblp_density_c_input aborts when density is present without area_ha
+  no_area <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    c_input_t = NA_real_,
+    c_input_mgc_ha = 12,
+    method_c_input = "nearest_grassland"
+  )
+  grp <- whep:::.nb_group_index(
+    no_area,
+    c("lon", "lat", "polity_code", "item_cbs_code", "year")
+  )
+  testthat::expect_error(
+    whep:::.nblp_density_c_input(no_area, grp),
+    class = "whep_n_balance_c_input"
+  )
+})
+
+testthat::test_that("data.table inputs stay unmutated and return plain tibbles with no .internal.selfref", {
+  base_d <- .nb_inv_base_data(scale = 1, years = 2010L)
+  ag_dt <- data.table::as.data.table(base_d$ag_land_support)
+  npp_dt <- data.table::as.data.table(base_d$npp_n_input)
+  cb_dt <- data.table::as.data.table(base_d$carbon_balance)
+  int_dt <- data.table::as.data.table(base_d$livestock_intake)
+
+  ag_snap <- data.table::copy(ag_dt)
+  npp_snap <- data.table::copy(npp_dt)
+  cb_snap <- data.table::copy(cb_dt)
+  int_snap <- data.table::copy(int_dt)
+
+  d <- base_d
+  d$ag_land_support <- ag_dt
+  d$npp_n_input <- npp_dt
+  d$carbon_balance <- cb_dt
+  d$livestock_intake <- int_dt
+  d$n_balance_leaching_drivers <- dplyr::bind_rows(
+    base_d$n_balance_leaching_drivers,
+    base_d$n_balance_leaching_drivers |>
+      dplyr::distinct(
+        .data$lon,
+        .data$lat,
+        .data$polity_code,
+        .data$year,
+        .keep_all = TRUE
+      ) |>
+      dplyr::mutate(item_cbs_code = NA_integer_)
+  )
+
+  out <- suppressMessages(whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "none"
+    ),
+    data = d,
+    som_seq_allocation = "legacy_na"
+  ))
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_false(inherits(out, "data.table"))
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(ag_dt, ag_snap)
+  testthat::expect_identical(npp_dt, npp_snap)
+  testthat::expect_identical(cb_dt, cb_snap)
+  testthat::expect_identical(int_dt, int_snap)
+
+  # .nb_group_index and .nb_sum_by leave non-empty data.table inputs unmutated
+  g_dt <- data.table::data.table(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    year = c(2010L, 2010L),
+    val = c(3, 7)
+  )
+  g_snap <- data.table::copy(g_dt)
+  grp <- whep:::.nb_group_index(g_dt, c("polity_code", "year"))
+  summed <- whep:::.nb_sum_by(g_dt, "val", c("polity_code", "year"))
+  testthat::expect_identical(g_dt, g_snap)
+  testthat::expect_null(attr(grp$keys, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(summed, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(summed$val, 10)
+})
+
+testthat::test_that("whep_restricted_tbl provenance propagates through mocked readers, slots, and join helpers", {
+  rtag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  base_d <- .nb_inv_base_data(scale = 1, years = 2010L)
+  m_fl <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "none"
+  )
+
+  # Every upstream data slot (even with data_access column absent, S3 mark only)
+  # propagates restricted provenance to build_nitrogen_balance() output.
+  for (slot in c(
+    "n_inputs",
+    "npp_n_input",
+    "ag_land_support",
+    "residue_destiny_input",
+    "livestock_intake",
+    "carbon_balance",
+    "n_balance_drivers",
+    "n_balance_leaching_drivers"
+  )) {
+    d <- base_d
+    d[[slot]] <- whep::whep_carry_access(d[[slot]], rtag)
+    out <- whep::build_nitrogen_balance(
+      methods = m_fl,
+      data = d,
+      som_seq_allocation = "mirror_unattributed"
+    )
+    testthat::expect_identical(
+      whep::whep_data_access(out),
+      "restricted",
+      info = slot
+    )
+    testthat::expect_error(
+      whep::whep_assert_publishable(out),
+      class = "whep_restricted_publish"
+    )
+  }
+
+  # Mocked build_n_inputs() returning restricted table (data$n_inputs = NULL)
+  r_inputs <- whep::whep_carry_access(base_d$n_inputs, rtag)
+  d_no_in <- base_d
+  d_no_in$n_inputs <- NULL
+  out_mock_in <- testthat::with_mocked_bindings(
+    whep::build_nitrogen_balance(
+      methods = m_fl,
+      data = d_no_in,
+      som_seq_allocation = "mirror_unattributed"
+    ),
+    build_n_inputs = function(resolution, polity_validity, data) r_inputs,
+    .package = "whep"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_mock_in), "restricted")
+
+  # Mocked build_n_loss_drivers() returning restricted driver table
+  shares <- base_d$n_balance_leaching_drivers |>
+    dplyr::select("lon", "lat", "polity_code", "item_cbs_code", "year") |>
+    dplyr::mutate(irrigated_area_share = 0.25, irrigated_yield_share = 0.3)
+  drv_split <- tidyr::crossing(
+    base_d$n_balance_drivers,
+    water_regime = c("rainfed", "irrigated")
+  ) |>
+    whep::whep_carry_access(rtag)
+  ldrv_split <- tidyr::crossing(
+    base_d$n_balance_leaching_drivers,
+    water_regime = c("rainfed", "irrigated")
+  )
+  d_mock_drv <- list(
+    n_inputs = base_d$n_inputs,
+    regime_shares = shares,
+    n_balance_leaching_drivers = ldrv_split
+  )
+  out_mock_drv <- testthat::with_mocked_bindings(
+    whep::build_nitrogen_balance(
+      methods = list(
+        nh3 = "ipcc",
+        n2o = "ipcc2019",
+        n2o_indirect = "ipcc2019",
+        leaching = "ipcc_fracleach",
+        regime = "area_split"
+      ),
+      data = d_mock_drv
+    ),
+    build_n_loss_drivers = function(rows, data, methods) {
+      list(
+        n_balance_drivers = drv_split,
+        n_balance_leaching_drivers = ldrv_split
+      )
+    },
+    .package = "whep"
+  )
+  testthat::expect_identical(
+    unique(out_mock_drv$method_drivers),
+    "supplied|whep_built"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_mock_drv), "restricted")
+
+  # Helper-level restricted provenance propagation (LHS and RHS, fast and slow)
+  pub_x <- tibble::tibble(k = c(1L, 2L), a = c(10, 20))
+  pub_y <- tibble::tibble(k = c(2L, 3L), b = c(30, 40))
+  res_x <- whep::whep_carry_access(pub_x, rtag)
+  res_y <- whep::whep_carry_access(pub_y, rtag)
+  res_y_dbl <- whep::whep_carry_access(
+    tibble::tibble(k = c(2, 3), b = c(30, 40)),
+    rtag
+  )
+
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nblp_nb_merge_term(res_x, pub_y, "k")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nblp_nb_merge_term(pub_x, res_y, "k")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nblp_nb_merge_term(pub_x, res_y_dbl, "k")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nblp_left_join_m2o(res_x, pub_y, "k")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nblp_left_join_m2o(pub_x, res_y, "k")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nblp_left_join_m2o(pub_x, res_y_dbl, "k")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nb_sum_by(res_x, "a", "k")),
+    "restricted"
+  )
+
+  # Boundary-1 enter/exit polity round-trip preserves restricted provenance
+  leg_r <- whep::whep_carry_access(
+    tibble::tibble(year = 2010L, area_code = 203L, v = 1),
+    rtag
+  )
+  ent_r <- whep:::.nb_enter_polity(leg_r)
+  ex_r <- whep:::.nb_exit_polity(ent_r$data, ent_r)
+  testthat::expect_identical(whep::whep_data_access(ent_r$data), "restricted")
+  testthat::expect_identical(whep::whep_data_access(ex_r), "restricted")
+})
+
+testthat::test_that("Boundary-1 polity helpers, stamp helpers, and fert_type vocabulary bridge satisfy contracts", {
+  # Legacy area_code round-trip preserves mapped, unmapped, and column position
+  leg <- tibble::tibble(
+    val = c(1, 2),
+    area_code = c(203L, 99999L),
+    year = c(2010L, 2010L)
+  )
+  ent <- whep:::.nb_enter_polity(leg)
+  testthat::expect_true(ent$legacy)
+  testthat::expect_identical(names(ent$data), c("val", "polity_code", "year"))
+  testthat::expect_identical(ent$data$polity_code[[1L]], "ESP-1800-2025")
+  ex <- whep:::.nb_exit_polity(ent$data, ent)
+  testthat::expect_identical(ex, leg)
+
+  # Native polity_code table is a no-op through exit_polity
+  nat <- tibble::tibble(polity_code = "ESP-1800-2025", year = 2010L, val = 1)
+  ent_nat <- whep:::.nb_enter_polity(nat)
+  testthat::expect_false(ent_nat$legacy)
+  testthat::expect_identical(whep:::.nb_exit_polity(ent_nat$data, ent_nat), nat)
+
+  # .nb_merge_polity_maps deduplicates and handles all-NULL
+  testthat::expect_null(whep:::.nb_merge_polity_maps(NULL, NULL))
+  m1 <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    area_code = 203L
+  )
+  m2 <- tibble::tibble(
+    year = c(2010L, 2011L),
+    polity_code = c("ESP-1800-2025", "FRA-1945-2025"),
+    area_code = c(203L, 68L)
+  )
+  merged <- whep:::.nb_merge_polity_maps(m1, NULL, m2)
+  testthat::expect_equal(nrow(merged), 2L)
+
+  # .nb_territory_to_polity handles empty, native, numeric area, and iso3c
+  testthat::expect_identical(
+    whep:::.nb_territory_to_polity(character(), integer()),
+    character()
+  )
+  testthat::expect_identical(
+    whep:::.nb_territory_to_polity(
+      c("ESP-1800-2025", "203"),
+      c(2010L, 2010L)
+    ),
+    rep("ESP-1800-2025", 2L)
+  )
+  testthat::expect_warning(
+    iso_res <- whep:::.nb_territory_to_polity("ESP", 2010L),
+    "deprecated"
+  )
+  testthat::expect_identical(iso_res, "ESP-1800-2025")
+
+  # .nb_stamp_by_group covers 0 groups, all-NA, single value, drop_empty,
+  # non-character input, and both <=30 bitmask and >30 fallback paths
+  testthat::expect_identical(
+    whep:::.nb_stamp_by_group(character(), integer(), 0L),
+    character()
+  )
+  testthat::expect_identical(
+    whep:::.nb_stamp_by_group(c(NA_character_, ""), c(1L, 2L), 2L),
+    c(NA_character_, NA_character_)
+  )
+  testthat::expect_identical(
+    whep:::.nb_stamp_by_group(c("", "a"), c(1L, 1L), 1L, drop_empty = FALSE),
+    "|a"
+  )
+  testthat::expect_identical(
+    whep:::.nb_stamp_by_group(c(2L, 1L, 2L), c(1L, 1L, 2L), 2L),
+    c("1|2", "2")
+  )
+
+  # Vocabulary bridge: bnf and deposition excluded from N2O; all 9 mapped
+  n2o_ft <- whep:::.nb_n2o_fert_types()
+  testthat::expect_false(any(c("bnf", "deposition") %in% n2o_ft))
+  testthat::expect_setequal(
+    c(n2o_ft, "bnf", "deposition"),
+    names(whep:::.nb_fert_type_map)
+  )
+  testthat::expect_false(anyNA(whep:::.nb_loss_fert_type(
+    names(whep:::.nb_fert_type_map)
+  )))
+
+  # Single-polity single-year polity_validity = "keep"/"flag"/"drop"
+  one_d <- list(
+    n_inputs = tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      year = 2010L,
+      fert_type = "synthetic",
+      n_input_t = 25
+    ),
+    n_balance_drivers = tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      year = 2010L,
+      fert_type = "Synthetic",
+      moisture_regime = "wet"
+    ),
+    n_balance_leaching_drivers = tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      year = 2010L,
+      moisture_regime = "wet"
+    )
+  )
+  m_one <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "none"
+  )
+  out_keep <- whep::build_nitrogen_balance(
+    methods = m_one,
+    resolution = "polity",
+    polity_validity = "keep",
+    data = one_d
+  )
+  out_flag <- whep::build_nitrogen_balance(
+    methods = m_one,
+    resolution = "polity",
+    polity_validity = "flag",
+    data = one_d
+  )
+  out_drop <- whep::build_nitrogen_balance(
+    methods = m_one,
+    resolution = "polity",
+    polity_validity = "drop",
+    data = one_d
+  )
+  testthat::expect_equal(nrow(out_keep), 1L)
+  testthat::expect_false("reporting_polity_out_of_span" %in% names(out_keep))
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(out_flag))
+  testthat::expect_false(out_flag$reporting_polity_out_of_span)
+  testthat::expect_equal(nrow(out_drop), 1L)
+})

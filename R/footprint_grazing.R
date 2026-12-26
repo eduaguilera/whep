@@ -78,6 +78,30 @@ allocate_grazing_to_products <- function(
   grazer_intake <- .grazing_norm_table(grazer_intake)
   livestock_production <- .grazing_norm_table(livestock_production)
 
+  .grazing_require_inputs(grass_land, grazer_intake, livestock_production)
+
+  land_by_animal <- .grazing_land_to_animal(grass_land, grazer_intake)
+  weights <- .grazing_output_weights(livestock_production, products)
+  out <- .grazing_land_to_products(land_by_animal, weights)
+  cols <- as.list(out)
+  cols$method_allocation <- rep(products, nrow(out))
+  tibble::new_tibble(cols, nrow = nrow(out)) |>
+    whep_carry_access(grass_land, grazer_intake, livestock_production)
+}
+
+.grazing_validate_year <- function(year) {
+  .validate_year(year)
+  if (!is.finite(year)) {
+    cli::cli_abort("{.arg year} must be a single finite number.")
+  }
+  invisible(NULL)
+}
+
+.grazing_require_inputs <- function(
+  grass_land,
+  grazer_intake,
+  livestock_production
+) {
   .require_cols(grass_land, c("year", "polity_code", "value"), "grass_land")
   .require_cols(
     grazer_intake,
@@ -89,14 +113,33 @@ allocate_grazing_to_products <- function(
     c("year", "polity_code", "live_anim_code", "item_cbs_code", "value"),
     "livestock_production"
   )
+  .grazing_check_finite(grass_land, "grass_land")
+  .grazing_check_finite(grazer_intake, "grazer_intake")
+  .grazing_check_finite(livestock_production, "livestock_production")
+  invisible(NULL)
+}
 
-  land_by_animal <- .grazing_land_to_animal(grass_land, grazer_intake)
-  weights <- .grazing_output_weights(livestock_production, products)
-  out <- .grazing_land_to_products(land_by_animal, weights)
-  cols <- as.list(out)
-  cols$method_allocation <- rep(products, nrow(out))
-  tibble::new_tibble(cols, nrow = nrow(out)) |>
-    whep_carry_access(grass_land, grazer_intake, livestock_production)
+.grazing_check_finite <- function(df, arg) {
+  if (nrow(df) > 0L && any(is.infinite(df[["value"]]))) {
+    cli::cli_abort(
+      "{.arg {arg}} column {.field value} must not contain infinite values.",
+      class = "whep_grazing_nonfinite"
+    )
+  }
+  invisible(NULL)
+}
+
+.grazing_filter_year <- function(df, year) {
+  if (!is.data.frame(df) || !rlang::has_name(df, "year") || nrow(df) == 0L) {
+    return(df)
+  }
+  yr <- .subset2(df, "year")
+  keep <- !is.na(yr) & yr == year
+  if (all(keep)) {
+    return(df)
+  }
+  out <- tibble::as_tibble(df)[keep, , drop = FALSE]
+  whep_carry_access(out, df)
 }
 
 .grazing_norm_table <- function(df) {
@@ -172,7 +215,7 @@ build_grazing_feed_footprint <- function(
   if (isTRUE(example)) {
     return(.ex_grazing_feed_footprint())
   }
-  .validate_year(year)
+  .grazing_validate_year(year)
 
   grass_land <- (data$grass_land %||% .grazing_grass_land(year)) |>
     .grazing_norm_table()
@@ -181,6 +224,10 @@ build_grazing_feed_footprint <- function(
     .grazing_norm_table()
   production <- (data$livestock_production %||% .grazing_production(year)) |>
     .grazing_norm_table()
+  .grazing_require_inputs(grass_land, grazer_intake, production)
+  grass_land <- .grazing_filter_year(grass_land, year)
+  grazer_intake <- .grazing_filter_year(grazer_intake, year)
+  production <- .grazing_filter_year(production, year)
   .warn_unattributed_land(grass_land, grazer_intake)
 
   extension <- allocate_grazing_to_products(
@@ -198,7 +245,7 @@ build_grazing_feed_footprint <- function(
   )
   prod_sub <- prod_dt[item_cbs_code %in% out_items]
   prod_agg <- prod_sub[,
-    .(value = sum(value)),
+    .(value = sum(value, na.rm = TRUE)),
     by = c("year", "polity_code", "item_cbs_code")
   ]
   prod_wide <- tibble::new_tibble(
@@ -211,6 +258,7 @@ build_grazing_feed_footprint <- function(
   ) |>
     whep_carry_access(production)
   trade <- data$trade %||% .grazing_meat_trade(year, out_items)
+  trade <- .grazing_filter_year(trade, year)
 
   compute_footprint_balance(prod_wide, trade, extension) |>
     dplyr::mutate(method = "grazing_feed_allocation") |>
@@ -616,9 +664,10 @@ build_grazing_feed_footprint <- function(
   if (lost <= 0) {
     return(invisible(NULL))
   }
+  areas <- length(unique(dropped$polity_code))
   cli::cli_warn(c(
     "!" = "{round(100 * lost / total, 1)}% of grazing land is in
-      {nrow(dropped)} countr{?y/ies} with no grazer intake and cannot be
+      {areas} countr{?y/ies} with no grazer intake and cannot be
       attributed to meat or dairy.",
     "i" = "These areas have grassland but no grazing-animal feed intake to
       hand the land forward to."

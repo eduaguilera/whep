@@ -5983,3 +5983,2692 @@ test_that(".read_int_yields fast-paths post-1961 windows without reading pin", {
   expect_equal(seen$called, 1L)
   expect_equal(nrow(pre), 1L)
 })
+
+# -- Offline invariant and edge-case hardening --------------------------------
+
+test_that("production equals yield times area or herd across core pipeline stages", {
+  pr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod,                          ~item_prod_code, ~unit,   ~value, ~source,        ~fao_flag,
+    2010L, "ESP-1975-2025", "Wheat",                             "15",            "ha",    200,    "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Wheat",                             "15",            "t",     640,    "FAOSTAT_prod", "A",
+    2011L, "ESP-1975-2025", "Wheat",                             "15",            "ha",    250,    "FAOSTAT_prod", "A",
+    2011L, "ESP-1975-2025", "Wheat",                             "15",            "t",     NA,     "FAOSTAT_prod", NA_character_,
+    2010L, "ESP-1975-2025", "Ducks",                             "1068",          "LU",    10,     "FAOSTAT_prod", NA_character_,
+    2010L, "ESP-1975-2025", "Ducks",                             "1068",          "heads", 1000,   "FAOSTAT_prod", NA_character_,
+    2010L, "ESP-1975-2025", "Meat of ducks, fresh or chilled",   "1069",          "t",     25,     "FAOSTAT_prod", "A",
+    2011L, "ESP-1975-2025", "Ducks",                             "1068",          "LU",    12,     "FAOSTAT_prod", NA_character_,
+    2011L, "ESP-1975-2025", "Ducks",                             "1068",          "heads", 1200,   "FAOSTAT_prod", NA_character_,
+    2011L, "ESP-1975-2025", "Meat of ducks, fresh or chilled",   "1069",          "t",     36,     "FAOSTAT_prod", "A"
+  )
+  empty_cbs <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = numeric(0L),
+    item_cbs = character(0L),
+    t_cbs = numeric(0L)
+  )
+
+  y_out <- suppressMessages(whep:::.compute_yields(pr, empty_cbs)) |>
+    dplyr::mutate(area = "Spain")
+  expect_true(all(y_out$t2 > 0))
+  expect_true(all(y_out$fu2 > 0))
+  expect_true(all(y_out$yield > 0))
+  expect_equal(y_out$t2, y_out$fu2 * y_out$yield, tolerance = 1e-12)
+
+  asm <- suppressMessages(whep:::.assemble_production_raw(y_out))
+  expect_true(all(asm$value > 0))
+
+  wheat_w <- asm |>
+    dplyr::filter(.data$item_prod_code == "15") |>
+    dplyr::select("year", "unit", "value") |>
+    tidyr::pivot_wider(names_from = "unit", values_from = "value")
+  expect_equal(wheat_w$tonnes, wheat_w$ha * wheat_w$t_ha, tolerance = 1e-12)
+  expect_equal(wheat_w$tonnes[wheat_w$year == 2011L], 250 * (640 / 200))
+
+  duck_w <- asm |>
+    dplyr::filter(.data$item_prod_code == "1069") |>
+    dplyr::select("year", "unit", "value") |>
+    tidyr::pivot_wider(names_from = "unit", values_from = "value")
+  duck_st <- asm |>
+    dplyr::filter(.data$item_prod_code == "1068") |>
+    dplyr::select("year", "unit", "value") |>
+    tidyr::pivot_wider(names_from = "unit", values_from = "value")
+  duck_all <- dplyr::left_join(duck_w, duck_st, by = "year")
+  expect_equal(
+    duck_all$tonnes,
+    duck_all$heads * duck_all$t_head,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    duck_all$tonnes,
+    duck_all$LU * duck_all$t_LU,
+    tolerance = 1e-12
+  )
+
+  # Tea (/ 4.37 for year > 1990) and paddy rice (* extraction rate) preserve
+  # tonnes == ha * t_ha because both tonnes and t_ha scale while ha does not.
+  tea_rice <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~polity_code,    ~item_prod,   ~item_prod_code, ~item_cbs,            ~item_cbs_code, ~live_anim,    ~live_anim_code, ~unit,    ~value, ~source,             ~fao_flag,
+    1990L, "Spain", 203L,       "ESP-1975-2025", "Tea leaves", "667",           "Tea (including mate)", 2635L,        NA_character_, NA_character_,   "ha",     100,    "FAOSTAT_prod",      "A",
+    1990L, "Spain", 203L,       "ESP-1975-2025", "Tea leaves", "667",           "Tea (including mate)", 2635L,        NA_character_, NA_character_,   "tonnes", 437,    "FAOSTAT_prod",      "A",
+    1990L, "Spain", 203L,       "ESP-1975-2025", "Tea leaves", "667",           "Tea (including mate)", 2635L,        NA_character_, NA_character_,   "t_ha",   4.37,   "FAOSTAT_prod",      NA_character_,
+    1991L, "Spain", 203L,       "ESP-1975-2025", "Tea leaves", "667",           "Tea (including mate)", 2635L,        NA_character_, NA_character_,   "ha",     100,    "FAOSTAT_prod",      "A",
+    1991L, "Spain", 203L,       "ESP-1975-2025", "Tea leaves", "667",           "Tea (including mate)", 2635L,        NA_character_, NA_character_,   "tonnes", 437,    "FAOSTAT_prod",      "A",
+    1991L, "Spain", 203L,       "ESP-1975-2025", "Tea leaves", "667",           "Tea (including mate)", 2635L,        NA_character_, NA_character_,   "t_ha",   4.37,   "FAOSTAT_prod",      NA_character_,
+    2010L, "Spain", 203L,       "ESP-1975-2025", "Rice",       "27",            "Rice and products",  2807L,          NA_character_, NA_character_,   "ha",     50,     "FAOSTAT_prod",      "A",
+    2010L, "Spain", 203L,       "ESP-1975-2025", "Rice",       "27",            "Rice and products",  2807L,          NA_character_, NA_character_,   "tonnes", 300,    "FAOSTAT_prod",      "A",
+    2010L, "Spain", 203L,       "ESP-1975-2025", "Rice",       "27",            "Rice and products",  2807L,          NA_character_, NA_character_,   "t_ha",   6,      "FAOSTAT_prod",      NA_character_,
+    2011L, "Spain", 203L,       "ESP-1975-2025", "Rice",       "27",            "Rice and products",  2807L,          NA_character_, NA_character_,   "tonnes", 200,    "imputed_cbs_ratio", NA_character_
+  )
+  fixed <- suppressMessages(whep:::.fix_production(tea_rice))
+  rate <- whep:::.rice_milled_extraction_rate()
+
+  tea_w <- fixed |>
+    dplyr::filter(.data$item_prod == "Tea leaves") |>
+    dplyr::select("year", "unit", "value") |>
+    tidyr::pivot_wider(names_from = "unit", values_from = "value")
+  expect_equal(tea_w$tonnes, tea_w$ha * tea_w$t_ha, tolerance = 1e-12)
+  expect_equal(tea_w$tonnes[tea_w$year == 1990L], 437)
+  expect_equal(tea_w$tonnes[tea_w$year == 1991L], 100)
+  expect_equal(tea_w$ha, c(100, 100))
+
+  rice_2010 <- fixed |>
+    dplyr::filter(.data$item_prod_code == "27", .data$year == 2010L) |>
+    dplyr::select("unit", "value") |>
+    tidyr::pivot_wider(names_from = "unit", values_from = "value")
+  expect_equal(rice_2010$ha, 50)
+  expect_equal(rice_2010$tonnes, 300 * rate)
+  expect_equal(rice_2010$t_ha, 6 * rate)
+  expect_equal(
+    rice_2010$tonnes,
+    rice_2010$ha * rice_2010$t_ha,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    fixed$value[fixed$item_prod_code == "27" & fixed$year == 2011L],
+    200
+  )
+})
+
+test_that("livestock unit conversions and slaughter share conservation hold", {
+  # 1000 An -> * 1000 vs An -> * 1 exactness in .combine_livestock()
+  an_sub <- whep::animals_codes |>
+    dplyr::filter(.data$item_cbs_code %in% c(960, 961, 1068))
+  fc_k <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element, ~unit,     ~value,
+    2010L, "ESP-1975-2025", "1068",          "Stocks", "1000 An", 2.5,
+    2010L, "ESP-1975-2025", "866",           "Stocks", "An",      1000
+  )
+  fc_an <- dplyr::mutate(
+    fc_k,
+    value = dplyr::if_else(
+      .data$unit == "1000 An",
+      .data$value * 1000,
+      .data$value
+    ),
+    unit = "An"
+  )
+  st_sub <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_cbs,           ~value,
+    2010L, "ESP-1975-2025", 960,            "Cattle, dairy",     300,
+    2010L, "ESP-1975-2025", 961,            "Cattle, non-dairy", 700,
+    2010L, "ESP-1975-2025", 1068,           "Ducks",             2500
+  )
+  comb_k <- whep:::.combine_livestock(fc_k, st_sub, an_sub)
+  comb_an <- whep:::.combine_livestock(fc_an, st_sub, an_sub)
+  expect_identical(comb_k, comb_an)
+  expect_equal(
+    comb_k$value[comb_k$item_cbs_code == 1068],
+    2500
+  )
+  expect_equal(
+    sum(comb_k$value[comb_k$item_cbs_code %in% c(960, 961)]),
+    1000
+  )
+
+  # .finalise_livestock() exact LU == heads * LU_head and source mapping
+  raw_liv <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_cbs,           ~value, ~source_value,
+    2010L, "ESP-1975-2025", 960,            "Cattle, dairy",     300,    "Original",
+    2010L, "ESP-1975-2025", 961,            "Cattle, non-dairy", 700,    "Linear interpolation",
+    2010L, "ESP-1975-2025", 1068,           "Ducks",             2500,   "SSM_peer"
+  )
+  fin_liv <- whep:::.finalise_livestock(
+    raw_liv,
+    whep::animals_codes,
+    whep::liv_lu_coefs
+  )
+  lu_ref <- whep::animals_codes |>
+    dplyr::distinct(.data$item_cbs, .data$Animal_class) |>
+    dplyr::left_join(whep::liv_lu_coefs, by = "Animal_class")
+  fin_w <- fin_liv |>
+    dplyr::select("item_prod", "unit", "value", "source") |>
+    tidyr::pivot_wider(names_from = "unit", values_from = "value") |>
+    dplyr::left_join(lu_ref, by = c("item_prod" = "item_cbs"))
+  expect_equal(fin_w$LU, fin_w$heads * fin_w$LU_head, tolerance = 1e-12)
+  expect_true(all(fin_w$LU >= 0 & fin_w$heads >= 0))
+  expect_identical(
+    fin_w$source[fin_w$item_prod == "Cattle, dairy"],
+    "FAOSTAT_prod"
+  )
+  expect_identical(
+    fin_w$source[fin_w$item_prod == "Cattle, non-dairy"],
+    "fill_linear"
+  )
+  expect_identical(
+    fin_w$source[fin_w$item_prod == "Ducks"],
+    "SSM_peer_stock"
+  )
+
+  # .build_livestock_slaughter(): 1000 An scaling, non-split preservation, and
+  # 100% conservation across split sub-items in observed + carried-forward years
+  fc_sl <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~item_prod_code, ~element,                       ~unit,     ~value,
+    2010L, "Spain", "ESP-1975-2025", "867",           "Producing Animals/Slaughtered", "1000 An", 4,
+    2010L, "Spain", "ESP-1975-2025", "1069",          "Producing Animals/Slaughtered", "An",      750,
+    2011L, "Spain", "ESP-1975-2025", "867",           "Producing Animals/Slaughtered", "1000 An", 5
+  )
+  sl_out <- suppressMessages(
+    whep:::.build_livestock_slaughter(fc_sl, fao_stocks = st_sub)
+  )
+  expect_true(all(sl_out$unit == "slaughtered_heads"))
+  expect_true(all(sl_out$value > 0))
+  expect_equal(
+    sl_out$value[sl_out$year == 2010L & sl_out$item_cbs_code == 1068],
+    750
+  )
+  expect_equal(
+    sum(sl_out$value[
+      sl_out$year == 2010L & sl_out$item_cbs_code %in% c(960, 961)
+    ]),
+    4000
+  )
+  expect_equal(
+    sum(sl_out$value[
+      sl_out$year == 2011L & sl_out$item_cbs_code %in% c(960, 961)
+    ]),
+    5000
+  )
+
+  # .add_game_meat() exact factors: LU == 3 * t, heads == 0.3 * t, no fao_flag
+  gm_in <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1975-2025",
+    item_prod = "Game meat",
+    item_prod_code = "1163",
+    unit = "t",
+    value = 40,
+    source = "FAOSTAT_prod",
+    fao_flag = "A"
+  )
+  gm_out <- whep:::.add_game_meat(gm_in)
+  expect_equal(gm_out$value[gm_out$unit == "LU"], 120)
+  expect_equal(gm_out$value[gm_out$unit == "heads"], 12)
+  expect_true(all(gm_out$item_prod_code[gm_out$unit != "t"] == "1190"))
+  expect_true(all(is.na(gm_out$fao_flag[gm_out$unit != "t"])))
+})
+
+test_that("fodder DM yield, EU AgriDB scaling, and area conservation hold", {
+  # DM yield aggregation: exact yield_dm = dm * 4 / ha and ignores non-ha/t units
+  wheat_bio <- whep::items_prod_full |>
+    dplyr::filter(.data$item_prod_code == "15") |>
+    dplyr::left_join(whep::biomass_coefs, by = "Name_biomass") |>
+    dplyr::pull(.data$Product_kgDM_kgFM)
+  fcl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,   ~value,
+    2010L, "ESP-1975-2025", "15",            "ha",    100,
+    2010L, "ESP-1975-2025", "15",            "t",     300,
+    2010L, "ESP-1975-2025", "866",           "heads", 9999,
+    2011L, "ESP-1975-2025", "15",            "ha",    120,
+    2011L, "ESP-1975-2025", "15",            "t",     360,
+    2012L, "ESP-1975-2025", "15",            "ha",    120,
+    2012L, "ESP-1975-2025", "15",            "t",     360,
+    2013L, "ESP-1975-2025", "15",            "ha",    120,
+    2013L, "ESP-1975-2025", "15",            "t",     360
+  )
+  dm_y <- whep:::.compute_dm_yield(
+    fcl,
+    whep::items_prod_full,
+    whep::biomass_coefs
+  )
+  expect_equal(dm_y$dm[dm_y$year == 2010L], 300 * wheat_bio, tolerance = 1e-12)
+  expect_equal(
+    dm_y$yield_dm,
+    dm_y$dm * 4 / dm_y$ha,
+    tolerance = 1e-12
+  )
+
+  # EU AgriDB Mha -> ha (* 1e6) and 100% area conservation across items sharing
+  # "Other root crops n.e.c." under both fodder_split = "fao_mix" and "equal".
+  i_fod <- tibble::tribble(
+    ~year, ~polity_code,    ~area,   ~item_prod,          ~item_prod_code, ~element,     ~unit, ~value,
+    2010L, "ESP-1975-2025", "Spain", "Turnips for fodder", "646",          "production", "t",   300,
+    2010L, "ESP-1975-2025", "Spain", "Beets for fodder",   "647",          "production", "t",   900,
+    2013L, "ESP-1975-2025", "Spain", "Turnips for fodder", "646",          "production", "t",   999999
+  )
+  eu_fod <- tibble::tribble(
+    ~year, ~polity_code,    ~area,   ~Name_Eurostat,          ~Label, ~Unit, ~value,
+    2010L, "ESP-1975-2025", "Spain", "Other root crops n.e.c.", "Area", "Mha", 0.002
+  )
+  for (split_mode in c("fao_mix", "equal")) {
+    out_f <- whep:::.combine_fodder(
+      i_fod,
+      eu_fod,
+      dm_y,
+      whep::items_prod_full,
+      whep::biomass_coefs,
+      fodder_split = split_mode
+    )
+    ha_2010 <- out_f |>
+      dplyr::filter(.data$year == 2010L, .data$unit == "ha") |>
+      dplyr::pull(.data$value)
+    expect_equal(sum(ha_2010), 2000, tolerance = 1e-9)
+    expect_true(all(out_f$value > 0))
+    # Year 2013 bad FAO row (999999 t) must be excluded.
+    expect_false(any(out_f$year == 2013L))
+  }
+
+  # .build_fodder() offline end-to-end with mocked readers trims to `years`
+  # and satisfies exact t = ha * yield_dm / Product_kgDM_kgFM.
+  testthat::local_mocked_bindings(
+    .read_fodder_old = function(years = NULL) {
+      tibble::tribble(
+        ~year, ~polity_code,    ~area,   ~item_prod,                 ~item_prod_code, ~element,     ~unit, ~value,
+        2010L, "ESP-1975-2025", "Spain", "Forage and silage, maize", "636",           "production", "t",   1000,
+        2011L, "ESP-1975-2025", "Spain", "Forage and silage, maize", "636",           "production", "t",   1200,
+        2013L, "ESP-1975-2025", "Spain", "Forage and silage, maize", "636",           "production", "t",   999999
+      )
+    },
+    .read_fodder_euadb = function(years = NULL) {
+      tibble::tibble(
+        year = integer(0L),
+        polity_code = character(0L),
+        area = character(0L),
+        area_code = integer(0L),
+        Name_Eurostat = character(0L),
+        Label = character(0L),
+        Unit = character(0L),
+        value = numeric(0L)
+      )
+    },
+    .package = "whep"
+  )
+  bf_out <- suppressMessages(whep:::.build_fodder(fcl, years = 2010L:2011L))
+  expect_setequal(unique(bf_out$year), c(2010L, 2011L))
+  bf_w <- bf_out |>
+    dplyr::select("year", "unit", "value") |>
+    tidyr::pivot_wider(names_from = "unit", values_from = "value") |>
+    dplyr::left_join(dplyr::select(dm_y, "year", "yield_dm"), by = "year")
+  maize_bio <- whep::items_prod_full |>
+    dplyr::filter(.data$item_prod_code == "636") |>
+    dplyr::left_join(whep::biomass_coefs, by = "Name_biomass") |>
+    dplyr::pull(.data$Product_kgDM_kgFM)
+  expect_equal(
+    bf_w$t,
+    bf_w$ha * bf_w$yield_dm / maize_bio,
+    tolerance = 1e-10
+  )
+})
+
+test_that("land wide aggregation, grassland conversion, and collapse repair invariants hold", {
+  land <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~Land_Use, ~Area_Mha,
+    2010L, "Spain", "ESP-1975-2025", "c3ann",   1.5,
+    2010L, "Spain", "ESP-1975-2025", "c3per",   0.5,
+    2010L, "Spain", "ESP-1975-2025", "c4ann",   0.25,
+    2010L, "Spain", "ESP-1975-2025", "c4per",   0.1,
+    2010L, "Spain", "ESP-1975-2025", "c3nfx",   0.15,
+    2010L, "Spain", "ESP-1975-2025", "pastr",   2.0,
+    2010L, "Spain", "ESP-1975-2025", "range",   3.5,
+    2010L, "Spain", "ESP-1975-2025", "primf",   9.0,
+    2010L, "Spain", "ESP-1975-2025", "urban",   1.0,
+    2011L, "Spain", "ESP-1975-2025", "pastr",   2.2,
+    2011L, "Spain", "ESP-1975-2025", "range",   3.3
+  )
+  lw <- whep:::.land_wide_from_areas(land, area_key = "polity_code")
+  expect_equal(lw$Cropland[lw$year == 2010L], 2.5)
+  expect_equal(lw$Pasture[lw$year == 2010L], 5.5)
+  expect_equal(lw$agriland, lw$Cropland + lw$Pasture, tolerance = 1e-12)
+
+  # Missing Cropland or missing Pasture zero-fills cleanly.
+  lw_crop_only <- whep:::.land_wide_from_areas(
+    dplyr::filter(land, .data$Land_Use == "c3ann"),
+    area_key = "polity_code"
+  )
+  expect_equal(lw_crop_only$Pasture, 0)
+  expect_equal(lw_crop_only$agriland, lw_crop_only$Cropland)
+
+  lw_past_only <- whep:::.land_wide_from_areas(
+    dplyr::filter(land, .data$Land_Use == "pastr"),
+    area_key = "polity_code"
+  )
+  expect_true(all(lw_past_only$Cropland == 0))
+  expect_equal(lw_past_only$agriland, lw_past_only$Pasture)
+
+  # .build_grassland(): exact Mha * 1e6, codes 3001/3002/3000, held_years tagging
+  attr(land, "held_years") <- 2011L
+  gr <- suppressMessages(whep:::.build_grassland(land))
+  expect_true(all(gr$unit == "ha"))
+  expect_true(all(gr$item_cbs_code == 3000L))
+  expect_equal(
+    gr$value[gr$year == 2010L & gr$item_prod_code == "3001"],
+    2.0e6
+  )
+  expect_equal(
+    gr$value[gr$year == 2010L & gr$item_prod_code == "3002"],
+    3.5e6
+  )
+  expect_true(all(gr$source[gr$year == 2010L] == "LUH2_grassland"))
+  expect_true(all(gr$source[gr$year == 2011L] == "LUH2_grassland_held"))
+
+  # Cropland-only input returns empty grassland tibble with valid schema.
+  gr_empty <- suppressMessages(
+    whep:::.build_grassland(dplyr::filter(land, .data$Land_Use == "c3ann"))
+  )
+  expect_equal(nrow(gr_empty), 0L)
+  expect_true(all(
+    c("year", "polity_code", "item_prod_code", "value", "unit") %in%
+      names(gr_empty)
+  ))
+
+  # .fix_luh2_crop_collapse(): repairs isolated dip to exact adjacent mean and
+  # leaves healthy series and non-crop rows untouched.
+  col_df <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~Land_Use, ~Area_Mha,
+    1950L, "Spain", "ESP-1939-1975", "c3ann",   8.0,
+    1950L, "Spain", "ESP-1939-1975", "pastr",   5.0,
+    1951L, "Spain", "ESP-1939-1975", "c3ann",   0.01,
+    1951L, "Spain", "ESP-1939-1975", "pastr",   0.01,
+    1952L, "Spain", "ESP-1939-1975", "c3ann",   12.0,
+    1952L, "Spain", "ESP-1939-1975", "pastr",   5.0
+  )
+  repaired <- suppressMessages(whep:::.fix_luh2_crop_collapse(col_df))
+  expect_equal(
+    repaired$Area_Mha[repaired$year == 1951L & repaired$Land_Use == "c3ann"],
+    10.0
+  )
+  expect_equal(
+    repaired$Area_Mha[repaired$year == 1951L & repaired$Land_Use == "pastr"],
+    0.01
+  )
+  healthy <- dplyr::mutate(
+    col_df,
+    Area_Mha = ifelse(.data$year == 1951L, 9.0, .data$Area_Mha)
+  )
+  expect_identical(whep:::.fix_luh2_crop_collapse(healthy), healthy)
+})
+
+test_that("pre-1961 and post-1961 splicing conserves anchors, ratios, and bridge spans", {
+  # .historical_bridge_years(), .yield_chain_years(), .trim_yield_chain()
+  expect_identical(whep:::.historical_bridge_years(integer(0L)), integer(0L))
+  expect_identical(whep:::.historical_bridge_years(2010L:2012L), 2010L:2012L)
+  expect_identical(
+    whep:::.historical_bridge_years(c(1958L, 2010L)),
+    c(1958L, 1959L, 1960L, 1961L, 2010L)
+  )
+  expect_identical(whep:::.yield_chain_years(1990L, 2010L), 1850L:2023L)
+  expect_identical(whep:::.yield_chain_years(1840L, 2030L), 1840L:2030L)
+
+  tb_y <- tibble::tibble(year = 2008L:2012L, value = seq_len(5L))
+  dt_y <- data.table::as.data.table(tb_y)
+  expect_s3_class(
+    whep:::.trim_yield_chain(tb_y, 2008L:2012L, 2010L:2011L),
+    "tbl_df"
+  )
+  expect_true(
+    data.table::is.data.table(
+      whep:::.trim_yield_chain(dt_y, 2008L:2012L, 2010L:2011L)
+    )
+  )
+
+  # .extend_historical() under "legacy": exact proxy ratios pre-1962, post-1961
+  # rows untouched verbatim, livestock yields flat, historical anchor preserved.
+  pr2 <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~item_prod, ~item_prod_code, ~item_cbs,           ~item_cbs_code, ~live_anim,    ~live_anim_code, ~unit,    ~value, ~source,
+    1961L, "Spain", "ESP-1939-1975", "Wheat",    "15",            "Wheat and products", 2511L,         NA_character_, NA_character_,   "ha",     100,    "FAOSTAT_prod",
+    1961L, "Spain", "ESP-1939-1975", "Wheat",    "15",            "Wheat and products", 2511L,         NA_character_, NA_character_,   "tonnes", 200,    "FAOSTAT_prod",
+    1962L, "Spain", "ESP-1939-1975", "Wheat",    "15",            "Wheat and products", 2511L,         NA_character_, NA_character_,   "ha",     130,    "FAOSTAT_prod",
+    1962L, "Spain", "ESP-1939-1975", "Wheat",    "15",            "Wheat and products", 2511L,         NA_character_, NA_character_,   "tonnes", 299,    "FAOSTAT_prod",
+    1961L, "Spain", "ESP-1939-1975", "Cattle",   "960",           "Cattle, dairy",      960L,          NA_character_, NA_character_,   "heads",  500,    "FAOSTAT_prod",
+    1961L, "Spain", "ESP-1939-1975", "Milk",     "882",           "Milk",               2848L,         "Cattle",      "960",           "t_head", 2.5,    "FAOSTAT_prod"
+  )
+  la <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~Land_Use, ~Area_Mha,
+    1959L, "Spain", "ESP-1939-1975", "c3ann",   5,
+    1959L, "Spain", "ESP-1939-1975", "pastr",   5,
+    1960L, "Spain", "ESP-1939-1975", "c3ann",   8,
+    1960L, "Spain", "ESP-1939-1975", "pastr",   7,
+    1961L, "Spain", "ESP-1939-1975", "c3ann",   10,
+    1961L, "Spain", "ESP-1939-1975", "pastr",   10
+  )
+  ext <- suppressMessages(
+    whep:::.extend_historical(
+      pr2,
+      tibble::tibble(year = 1959L:1962L),
+      la,
+      backcast_method = "legacy"
+    )
+  )
+  # Cropland ratio: 1960 = 100 * (8 / 10) = 80, 1959 = 100 * (5 / 10) = 50
+  expect_equal(
+    ext$value[
+      ext$year == 1960L & ext$item_prod_code == "15" & ext$unit == "ha"
+    ],
+    80,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    ext$value[
+      ext$year == 1959L & ext$item_prod_code == "15" & ext$unit == "ha"
+    ],
+    50,
+    tolerance = 1e-12
+  )
+  # Agriland ratio: 1960 = 500 * (15 / 20) = 375, 1959 = 500 * (10 / 20) = 250
+  expect_equal(
+    ext$value[
+      ext$year == 1960L & ext$item_prod_code == "960" & ext$unit == "heads"
+    ],
+    375,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    ext$value[
+      ext$year == 1959L & ext$item_prod_code == "960" & ext$unit == "heads"
+    ],
+    250,
+    tolerance = 1e-12
+  )
+  # Livestock yield stays flat pre-1961 with fill_linear_historical
+  milk_pre <- dplyr::filter(
+    ext,
+    .data$item_prod_code == "882",
+    .data$year < 1961L
+  )
+  expect_equal(milk_pre$value, c(2.5, 2.5))
+  expect_true(all(milk_pre$source == "fill_linear_historical"))
+  # Post-1961 values untouched
+  expect_equal(
+    ext$value[
+      ext$year == 1962L & ext$item_prod_code == "15" & ext$unit == "tonnes"
+    ],
+    299
+  )
+
+  # .add_historical_yields() enforces tonnes == ha * t_ha across 1959-1962
+  iy <- data.table::data.table(
+    year = c(1959, 1960, 1961),
+    polity_code = rep("ESP-1939-1975", 3L),
+    item_prod_code = rep("15", 3L),
+    yield = c(1.0, 1.5, 2.0),
+    yield_spike_replaced = c(FALSE, FALSE, FALSE)
+  )
+  wide_y <- suppressMessages(whep:::.add_historical_yields(ext, iy))
+  w_wheat <- wide_y[wide_y$item_prod_code == "15", ]
+  expect_equal(w_wheat$tonnes, w_wheat$ha * w_wheat$t_ha, tolerance = 1e-12)
+  expect_equal(w_wheat$t_ha[w_wheat$year == 1960L], 1.5, tolerance = 1e-12)
+  expect_equal(w_wheat$t_ha[w_wheat$year == 1959L], 1.0, tolerance = 1e-12)
+  expect_equal(w_wheat$tonnes[w_wheat$year == 1962L], 299)
+})
+
+test_that("scoped .compute_yields matches unscoped across crops, doubles, livestock, and CBS", {
+  pr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod,                        ~item_prod_code, ~unit,   ~value, ~source,        ~fao_flag,
+    2005L, "ESP-1975-2025", "Wheat",                           "15",            "ha",    100,    "FAOSTAT_prod", "A",
+    2005L, "ESP-1975-2025", "Wheat",                           "15",            "t",     200,    "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Wheat",                           "15",            "ha",    NA,     "FAOSTAT_prod", NA_character_,
+    2010L, "ESP-1975-2025", "Wheat",                           "15",            "t",     NA,     "FAOSTAT_prod", NA_character_,
+    2015L, "ESP-1975-2025", "Wheat",                           "15",            "ha",    100,    "FAOSTAT_prod", "A",
+    2015L, "ESP-1975-2025", "Wheat",                           "15",            "t",     400,    "FAOSTAT_prod", "A",
+    2005L, "ESP-1975-2025", "Linseed",                         "333",           "ha",    50,     "FAOSTAT_prod", "A",
+    2005L, "ESP-1975-2025", "Linseed",                         "333",           "t",     100,    "FAOSTAT_prod", "A",
+    2005L, "ESP-1975-2025", "Flax, raw or retted",             "771",           "ha",    50,     "FAOSTAT_prod", "A",
+    2005L, "ESP-1975-2025", "Flax, raw or retted",             "771",           "t",     25,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Linseed",                         "333",           "ha",    60,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Linseed",                         "333",           "t",     120,    "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Flax, raw or retted",             "771",           "ha",    60,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Flax, raw or retted",             "771",           "t",     30,     "FAOSTAT_prod", "A",
+    2005L, "FRA-1945-2025", "Ducks",                           "1068",          "LU",    20,     "FAOSTAT_prod", NA_character_,
+    2005L, "FRA-1945-2025", "Meat of ducks, fresh or chilled", "1069",          "t",     40,     "FAOSTAT_prod", "A",
+    2010L, "FRA-1945-2025", "Ducks",                           "1068",          "LU",    25,     "FAOSTAT_prod", NA_character_,
+    2015L, "FRA-1945-2025", "Ducks",                           "1068",          "LU",    30,     "FAOSTAT_prod", NA_character_,
+    2015L, "FRA-1945-2025", "Meat of ducks, fresh or chilled", "1069",          "t",     90,     "FAOSTAT_prod", "A"
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_cbs,            ~t_cbs,
+    2005L, "ESP-1975-2025", 2511,           "Wheat and products", 400,
+    2010L, "ESP-1975-2025", 2511,           "Wheat and products", 500,
+    2015L, "ESP-1975-2025", 2511,           "Wheat and products", 800
+  )
+
+  y_full <- suppressMessages(whep:::.compute_yields(pr, cbs)) |>
+    dplyr::filter(.data$year %in% 2009L:2011L)
+  y_scoped <- suppressMessages(
+    whep:::.compute_yields(pr, cbs, target_years = 2009L:2011L)
+  )
+  expect_identical(y_scoped, y_full)
+
+  # Off-window CBS anchor (ratio 0.5) imputes Wheat 2010 as 500 * 0.5 = 250 t
+  w2010 <- dplyr::filter(
+    y_scoped,
+    .data$year == 2010L,
+    .data$item_prod_code == "15"
+  )
+  expect_equal(w2010$t2, 250, tolerance = 1e-12)
+  expect_equal(w2010$source, "imputed_cbs_ratio")
+  expect_equal(w2010$fu2, 250 / 3, tolerance = 1e-12)
+
+  # Non-overlapping target_years returns 0 rows cleanly.
+  y_none <- suppressMessages(
+    whep:::.compute_yields(pr, cbs, target_years = 2020L:2022L)
+  )
+  expect_equal(nrow(y_none), 0L)
+})
+
+test_that("source rank order, idempotency, and dissolved-country boundaries hold", {
+  ordered_srcs <- c(
+    "FAOSTAT_prod",
+    "EuropeAgriDB",
+    "historical_mitchell",
+    "imputed_yield",
+    "imputed_cbs_ratio",
+    "DM_yield_estimate_carried_forward",
+    "fill_linear",
+    "fill_linear_historical",
+    "LUH2_cropland",
+    "LUH2_agriland",
+    "LUH2_grassland",
+    "Estimated",
+    "some_unlisted_source"
+  )
+  ranks <- whep:::.prod_source_rank(ordered_srcs)
+  expect_identical(ranks, seq_along(ordered_srcs))
+  expect_identical(
+    whep:::.prod_source_rank(paste0(ordered_srcs, ":yield_spike_replaced")),
+    ranks
+  )
+  expect_identical(whep:::.prod_source_rank(character(0L)), integer(0L))
+  expect_identical(whep:::.prod_source_rank(NA_character_), 13L)
+  expect_identical(
+    whep:::.prod_source_rank(c(
+      "SSM_peer_stock",
+      "SSM_proxy_stock",
+      "SSM_local_stock"
+    )),
+    c(7L, 7L, 7L)
+  )
+  expect_identical(
+    whep:::.prod_source_rank(c(
+      "LUH2_SSM_cropland",
+      "LUH2_polity_SSM_cropland"
+    )),
+    c(9L, 9L)
+  )
+  expect_identical(
+    whep:::.prod_source_rank(c(
+      "LUH2_SSM_agriland",
+      "LUH2_polity_SSM_agriland",
+      "SSM_pop"
+    )),
+    c(10L, 10L, 10L)
+  )
+
+  # Idempotency of .dedup_production(), .round_reproducible(),
+  # .strip_int_yield_spike_tag(), and .prod_ensure_polity()
+  dd_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value, ~source,
+    2010L, "ESP-1975-2025", "15",            "tonnes", 200,    "Estimated",
+    2010L, "ESP-1975-2025", "15",            "tonnes", 300,    "FAOSTAT_prod",
+    2010L, "ESP-1975-2025", "27",            "tonnes", 50,     "LUH2_cropland"
+  )
+  dd1 <- whep:::.dedup_production(dd_in)
+  dd2 <- whep:::.dedup_production(dd1)
+  expect_identical(dd2, dd1)
+  expect_equal(dd1$value[dd1$item_prod_code == "15"], 300)
+
+  nums <- c(0, -0, 1.234567891234, -987654321.123, NA_real_, NaN, Inf, -Inf)
+  r1 <- whep:::.round_reproducible(nums)
+  r2 <- whep:::.round_reproducible(r1)
+  expect_identical(r2, r1)
+  expect_identical(whep:::.round_reproducible(numeric(0L)), numeric(0L))
+
+  tags <- c(
+    "LUH2_cropland:yield_spike_replaced",
+    "FAOSTAT_prod",
+    NA_character_
+  )
+  s1 <- whep:::.strip_int_yield_spike_tag(tags)
+  expect_identical(whep:::.strip_int_yield_spike_tag(s1), s1)
+  expect_identical(s1, c("LUH2_cropland", "FAOSTAT_prod", NA_character_))
+  expect_identical(
+    whep:::.strip_int_yield_spike_tag(character(0L)),
+    character(0L)
+  )
+
+  ep_in <- tibble::tibble(year = 2010L, area_code = 203L, value = 10)
+  ep1 <- whep:::.prod_ensure_polity(ep_in)
+  expect_identical(whep:::.prod_ensure_polity(ep1), ep1)
+
+  # Exhaustive exact boundary years + idempotency for .filter_dissolved_countries()
+  diss <- tibble::tribble(
+    ~polity_code,    ~year, ~expect_keep,
+    "F51-1947-1993", 1992L, TRUE,
+    "F51-1947-1993", 1993L, FALSE,
+    "CZE-1993-2025", 1992L, FALSE,
+    "CZE-1993-2025", 1993L, TRUE,
+    "SVK-1993-2025", 1992L, FALSE,
+    "SVK-1993-2025", 1993L, TRUE,
+    "LTU-1991-2025", 1991L, FALSE,
+    "LTU-1991-2025", 1992L, TRUE,
+    "LVA-1991-2025", 1991L, FALSE,
+    "LVA-1991-2025", 1992L, TRUE,
+    "EST-1991-2025", 1991L, FALSE,
+    "EST-1991-2025", 1992L, TRUE,
+    "SVN-1992-2025", 1991L, FALSE,
+    "SVN-1992-2025", 1992L, TRUE,
+    "HRV-1992-2025", 1991L, FALSE,
+    "HRV-1992-2025", 1992L, TRUE,
+    "BLX-1850-1999", 1999L, TRUE,
+    "BLX-1850-1999", 2000L, FALSE,
+    "BEL-1831-2025", 1999L, FALSE,
+    "BEL-1831-2025", 2000L, TRUE,
+    "LUX-1839-2025", 1999L, FALSE,
+    "LUX-1839-2025", 2000L, TRUE,
+    "ESP-1975-2025", 1991L, TRUE
+  )
+  f1 <- suppressMessages(whep:::.filter_dissolved_countries(diss))
+  f2 <- suppressMessages(whep:::.filter_dissolved_countries(f1))
+  expect_identical(f2, f1)
+  expect_identical(f1, dplyr::filter(diss, .data$expect_keep))
+})
+
+test_that("row-order invariance holds across aggregation and reconciliation helpers", {
+  canon <- function(df, cols) {
+    dplyr::arrange(tibble::as_tibble(df), dplyr::across(dplyr::all_of(cols)))
+  }
+
+  # DM yield aggregation
+  fcl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "ESP-1975-2025", "15",            "ha",  100,
+    2010L, "ESP-1975-2025", "15",            "t",   300,
+    2011L, "ESP-1975-2025", "15",            "ha",  120,
+    2011L, "ESP-1975-2025", "15",            "t",   390,
+    2010L, "FRA-1945-2025", "15",            "ha",  200,
+    2010L, "FRA-1945-2025", "15",            "t",   700
+  )
+  rev_fcl <- fcl[rev(seq_len(nrow(fcl))), ]
+  dm_a <- whep:::.compute_dm_yield(
+    fcl,
+    whep::items_prod_full,
+    whep::biomass_coefs
+  )
+  dm_b <- whep:::.compute_dm_yield(
+    rev_fcl,
+    whep::items_prod_full,
+    whep::biomass_coefs
+  )
+  expect_equal(
+    canon(dm_a, c("year", "polity_code")),
+    canon(dm_b, c("year", "polity_code"))
+  )
+
+  # Fodder combination
+  i_fod <- tibble::tribble(
+    ~year, ~polity_code,    ~area,    ~item_prod,                 ~item_prod_code, ~element,     ~unit, ~value,
+    2010L, "ESP-1975-2025", "Spain",  "Forage and silage, maize", "636",           "production", "t",   1000,
+    2011L, "ESP-1975-2025", "Spain",  "Forage and silage, maize", "636",           "production", "t",   1200,
+    2010L, "FRA-1945-2025", "France", "Forage and silage, maize", "636",           "production", "t",   2000
+  )
+  eu_empty <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    area = character(0L),
+    Name_Eurostat = character(0L),
+    Label = character(0L),
+    Unit = character(0L),
+    value = numeric(0L)
+  )
+  cf_a <- whep:::.combine_fodder(
+    i_fod,
+    eu_empty,
+    dm_a,
+    whep::items_prod_full,
+    whep::biomass_coefs
+  )
+  cf_b <- whep:::.combine_fodder(
+    i_fod[rev(seq_len(nrow(i_fod))), ],
+    eu_empty,
+    dm_b,
+    whep::items_prod_full,
+    whep::biomass_coefs
+  )
+  fod_keys <- c("year", "polity_code", "item_prod_code", "unit")
+  expect_equal(canon(cf_a, fod_keys), canon(cf_b, fod_keys))
+
+  # Livestock stock-share splitting and combination
+  an_sub <- whep::animals_codes |>
+    dplyr::filter(.data$item_cbs_code %in% c(960, 961))
+  fc_l <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element, ~unit, ~value,
+    2010L, "ESP-1975-2025", "866",           "Stocks", "An",  1000,
+    2011L, "ESP-1975-2025", "866",           "Stocks", "An",  1200,
+    2010L, "FRA-1945-2025", "866",           "Stocks", "An",  2000
+  )
+  st_l <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_cbs,           ~value,
+    2010L, "ESP-1975-2025", 960,            "Cattle, dairy",     300,
+    2010L, "ESP-1975-2025", 961,            "Cattle, non-dairy", 700,
+    2010L, "FRA-1945-2025", 960,            "Cattle, dairy",     800,
+    2010L, "FRA-1945-2025", 961,            "Cattle, non-dairy", 1200
+  )
+  cl_a <- whep:::.combine_livestock(fc_l, st_l, an_sub)
+  cl_b <- whep:::.combine_livestock(
+    fc_l[rev(seq_len(nrow(fc_l))), ],
+    st_l[rev(seq_len(nrow(st_l))), ],
+    an_sub
+  )
+  liv_keys <- c("year", "polity_code", "item_cbs_code")
+  expect_equal(canon(cl_a, liv_keys), canon(cl_b, liv_keys))
+
+  # Primary combination and yield calculation
+  pr_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod, ~item_prod_code, ~unit, ~value, ~source,        ~fao_flag,
+    2010L, "ESP-1975-2025", "Wheat",    "15",            "ha",  100,    "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Wheat",    "15",            "t",   300,    "FAOSTAT_prod", "A",
+    2011L, "ESP-1975-2025", "Wheat",    "15",            "ha",  110,    "FAOSTAT_prod", "A",
+    2010L, "FRA-1945-2025", "Wheat",    "15",            "ha",  200,    "FAOSTAT_prod", "A",
+    2010L, "FRA-1945-2025", "Wheat",    "15",            "t",   700,    "FAOSTAT_prod", "A"
+  )
+  empty_cbs <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = numeric(0L),
+    item_cbs = character(0L),
+    t_cbs = numeric(0L)
+  )
+  cpr_a <- suppressMessages(whep:::.combine_primary_raw(pr_in, pr_in[0L, ]))
+  cpr_b <- suppressMessages(
+    whep:::.combine_primary_raw(pr_in[rev(seq_len(nrow(pr_in))), ], pr_in[0L, ])
+  )
+  cpr_keys <- c("year", "polity_code", "item_prod_code", "unit")
+  expect_equal(canon(cpr_a, cpr_keys), canon(cpr_b, cpr_keys))
+
+  cy_a <- suppressMessages(whep:::.compute_yields(cpr_a, empty_cbs))
+  cy_b <- suppressMessages(whep:::.compute_yields(cpr_b, empty_cbs))
+  expect_equal(canon(cy_a, cpr_keys), canon(cy_b, cpr_keys))
+
+  # Land wide aggregation and grassland build
+  land <- tibble::tribble(
+    ~year, ~area,    ~polity_code,    ~Land_Use, ~Area_Mha,
+    2010L, "Spain",  "ESP-1975-2025", "c3ann",   2.0,
+    2010L, "Spain",  "ESP-1975-2025", "pastr",   1.5,
+    2010L, "Spain",  "ESP-1975-2025", "range",   3.0,
+    2010L, "France", "FRA-1945-2025", "c3ann",   4.0,
+    2010L, "France", "FRA-1945-2025", "pastr",   2.5
+  )
+  rev_land <- land[rev(seq_len(nrow(land))), ]
+  expect_equal(
+    canon(whep:::.land_wide_from_areas(land), c("year", "polity_code")),
+    canon(whep:::.land_wide_from_areas(rev_land), c("year", "polity_code"))
+  )
+  expect_equal(
+    canon(
+      suppressMessages(whep:::.build_grassland(land)),
+      c("year", "polity_code", "item_prod_code")
+    ),
+    canon(
+      suppressMessages(whep:::.build_grassland(rev_land)),
+      c("year", "polity_code", "item_prod_code")
+    )
+  )
+
+  # .dedup_production() with strictly ranked competing sources
+  dd <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value, ~source,
+    2010L, "ESP-1975-2025", "15",            "tonnes", 100,    "Estimated",
+    2010L, "ESP-1975-2025", "15",            "tonnes", 300,    "FAOSTAT_prod",
+    2010L, "FRA-1945-2025", "15",            "tonnes", 200,    "LUH2_cropland",
+    2010L, "FRA-1945-2025", "15",            "tonnes", 250,    "imputed_yield"
+  )
+  expect_equal(
+    canon(whep:::.dedup_production(dd), cpr_keys),
+    canon(whep:::.dedup_production(dd[rev(seq_len(nrow(dd))), ]), cpr_keys)
+  )
+
+  # International yield window median and flag folding lookup
+  iy_dt <- data.table::data.table(
+    polity_code = rep("ESP-1939-1975", 5L),
+    item_prod_code = rep("15", 5L),
+    year = c(1950L, 1951L, 1952L, 1953L, 1954L),
+    yield = c(1.0, 1.2, 20.0, 1.1, 1.3)
+  )
+  ord_rev <- rev(seq_len(nrow(iy_dt)))
+  med_fwd <- whep:::.int_yield_window_median(iy_dt)
+  med_rev <- whep:::.int_yield_window_median(iy_dt[ord_rev])
+  expect_equal(rev(med_rev), med_fwd)
+
+  fl_in <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~item_prod, ~item_prod_code, ~item_cbs,           ~item_cbs_code, ~live_anim,    ~live_anim_code, ~unit,    ~fao_flag,
+    2010L, "Spain", "ESP-1975-2025", "Wheat",    "15",            "Wheat and products", 2511L,         NA_character_, NA_character_,   "tonnes", "A",
+    2010L, "Spain", "ESP-1975-2025", "Wheat",    "15",            "Wheat and products", 2511L,         NA_character_, NA_character_,   "tonnes", "A",
+    2011L, "Spain", "ESP-1975-2025", "Wheat",    "15",            "Wheat and products", 2511L,         NA_character_, NA_character_,   "tonnes", "A",
+    2011L, "Spain", "ESP-1975-2025", "Wheat",    "15",            "Wheat and products", 2511L,         NA_character_, NA_character_,   "tonnes", "E"
+  )
+  fl_keys <- c("year", "polity_code", "item_prod_code", "unit")
+  expect_equal(
+    canon(whep:::.production_flag_lookup(fl_in), fl_keys),
+    canon(
+      whep:::.production_flag_lookup(fl_in[rev(seq_len(nrow(fl_in))), ]),
+      fl_keys
+    )
+  )
+})
+
+test_that("0-row, single-row, single-year, and NA/NaN/Inf edge cases behave cleanly", {
+  empty_raw <- tibble::tibble(
+    year = integer(0L),
+    area = character(0L),
+    area_code = integer(0L),
+    item_prod = character(0L),
+    item_prod_code = character(0L),
+    item_cbs = character(0L),
+    item_cbs_code = integer(0L),
+    live_anim = character(0L),
+    live_anim_code = character(0L),
+    unit = character(0L),
+    value = numeric(0L),
+    source = character(0L),
+    fao_flag = character(0L)
+  )
+  out0 <- suppressMessages(whep::build_primary_production(
+    .raw_data = empty_raw
+  ))
+  expect_s3_class(out0, "tbl_df")
+  expect_equal(nrow(out0), 0L)
+  expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "area_code",
+      "item_prod_code",
+      "item_cbs_code",
+      "unit",
+      "value",
+      "source",
+      "fao_flag"
+    ) %in%
+      names(out0)
+  ))
+
+  out0_dup <- suppressMessages(
+    whep::build_primary_production(
+      .raw_data = empty_raw,
+      show_duplicates = TRUE
+    )
+  )
+  expect_equal(nrow(out0_dup), 0L)
+
+  expect_equal(nrow(suppressMessages(whep:::.fix_production(empty_raw))), 0L)
+  expect_equal(
+    nrow(suppressMessages(whep:::.qc_production(empty_raw, smooth = TRUE))),
+    0L
+  )
+  expect_equal(nrow(whep:::.dedup_production(empty_raw)), 0L)
+  expect_equal(
+    nrow(suppressMessages(whep:::.show_prod_duplicates(empty_raw))),
+    0L
+  )
+
+  # 0-row fodder, livestock, slaughter, land, grassland, and historical helpers
+  empty_fcl <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_prod_code = character(0L),
+    unit = character(0L),
+    value = numeric(0L)
+  )
+  dm0 <- whep:::.compute_dm_yield(
+    empty_fcl,
+    whep::items_prod_full,
+    whep::biomass_coefs
+  )
+  expect_equal(nrow(dm0), 0L)
+
+  i_fod0 <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    area = character(0L),
+    item_prod = character(0L),
+    item_prod_code = character(0L),
+    element = character(0L),
+    unit = character(0L),
+    value = numeric(0L)
+  )
+  eu0 <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    area = character(0L),
+    Name_Eurostat = character(0L),
+    Label = character(0L),
+    Unit = character(0L),
+    value = numeric(0L)
+  )
+  expect_equal(
+    nrow(whep:::.combine_fodder(
+      i_fod0,
+      eu0,
+      dm0,
+      whep::items_prod_full,
+      whep::biomass_coefs
+    )),
+    0L
+  )
+
+  an1 <- dplyr::filter(whep::animals_codes, .data$item_cbs_code == 1068)
+  fc0 <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_prod_code = character(0L),
+    element = character(0L),
+    unit = character(0L),
+    value = numeric(0L)
+  )
+  st0 <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = numeric(0L),
+    item_cbs = character(0L),
+    value = numeric(0L)
+  )
+  cl0 <- whep:::.combine_livestock(fc0, st0, an1)
+  expect_equal(nrow(cl0), 0L)
+  expect_equal(
+    nrow(whep:::.finalise_livestock(cl0, an1, whep::liv_lu_coefs)),
+    0L
+  )
+  expect_equal(nrow(whep:::.drop_unreported_stock_tail(cl0)), 0L)
+  expect_equal(
+    nrow(whep:::.split_stock_share(tibble::tibble(
+      year = integer(0L),
+      polity_code = character(0L),
+      item_prod_code = character(0L),
+      value = numeric(0L),
+      value_st = numeric(0L)
+    ))),
+    0L
+  )
+  expect_equal(
+    nrow(whep:::.read_slaughter_raw(
+      dplyr::mutate(fc0, area = character(0L)),
+      whep:::.build_slaughter_map()
+    )),
+    0L
+  )
+  expect_equal(nrow(whep:::.compute_stock_shares(st0)), 0L)
+  expect_equal(
+    nrow(whep:::.carry_forward_shares(
+      tibble::tibble(
+        year = integer(0L),
+        polity_code = character(0L),
+        Item_Code = numeric(0L),
+        item_cbs_code = numeric(0L),
+        share = numeric(0L)
+      ),
+      2010L:2012L
+    )),
+    0L
+  )
+
+  la0 <- tibble::tibble(
+    year = integer(0L),
+    area = character(0L),
+    polity_code = character(0L),
+    Land_Use = character(0L),
+    Area_Mha = numeric(0L)
+  )
+  expect_equal(nrow(whep:::.land_wide_from_areas(la0)), 0L)
+  expect_equal(nrow(suppressMessages(whep:::.build_grassland(la0))), 0L)
+  expect_equal(nrow(whep:::.fix_luh2_crop_collapse(la0)), 0L)
+  expect_equal(
+    nrow(suppressMessages(whep:::.extend_historical(
+      empty_raw,
+      tibble::tibble(year = 1950L:1961L),
+      la0,
+      backcast_method = "legacy"
+    ))),
+    0L
+  )
+  expect_equal(
+    nrow(suppressMessages(whep:::.extend_historical(
+      empty_raw,
+      tibble::tibble(year = 1950L:1961L),
+      la0,
+      backcast_method = "ssm_proxy"
+    ))),
+    0L
+  )
+  expect_equal(nrow(whep:::.prepare_historical_production(NULL, 1950L)), 0L)
+  expect_equal(
+    nrow(whep:::.prepare_historical_production(empty_raw, 1950L)),
+    0L
+  )
+
+  # Single-row / single-year build_primary_production with and without unc
+  one_row <- tibble::tibble(
+    year = 2010L,
+    area = "Spain",
+    area_code = 203L,
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511L,
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    unit = "tonnes",
+    value = 300,
+    source = "FAOSTAT_prod",
+    fao_flag = "A"
+  )
+  one_out <- suppressMessages(whep::build_primary_production(
+    .raw_data = one_row
+  ))
+  expect_equal(nrow(one_out), 1L)
+  expect_equal(one_out$value, 300)
+  expect_identical(one_out$polity_code, "ESP-1800-2025")
+
+  one_unc <- suppressMessages(
+    whep::build_primary_production(
+      .raw_data = one_row,
+      include_uncertainty = TRUE
+    )
+  )
+  expect_equal(nrow(one_unc), 1L)
+  expect_true(one_unc$value_lower <= one_unc$value)
+  expect_true(one_unc$value <= one_unc$value_upper)
+  expect_gte(one_unc$value_sd_log, 0)
+
+  # Scalar & small-helper edge cases
+  expect_identical(
+    whep:::.prod_resolve_polity_vec(integer(0L), integer(0L)),
+    character(0L)
+  )
+  expect_identical(
+    whep:::.prod_resolve_polity_vec(NA_integer_, 2010L),
+    NA_character_
+  )
+  expect_identical(whep:::.prod_polity_to_legacy(character(0L)), integer(0L))
+  expect_identical(whep:::.prod_polity_to_legacy("UNKNOWN-9999"), NA_integer_)
+  expect_false(whep:::.any_blank_chr(character(0L)))
+  expect_true(whep:::.any_blank_chr(c("a", "   ")))
+  expect_true(whep:::.any_blank_chr(c("a", NA_character_)))
+  expect_false(whep:::.is_contiguous_years(integer(0L)))
+  expect_true(whep:::.is_contiguous_years(c(2010L, 2010L, 2011L)))
+  expect_false(whep:::.is_contiguous_years(c(2010L, 2012L)))
+  expect_true(is.na(whep:::.sum_if_any(c(NA_real_, NA_real_))))
+  expect_equal(whep:::.sum_if_any(c(NA_real_, 5, 2)), 7)
+  expect_equal(whep:::.sum_if_any(numeric(0L)), 0)
+  expect_identical(
+    whep:::.normalise_historical_code(c(" 15 ", "027", "abc", NA)),
+    c("15", "27", "abc", NA_character_)
+  )
+  expect_identical(
+    whep:::.format_adb_region_years(tibble::tibble(
+      adb_region = c("ES", "ES", "ES", "FR", "FR", "IT"),
+      year = c(2010L, 2011L, 2012L, 2010L, 2012L, 2015L)
+    )),
+    c("ES (2010-2012)", "FR (2010, 2012)", "IT (2015)")
+  )
+
+  # .impute_missing_values(): sumprod_cbs_ratio threshold, Multi_type guard,
+  # group/unit exclusion, and yield_glo fallback when yield_c is NA.
+  imp_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod, ~item_prod_code, ~unit,  ~group,               ~t,       ~fu,      ~yield_c, ~yield_glo, ~t_cbs, ~prod_cbs_ratio, ~sumprod_cbs_ratio, ~Multi_type, ~source,        ~source_yield_c,
+    2010L, "ESP-1975-2025", "Wheat",    "15",            "t_ha", "Primary crops",      NA_real_, NA_real_, NA_real_, 2.5,        100,    0.8,             0.5,                NA_character_, NA_character_, NA_character_,
+    2011L, "ESP-1975-2025", "Wheat",    "15",            "t_ha", "Primary crops",      NA_real_, NA_real_, 3.0,      2.5,        100,    0.8,             0.95,               NA_character_, NA_character_, "Original",
+    2012L, "ESP-1975-2025", "Linseed",  "333",           "t_ha", "Primary crops",      NA_real_, NA_real_, 2.0,      2.0,        100,    0.8,             0.5,                "Multi",       NA_character_, "Original",
+    2013L, "ESP-1975-2025", "Oil",      "257",           "t_ha", "Crop products",      100,      50,       2.0,      2.0,        100,    1.0,             1.0,                NA_character_, "FAOSTAT_prod", "Original",
+    2014L, "ESP-1975-2025", "Beef",     "867",           "t_ha", "Livestock products", 100,      50,       2.0,      2.0,        100,    1.0,             1.0,                NA_character_, "FAOSTAT_prod", "Original"
+  )
+  imp_out <- whep:::.impute_missing_values(imp_in)
+  # Only 2010 survives: CBS ratio imputed (sumprod < 0.9, Multi_type NA) with
+  # yield_glo fallback -> t2 = 80, fu2 = 80 / 2.5 = 32.
+  expect_equal(imp_out$year, 2010L)
+  expect_equal(imp_out$t2, 80)
+  expect_equal(imp_out$fu2, 32)
+  expect_identical(imp_out$source, "imputed_cbs_ratio")
+})
+
+test_that("historical production ingestion filters bad values, reads csv/parquet, and aborts", {
+  hist_df <- tibble::tribble(
+    ~year, ~polity_code,    ~area,   ~item_prod_code, ~unit,    ~value,    ~source,
+    1950L, "ESP-1939-1975", "Spain", " 15 ",          "tonnes", 100,       "mitchell",
+    1950L, "ESP-1939-1975", "Spain", "15",            "tonnes", 200,       "historical_fao",
+    1950L, "ESP-1939-1975", "Spain", "15",            "tonnes", NA_real_,  "mitchell",
+    1950L, "ESP-1939-1975", "Spain", "15",            "tonnes", Inf,       "mitchell",
+    1950L, "ESP-1939-1975", "Spain", "15",            "tonnes", NaN,       "mitchell",
+    1951L, "ESP-1939-1975", "Spain", "15",            "tonnes", 300,       "",
+    1955L, "ESP-1939-1975", "Spain", "15",            "tonnes", 400,       "mitchell"
+  )
+  res_df <- suppressMessages(
+    whep:::.prepare_historical_production(hist_df, years = 1950L:1951L)
+  )
+  expect_equal(nrow(res_df), 2L)
+  expect_equal(res_df$value[res_df$year == 1950L], 150)
+  expect_identical(res_df$source[res_df$year == 1950L], "historical_fao")
+  expect_identical(res_df$source[res_df$year == 1951L], "historical_unknown")
+  expect_false(any(res_df$year == 1955L))
+
+  # Offline CSV and Parquet round-trip produce identical normalized output
+  clean_hist <- tibble::tibble(
+    year = 1950L,
+    polity_code = "ESP-1939-1975",
+    area = "Spain",
+    item_prod_code = "15",
+    unit = "tonnes",
+    value = 175,
+    source = "mitchell"
+  )
+  csv_path <- withr::local_tempfile(fileext = ".csv")
+  pq_path <- withr::local_tempfile(fileext = ".parquet")
+  readr::write_csv(clean_hist, csv_path)
+  nanoparquet::write_parquet(clean_hist, pq_path)
+
+  from_df <- suppressMessages(whep:::.prepare_historical_production(
+    clean_hist,
+    1950L
+  ))
+  from_csv <- suppressMessages(whep:::.prepare_historical_production(
+    csv_path,
+    1950L
+  ))
+  from_pq <- suppressMessages(whep:::.prepare_historical_production(
+    pq_path,
+    1950L
+  ))
+  expect_identical(from_csv, from_df)
+  expect_identical(from_pq, from_df)
+
+  # Failure branches (cli_abort)
+  expect_error(
+    whep:::.prepare_historical_production(tibble::tibble(year = 1950L), 1950L),
+    "missing required columns"
+  )
+  expect_error(
+    whep:::.read_historical_production(123),
+    "must be"
+  )
+  expect_error(
+    whep:::.read_historical_production(c(csv_path, pq_path)),
+    "must be"
+  )
+  expect_error(
+    whep:::.read_historical_production(file.path(
+      tempdir(),
+      "does_not_exist_whep.csv"
+    )),
+    "does not exist"
+  )
+  txt_path <- withr::local_tempfile(fileext = ".txt")
+  writeLines("a,b", txt_path)
+  expect_error(
+    whep:::.read_historical_production(txt_path),
+    "parquet"
+  )
+})
+
+test_that("argument validation, example mode, and carry-forward smoothing work", {
+  expect_error(whep::build_primary_production(backcast_method = "bogus"))
+  expect_error(whep::build_primary_production(gapfill_method = "bogus"))
+  expect_error(whep::build_primary_production(federation_land = "bogus"))
+  expect_error(whep::build_primary_production(land_method = "bogus"))
+  expect_error(whep::build_primary_production(fodder_split = "bogus"))
+  expect_error(whep::build_primary_production(meat_nes_backcast = "bogus"))
+  expect_error(whep::build_primary_production(include_uncertainty = NA))
+  expect_error(whep::build_primary_production(include_uncertainty = 1))
+  expect_error(whep::build_primary_production(include_uncertainty = "yes"))
+
+  # example = TRUE with and without uncertainty
+  ex_std <- whep::build_primary_production(example = TRUE)
+  expect_s3_class(ex_std, "tbl_df")
+  expect_gt(nrow(ex_std), 0L)
+  expect_false("value_lower" %in% names(ex_std))
+
+  ex_unc <- whep::build_primary_production(
+    example = TRUE,
+    include_uncertainty = TRUE
+  )
+  expect_equal(nrow(ex_unc), nrow(ex_std))
+  expect_true(all(
+    c(
+      "imputation_status",
+      "value_sd_log",
+      "value_lower",
+      "value_upper"
+    ) %in%
+      names(ex_unc)
+  ))
+  has_sd <- !is.na(ex_unc$value_sd_log)
+  expect_true(any(has_sd))
+  expect_true(all(ex_unc$value_lower[has_sd] <= ex_unc$value[has_sd]))
+  expect_true(all(ex_unc$value[has_sd] <= ex_unc$value_upper[has_sd]))
+  expect_true(all(ex_unc$value_sd_log[has_sd] >= 0))
+
+  # Warning when historical_data is passed alongside .raw_data, and smoothing
+  # clears fao_flag on smoothed carry-forward tail rows.
+  cf_raw <- tibble::tibble(
+    year = 2005L:2014L,
+    area = rep("Spain", 10L),
+    area_code = rep(203L, 10L),
+    item_prod = rep("Wheat", 10L),
+    item_prod_code = rep("15", 10L),
+    item_cbs = rep("Wheat and products", 10L),
+    item_cbs_code = rep(2511L, 10L),
+    live_anim = rep(NA_character_, 10L),
+    live_anim_code = rep(NA_character_, 10L),
+    unit = rep("tonnes", 10L),
+    value = c(100, 110, 120, 130, 140, 150, 150, 150, 150, 150),
+    source = rep("FAOSTAT_prod", 10L),
+    fao_flag = rep("A", 10L)
+  )
+  expect_warning(
+    res_sm <- suppressMessages(
+      whep::build_primary_production(
+        .raw_data = cf_raw,
+        historical_data = tibble::tibble(year = 1950L),
+        smooth_carry_forward = TRUE
+      )
+    ),
+    "ignored"
+  )
+  expect_true(all(res_sm$fao_flag[res_sm$year <= 2009L] == "A"))
+  expect_true(all(is.na(res_sm$fao_flag[res_sm$year >= 2010L])))
+  expect_gt(res_sm$value[res_sm$year == 2014L], 150)
+
+  # Internal helper arg_match abort guards
+  expect_error(whep:::.combine_fodder(fodder_split = "bad"))
+  expect_error(whep:::.combine_fodder(gapfill_method = "bad"))
+  expect_error(whep:::.fill_fodder_gaps(gapfill_method = "bad"))
+  expect_error(whep:::.combine_livestock(gapfill_method = "bad"))
+  expect_error(whep:::.build_livestock_stocks(gapfill_method = "bad"))
+  expect_error(whep:::.compute_yields(gapfill_method = "bad"))
+  expect_error(whep:::.fill_yields(gapfill_method = "bad"))
+  expect_error(whep:::.drop_meat_nes_backcast(tibble::tibble(), "bad"))
+  expect_error(whep:::.read_land_areas(dependency_land = "bad"))
+  expect_error(whep:::.read_land_areas(beyond_horizon = "bad"))
+})
+
+test_that("data.table vs tibble equivalence, immutability, and no selfref leaks hold", {
+  raw_tb <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~polity_code,    ~item_prod,   ~item_prod_code, ~item_cbs,              ~item_cbs_code, ~live_anim,    ~live_anim_code, ~unit,    ~value, ~source,        ~fao_flag,
+    1995L, "Spain", 203L,       "ESP-1975-2025", "Tea leaves", "667",           "Tea (including mate)", 2635L,          NA_character_, NA_character_,   "tonnes", 437,    "FAOSTAT_prod", "A",
+    2010L, "Spain", 203L,       "ESP-1975-2025", "Rice",       "27",            "Rice and products",    2807L,          NA_character_, NA_character_,   "tonnes", 100,    "FAOSTAT_prod", "A",
+    2010L, "Spain", 203L,       "ESP-1975-2025", "Rice",       "27",            "Rice and products",    2807L,          NA_character_, NA_character_,   "tonnes", 90,     "Estimated",    NA_character_
+  )
+  raw_dt <- data.table::as.data.table(raw_tb)
+  raw_dt_snap <- data.table::copy(raw_dt)
+
+  bpp_tb <- suppressMessages(whep::build_primary_production(.raw_data = raw_tb))
+  bpp_dt <- suppressMessages(whep::build_primary_production(.raw_data = raw_dt))
+  expect_identical(raw_dt, raw_dt_snap)
+  expect_identical(bpp_dt, bpp_tb)
+  expect_s3_class(bpp_dt, "tbl_df")
+  expect_null(attr(bpp_dt, ".internal.selfref"))
+
+  as_clean_tb <- function(x) {
+    df <- as.data.frame(x)
+    attr(df, "sorted") <- NULL
+    attr(df, ".internal.selfref") <- NULL
+    tibble::as_tibble(df)
+  }
+
+  dup_tb <- suppressMessages(whep:::.show_prod_duplicates(raw_tb))
+  dup_dt <- suppressMessages(whep:::.show_prod_duplicates(raw_dt))
+  expect_identical(raw_dt, raw_dt_snap)
+  expect_equal(as_clean_tb(dup_dt), dup_tb)
+  expect_null(attr(dup_tb, ".internal.selfref"))
+
+  tea_tb <- suppressMessages(whep:::.correct_tea_final(raw_tb))
+  tea_dt <- suppressMessages(whep:::.correct_tea_final(raw_dt))
+  expect_identical(raw_dt, raw_dt_snap)
+  expect_equal(as_clean_tb(tea_dt), tea_tb)
+
+  rice_tb <- suppressMessages(whep:::.fix_rice_milled_equiv(raw_tb))
+  rice_dt <- suppressMessages(whep:::.fix_rice_milled_equiv(raw_dt))
+  expect_identical(raw_dt, raw_dt_snap)
+  expect_equal(as_clean_tb(rice_dt), rice_tb)
+
+  qc_tb <- suppressMessages(whep:::.qc_production(raw_tb))
+  qc_dt <- suppressMessages(whep:::.qc_production(raw_dt))
+  expect_identical(raw_dt, raw_dt_snap)
+  expect_equal(as_clean_tb(qc_dt), qc_tb)
+  expect_null(attr(qc_tb, ".internal.selfref"))
+
+  land_tb <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~Land_Use, ~Area_Mha,
+    2010L, "Spain", "ESP-1975-2025", "c3ann",   3.0,
+    2010L, "Spain", "ESP-1975-2025", "pastr",   2.0
+  )
+  land_dt <- data.table::as.data.table(land_tb)
+  land_snap <- data.table::copy(land_dt)
+  lw_tb <- whep:::.land_wide_from_areas(land_tb)
+  lw_dt <- whep:::.land_wide_from_areas(land_dt)
+  expect_identical(land_dt, land_snap)
+  expect_identical(lw_dt, lw_tb)
+  expect_null(attr(lw_dt, ".internal.selfref"))
+
+  gr_tb <- suppressMessages(whep:::.build_grassland(land_tb))
+  gr_dt <- suppressMessages(whep:::.build_grassland(land_dt))
+  expect_identical(land_dt, land_snap)
+  expect_equal(as_clean_tb(gr_dt), gr_tb)
+  expect_null(attr(gr_tb, ".internal.selfref"))
+})
+
+test_that("restricted-access provenance propagates across production builders", {
+  mk_r <- function(df) {
+    whep::whep_carry_access(
+      dplyr::mutate(df, data_access = "restricted")
+    ) |>
+      dplyr::select(-"data_access")
+  }
+
+  raw_pub <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~polity_code,    ~item_prod,   ~item_prod_code, ~item_cbs,              ~item_cbs_code, ~live_anim,    ~live_anim_code, ~unit,    ~value, ~source,        ~fao_flag,
+    1995L, "Spain", 203L,       "ESP-1975-2025", "Tea leaves", "667",           "Tea (including mate)", 2635L,          NA_character_, NA_character_,   "tonnes", 437,    "FAOSTAT_prod", "A",
+    2010L, "Spain", 203L,       "ESP-1975-2025", "Rice",       "27",            "Rice and products",    2807L,          NA_character_, NA_character_,   "tonnes", 100,    "FAOSTAT_prod", "A",
+    2010L, "Spain", 203L,       "ESP-1975-2025", "Rice",       "27",            "Rice and products",    2807L,          NA_character_, NA_character_,   "tonnes", 90,     "Estimated",    NA_character_
+  )
+  raw_r <- mk_r(raw_pub)
+  expect_identical(whep::whep_data_access(raw_pub), "unknown")
+  expect_identical(whep::whep_data_access(raw_r), "restricted")
+
+  # End-to-end build_primary_production() modes
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep::build_primary_production(.raw_data = raw_pub))
+    ),
+    "unknown"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep::build_primary_production(.raw_data = raw_r))
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep::build_primary_production(
+        .raw_data = raw_r,
+        include_uncertainty = TRUE
+      ))
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep::build_primary_production(
+        .raw_data = raw_r,
+        show_duplicates = TRUE
+      ))
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep::build_primary_production(
+        .raw_data = raw_r,
+        smooth_carry_forward = TRUE
+      ))
+    ),
+    "restricted"
+  )
+
+  # Core fixes, QC, dedup, land, grassland, fodder, livestock, assembly
+  expect_identical(
+    whep::whep_data_access(suppressMessages(whep:::.fix_production(raw_r))),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(suppressMessages(whep:::.qc_production(raw_r))),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(whep:::.dedup_production(raw_r)),
+    "restricted"
+  )
+
+  land_r <- mk_r(tibble::tibble(
+    year = c(1960L, 1961L),
+    area = c("Spain", "Spain"),
+    polity_code = c("ESP-1939-1975", "ESP-1939-1975"),
+    Land_Use = c("pastr", "pastr"),
+    Area_Mha = c(4, 5)
+  ))
+  expect_identical(
+    whep::whep_data_access(whep:::.land_wide_from_areas(land_r)),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(suppressMessages(whep:::.build_grassland(land_r))),
+    "restricted"
+  )
+
+  fcl_r <- mk_r(tibble::tibble(
+    year = c(2010L, 2010L),
+    polity_code = c("ESP-1975-2025", "ESP-1975-2025"),
+    item_prod = c("Wheat", "Wheat"),
+    item_prod_code = c("15", "15"),
+    unit = c("ha", "t"),
+    value = c(100, 300),
+    source = c("FAOSTAT_prod", "FAOSTAT_prod"),
+    fao_flag = c("A", "A")
+  ))
+  dm_r <- whep:::.compute_dm_yield(
+    fcl_r,
+    whep::items_prod_full,
+    whep::biomass_coefs
+  )
+  expect_identical(whep::whep_data_access(dm_r), "restricted")
+  expect_identical(
+    whep::whep_data_access(suppressMessages(whep:::.combine_primary_raw(
+      fcl_r,
+      fcl_r[0L, ]
+    ))),
+    "restricted"
+  )
+
+  i_fod_pub <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1975-2025",
+    area = "Spain",
+    item_prod = "Forage and silage, maize",
+    item_prod_code = "636",
+    element = "production",
+    unit = "t",
+    value = 500
+  )
+  eu_empty <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    area = character(0L),
+    Name_Eurostat = character(0L),
+    Label = character(0L),
+    Unit = character(0L),
+    value = numeric(0L)
+  )
+  expect_identical(
+    whep::whep_data_access(whep:::.combine_fodder(
+      i_fod_pub,
+      eu_empty,
+      dm_r,
+      whep::items_prod_full,
+      whep::biomass_coefs
+    )),
+    "restricted"
+  )
+
+  liv_r <- mk_r(tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = 1068,
+    item_cbs = "Ducks",
+    value = 1000,
+    source_value = "Original"
+  ))
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.finalise_livestock(liv_r, whep::animals_codes, whep::liv_lu_coefs)
+    ),
+    "restricted"
+  )
+
+  sl_r <- mk_r(tibble::tibble(
+    year = 2010L,
+    area = "Spain",
+    polity_code = "ESP-1975-2025",
+    item_prod_code = "1069",
+    element = "Producing Animals/Slaughtered",
+    unit = "An",
+    value = 500
+  ))
+  expect_identical(
+    whep::whep_data_access(suppressMessages(whep:::.build_livestock_slaughter(
+      sl_r
+    ))),
+    "restricted"
+  )
+
+  # Mocked .read_fodder_euadb propagates restricted provenance
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      mk_r(tibble::tibble(
+        Year = 2010L,
+        Region = "ES",
+        Crop = whep::crops_eurostat$Crop[[1L]],
+        Label = "Area",
+        Unit = "Mha",
+        Value = 0.01
+      ))
+    },
+    .package = "whep"
+  )
+  expect_identical(
+    whep::whep_data_access(whep:::.read_fodder_euadb(years = 2010L)),
+    "restricted"
+  )
+})
+
+test_that("mocked external readers and end-to-end .read_production work offline", {
+  # 1. .read_cbs_production averages across 4 mocked extracts and toggles attrs
+  testthat::local_mocked_bindings(
+    .extract_cb = function(pin, years = NULL, elements = NULL) {
+      val <- if (identical(pin, "faostat-fbs-new")) 120 else 80
+      tibble::tibble(
+        area = "Spain",
+        area_code = 203L,
+        year = 2010L,
+        item_cbs = "Wheat and products",
+        item_cbs_code = 2511L,
+        element = c("production", "import"),
+        value = c(val, 50)
+      )
+    },
+    .package = "whep"
+  )
+  cbs_keep <- suppressMessages(
+    whep:::.with_prod_extracts(TRUE, whep:::.read_cbs_production(years = 2010L))
+  )
+  expect_equal(cbs_keep$t_cbs, 90)
+  expect_setequal(
+    names(attr(cbs_keep, ".cb_extracts")),
+    c("fbs_new", "fbs_old", "cbs_crops", "cbs_animals")
+  )
+  cbs_drop <- suppressMessages(
+    whep:::.with_prod_extracts(
+      FALSE,
+      whep:::.read_cbs_production(years = 2010L)
+    )
+  )
+  expect_null(attr(cbs_drop, ".cb_extracts"))
+
+  # 2. .read_fao_crop_liv pushes column/element filter and preserves fao_flag
+  seen_fcl <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      seen_fcl$spec <- whep:::.read_pushdown_env$spec
+      data.table::data.table(
+        `Item Code` = c(15L, 15L),
+        Item = c("Wheat", "Wheat"),
+        `Area Code` = c(203L, 203L),
+        Unit = c("ha", "t"),
+        Element = c("Area harvested", "Production"),
+        Year = c(2010L, 2010L),
+        Value = c(100, 300),
+        Flag = c("A", "A")
+      )
+    },
+    .package = "whep"
+  )
+  fcl_out <- suppressMessages(whep:::.read_fao_crop_liv(years = 2010L))
+  expect_true("Flag" %in% seen_fcl$spec$col_select)
+  expect_true(all(fcl_out$fao_flag == "A"))
+  expect_true(all(fcl_out$polity_code == "ESP-1800-2025"))
+
+  # 3. .read_livestock_stocks filters Stocks + FAO TIER 1 only
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      data.table::data.table(
+        `Item Code` = c(960L, 960L, 960L),
+        Item = rep("Cattle, dairy", 3L),
+        `Area Code` = rep(203L, 3L),
+        Unit = rep("Head", 3L),
+        Element = c("Stocks", "Emissions", "Stocks"),
+        Year = rep(2010L, 3L),
+        Value = c(500, 999, 777),
+        Source = c("FAO TIER 1", "FAO TIER 1", "OTHER")
+      )
+    },
+    .package = "whep"
+  )
+  st_out <- whep:::.read_livestock_stocks(years = 2010L)
+  expect_equal(nrow(st_out), 1L)
+  expect_equal(st_out$value, 500)
+
+  # 4. .read_land_areas: year > 1849, dependency_land sovereign conservation,
+  #    and beyond_horizon = "error" / "hold_last"
+  luh_raw <- data.table::data.table(
+    ISO3 = c("ESP", "ESP", "GBR", "JEY"),
+    Year = c(1849L, 1850L, 1850L, 1850L),
+    Land_Use = rep("c3ann", 4L),
+    Area_Mha = c(5, 10, 20, 0.5)
+  )
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      data.table::copy(luh_raw)
+    },
+    .package = "whep"
+  )
+  la_drop <- suppressMessages(suppressWarnings(
+    whep:::.read_land_areas(years = 1849L:1850L, dependency_land = "drop")
+  ))
+  la_sov <- suppressMessages(
+    whep:::.read_land_areas(years = 1849L:1850L, dependency_land = "sovereign")
+  )
+  expect_false(any(la_drop$year <= 1849L))
+  expect_equal(la_drop$Area_Mha[la_drop$iso3c == "GBR"], 20)
+  expect_equal(la_sov$Area_Mha[la_sov$iso3c == "GBR"], 20.5)
+
+  expect_error(
+    suppressMessages(
+      whep:::.read_land_areas(
+        years = 1850L:1852L,
+        dependency_land = "sovereign",
+        beyond_horizon = "error"
+      )
+    )
+  )
+  la_hold <- suppressMessages(suppressWarnings(
+    whep:::.read_land_areas(
+      years = 1850L:1851L,
+      dependency_land = "sovereign",
+      beyond_horizon = "hold_last"
+    )
+  ))
+  expect_identical(as.integer(attr(la_hold, "held_years")), 1851L)
+  expect_true(1851L %in% la_hold$year)
+
+  # 5. .read_int_yields filters NA, 0, >= 100, and >= 1962 rows
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      data.table::data.table(
+        year = c(1950, 1951, 1952, 1953, 1962),
+        area_code = rep(203L, 5L),
+        item_code = rep(15L, 5L),
+        yield = c(1.5, 0, 120, NA_real_, 2.0)
+      )
+    },
+    .package = "whep"
+  )
+  iy_filt <- suppressMessages(whep:::.read_int_yields(years = 1950L:1962L))
+  expect_equal(nrow(iy_filt), 1L)
+  expect_equal(iy_filt$year, 1950)
+  expect_equal(iy_filt$yield, 1.5)
+
+  # 6. End-to-end .read_production(2010, 2010) with mocked raw readers covering
+  #    crops + livestock + grassland verifies tonnes == ha * t_ha and trimming.
+  testthat::local_mocked_bindings(
+    .read_cbs_production = function(years = NULL, elements = NULL) {
+      out <- data.table::data.table(
+        year = c(2010L, 2011L),
+        polity_code = rep("ESP-1975-2025", 2L),
+        item_cbs_code = c(2511, 2511),
+        item_cbs = rep("Wheat and products", 2L),
+        t_cbs = c(300, 330)
+      )
+      if (isTRUE(whep:::.prod_build_opts$extracts)) {
+        attr(out, ".cb_extracts") <- list(ok = TRUE)
+      }
+      out
+    },
+    .read_fao_crop_liv = function(years = NULL) {
+      data.table::data.table(
+        year = c(2010L, 2010L, 2010L, 2010L, 2011L, 2011L),
+        area = rep("Spain", 6L),
+        area_code = rep(203L, 6L),
+        polity_code = rep("ESP-1975-2025", 6L),
+        item_prod = c(
+          "Wheat",
+          "Wheat",
+          "Ducks",
+          "Meat of ducks, fresh or chilled",
+          "Wheat",
+          "Wheat"
+        ),
+        item_prod_code = c("15", "15", "1068", "1069", "15", "15"),
+        element = c(
+          "Area harvested",
+          "Production",
+          "Stocks",
+          "Production",
+          "Area harvested",
+          "Production"
+        ),
+        unit = c("ha", "t", "An", "t", "ha", "t"),
+        value = c(100, 300, 1000, 25, 110, 330),
+        fao_flag = c("A", "A", NA_character_, "A", "A", "A")
+      )
+    },
+    .build_fodder = function(
+      fao_crop_liv,
+      years = NULL,
+      fodder_split = "fao_mix"
+    ) {
+      fao_crop_liv[0L]
+    },
+    .read_livestock_stocks = function(years = NULL) {
+      data.table::data.table(
+        year = 2010L,
+        area = "Spain",
+        area_code = 203L,
+        polity_code = "ESP-1975-2025",
+        item_cbs_code = 1068,
+        item_cbs = "Ducks",
+        value = 1000
+      )
+    },
+    .read_land_areas = function(years = NULL, ...) {
+      data.table::data.table(
+        year = c(2010L, 2011L),
+        area = c("Spain", "Spain"),
+        area_code = c(203L, 203L),
+        polity_code = c("ESP-1975-2025", "ESP-1975-2025"),
+        Land_Use = c("pastr", "pastr"),
+        Area_Mha = c(2.0, 2.1)
+      )
+    },
+    .read_int_yields = function(years = NULL) {
+      data.table::data.table(
+        year = numeric(0L),
+        polity_code = character(0L),
+        item_prod_code = character(0L),
+        yield = numeric(0L),
+        yield_spike_replaced = logical(0L),
+        area_code = integer(0L)
+      )
+    },
+    .package = "whep"
+  )
+  rp_out <- suppressMessages(whep:::.read_production(2010L, 2010L))
+  expect_true(all(rp_out$year == 2010L))
+  expect_identical(attr(rp_out, ".cb_extracts"), list(ok = TRUE))
+  rp_wheat <- rp_out[rp_out$item_prod_code == "15", ]
+  expect_equal(
+    rp_wheat$value[rp_wheat$unit == "tonnes"],
+    rp_wheat$value[rp_wheat$unit == "ha"] *
+      rp_wheat$value[rp_wheat$unit == "t_ha"],
+    tolerance = 1e-12
+  )
+  expect_equal(
+    rp_out$value[rp_out$item_prod_code == "3001" & rp_out$unit == "ha"],
+    2.0e6
+  )
+})
+
+
+# -- Bugfix regression tests (PR #2173 inventory) ------------------------------
+
+test_that(".add_historical_yields and .finalise_primary handle absent units", {
+  iy0 <- data.table::data.table(
+    year = numeric(0L),
+    polity_code = character(0L),
+    item_prod_code = character(0L),
+    yield = numeric(0L),
+    yield_spike_replaced = logical(0L)
+  )
+
+  # Grassland-only (ha without tonnes)
+  gr <- tibble::tibble(
+    year = 2010L,
+    area = "Spain",
+    polity_code = "ESP-1975-2025",
+    item_prod = "Pasture",
+    item_prod_code = "3001",
+    item_cbs = "Grassland",
+    item_cbs_code = 3000L,
+    land_use = NA_character_,
+    unit = "ha",
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    value = 1000,
+    source = "LUH2_grassland"
+  )
+  w_gr <- suppressMessages(whep:::.add_historical_yields(gr, iy0))
+  expect_equal(w_gr$ha, 1000)
+  expect_true(is.na(w_gr$tonnes))
+  expect_true(is.na(w_gr$t_ha))
+
+  # Livestock-only (heads without ha or tonnes)
+  lv <- dplyr::mutate(
+    gr,
+    item_prod = "Ducks",
+    item_prod_code = "1068",
+    item_cbs = "Ducks",
+    item_cbs_code = 1068L,
+    unit = "heads",
+    value = 500,
+    source = "FAOSTAT_prod"
+  )
+  w_lv <- suppressMessages(whep:::.add_historical_yields(lv, iy0))
+  expect_equal(w_lv$heads, 500)
+  expect_true(is.na(w_lv$ha))
+  expect_true(is.na(w_lv$tonnes))
+
+  # Tonnes-only (tonnes without ha)
+  tn <- dplyr::mutate(
+    gr,
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511L,
+    unit = "tonnes",
+    value = 300,
+    source = "FAOSTAT_prod"
+  )
+  w_tn <- suppressMessages(whep:::.add_historical_yields(tn, iy0))
+  expect_equal(w_tn$tonnes, 300)
+  expect_true(is.na(w_tn$ha))
+
+  # .finalise_primary on subset of unit columns and on 0 unit columns
+  w_crop <- tibble::tibble(
+    year = 2010L,
+    area = "Spain",
+    polity_code = "ESP-1975-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511L,
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    source = "FAOSTAT_prod",
+    ha = 10,
+    tonnes = 30,
+    t_ha = 3
+  )
+  fin_crop <- suppressMessages(whep:::.finalise_primary(w_crop))
+  expect_equal(nrow(fin_crop), 3L)
+  expect_setequal(as.character(fin_crop$unit), c("ha", "tonnes", "t_ha"))
+
+  w_none <- dplyr::select(w_crop, -ha, -tonnes, -t_ha)
+  fin_none <- suppressMessages(whep:::.finalise_primary(w_none))
+  expect_equal(nrow(fin_none), 0L)
+  expect_true(all(
+    c("year", "polity_code", "unit", "value", "source") %in%
+      names(fin_none)
+  ))
+})
+
+test_that("build_primary_production handles 0-row .raw_data with uncertainty", {
+  empty_raw <- tibble::tibble(
+    year = integer(0L),
+    area = character(0L),
+    area_code = integer(0L),
+    item_prod = character(0L),
+    item_prod_code = character(0L),
+    item_cbs = character(0L),
+    item_cbs_code = integer(0L),
+    live_anim = character(0L),
+    live_anim_code = character(0L),
+    unit = character(0L),
+    value = numeric(0L),
+    source = character(0L),
+    fao_flag = character(0L)
+  )
+  out <- suppressMessages(
+    whep::build_primary_production(
+      .raw_data = empty_raw,
+      include_uncertainty = TRUE
+    )
+  )
+  expect_equal(nrow(out), 0L)
+  expect_true(all(
+    c("imputation_status", "value_sd_log", "value_lower", "value_upper") %in%
+      names(out)
+  ))
+})
+
+test_that(".read_int_yields ignores NA elements inside years", {
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      data.table::data.table(
+        year = c(1950, 1951),
+        area_code = c(203L, 203L),
+        item_code = c(15L, 15L),
+        yield = c(1.5, 1.6)
+      )
+    },
+    .package = "whep"
+  )
+  out <- suppressMessages(
+    whep:::.read_int_yields(years = c(1950L, NA_integer_))
+  )
+  expect_equal(nrow(out), 1L)
+  expect_equal(out$year, 1950)
+  expect_equal(out$yield, 1.5)
+})
+
+test_that(".flax_to_fibre_basis handles NA years and clears flag on NA value", {
+  dt_na_yr <- data.table::data.table(
+    area_code = c(203L, 68L),
+    year = c(2000L, NA_integer_),
+    item_prod_code = c(15L, 771L),
+    element = c("Production", "Production"),
+    value = c(100, 200),
+    fao_flag = c("A", "A")
+  )
+  span_mask <- whep:::.flax_straw_rows(dt_na_yr)
+  expect_false(anyNA(span_mask))
+  expect_identical(span_mask, c(FALSE, FALSE))
+  out_na_yr <- whep:::.flax_to_fibre_basis(data.table::copy(dt_na_yr))
+  expect_equal(out_na_yr$value, c(100, 200))
+
+  dt_mix <- data.table::data.table(
+    area_code = c(68L, 68L, 68L),
+    year = c(2000L, NA_integer_, 2001L),
+    item_prod_code = c(771L, 771L, 771L),
+    element = c("Production", "Production", "Production"),
+    value = c(100, 200, NA_real_),
+    fao_flag = c("A", "A", "A")
+  )
+  testthat::local_mocked_bindings(
+    .read_flax_fibre_old = function() {
+      data.table::data.table(
+        area_code = c(68L, 68L),
+        year = c(2000L, 2001L),
+        fibre_t = c(20, 25)
+      )
+    },
+    .package = "whep"
+  )
+  out_mix <- suppressMessages(
+    whep:::.flax_to_fibre_basis(data.table::copy(dt_mix))
+  )
+  expect_equal(out_mix$value, c(20, 200, 25))
+  expect_true(is.na(out_mix$fao_flag[1L]))
+  expect_equal(out_mix$fao_flag[2L], "A")
+  expect_true(is.na(out_mix$fao_flag[3L]))
+  expect_message(
+    whep:::.flax_to_fibre_basis(data.table::copy(dt_mix)),
+    "Putting 2 straw-basis flax 771 rows"
+  )
+})
+
+test_that("CBS ratio masks zero-denominator Inf and filters non-finite t2", {
+  df <- tibble::tibble(
+    year = c(2010L, 2011L),
+    polity_code = "ESP-1975-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511L,
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    unit = "t_ha",
+    group = "Crops",
+    t = c(100, NA_real_),
+    fu = c(50, NA_real_),
+    yield_c = c(2, 2),
+    yield_glo = c(2, 2),
+    t_cbs = c(0, 50),
+    source = c("FAOSTAT_prod", NA_character_),
+    source_yield_c = "Original",
+    Multi_type = NA_character_,
+    flag_t = c("A", NA_character_),
+    flag_fu = c("A", NA_character_)
+  )
+  rat <- whep:::.compute_cbs_ratios(df)
+  expect_false(any(is.infinite(rat$prod_cbs_ratio)))
+  imp <- whep:::.impute_missing_values(rat)
+  expect_true(all(is.finite(imp$t2)))
+  expect_false(any(imp$year == 2011L))
+
+  # Direct non-finite t2 guard in .impute_missing_values
+  df_inf <- dplyr::mutate(
+    df,
+    prod_cbs_ratio = c(Inf, Inf),
+    sumprod_cbs_ratio = c(0, 0)
+  )
+  imp_inf <- whep:::.impute_missing_values(df_inf)
+  expect_true(all(is.finite(imp_inf$t2)))
+
+  # Scoped yield chain with off-window zero t_cbs
+  pr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod, ~item_prod_code, ~unit, ~value, ~source,        ~fao_flag,
+    2010L, "ESP-1975-2025", "Wheat",    "15",            "ha",  50,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Wheat",    "15",            "t",   100,    "FAOSTAT_prod", "A",
+    2011L, "ESP-1975-2025", "Barley",   "44",            "ha",  10,     "FAOSTAT_prod", "A",
+    2011L, "ESP-1975-2025", "Barley",   "44",            "t",   20,     "FAOSTAT_prod", "A"
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_cbs,             ~t_cbs,
+    2010L, "ESP-1975-2025", 2511L,          "Wheat and products",  0,
+    2011L, "ESP-1975-2025", 2511L,          "Wheat and products",  50,
+    2011L, "ESP-1975-2025", 2513L,          "Barley and products", 20
+  )
+  sc_out <- suppressMessages(
+    whep:::.compute_yields(pr, cbs, target_years = 2011L)
+  )
+  expect_true(all(is.finite(sc_out$t2)))
+  expect_false(any(sc_out$item_prod_code == "15"))
+})
+
+test_that(".assemble_production_raw drops NaN, Inf, and zero animal stocks", {
+  ya <- tibble::tibble(
+    year = c(2010L, 2011L, 2012L),
+    area = "Spain",
+    polity_code = "ESP-1975-2025",
+    item_prod = "Meat of cattle with the bone, fresh or chilled",
+    item_prod_code = "867",
+    live_anim = "Cattle",
+    live_anim_code = "866",
+    unit = "t_head",
+    t = c(100, 100, 100),
+    t2 = c(100, 100, 100),
+    fu2 = c(NA_real_, 0, Inf),
+    yield = c(0.2, 0.2, 0.2),
+    source = "FAOSTAT_prod",
+    flag_t = "A",
+    flag_fu = NA_character_
+  )
+  out <- suppressMessages(whep:::.assemble_production_raw(ya))
+  stock_rows <- out[out$unit %in% c("heads", "LU"), ]
+  expect_equal(nrow(stock_rows), 0L)
+  expect_true(all(is.finite(out$value) & out$value != 0))
+})
+
+test_that(".add_historical_yields preserves tonnes when ha is zero", {
+  iy0 <- data.table::data.table(
+    year = numeric(0L),
+    polity_code = character(0L),
+    item_prod_code = character(0L),
+    yield = numeric(0L),
+    yield_spike_replaced = logical(0L)
+  )
+  df <- tibble::tibble(
+    year = c(1961L, 1961L),
+    area = "Spain",
+    polity_code = "ESP-1975-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511L,
+    land_use = "Cropland",
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    unit = c("ha", "tonnes"),
+    value = c(0, 100),
+    source = "FAOSTAT_prod"
+  )
+  out <- suppressMessages(whep:::.add_historical_yields(df, iy0))
+  expect_equal(out$tonnes, 100)
+  expect_true(is.na(out$t_ha))
+  expect_false(any(is.nan(out$tonnes) | is.infinite(out$t_ha)))
+})
+
+test_that(".calculate_raw_yields sums duplicate crops and drops phantom rows", {
+  pr <- tibble::tibble(
+    year = c(2010L, 2010L),
+    polity_code = "ESP-1975-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    unit = c("ha", "t"),
+    value = c(100, 300),
+    source = "FAOSTAT_prod",
+    fao_flag = c("A", "A")
+  )
+  # Duplicate crop rows: must sum values and fold flags, never count rows
+  pr_dup <- dplyr::bind_rows(
+    pr,
+    dplyr::mutate(pr, fao_flag = c("A", "E"))
+  )
+  out_dup <- expect_no_warning(
+    whep:::.calculate_raw_yields(pr_dup, whep::items_prod_full)
+  )
+  expect_equal(nrow(out_dup), 1L)
+  expect_false(anyNA(out_dup$polity_code))
+  expect_equal(out_dup$fu, 200)
+  expect_equal(out_dup$t, 600)
+  expect_equal(out_dup$flag_fu, "A")
+  expect_true(is.na(out_dup$flag_t))
+
+  # Empty and crop-only inputs produce zero phantom NA-polity rows
+  out_empty <- whep:::.calculate_raw_yields(pr[0L, ], whep::items_prod_full)
+  expect_equal(nrow(out_empty), 0L)
+  out_crop <- whep:::.calculate_raw_yields(pr, whep::items_prod_full)
+  expect_equal(nrow(out_crop), 1L)
+  expect_false(anyNA(out_crop$polity_code))
+})
+
+test_that(".build_double_combined handles NA fu and all-NA t cleanly", {
+  dbl3 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod,           ~item_prod_code, ~Multi_type, ~unit,  ~t,  ~fu, ~yield_c,
+    2010L, "ESP-1975-2025", "Linseed",            "333",           "Primary",   "t_ha", 100, 50,  2,
+    2010L, "ESP-1975-2025", "Flax, raw or retted","771",           "Multi",     "t_ha", 30,  50,  0.6,
+    2010L, "ESP-1975-2025", "Flax, raw or retted","771",           "Multi",     "t_ha", 20,  NA,  NA
+  )
+  comb3 <- dplyr::filter(
+    whep:::.build_double_combined(dbl3, whep::primary_double),
+    .double_combined
+  )
+  expect_equal(comb3$t, 150)
+  expect_equal(comb3$fu, 50)
+
+  dbl_na_t <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod,           ~item_prod_code, ~Multi_type, ~unit,  ~t,       ~fu, ~yield_c,
+    2010L, "ESP-1975-2025", "Linseed",            "333",           "Primary",   "t_ha", NA_real_, 50,  NA_real_,
+    2010L, "ESP-1975-2025", "Flax, raw or retted","771",           "Multi",     "t_ha", NA_real_, 50,  NA_real_
+  )
+  comb_na <- dplyr::filter(
+    whep:::.build_double_combined(dbl_na_t, whep::primary_double),
+    .double_combined
+  )
+  expect_true(is.na(comb_na$t))
+  expect_equal(nrow(whep:::.deduplicate_doubles(comb_na)), 0L)
+})
+
+test_that(".fix_luh2_crop_collapse avoids NaN and false non-consecutive alert", {
+  # (a) NA neighbors for c3per must not overwrite finite value with NaN
+  luh_na <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~Land_Use, ~Area_Mha,
+    1950L, "Spain", "ESP-1940-1975", "c3ann",   10.0,
+    1951L, "Spain", "ESP-1940-1975", "c3ann",   0.001,
+    1952L, "Spain", "ESP-1940-1975", "c3ann",   12.0,
+    1950L, "Spain", "ESP-1940-1975", "c3per",   NA_real_,
+    1951L, "Spain", "ESP-1940-1975", "c3per",   0.001,
+    1952L, "Spain", "ESP-1940-1975", "c3per",   NA_real_
+  )
+  out_na <- suppressMessages(whep:::.fix_luh2_crop_collapse(luh_na))
+  expect_equal(
+    out_na$Area_Mha[out_na$year == 1951L & out_na$Land_Use == "c3ann"],
+    11.0
+  )
+  expect_equal(
+    out_na$Area_Mha[out_na$year == 1951L & out_na$Land_Use == "c3per"],
+    0.001
+  )
+  expect_false(any(is.nan(out_na$Area_Mha)))
+
+  # (b) Non-consecutive years must neither modify data nor log a repair
+  luh_gap <- tibble::tibble(
+    year = c(1950L, 1955L, 1960L),
+    area = "Spain",
+    polity_code = "ESP-1940-1975",
+    Land_Use = "c3ann",
+    Area_Mha = c(10, 0.001, 10)
+  )
+  out_gap <- expect_no_message(whep:::.fix_luh2_crop_collapse(luh_gap))
+  expect_equal(out_gap$Area_Mha, c(10, 0.001, 10))
+})
+
+test_that(".fill_fodder_gaps joins items_prod by item_prod_code not name", {
+  i_fod <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1975-2025",
+    area = "Spain",
+    item_prod = "Maize for forage+silage",
+    item_prod_code = "636",
+    element = "production",
+    unit = "t",
+    value = 1000
+  )
+  eu0 <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    area = character(0L),
+    Name_Eurostat = character(0L),
+    Label = character(0L),
+    Unit = character(0L),
+    value = numeric(0L)
+  )
+  dm1 <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1975-2025",
+    ha = 100,
+    dm = 250,
+    yield_dm = 10
+  )
+  out_var <- whep:::.combine_fodder(
+    i_fod,
+    eu0,
+    dm1,
+    whep::items_prod_full,
+    whep::biomass_coefs
+  )
+  out_can <- whep:::.combine_fodder(
+    dplyr::mutate(i_fod, item_prod = "Forage and silage, maize"),
+    eu0,
+    dm1,
+    whep::items_prod_full,
+    whep::biomass_coefs
+  )
+  expect_equal(nrow(out_var), 2L)
+  expect_equal(out_var$value, out_can$value)
+  expect_equal(out_var$unit, out_can$unit)
+})
+
+test_that("production helpers preserve restricted-access provenance", {
+  mk_r <- function(df) {
+    whep::whep_carry_access(
+      dplyr::mutate(df, data_access = "restricted")
+    ) |>
+      dplyr::select(-"data_access")
+  }
+  mk_r_dt <- function(dt) {
+    whep::whep_carry_access(
+      dt,
+      tibble::tibble(data_access = "restricted")
+    )
+  }
+
+  # 1. .read_cbs_production
+  cbs_out <- testthat::with_mocked_bindings(
+    .extract_cb = function(alias, years = NULL, elements = NULL) {
+      if (alias == "faostat-fbs-new") {
+        mk_r(tibble::tibble(
+          year = 2010L,
+          area = "Spain",
+          area_code = 203L,
+          item_cbs = "Wheat and products",
+          item_cbs_code = 2511L,
+          element = "production",
+          value = 300
+        ))
+      } else {
+        tibble::tibble(
+          year = integer(0L),
+          area = character(0L),
+          area_code = integer(0L),
+          item_cbs = character(0L),
+          item_cbs_code = integer(0L),
+          element = character(0L),
+          value = numeric(0L)
+        )
+      }
+    },
+    .package = "whep",
+    code = suppressMessages(whep:::.read_cbs_production(years = 2010L))
+  )
+  expect_identical(whep::whep_data_access(cbs_out), "restricted")
+
+  # 2. .read_fao_crop_liv
+  fcl_out <- testthat::with_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      mk_r_dt(data.table::data.table(
+        `Item Code` = 15L,
+        Item = "Wheat",
+        `Area Code` = 203L,
+        Unit = "t",
+        Element = "Production",
+        Year = 2010L,
+        Value = 300,
+        Flag = "A"
+      ))
+    },
+    .package = "whep",
+    code = suppressMessages(whep:::.read_fao_crop_liv(years = 2010L))
+  )
+  expect_identical(whep::whep_data_access(fcl_out), "restricted")
+
+  # 3. .read_fodder_old
+  fod_out <- testthat::with_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      mk_r_dt(data.table::data.table(
+        AreaCode = 203L,
+        ItemCode = 636L,
+        ItemName = "Forage and silage, maize",
+        Year = 2010L,
+        Value = 100
+      ))
+    },
+    .package = "whep",
+    code = suppressMessages(whep:::.read_fodder_old(years = 2010L))
+  )
+  expect_identical(whep::whep_data_access(fod_out), "restricted")
+
+  # 4. .read_livestock_stocks
+  lst_out <- testthat::with_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      mk_r_dt(data.table::data.table(
+        `Item Code` = 960L,
+        Item = "Cattle, dairy",
+        `Area Code` = 203L,
+        Unit = "Head",
+        Element = "Stocks",
+        Year = 2010L,
+        Value = 500,
+        Source = "FAO TIER 1"
+      ))
+    },
+    .package = "whep",
+    code = suppressMessages(whep:::.read_livestock_stocks(years = 2010L))
+  )
+  expect_identical(whep::whep_data_access(lst_out), "restricted")
+
+  # 5. .read_land_areas
+  la_out <- testthat::with_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      mk_r_dt(data.table::data.table(
+        ISO3 = "ESP",
+        Year = 1950L,
+        Land_Use = "c3ann",
+        Area_Mha = 10
+      ))
+    },
+    .package = "whep",
+    code = suppressMessages(whep:::.read_land_areas(years = 1950L))
+  )
+  expect_identical(whep::whep_data_access(la_out), "restricted")
+
+  # 6. .read_int_yields
+  iy_out <- testthat::with_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      mk_r_dt(data.table::data.table(
+        year = 1950,
+        area_code = 203L,
+        item_code = 15L,
+        yield = 1.5
+      ))
+    },
+    .package = "whep",
+    code = suppressMessages(whep:::.read_int_yields(years = 1950L))
+  )
+  expect_identical(whep::whep_data_access(iy_out), "restricted")
+
+  # 7. .combine_livestock (from either fao_combined or fao_stocks)
+  fc_pub <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1975-2025",
+    item_prod_code = "866",
+    element = "Stocks",
+    unit = "An",
+    value = 1000
+  )
+  fs_pub <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = 960,
+    item_cbs = "Cattle, dairy",
+    value = 400
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.combine_livestock(mk_r(fc_pub), fs_pub, whep::animals_codes)
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.combine_livestock(fc_pub, mk_r(fs_pub), whep::animals_codes)
+    ),
+    "restricted"
+  )
+
+  # 8. .calculate_raw_yields, .compute_yields (full & scoped), .fill_yields
+  pr_pub <- tibble::tibble(
+    year = c(2010L, 2010L),
+    polity_code = "ESP-1975-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    unit = c("ha", "t"),
+    value = c(100, 300),
+    source = "FAOSTAT_prod",
+    fao_flag = "A"
+  )
+  cb_pub <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = 2511L,
+    item_cbs = "Wheat and products",
+    t_cbs = 300
+  )
+  ry_r <- whep:::.calculate_raw_yields(mk_r(pr_pub), whep::items_prod_full)
+  expect_identical(whep::whep_data_access(ry_r), "restricted")
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep:::.compute_yields(mk_r(pr_pub), cb_pub))
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep:::.compute_yields(pr_pub, mk_r(cb_pub)))
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(
+        whep:::.compute_yields(mk_r(pr_pub), cb_pub, target_years = 2010L)
+      )
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(
+        whep:::.compute_yields(pr_pub, mk_r(cb_pub), target_years = 2010L)
+      )
+    ),
+    "restricted"
+  )
+  ry_pub <- dplyr::mutate(
+    whep:::.calculate_raw_yields(pr_pub, whep::items_prod_full),
+    Multi_type = NA_character_
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.fill_yields(ry_pub, whep::items_prod_full, mk_r(cb_pub))
+    ),
+    "restricted"
+  )
+
+  # 9. .prepare_historical_production (non-empty and empty-after-filter)
+  hp_in <- mk_r(tibble::tibble(
+    year = 1950L,
+    polity_code = "ESP-1940-1975",
+    item_prod_code = "15",
+    unit = "tonnes",
+    value = 500,
+    source = "mitchell"
+  ))
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep:::.prepare_historical_production(hp_in, 1950L))
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep:::.prepare_historical_production(hp_in, 1900L))
+    ),
+    "restricted"
+  )
+
+  # 10. .add_federation_land_rows and .extend_historical (restricted land)
+  land_rus <- mk_r(tibble::tibble(
+    year = c(1960L, 1961L),
+    area = "Russian Federation",
+    polity_code = "RUS-1991-2025",
+    iso3c = "RUS",
+    Land_Use = "c3ann",
+    Area_Mha = c(10, 11)
+  ))
+  fed_out <- suppressMessages(
+    whep:::.add_federation_land_rows(
+      land_rus,
+      area_key = "polity_code",
+      federation_land = "successor_union"
+    )
+  )
+  expect_identical(whep::whep_data_access(fed_out), "restricted")
+
+  pr_ext <- tibble::tibble(
+    year = 1961L,
+    area = "Spain",
+    polity_code = "ESP-1940-1975",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511L,
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    unit = "ha",
+    value = 100,
+    source = "FAOSTAT_prod"
+  )
+  land_esp <- mk_r(tibble::tibble(
+    year = c(1960L, 1961L),
+    area = "Spain",
+    polity_code = "ESP-1940-1975",
+    iso3c = "ESP",
+    Land_Use = "c3ann",
+    Area_Mha = c(10, 11)
+  ))
+  ext_out <- suppressMessages(
+    whep:::.extend_historical(
+      pr_ext,
+      tibble::tibble(year = 1960L:1961L),
+      land_esp
+    )
+  )
+  expect_identical(whep::whep_data_access(ext_out), "restricted")
+
+  # 11. .add_historical_yields (from either df or int_yields)
+  hy_df <- tibble::tibble(
+    year = c(1961L, 1961L),
+    area = "Spain",
+    polity_code = "ESP-1940-1975",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511L,
+    land_use = "Cropland",
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    unit = c("ha", "tonnes"),
+    value = c(100, 200),
+    source = "FAOSTAT_prod"
+  )
+  hy_iy <- data.table::data.table(
+    year = 1961,
+    polity_code = "ESP-1940-1975",
+    item_prod_code = "15",
+    yield = 2.0,
+    yield_spike_replaced = FALSE
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep:::.add_historical_yields(mk_r(hy_df), hy_iy))
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      suppressMessages(whep:::.add_historical_yields(hy_df, mk_r_dt(hy_iy)))
+    ),
+    "restricted"
+  )
+})
+
+test_that("caller DT immutability and edge diagnostics hold", {
+  # 1. .bp_gforce_collapse must not mutate caller data.table
+  dt_gf <- data.table::data.table(
+    year = c(2010L, 2010L),
+    k = c("a", "a"),
+    v = c(10, 20),
+    s = c("FAOSTAT_prod", NA_character_),
+    fl = c("A", "A")
+  )
+  gf_cols <- c("year", "k", "v", "s", "fl")
+  gf_res <- whep:::.bp_gforce_collapse(
+    dt_gf,
+    by_cols = c("year", "k"),
+    num_exprs = list(v = quote(sum(v, na.rm = TRUE))),
+    char_cols = "s",
+    flag_cols = "fl"
+  )
+  expect_identical(names(dt_gf), gf_cols)
+  expect_equal(gf_res$v, 30)
+
+  # 2. .cross_join must not mutate caller data.tables x or y
+  x_dt <- data.table::data.table(a = 1:2)
+  y_dt <- data.table::data.table(b = c("u", "v"))
+  cj <- whep:::.cross_join(x_dt, y_dt)
+  expect_identical(names(x_dt), "a")
+  expect_identical(names(y_dt), "b")
+  expect_equal(nrow(cj), 4L)
+
+  # 3. .same_source_collisions + .warn_same_source_dupes on NA survivor
+  dup_dt <- data.table::data.table(
+    year = c(2010L, 2010L),
+    polity_code = c("ESP-1975-2025", "ESP-1975-2025"),
+    item_prod_code = c("15", "15"),
+    unit = c("tonnes", "tonnes"),
+    source = c("FAOSTAT_prod", "FAOSTAT_prod"),
+    value = c(NA_real_, 100)
+  )
+  by_c <- c("year", "polity_code", "item_prod_code", "unit")
+  coll <- whep:::.same_source_collisions(dup_dt, by_c, .already_dup = TRUE)
+  expect_equal(coll$dropped, 100)
+  expect_warning(
+    whep:::.warn_same_source_dupes(dup_dt, by_c, .already_dup = TRUE),
+    "100 tonnes discarded"
+  )
+  expect_warning(
+    whep:::.warn_same_source_dupes(dup_dt, by_c, .already_dup = TRUE),
+    "carries more than one row"
+  )
+
+  # 4. .prepare_historical_production abort bullet carries x name
+  err_cond <- tryCatch(
+    whep:::.prepare_historical_production(
+      tibble::tibble(year = 1950L, polity_code = "ESP-1940-1975"),
+      years = 1950L
+    ),
+    error = function(e) e
+  )
+  expect_s3_class(err_cond, "error")
+  expect_true("x" %in% names(err_cond$body))
+  expect_true(any(grepl("Missing:", err_cond$body, fixed = TRUE)))
+  expect_identical(
+    names(err_cond$body)[grepl("Missing:", err_cond$body, fixed = TRUE)],
+    "x"
+  )
+
+  # 5. .fodder_crop_liv emits zero warnings on 0-row or all-NA i_fodder
+  fcl_stub <- tibble::tibble(year = 2010L, value = 1)
+  fod_empty <- tibble::tibble(year = integer(0L))
+  fod_na <- tibble::tibble(year = NA_integer_)
+  expect_no_warning(whep:::.fodder_crop_liv(fcl_stub, fod_empty))
+  expect_no_warning(whep:::.fodder_crop_liv(fcl_stub, fod_na))
+
+  # 6. .read_cbs_production returns NA_real_ (not NaN) for all-NA value groups
+  cbs_na <- testthat::with_mocked_bindings(
+    .extract_cb = function(alias, years = NULL, elements = NULL) {
+      if (alias == "faostat-fbs-new") {
+        tibble::tibble(
+          year = 2010L,
+          area = "Spain",
+          area_code = 203L,
+          item_cbs = "Wheat and products",
+          item_cbs_code = 2511L,
+          element = "production",
+          value = NA_real_
+        )
+      } else {
+        tibble::tibble(
+          year = integer(0L),
+          area = character(0L),
+          area_code = integer(0L),
+          item_cbs = character(0L),
+          item_cbs_code = integer(0L),
+          element = character(0L),
+          value = numeric(0L)
+        )
+      }
+    },
+    .package = "whep",
+    code = suppressMessages(whep:::.read_cbs_production(years = 2010L))
+  )
+  expect_true(is.na(cbs_na$t_cbs))
+  expect_false(is.nan(cbs_na$t_cbs))
+
+  # 7. .compute_stock_shares drops non-finite shares when stocks cancel to 0
+  st_cancel <- tibble::tibble(
+    year = c(2010L, 2010L),
+    polity_code = c("ESP-1975-2025", "ESP-1975-2025"),
+    item_cbs_code = c(960, 961),
+    value = c(100, -100)
+  )
+  sh_cancel <- whep:::.compute_stock_shares(fao_stocks = st_cancel)
+  expect_equal(nrow(sh_cancel), 0L)
+})

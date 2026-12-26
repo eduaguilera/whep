@@ -2156,3 +2156,354 @@ testthat::test_that(".prod_gapfill_panel_dt and .merge_post1961_uncertainty cove
   m_null <- whep:::.merge_post1961_uncertainty(pl, NULL, NULL)
   testthat::expect_equal(m_null$.backcast_sd_log, pl$.backcast_sd_log)
 })
+
+testthat::test_that("production_backcast regression guards: 0-row finalise, level validation, meat_nes provenance & overflow", {
+  mk_r <- function(df) {
+    whep::whep_carry_access(df, tibble::tibble(data_access = "restricted"))
+  }
+
+  # Bug 1: .finalise_prod_uncertainty() on 0-row inputs (public, restricted tbl, restricted DT).
+  empty_in <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    unit = character(),
+    value = double(),
+    source = character(),
+    fao_flag = character(),
+    .backcast_sd_log = double()
+  )
+  fin0 <- whep:::.finalise_prod_uncertainty(empty_in)
+  testthat::expect_s3_class(fin0, "tbl_df")
+  testthat::expect_equal(nrow(fin0), 0L)
+  testthat::expect_false(".backcast_sd_log" %in% names(fin0))
+  testthat::expect_identical(typeof(fin0$imputation_status), "character")
+  testthat::expect_identical(typeof(fin0$value_sd_log), "double")
+  testthat::expect_identical(typeof(fin0$value_lower), "double")
+  testthat::expect_identical(typeof(fin0$value_upper), "double")
+  testthat::expect_null(attr(fin0, ".internal.selfref"))
+
+  fin0_r <- whep:::.finalise_prod_uncertainty(mk_r(empty_in))
+  testthat::expect_equal(nrow(fin0_r), 0L)
+  testthat::expect_identical(whep::whep_data_access(fin0_r), "restricted")
+  testthat::expect_s3_class(fin0_r, "whep_restricted_tbl")
+
+  dt0_r <- whep::whep_carry_access(
+    data.table::as.data.table(empty_in),
+    mk_r(empty_in)
+  )
+  fin0_dt_r <- whep:::.finalise_prod_uncertainty(dt0_r)
+  testthat::expect_equal(nrow(fin0_dt_r), 0L)
+  testthat::expect_identical(whep::whep_data_access(fin0_dt_r), "restricted")
+  testthat::expect_s3_class(fin0_dt_r, "whep_restricted_tbl")
+  testthat::expect_null(attr(fin0_dt_r, ".internal.selfref"))
+
+  # Bug 7: .finalise_prod_uncertainty() validates level strictly in (0, 1).
+  fin_one <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    unit = "tonnes",
+    value = 100,
+    source = "FAOSTAT_prod",
+    fao_flag = "A"
+  )
+  for (bad_lvl in list(
+    0,
+    1,
+    -0.1,
+    1.5,
+    NA_real_,
+    NaN,
+    Inf,
+    "0.9",
+    c(0.5, 0.9)
+  )) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.finalise_prod_uncertainty(fin_one, level = bad_lvl),
+        class = "whep_error_invalid_argument"
+      )
+    )
+  }
+
+  # Bug 2: diagnose_meat_nes_backcast() preserves restricted provenance on non-empty & empty returns.
+  prod_r <- mk_r(tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value, ~source,
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", 170,    "LUH2_agriland",
+    1961L, "JPN-1952-2025", 1166L,           "tonnes", 180,    "FAOSTAT_prod",
+    1990L, "JPN-1952-2025", 1166L,           "tonnes", 5,      "FAOSTAT_prod"
+  ))
+  diag_r <- whep::diagnose_meat_nes_backcast(prod_r)
+  testthat::expect_identical(whep::whep_data_access(diag_r), "restricted")
+  testthat::expect_s3_class(diag_r, "whep_restricted_tbl")
+  testthat::expect_identical(attr(diag_r, "summary")$n_polities, 1L)
+
+  diag_empty_item <- whep::diagnose_meat_nes_backcast(prod_r, item_code = 9999L)
+  testthat::expect_equal(nrow(diag_empty_item), 0L)
+  testthat::expect_identical(
+    whep::whep_data_access(diag_empty_item),
+    "restricted"
+  )
+  testthat::expect_s3_class(diag_empty_item, "whep_restricted_tbl")
+
+  diag_empty_in <- whep::diagnose_meat_nes_backcast(prod_r[0L, ])
+  testthat::expect_equal(nrow(diag_empty_in), 0L)
+  testthat::expect_identical(
+    whep::whep_data_access(diag_empty_in),
+    "restricted"
+  )
+  testthat::expect_s3_class(diag_empty_in, "whep_restricted_tbl")
+
+  # Bug 3: .validate_meat_nes_diag() rejects integer-overflow item_code cleanly without warnings.
+  for (bad_ic in list(1e12, -1e12, 2147483648, -2147483648)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_meat_nes_backcast(prod_r, item_code = bad_ic),
+        class = "whep_error_meat_nes_diag_input"
+      )
+    )
+  }
+})
+
+testthat::test_that("production_backcast regression guards: theil_sen ordering, dup flag_lookup, and helper restricted provenance", {
+  # Bug 5: .theil_sen_slope() is invariant to x ordering (descending & permuted) and skips NA x.
+  xs <- c(1961, 1962, 1963, 1964, 1965)
+  ys <- 10 + 2.5 * (xs - 1961)
+  ys[3L] <- 1000
+  testthat::expect_equal(
+    whep:::.theil_sen_slope(rev(xs), rev(ys)),
+    2.5,
+    tolerance = 1e-12
+  )
+  perm <- c(4L, 1L, 5L, 2L, 3L)
+  testthat::expect_equal(
+    whep:::.theil_sen_slope(xs[perm], ys[perm]),
+    2.5,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    whep:::.theil_sen_slope(c(1963, NA_real_, 1961), c(15, 99, 10)),
+    2.5,
+    tolerance = 1e-12
+  )
+
+  # Bug 4: .backcast_crop_yields_ssm() handles duplicate flag_lookup keys without crashing.
+  wide_base <- tibble::tibble(
+    year = 1959L:1965L,
+    area = rep("Spain", 7L),
+    polity_code = rep("ESP-1800-2025", 7L),
+    item_prod = rep("Wheat", 7L),
+    item_prod_code = rep("15", 7L),
+    ha = rep(1000, 7L),
+    tonnes = c(NA_real_, NA_real_, 2000, 2100, 2200, 2300, 2400),
+    t_ha = c(NA_real_, NA_real_, 2.0, 2.1, 2.2, 2.3, 2.4)
+  )
+  pw_base <- tibble::tibble(
+    year = 1959L:1965L,
+    polity_code = rep("ESP-1800-2025", 7L),
+    pop = c(90, 95, 100, 105, 110, 115, 120),
+    gdppc = rep(1000, 7L)
+  )
+  fl_uniq <- tibble::tibble(
+    year = 1961L:1965L,
+    polity_code = rep("ESP-1800-2025", 5L),
+    item_prod_code = rep("15", 5L),
+    fao_flag = rep("A", 5L)
+  )
+  fl_dup_same <- dplyr::bind_rows(fl_uniq, fl_uniq[1L:2L, ])
+  fl_dup_conflict <- dplyr::bind_rows(
+    fl_uniq,
+    tibble::tibble(
+      year = 1961L,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = "15",
+      fao_flag = "I"
+    )
+  )
+  cy_ref <- whep:::.backcast_crop_yields_ssm(
+    wide_base,
+    pop_wide = pw_base,
+    flag_lookup = fl_uniq
+  )
+  cy_dup <- whep:::.backcast_crop_yields_ssm(
+    wide_base,
+    pop_wide = pw_base,
+    flag_lookup = fl_dup_same
+  )
+  cy_conf <- whep:::.backcast_crop_yields_ssm(
+    wide_base,
+    pop_wide = pw_base,
+    flag_lookup = fl_dup_conflict
+  )
+  testthat::expect_equal(cy_dup, cy_ref, tolerance = 1e-12)
+  testthat::expect_equal(nrow(cy_conf), nrow(wide_base))
+  testthat::expect_true(all(is.finite(cy_conf$t_ha[cy_conf$year < 1961L])))
+
+  # Bug 6: internal backcast & uncertainty helpers preserve restricted provenance & S3 class.
+  mk_r <- function(df) {
+    whep::whep_carry_access(df, tibble::tibble(data_access = "restricted"))
+  }
+
+  # 6a. .build_backcast_pop_wide (restricted pop_raw and restricted land_areas).
+  pop_raw <- tibble::tribble(
+    ~Year, ~area_code, ~pop,  ~GDPpc,
+    1950L, "ESP",      28000, 2000
+  )
+  la_tbl <- tibble::tribble(
+    ~iso3c, ~area_code, ~polity_code,
+    "ESP",  203L,       "ESP-1800-2025"
+  )
+  bp_r1 <- whep:::.build_backcast_pop_wide(mk_r(pop_raw), land_areas = la_tbl)
+  bp_r2 <- whep:::.build_backcast_pop_wide(pop_raw, land_areas = mk_r(la_tbl))
+  testthat::expect_identical(whep::whep_data_access(bp_r1), "restricted")
+  testthat::expect_s3_class(bp_r1, "whep_restricted_dt")
+  testthat::expect_identical(whep::whep_data_access(bp_r2), "restricted")
+  testthat::expect_s3_class(bp_r2, "whep_restricted_dt")
+
+  # 6b. .fill_pre_faostat_ssm (restricted df, restricted land_wide, restricted pop_wide, early return).
+  df_ssm <- tibble::tibble(
+    year = 1959L:1962L,
+    area = rep("Spain", 4L),
+    polity_code = rep("ESP-1800-2025", 4L),
+    item_prod = rep("Wheat", 4L),
+    item_prod_code = rep("15", 4L),
+    item_cbs = rep("Wheat", 4L),
+    item_cbs_code = rep(2511L, 4L),
+    land_use = rep("Cropland", 4L),
+    live_anim = rep(NA_character_, 4L),
+    live_anim_code = rep(NA_character_, 4L),
+    unit = rep("ha", 4L),
+    value = c(NA_real_, NA_real_, 1000, 1020),
+    source = c(NA_character_, NA_character_, "FAOSTAT_prod", "FAOSTAT_prod"),
+    fao_flag = c(NA_character_, NA_character_, "A", "A")
+  )
+  lw_ssm <- tibble::tibble(
+    year = 1959L:1962L,
+    polity_code = rep("ESP-1800-2025", 4L),
+    Cropland = c(950, 975, 1000, 1020),
+    agriland = c(1450, 1475, 1500, 1520)
+  )
+  f_r1 <- whep:::.fill_pre_faostat_ssm(mk_r(df_ssm), lw_ssm)
+  f_r2 <- whep:::.fill_pre_faostat_ssm(df_ssm, mk_r(lw_ssm))
+  f_r3 <- whep:::.fill_pre_faostat_ssm(df_ssm, lw_ssm, pop_wide = mk_r(pw_base))
+  f_r0 <- whep:::.fill_pre_faostat_ssm(
+    mk_r(df_ssm[df_ssm$year > 1961L, ]),
+    lw_ssm
+  )
+  for (obj in list(f_r1, f_r2, f_r3, f_r0)) {
+    testthat::expect_identical(whep::whep_data_access(obj), "restricted")
+    testthat::expect_s3_class(obj, "whep_restricted_tbl")
+  }
+
+  # 6c. .backcast_crop_yields_ssm (restricted wide, pop_wide, flag_lookup, early return).
+  cy_r1 <- whep:::.backcast_crop_yields_ssm(mk_r(wide_base), pop_wide = pw_base)
+  cy_r2 <- whep:::.backcast_crop_yields_ssm(wide_base, pop_wide = mk_r(pw_base))
+  cy_r3 <- whep:::.backcast_crop_yields_ssm(
+    wide_base,
+    pop_wide = pw_base,
+    flag_lookup = mk_r(fl_uniq)
+  )
+  cy_r0 <- whep:::.backcast_crop_yields_ssm(
+    mk_r(wide_base[wide_base$year >= 1961L, ]),
+    pop_wide = pw_base
+  )
+  for (obj in list(cy_r1, cy_r2, cy_r3, cy_r0)) {
+    testthat::expect_identical(whep::whep_data_access(obj), "restricted")
+    testthat::expect_s3_class(obj, "whep_restricted_tbl")
+  }
+
+  # 6d. .production_uncertainty_lookup (restricted prod_long, wide_with_y_sd, early returns).
+  pl_sd <- tibble::tibble(
+    year = 1959L,
+    area = "Spain",
+    polity_code = "ESP-1800-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat",
+    item_cbs_code = 2511L,
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    unit = "ha",
+    .backcast_sd_log = 0.20
+  )
+  wy_sd <- tibble::tibble(
+    year = 1959L,
+    area = "Spain",
+    polity_code = "ESP-1800-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat",
+    item_cbs_code = 2511L,
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    ha = 1000,
+    tonnes = 2000,
+    .sd_log_t_ha = 0.15
+  )
+  ul_r1 <- whep:::.production_uncertainty_lookup(mk_r(pl_sd), wy_sd)
+  ul_r2 <- whep:::.production_uncertainty_lookup(pl_sd, mk_r(wy_sd))
+  ul_r3 <- whep:::.production_uncertainty_lookup(mk_r(pl_sd), NULL)
+  ul_r0 <- whep:::.production_uncertainty_lookup(
+    mk_r(dplyr::select(pl_sd, -".backcast_sd_log"))
+  )
+  for (obj in list(ul_r1, ul_r2, ul_r3, ul_r0)) {
+    testthat::expect_identical(whep::whep_data_access(obj), "restricted")
+    testthat::expect_s3_class(obj, "whep_restricted_dt")
+  }
+
+  # 6e. .attach_production_uncertainty (restricted tibble df, restricted unc_lookup, early return).
+  att_df <- tibble::tibble(
+    year = c(1959L, 1970L),
+    area = c("Spain", "Spain"),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_prod = c("Wheat", "Wheat"),
+    item_prod_code = c("15", "15"),
+    item_cbs = c("Wheat", "Wheat"),
+    item_cbs_code = c(2511L, 2511L),
+    live_anim = c(NA_character_, NA_character_),
+    live_anim_code = c(NA_character_, NA_character_),
+    unit = c("ha", "ha"),
+    value = c(1000, 1200)
+  )
+  ul_pub <- whep:::.production_uncertainty_lookup(pl_sd, NULL)
+  at_r1 <- whep:::.attach_production_uncertainty(mk_r(att_df), ul_pub)
+  at_r2 <- whep:::.attach_production_uncertainty(att_df, ul_r3)
+  at_r0 <- whep:::.attach_production_uncertainty(mk_r(att_df[0L, ]), ul_pub)
+  for (obj in list(at_r1, at_r2, at_r0)) {
+    testthat::expect_identical(whep::whep_data_access(obj), "restricted")
+    testthat::expect_s3_class(obj, "whep_restricted_tbl")
+  }
+
+  # 6f. .merge_post1961_uncertainty (restricted prod_long, primary_raw, yield_all, early return).
+  m_pl <- tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    unit = "tonnes",
+    source = "Estimated",
+    .backcast_sd_log = NA_real_
+  )
+  m_pr <- tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    unit = "t",
+    .backcast_sd_log = 0.14
+  )
+  m_ya <- tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    unit = "t_ha",
+    t = NA_real_,
+    fu = 1000,
+    .backcast_sd_log = 0.21
+  )
+  mp_r1 <- whep:::.merge_post1961_uncertainty(mk_r(m_pl), m_pr, NULL)
+  mp_r2 <- whep:::.merge_post1961_uncertainty(m_pl, mk_r(m_pr), NULL)
+  mp_r3 <- whep:::.merge_post1961_uncertainty(m_pl, NULL, mk_r(m_ya))
+  mp_r0 <- whep:::.merge_post1961_uncertainty(mk_r(m_pl), NULL, NULL)
+  for (obj in list(mp_r1, mp_r2, mp_r3, mp_r0)) {
+    testthat::expect_identical(whep::whep_data_access(obj), "restricted")
+    testthat::expect_s3_class(obj, "whep_restricted_tbl")
+  }
+})

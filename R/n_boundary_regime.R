@@ -66,19 +66,28 @@
   invisible(TRUE)
 }
 
+.nbrp_copy_if_dt <- function(x) {
+  if (!data.table::is.data.table(x)) {
+    return(x)
+  }
+  out <- tibble::as_tibble(x)
+  attr(out, ".internal.selfref") <- NULL
+  whep_carry_access(out, x)
+}
+
 # The uncollapsed regime rows, with the grassland-split component of their
 # cell-crop row: the component depends on the cell and the crop, never on the
 # regime, so both regime rows of a crop fall in the same component.
 .nbx_regime_rows <- function(rows, actual) {
+  rows <- .nbrp_copy_if_dt(rows)
   if (!rlang::has_name(actual, "boundary_component")) {
     rows$boundary_component <- rep(NA_character_, nrow(rows))
     return(rows)
   }
   key <- c("cell_id", "polity_code", "item_cbs_code", "year")
-  comp_dt <- unique(data.table::setDT(as.list(actual[c(
-    key,
-    "boundary_component"
-  )])))
+  comp_dt <- unique(data.table::setDT(as.list(
+    unclass(actual)[c(key, "boundary_component")]
+  )))
   if (anyDuplicated(comp_dt, by = key) > 0L) {
     return(dplyr::left_join(
       rows,
@@ -87,7 +96,7 @@
       relationship = "many-to-one"
     ))
   }
-  r_dt <- data.table::setDT(as.list(rows[key]))
+  r_dt <- data.table::setDT(as.list(unclass(rows)[key]))
   idx <- comp_dt[r_dt, on = key, which = TRUE]
   rows$boundary_component <- comp_dt$boundary_component[idx]
   rows
@@ -107,38 +116,51 @@
   if (nrow(units) == 0L) {
     return(.nbrp_empty_regime_parts())
   }
-  dt <- data.table::setDT(list(
+  u_dt <- data.table::setDT(as.list(unclass(units)[unit_key]))
+  r_u_dt <- data.table::setDT(list(
     cell_id = rows$cell_id,
     year = rows$year,
-    boundary_component = rows$boundary_component,
-    water_regime = rows$water_regime,
-    part_actual_n_t = rows$actual_n_t,
-    part_absolute_n_t = abs(rows$actual_n_t),
-    part_area_ha = rows$area_ha
+    boundary_component = rows$boundary_component
   ))
-  agg <- dt[,
+  r_idx <- u_dt[r_u_dt, on = unit_key, which = TRUE]
+  r_keep <- !is.na(r_idx)
+  if (!any(r_keep)) {
+    return(.nbrp_empty_regime_parts())
+  }
+  row_areas <- rows$area_ha[r_keep]
+  bad_row <- !is.finite(row_areas) | row_areas < 0
+  if (any(bad_row)) {
+    .nbx_abort_regime_area(unique(rows$cell_id[r_keep][bad_row]))
+  }
+  act_keep <- rows$actual_n_t[r_keep]
+  dt <- data.table::setDT(list(
+    cell_id = rows$cell_id[r_keep],
+    year = rows$year[r_keep],
+    boundary_component = rows$boundary_component[r_keep],
+    water_regime = rows$water_regime[r_keep],
+    part_actual_n_t = act_keep,
+    part_absolute_n_t = abs(act_keep),
+    part_area_ha = row_areas
+  ))
+  parts <- dt[,
     lapply(.SD, sum),
     by = part_key,
     .SDcols = c("part_actual_n_t", "part_absolute_n_t", "part_area_ha")
   ]
-  u_dt <- data.table::setDT(as.list(units[unit_key]))
-  a_dt <- data.table::setDT(as.list(agg[, unit_key, with = FALSE]))
+  a_dt <- data.table::setDT(as.list(parts[, unit_key, with = FALSE]))
   u_idx <- u_dt[a_dt, on = unit_key, which = TRUE]
-  keep <- !is.na(u_idx)
-  if (!any(keep)) {
-    return(.nbrp_empty_regime_parts())
-  }
-  parts <- agg[keep]
   data.table::set(
     parts,
     j = "unit_critical_n_t",
-    value = units$unit_critical_n_t[u_idx[keep]]
+    value = units$unit_critical_n_t[u_idx]
   )
   .nbx_check_part_areas(parts)
   data.table::set(
     parts,
     j = ".is_pres",
-    value = as.integer(parts$part_actual_n_t != 0)
+    value = as.integer(
+      !is.na(parts$part_actual_n_t) & parts$part_actual_n_t != 0
+    )
   )
   parts[,
     c("unit_area_ha", "n_pressured") := lapply(.SD, sum),
@@ -200,7 +222,7 @@
 # parts without area are refused by .nbx_check_zero_area_units().
 .nbrp_zero_area_part_shares <- function(zdt, unit_key) {
   n_pres <- zdt$n_pressured
-  share <- as.numeric(zdt$part_actual_n_t != 0)
+  share <- as.numeric(!is.na(zdt$part_actual_n_t) & zdt$part_actual_n_t != 0)
   unpres <- which(n_pres == 0L)
   if (length(unpres) == 0L) {
     return(share)
@@ -249,28 +271,34 @@
   )
 }
 
+.nbx_abort_regime_area <- function(cells) {
+  cli::cli_abort(
+    c(
+      "{length(cells)} compared cell{?s} carr{?ies/y} a missing or negative
+       {.field area_ha}, so the allowance cannot be shared between the
+       rainfed and the irrigated part.",
+      i = "First {cli::qty(min(length(cells), 5L))}cell{?s}:
+           {.val {utils::head(cells, 5L)}}."
+    ),
+    class = "whep_nbx_regime_area"
+  )
+}
+
 # A part's area is its share of the allowance, so a missing or negative area
 # in a compared unit has no defensible reading.
 .nbx_check_part_areas <- function(parts) {
   bad <- !is.finite(parts$part_area_ha) | parts$part_area_ha < 0
   if (any(bad)) {
-    cells <- unique(parts$cell_id[bad])
-    cli::cli_abort(
-      c(
-        "{length(cells)} compared cell{?s} carr{?ies/y} a missing or negative
-         {.field area_ha}, so the allowance cannot be shared between the
-         rainfed and the irrigated part.",
-        i = "First {cli::qty(min(length(cells), 5L))}cell{?s}:
-             {.val {utils::head(cells, 5L)}}."
-      ),
-      class = "whep_nbx_regime_area"
-    )
+    .nbx_abort_regime_area(unique(parts$cell_id[bad]))
   }
   parts
 }
 
 .nbx_check_zero_area_units <- function(parts) {
-  bad <- parts$unit_area_ha == 0 & parts$n_pressured > 1L
+  bad <- !is.na(parts$unit_area_ha) &
+    !is.na(parts$n_pressured) &
+    parts$unit_area_ha == 0 &
+    parts$n_pressured > 1L
   if (any(bad)) {
     cells <- unique(parts$cell_id[bad])
     cli::cli_abort(
@@ -293,8 +321,9 @@
 # compared component without pressure rows (an allowance with nothing to
 # meet it) keeps its own overshoot, as no part exists to separate.
 .nbx_regime_cells <- function(cells, parts, split) {
+  cells <- .nbrp_copy_if_dt(cells)
   out_cols <- .nbx_regime_output_cols()
-  is_valid <- cells$coverage_state == "valid"
+  is_valid <- !is.na(cells$coverage_state) & cells$coverage_state == "valid"
   if (nrow(parts) == 0L) {
     if (!split) {
       cells$cell_positive_overshoot_n_t <- data.table::fifelse(
@@ -407,6 +436,7 @@
 # Under "netted" the regime columns exist but are empty, so the schema does
 # not depend on the method.
 .nbx_no_regime_cols <- function(cells) {
+  cells <- .nbrp_copy_if_dt(cells)
   na_vec <- rep(NA_real_, nrow(cells))
   for (col in .nbx_regime_output_cols()) {
     cells[[col]] <- na_vec
@@ -417,6 +447,7 @@
 # The part a crop row shares its allowance with. Without the regime
 # separation the part is the unit itself.
 .nbx_attribution_parts <- function(x, parts) {
+  x <- .nbrp_copy_if_dt(x)
   if (is.null(parts)) {
     x$part_actual_n_t <- x$unit_actual_n_t
     x$part_critical_n_t <- x$unit_critical_n_t
@@ -426,12 +457,12 @@
     return(x)
   }
   key <- c("cell_id", "year", "boundary_component", "water_regime")
-  p_dt <- data.table::setDT(as.list(parts[key]))
+  p_dt <- data.table::setDT(as.list(unclass(parts)[key]))
   if (anyDuplicated(p_dt, by = key) > 0L) {
     return(dplyr::left_join(
       x,
       dplyr::select(
-        parts,
+        tibble::as_tibble(parts),
         "cell_id",
         "year",
         "boundary_component",
@@ -444,7 +475,7 @@
       relationship = "many-to-one"
     ))
   }
-  x_dt <- data.table::setDT(as.list(x[key]))
+  x_dt <- data.table::setDT(as.list(unclass(x)[key]))
   idx <- p_dt[x_dt, on = key, which = TRUE]
   x$part_actual_n_t <- parts$part_actual_n_t[idx]
   x$part_critical_n_t <- parts$part_critical_n_t[idx]
@@ -456,6 +487,7 @@
 
 # Grid rows name the part they were compared in; empty under "netted".
 .nbx_regime_grid_cols <- function(x) {
+  x <- .nbrp_copy_if_dt(x)
   separate <- !is.na(x$water_regime)
   x$regime_actual_n_t <- data.table::fifelse(
     separate,

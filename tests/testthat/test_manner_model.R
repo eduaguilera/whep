@@ -777,3 +777,934 @@ testthat::test_that("cached MANNER lookups match direct tables and reject NA fer
     testthat::expect_null(attr(got, ".internal.selfref"))
   }
 })
+
+# Offline mathematical invariants, monotonicity, and edge cases ----------------
+
+testthat::test_that("MANNER obeys linearity in n_applied_t, zero-N closure, bounds, and idempotency", {
+  synth_drv <- list(
+    soil_ph = 7.5,
+    rate_kg_ha = 120,
+    rainfall_mm = 30,
+    irrigated = FALSE,
+    temp_c = 18,
+    temp_c_annual_mean = 12
+  )
+  org_drv <- list(
+    rainfall_mm = 40,
+    irrigated = FALSE,
+    windspeed_ms = 5,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = 24,
+    species = "Cattle"
+  )
+
+  # Exact linearity, zero closure, [0, max_nh3] <= 1 bounds, and idempotency
+  # across all synthetic fertilisers and both temp_method variants
+  max_tbl <- whep::manner_params |>
+    dplyr::filter(.data$category == "max_nh3")
+  max_map <- stats::setNames(max_tbl$factor, max_tbl$key)
+
+  for (tm in c("misselbrook_2004", "source_port")) {
+    for (fk in c("Urea", "AN", "CAN", "AS")) {
+      r0 <- whep::calculate_manner_nh3(0, fk, synth_drv, temp_method = tm)
+      r1 <- whep::calculate_manner_nh3(10, fk, synth_drv, temp_method = tm)
+      r1_b <- whep::calculate_manner_nh3(10, fk, synth_drv, temp_method = tm)
+      rk <- whep::calculate_manner_nh3(35, fk, synth_drv, temp_method = tm)
+
+      testthat::expect_identical(r1, r1_b)
+      testthat::expect_equal(r0$nh3_n_t, 0)
+      testthat::expect_equal(r0$ef, r1$ef)
+      testthat::expect_equal(rk$ef, r1$ef)
+      testthat::expect_equal(rk$nh3_n_t, 3.5 * r1$nh3_n_t, tolerance = 1e-12)
+      testthat::expect_equal(r1$nh3_n_t, r1$ef * 10, tolerance = 1e-12)
+      testthat::expect_gte(r1$ef, 0)
+      testthat::expect_lte(r1$ef, max_map[[fk]])
+      testthat::expect_lte(r1$ef, 1)
+      testthat::expect_lte(r1$nh3_n_t, 10)
+    }
+  }
+
+  # Exact linearity, zero closure, and idempotency across all organic fertilisers
+  # (direct and default blend)
+  org_types <- c(
+    "cattle_slurry",
+    "pig_slurry",
+    "FYM",
+    "poultry_manure",
+    "urban"
+  )
+  def_drv <- org_drv[setdiff(
+    names(org_drv),
+    c("technique", "incorporation_delay_h")
+  )]
+  for (fk in org_types) {
+    d_use <- if (fk == "pig_slurry") {
+      utils::modifyList(org_drv, list(species = "Pigs"))
+    } else if (fk == "poultry_manure") {
+      utils::modifyList(org_drv, list(species = "Poultry"))
+    } else {
+      org_drv
+    }
+    dd_use <- d_use[setdiff(
+      names(d_use),
+      c("technique", "incorporation_delay_h")
+    )]
+
+    o0 <- whep::calculate_manner_nh3(0, fk, d_use)
+    o1 <- whep::calculate_manner_nh3(10, fk, d_use)
+    o1_b <- whep::calculate_manner_nh3(10, fk, d_use)
+    ok <- whep::calculate_manner_nh3(25, fk, d_use)
+
+    testthat::expect_identical(o1, o1_b)
+    testthat::expect_equal(o0$nh3_n_t, 0)
+    testthat::expect_equal(o0$ef, o1$ef)
+    testthat::expect_equal(ok$ef, o1$ef)
+    testthat::expect_equal(ok$nh3_n_t, 2.5 * o1$nh3_n_t, tolerance = 1e-12)
+    testthat::expect_gte(o1$nh3_n_t, 0)
+    testthat::expect_lte(o1$nh3_n_t, 10)
+
+    b0 <- whep::calculate_manner_nh3_default(0, fk, dd_use)
+    b1 <- whep::calculate_manner_nh3_default(10, fk, dd_use)
+    b1_b <- whep::calculate_manner_nh3_default(10, fk, dd_use)
+    bk <- whep::calculate_manner_nh3_default(25, fk, dd_use)
+
+    testthat::expect_identical(b1, b1_b)
+    testthat::expect_equal(b0$nh3_n_t, 0)
+    testthat::expect_equal(b0$ef, b1$ef)
+    testthat::expect_equal(bk$ef, b1$ef)
+    testthat::expect_equal(bk$nh3_n_t, 2.5 * b1$nh3_n_t, tolerance = 1e-12)
+    testthat::expect_gte(b1$nh3_n_t, 0)
+    testthat::expect_lte(b1$nh3_n_t, 10)
+  }
+
+  # Full organic grid bound: nh3_n_t stays strictly within [0, n_applied_t] for
+  # all 5 organic types, and ef stays within [0, 1] for cattle/pig/FYM/urban.
+  org_grid <- tidyr::expand_grid(
+    fertiliser = org_types,
+    rainfall_mm = c(0, 60, 150),
+    irrigated = c(FALSE, TRUE),
+    windspeed_ms = c(0, 6, 10),
+    technique = c("Broadcast", "deep injection", "Band spread-trailing hose"),
+    system = c("Arable", "Grassland"),
+    temp_c = c(-10, 15, 40),
+    incorporation_delay_h = c(1, 24, Inf)
+  )
+  org_sweep <- purrr::pmap(
+    org_grid,
+    function(
+      fertiliser,
+      rainfall_mm,
+      irrigated,
+      windspeed_ms,
+      technique,
+      system,
+      temp_c,
+      incorporation_delay_h
+    ) {
+      whep::calculate_manner_nh3(
+        n_applied_t = 1,
+        fertiliser = fertiliser,
+        drivers = list(
+          rainfall_mm = rainfall_mm,
+          irrigated = irrigated,
+          windspeed_ms = windspeed_ms,
+          technique = technique,
+          system = system,
+          temp_c = temp_c,
+          incorporation_delay_h = incorporation_delay_h
+        )
+      )
+    }
+  ) |>
+    purrr::list_rbind()
+
+  testthat::expect_true(all(is.finite(org_sweep$ef) & org_sweep$ef > 0))
+  testthat::expect_true(all(
+    org_sweep$nh3_n_t >= 0 & org_sweep$nh3_n_t <= 1
+  ))
+  non_poultry <- org_grid$fertiliser != "poultry_manure"
+  testthat::expect_true(all(org_sweep$ef[non_poultry] <= 1))
+})
+
+testthat::test_that("MANNER obeys biophysical monotonicity in temperature, wind, pH, rate, rain, delay, system, and technique", {
+  # 1. Synthetic temperature monotonicity (non-decreasing from -10 to 45 C)
+  temps <- seq(-10, 45, by = 5)
+  for (fk in c("Urea", "AN", "CAN", "AS")) {
+    for (ph in c(6, 7.8)) {
+      efs <- vapply(
+        temps,
+        \(tc) {
+          whep::calculate_manner_nh3(
+            1,
+            fk,
+            list(
+              soil_ph = ph,
+              rate_kg_ha = 100,
+              rainfall_mm = 0,
+              irrigated = FALSE,
+              temp_c = tc,
+              temp_c_annual_mean = 10
+            )
+          )$ef
+        },
+        numeric(1L)
+      )
+      testthat::expect_true(all(diff(efs) >= -1e-12))
+      testthat::expect_gt(efs[[length(efs)]], efs[[1L]])
+    }
+  }
+
+  # 2. Synthetic soil pH monotonicity: calcareous (>7) >= non-calcareous (<=7)
+  # for AS; neutral pH factor for Urea, AN, CAN at matched temp anomaly
+  for (fk in c("Urea", "AN", "CAN", "AS")) {
+    ef_lo <- whep::calculate_manner_nh3(
+      1,
+      fk,
+      list(
+        soil_ph = 6.5,
+        rate_kg_ha = 250,
+        rainfall_mm = 0,
+        irrigated = FALSE,
+        temp_c = 12,
+        temp_c_annual_mean = 12
+      )
+    )$ef
+    ef_hi <- whep::calculate_manner_nh3(
+      1,
+      fk,
+      list(
+        soil_ph = 7.8,
+        rate_kg_ha = 250,
+        rainfall_mm = 0,
+        irrigated = FALSE,
+        temp_c = 12,
+        temp_c_annual_mean = 12
+      )
+    )$ef
+    if (fk == "AS") {
+      testthat::expect_gt(ef_hi, ef_lo)
+    } else {
+      testthat::expect_equal(ef_hi, ef_lo)
+    }
+  }
+
+  # 3. Synthetic application-rate monotonicity across all 8 bins
+  rates <- c(10, 45, 75, 105, 135, 165, 190, 250)
+  urea_r <- vapply(
+    rates,
+    \(r) {
+      whep::calculate_manner_nh3(
+        1,
+        "Urea",
+        list(
+          soil_ph = 6.5,
+          rate_kg_ha = r,
+          rainfall_mm = 0,
+          irrigated = FALSE,
+          temp_c = 10,
+          temp_c_annual_mean = 10
+        )
+      )$ef
+    },
+    numeric(1L)
+  )
+  testthat::expect_true(all(diff(urea_r) > 0))
+
+  as_calc_r <- vapply(
+    rates,
+    \(r) {
+      whep::calculate_manner_nh3(
+        1,
+        "AS",
+        list(
+          soil_ph = 7.8,
+          rate_kg_ha = r,
+          rainfall_mm = 0,
+          irrigated = FALSE,
+          temp_c = 10,
+          temp_c_annual_mean = 10
+        )
+      )$ef
+    },
+    numeric(1L)
+  )
+  testthat::expect_true(all(diff(as_calc_r) > 0))
+
+  # 4. Organic windspeed monotonicity (exact 1.0 : 1.2 : 1.6 ratio)
+  base_org <- list(
+    rainfall_mm = 40,
+    irrigated = FALSE,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf
+  )
+  for (fk in c(
+    "cattle_slurry",
+    "pig_slurry",
+    "FYM",
+    "poultry_manure",
+    "urban"
+  )) {
+    w_efs <- vapply(
+      c(2, 6, 10),
+      \(ws) {
+        whep::calculate_manner_nh3(
+          1,
+          fk,
+          c(base_org, list(windspeed_ms = ws))
+        )$ef
+      },
+      numeric(1L)
+    )
+    testthat::expect_equal(w_efs / w_efs[[1L]], c(1.0, 1.2, 1.6))
+  }
+
+  # 5. Organic temperature monotonicity (clamped [0.6, 1.5])
+  # Cold + heavy rain hits lower clamp 0.6; warm + dry hits upper clamp 1.5
+  testthat::expect_equal(
+    whep:::.manner_climate_factor_ae(150, 0),
+    0.6
+  )
+  testthat::expect_equal(
+    whep:::.manner_climate_factor_ae(0, 30),
+    1.5
+  )
+  org_t_efs <- vapply(
+    seq(-10, 40, by = 5),
+    \(tc) {
+      whep::calculate_manner_nh3(
+        1,
+        "cattle_slurry",
+        utils::modifyList(base_org, list(windspeed_ms = 3, temp_c = tc))
+      )$ef
+    },
+    numeric(1L)
+  )
+  testthat::expect_true(all(diff(org_t_efs) >= -1e-12))
+
+  # 6. Organic rainfall monotonicity (non-increasing) & irrigation reduction
+  rain_efs <- vapply(
+    c(0, 40, 80, 150),
+    \(rn) {
+      whep::calculate_manner_nh3(
+        1,
+        "cattle_slurry",
+        utils::modifyList(base_org, list(windspeed_ms = 3, rainfall_mm = rn))
+      )$ef
+    },
+    numeric(1L)
+  )
+  testthat::expect_true(all(diff(rain_efs) <= 1e-12))
+  testthat::expect_lt(rain_efs[[4L]], rain_efs[[1L]])
+
+  dry_unirr <- whep::calculate_manner_nh3(
+    1,
+    "cattle_slurry",
+    utils::modifyList(
+      base_org,
+      list(windspeed_ms = 3, rainfall_mm = 0, irrigated = FALSE)
+    )
+  )$ef
+  dry_irr <- whep::calculate_manner_nh3(
+    1,
+    "cattle_slurry",
+    utils::modifyList(
+      base_org,
+      list(windspeed_ms = 3, rainfall_mm = 0, irrigated = TRUE)
+    )
+  )$ef
+  testthat::expect_lt(dry_irr, dry_unirr)
+
+  # 7. Organic incorporation-delay monotonicity & NA == Inf equivalence
+  delays <- c(0.5, 2, 4, 6, 12, 24, 48, 72, 168, Inf)
+  for (fk in c(
+    "cattle_slurry",
+    "pig_slurry",
+    "FYM",
+    "poultry_manure",
+    "urban"
+  )) {
+    d_efs <- vapply(
+      delays,
+      \(dh) {
+        whep::calculate_manner_nh3(
+          1,
+          fk,
+          utils::modifyList(
+            base_org,
+            list(windspeed_ms = 3, incorporation_delay_h = dh)
+          )
+        )$ef
+      },
+      numeric(1L)
+    )
+    testthat::expect_true(all(diff(d_efs) >= -1e-12))
+    testthat::expect_gt(d_efs[[length(d_efs)]], d_efs[[1L]])
+
+    na_ef <- whep::calculate_manner_nh3(
+      1,
+      fk,
+      utils::modifyList(
+        base_org,
+        list(windspeed_ms = 3, incorporation_delay_h = NA_real_)
+      )
+    )$ef
+    testthat::expect_equal(na_ef, d_efs[[length(d_efs)]])
+  }
+
+  # 8. System ratio (Grassland / Arable = 1.15 / 0.85) and technique ordering
+  ar_ef <- whep::calculate_manner_nh3(
+    1,
+    "cattle_slurry",
+    c(base_org, list(windspeed_ms = 3))
+  )$ef
+  gr_ef <- whep::calculate_manner_nh3(
+    1,
+    "cattle_slurry",
+    utils::modifyList(
+      base_org,
+      list(windspeed_ms = 3, system = "Grassland")
+    )
+  )$ef
+  testthat::expect_equal(gr_ef / ar_ef, 1.15 / 0.85, tolerance = 1e-12)
+
+  techs <- c(
+    "deep injection",
+    "shallow injection",
+    "Band spread-trailing hose (long grass)",
+    "Band spread-trailing hose",
+    "Band spread-trailing hose (short grass)",
+    "Broadcast"
+  )
+  t_efs <- vapply(
+    techs,
+    \(tk) {
+      whep::calculate_manner_nh3(
+        1,
+        "cattle_slurry",
+        utils::modifyList(base_org, list(windspeed_ms = 3, technique = tk))
+      )$ef
+    },
+    numeric(1L)
+  )
+  testthat::expect_equal(
+    unname(t_efs / t_efs[[length(t_efs)]]),
+    c(0.1, 0.3, 0.4, 0.7, 0.7, 1.0)
+  )
+})
+
+testthat::test_that("MANNER bin helpers, species fallbacks, vector/0-row n_applied_t, and validation aborts", {
+  # Rate bin exact thresholds + scalar-vs-vector parity + NA/Inf handling
+  r_vals <- c(
+    -5,
+    0,
+    30,
+    30.01,
+    60,
+    60.01,
+    90,
+    90.01,
+    120,
+    120.01,
+    150,
+    150.01,
+    180,
+    180.01,
+    200,
+    200.01,
+    Inf,
+    NA_real_
+  )
+  r_exp <- c(
+    "0-30",
+    "0-30",
+    "0-30",
+    "30-60",
+    "30-60",
+    "60-90",
+    "60-90",
+    "90-120",
+    "90-120",
+    "120-150",
+    "120-150",
+    "150-180",
+    "150-180",
+    "180-200",
+    "180-200",
+    ">200",
+    ">200",
+    "0-30"
+  )
+  r_sca <- vapply(r_vals, whep:::.manner_rate_bin, character(1L))
+  r_vec <- whep:::.manner_rate_bin(r_vals)
+  testthat::expect_identical(r_sca, r_exp)
+  testthat::expect_identical(r_vec, r_exp)
+
+  # Windspeed class exact thresholds + scalar-vs-vector parity + NA/Inf
+  w_vals <- c(-1, 0, 4, 4.01, 8, 8.01, Inf, NA_real_)
+  w_exp <- c(
+    "nowind",
+    "nowind",
+    "nowind",
+    "moderawind",
+    "moderawind",
+    "strongwind",
+    "strongwind",
+    "nowind"
+  )
+  w_sca <- vapply(w_vals, whep:::.manner_windspeed_class, character(1L))
+  w_vec <- whep:::.manner_windspeed_class(w_vals)
+  testthat::expect_identical(w_sca, w_exp)
+  testthat::expect_identical(w_vec, w_exp)
+
+  # Scalar rainfall class covers all 9 combinations + irrigated + NA
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(0, FALSE),
+    "noraindry"
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(40, FALSE),
+    "norainmoderate"
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(0, TRUE),
+    "norainwet"
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(60, FALSE),
+    "lightrainmoderate"
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(80, FALSE),
+    "lightrainwet"
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(60, TRUE),
+    "lightrainwet"
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(120, FALSE),
+    "heavyrainwet"
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(120, TRUE),
+    "heavyrainwet"
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(NA_real_, FALSE),
+    "noraindry"
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(NA_real_, TRUE),
+    "norainwet"
+  )
+
+  # AE climate factor scalar-vs-vector parity across precip bands & Inf/NA
+  p_vec <- c(
+    0,
+    15,
+    15.01,
+    30,
+    30.01,
+    60,
+    60.01,
+    90,
+    90.01,
+    120,
+    120.01,
+    NA_real_
+  )
+  t_vec <- rep(15, length(p_vec))
+  ae_sca <- purrr::map2_dbl(p_vec, t_vec, whep:::.manner_climate_factor_ae)
+  ae_vec <- whep:::.manner_climate_factor_ae(p_vec, t_vec)
+  testthat::expect_equal(ae_vec, ae_sca, tolerance = 1e-12)
+  testthat::expect_true(all(ae_sca >= 0.6 & ae_sca <= 1.5))
+  testthat::expect_true(is.na(whep:::.manner_climate_factor_ae(40, NA_real_)))
+  testthat::expect_true(is.na(whep:::.manner_climate_factor_ae(40, NaN)))
+  testthat::expect_equal(whep:::.manner_climate_factor_ae(40, Inf), 1.5)
+  testthat::expect_equal(whep:::.manner_climate_factor_ae(40, -Inf), 0.6)
+
+  # Synthetic temp factor edge values: NA, NaN, Inf, -Inf, and vector parity
+  testthat::expect_true(is.na(
+    whep:::.manner_synth_temp_factor("Urea", "pH<7", list(temp_c = NA_real_))
+  ))
+  testthat::expect_equal(
+    whep:::.manner_synth_temp_factor("Urea", "pH<7", list(temp_c = Inf)),
+    1
+  )
+  testthat::expect_equal(
+    whep:::.manner_synth_temp_factor("Urea", "pH<7", list(temp_c = -Inf)),
+    0
+  )
+  tf_vec <- whep:::.manner_synth_temp_factor(
+    "Urea",
+    "pH<7",
+    list(temp_c = c(0, 8.4, 15, 35))
+  )
+  tf_sca <- vapply(
+    c(0, 8.4, 15, 35),
+    \(tc) whep:::.manner_synth_temp_factor("Urea", "pH<7", list(temp_c = tc)),
+    numeric(1L)
+  )
+  testthat::expect_equal(tf_vec, tf_sca, tolerance = 1e-12)
+
+  # Default species fallbacks for all organic manure types (NULL and NA)
+  # and urban ignoring arbitrary/unknown species
+  org_d <- list(
+    rainfall_mm = 40,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf
+  )
+  def_sp <- c(
+    cattle_slurry = "Cattle",
+    pig_slurry = "Pigs",
+    FYM = "Cattle",
+    poultry_manure = "Poultry"
+  )
+  for (fk in names(def_sp)) {
+    r_null <- whep::calculate_manner_nh3(10, fk, org_d)
+    r_na <- whep::calculate_manner_nh3(
+      10,
+      fk,
+      c(org_d, list(species = NA_character_))
+    )
+    r_exp_sp <- whep::calculate_manner_nh3(
+      10,
+      fk,
+      c(org_d, list(species = def_sp[[fk]]))
+    )
+    testthat::expect_identical(r_null, r_exp_sp)
+    testthat::expect_identical(r_na, r_exp_sp)
+  }
+  urb_no_sp <- whep::calculate_manner_nh3(10, "urban", org_d)
+  urb_unk_sp <- whep::calculate_manner_nh3(
+    10,
+    "urban",
+    c(org_d, list(species = "UnknownSpecies"))
+  )
+  testthat::expect_identical(urb_unk_sp, urb_no_sp)
+
+  # 0-row, vector, and NA n_applied_t in calculate_manner_nh3()
+  synth_d <- list(
+    soil_ph = 6,
+    rate_kg_ha = 50,
+    rainfall_mm = 0,
+    irrigated = FALSE,
+    temp_c = 8.4,
+    temp_c_annual_mean = 8.4
+  )
+  empty_s <- whep::calculate_manner_nh3(numeric(0), "Urea", synth_d)
+  testthat::expect_identical(nrow(empty_s), 0L)
+  testthat::expect_named(
+    empty_s,
+    c("n_applied_t", "ef", "nh3_n_t", "method_manner", "method_manner_temp")
+  )
+  empty_o <- whep::calculate_manner_nh3(numeric(0), "cattle_slurry", org_d)
+  testthat::expect_identical(nrow(empty_o), 0L)
+  testthat::expect_named(
+    empty_o,
+    c("n_applied_t", "ef", "nh3_n_t", "method_manner")
+  )
+  empty_d <- whep::calculate_manner_nh3_default(
+    numeric(0),
+    "cattle_slurry",
+    org_d[setdiff(names(org_d), c("technique", "incorporation_delay_h"))]
+  )
+  testthat::expect_identical(nrow(empty_d), 0L)
+
+  vec_s <- whep::calculate_manner_nh3(c(0, 10, NA_real_), "Urea", synth_d)
+  testthat::expect_identical(nrow(vec_s), 3L)
+  testthat::expect_equal(vec_s$nh3_n_t[1:2], c(0, 10 * vec_s$ef[[2L]]))
+  testthat::expect_true(is.na(vec_s$nh3_n_t[[3L]]))
+  testthat::expect_true(is.finite(vec_s$ef[[3L]]))
+
+  # Validation aborts on invalid fertiliser & system values
+  for (bad_f in list(
+    NULL,
+    123,
+    character(0),
+    c("Urea", "AN"),
+    "",
+    NA_character_
+  )) {
+    testthat::expect_error(whep::calculate_manner_nh3(10, bad_f, list()))
+    testthat::expect_error(whep::calculate_manner_nh3_default(
+      10,
+      bad_f,
+      list()
+    ))
+  }
+  for (syn_f in c("Urea", "AN", "CAN", "AS")) {
+    testthat::expect_error(whep::calculate_manner_nh3_default(
+      10,
+      syn_f,
+      list()
+    ))
+  }
+  for (bad_sys in list(
+    NULL,
+    NA_character_,
+    "Forest",
+    c("Arable", "Grassland")
+  )) {
+    testthat::expect_error(
+      whep::calculate_manner_nh3(
+        10,
+        "cattle_slurry",
+        utils::modifyList(org_d, list(system = bad_sys))
+      )
+    )
+    testthat::expect_error(
+      whep::calculate_manner_nh3_default(
+        10,
+        "cattle_slurry",
+        utils::modifyList(
+          org_d[setdiff(names(org_d), c("technique", "incorporation_delay_h"))],
+          list(system = bad_sys)
+        )
+      )
+    )
+  }
+})
+
+# Regression tests for mechanical bugs (W679 Bugs 8-12, 14) ------------------
+
+testthat::test_that(".manner_rainfall_class vectorizes rainfall_mm and irrigated identically to scalar", {
+  r_vec <- c(0, 40, 80, 150)
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(r_vec, FALSE),
+    c("noraindry", "norainmoderate", "lightrainwet", "heavyrainwet")
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(r_vec, FALSE),
+    vapply(r_vec, \(r) whep:::.manner_rainfall_class(r, FALSE), character(1L))
+  )
+
+  # Elementwise irrigated (vector irrigated with vector and scalar rainfall_mm)
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(c(0, 0, 60, 60), c(TRUE, FALSE, TRUE, FALSE)),
+    c("norainwet", "noraindry", "lightrainwet", "lightrainmoderate")
+  )
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(40, c(TRUE, FALSE)),
+    c("norainwet", "norainmoderate")
+  )
+
+  # NA handling matches scalar branch elementwise
+  testthat::expect_identical(
+    whep:::.manner_rainfall_class(
+      c(NA_real_, NA_real_, 40),
+      c(FALSE, TRUE, NA)
+    ),
+    c("noraindry", "norainwet", "norainmoderate")
+  )
+
+  # Incompatible non-unit lengths abort cleanly
+  testthat::expect_error(
+    whep:::.manner_rainfall_class(c(0, 40), c(TRUE, FALSE, TRUE)),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("calculate_manner_nh3_default scales vector n_applied_t linearly without corruption", {
+  drv <- list(
+    rainfall_mm = 40,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    system = "Arable",
+    temp_c = 15,
+    species = "Cattle"
+  )
+  r10 <- whep::calculate_manner_nh3_default(10, "cattle_slurry", drv)
+  r20 <- whep::calculate_manner_nh3_default(20, "cattle_slurry", drv)
+  r30 <- whep::calculate_manner_nh3_default(30, "cattle_slurry", drv)
+
+  testthat::expect_no_warning(
+    out2 <- whep::calculate_manner_nh3_default(c(10, 20), "cattle_slurry", drv)
+  )
+  testthat::expect_identical(nrow(out2), 2L)
+  testthat::expect_equal(out2$ef, c(r10$ef, r20$ef), tolerance = 1e-12)
+  testthat::expect_equal(
+    out2$nh3_n_t,
+    c(r10$nh3_n_t, r20$nh3_n_t),
+    tolerance = 1e-12
+  )
+
+  # Length 3 (not a divisor of 4-row mix) must emit zero recycling warnings
+  testthat::expect_no_warning(
+    out3 <- whep::calculate_manner_nh3_default(
+      c(10, 20, 30),
+      "cattle_slurry",
+      drv
+    )
+  )
+  testthat::expect_identical(nrow(out3), 3L)
+  testthat::expect_equal(
+    out3$nh3_n_t,
+    c(r10$nh3_n_t, r20$nh3_n_t, r30$nh3_n_t),
+    tolerance = 1e-12
+  )
+
+  # NA element stays NA without corrupting sibling elements
+  out_na <- whep::calculate_manner_nh3_default(
+    c(0, 10, NA_real_),
+    "cattle_slurry",
+    drv
+  )
+  testthat::expect_equal(out_na$nh3_n_t[1:2], c(0, r10$nh3_n_t))
+  testthat::expect_true(is.na(out_na$nh3_n_t[[3L]]))
+})
+
+testthat::test_that("unknown or missing technique and species abort loudly in MANNER", {
+  org_d <- list(
+    rainfall_mm = 40,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf,
+    species = "Cattle"
+  )
+  def_d <- org_d[setdiff(names(org_d), c("technique", "incorporation_delay_h"))]
+
+  # Unknown, omitted (NULL), and NA technique must abort
+  for (bad_tech in list("Broadcats", NULL, NA_character_, "", 123)) {
+    drv_bad <- org_d
+    drv_bad$technique <- bad_tech
+    testthat::expect_error(
+      whep::calculate_manner_nh3(10, "cattle_slurry", drv_bad),
+      class = "rlang_error"
+    )
+  }
+
+  # Unknown species (and species absent from Liquid stream) must abort in both
+  for (bad_sp in list("Alpaca", "", 123, c("Cattle", "Pigs"))) {
+    drv_o <- org_d
+    drv_o$species <- bad_sp
+    drv_d <- def_d
+    drv_d$species <- bad_sp
+    testthat::expect_error(
+      whep::calculate_manner_nh3(10, "FYM", drv_o),
+      class = "rlang_error"
+    )
+    testthat::expect_error(
+      whep::calculate_manner_nh3_default(10, "FYM", drv_d),
+      class = "rlang_error"
+    )
+  }
+  testthat::expect_error(
+    whep::calculate_manner_nh3(
+      10,
+      "cattle_slurry",
+      utils::modifyList(org_d, list(species = "Sheep"))
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_manner_nh3_default(
+      10,
+      "cattle_slurry",
+      utils::modifyList(def_d, list(species = "Sheep"))
+    ),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("omitted temp_c_annual_mean aborts for anomaly-form synthetic fertilisers", {
+  no_tca <- list(
+    soil_ph = 6,
+    rate_kg_ha = 50,
+    rainfall_mm = 0,
+    irrigated = FALSE,
+    temp_c = 12
+  )
+  for (fk in c("AN", "CAN", "AS")) {
+    testthat::expect_error(
+      whep::calculate_manner_nh3(10, fk, no_tca),
+      class = "rlang_error"
+    )
+  }
+  # Calcareous AS under source_port uses anomaly form and must also abort
+  testthat::expect_error(
+    whep::calculate_manner_nh3(
+      10,
+      "AS",
+      utils::modifyList(no_tca, list(soil_ph = 7.8)),
+      temp_method = "source_port"
+    ),
+    class = "rlang_error"
+  )
+  # Absolute-form Urea and calcareous AS (misselbrook_2004) do not require it
+  testthat::expect_identical(
+    nrow(whep::calculate_manner_nh3(10, "Urea", no_tca)),
+    1L
+  )
+  testthat::expect_identical(
+    nrow(whep::calculate_manner_nh3(
+      10,
+      "AS",
+      utils::modifyList(no_tca, list(soil_ph = 7.8))
+    )),
+    1L
+  )
+})
+
+testthat::test_that(".manner_ph_class and .manner_inc_from_entry validate invalid inputs cleanly", {
+  for (bad_ph in list(NA_real_, NaN, NULL, numeric(0L), Inf, c(6, 8), "6")) {
+    testthat::expect_error(
+      whep:::.manner_ph_class(bad_ph),
+      class = "rlang_error"
+    )
+  }
+
+  # Omitted incorporation_delay_h and invalid values abort with cli::cli_abort
+  org_no_inc <- list(
+    rainfall_mm = 40,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    species = "Cattle"
+  )
+  testthat::expect_error(
+    whep::calculate_manner_nh3(10, "cattle_slurry", org_no_inc),
+    class = "rlang_error"
+  )
+  for (bad_inc in list(NULL, NaN, -Inf, -1, "24", c(2, 24), TRUE)) {
+    drv <- org_no_inc
+    drv$incorporation_delay_h <- bad_inc
+    testthat::expect_error(
+      whep::calculate_manner_nh3(10, "cattle_slurry", drv),
+      class = "rlang_error"
+    )
+  }
+})
+
+testthat::test_that("calculate_manner_nh3(example = TRUE) matches real synthetic schema including method_manner_temp", {
+  ex <- whep::calculate_manner_nh3(example = TRUE)
+  real <- whep::calculate_manner_nh3(
+    10,
+    "Urea",
+    list(
+      soil_ph = 6,
+      rate_kg_ha = 50,
+      rainfall_mm = 0,
+      irrigated = FALSE,
+      temp_c = 8.4,
+      temp_c_annual_mean = 8.4
+    )
+  )
+  testthat::expect_identical(names(ex), names(real))
+  testthat::expect_identical(ex$method_manner_temp, "misselbrook_2004")
+  testthat::expect_equal(ex$ef, real$ef, tolerance = 1e-9)
+  testthat::expect_equal(ex$nh3_n_t, real$nh3_n_t, tolerance = 1e-9)
+})

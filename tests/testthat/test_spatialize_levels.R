@@ -750,7 +750,11 @@ testthat::test_that("a territory with no reporting code at any vintage is keyed"
     whep:::.polity_reporting_area_code("GUM-1950-2025"),
     88L
   )
-  grid <- suppressMessages(.lv_epoch_grid(.lv_territory_support()))
+  grid <- NULL
+  testthat::expect_warning(
+    grid <- suppressMessages(.lv_epoch_grid(.lv_territory_support())),
+    "fold more than one"
+  )
   at <- whep:::.filter_country_grid_year(grid, 2015L)
 
   # Every hectare is claimed, so each cell is one whole reporting unit.
@@ -4718,19 +4722,19 @@ testthat::test_that("an ungranted container's nesting does not abort a run", {
   # Alaska sitting inside the USA in the support refused a Japanese read.
   support <- .lv_two_container_support()
   testthat::expect_error(
-    whep::read_level_country_grid(
+    suppressWarnings(whep::read_level_country_grid(
       level = 1L,
       support = support,
       geographic_key = "reporting_area"
-    ),
+    )),
     class = "whep_level_support_double_claim"
   )
-  grid <- suppressMessages(whep::read_level_country_grid(
+  grid <- suppressWarnings(suppressMessages(whep::read_level_country_grid(
     level = 1L,
     support = support,
     containers = 110L,
     geographic_key = "reporting_area"
-  ))
+  )))
   testthat::expect_identical(unique(grid$area_code), 110L)
   testthat::expect_identical(
     unique(grid$level_polity_code),
@@ -4743,12 +4747,12 @@ testthat::test_that("scoping is not suppressing: a granted clash aborts", {
   # carry its own row beside its unit, the gate must fire exactly as before:
   # `containers` chooses whose clashes are read, never whether they matter.
   testthat::expect_error(
-    whep::read_level_country_grid(
+    suppressWarnings(whep::read_level_country_grid(
       level = 1L,
       support = .lv_two_container_support(),
       containers = 231L,
       geographic_key = "reporting_area"
-    ),
+    )),
     class = "whep_level_support_double_claim"
   )
 })
@@ -4779,12 +4783,12 @@ testthat::test_that("aggregate containers do not shift national units past depth
 
 testthat::test_that("a container with no edge at this depth is refused", {
   testthat::expect_error(
-    whep::read_level_country_grid(
+    suppressWarnings(whep::read_level_country_grid(
       level = 1L,
       support = .lv_two_container_support(),
       containers = c(110L, 724L),
       geographic_key = "reporting_area"
-    ),
+    )),
     class = "whep_level_container_not_admitted"
   )
 })
@@ -7067,4 +7071,2604 @@ test_that("level_compartment_shares and level_fold_output preserve duplicates an
     whep::whep_data_access(built$coverage),
     "restricted"
   )
+})
+
+
+# --- Offline invariant & edge-case hardening ---------------------------------
+
+.inv_sort_tbl <- function(df) {
+  if (nrow(df) <= 1L || ncol(df) == 0L) {
+    return(tibble::as_tibble(df))
+  }
+  ord_cols <- names(df)[vapply(
+    df,
+    function(col) is.atomic(col),
+    logical(1L)
+  )]
+  dplyr::arrange(
+    tibble::as_tibble(df),
+    dplyr::pick(dplyr::all_of(ord_cols))
+  )
+}
+
+.inv_multi_level_fixture <- function() {
+  # Level-0 grid covering three containers:
+  # - "AAA-1900-2100" granted level 2 (two districts D1, D2 inside province P1)
+  # - "BBB-1900-2100" granted level 1 (two provinces B1, B2)
+  # - "CCC-1900-2100" stays at level 0
+  # Cell (10.25, 40.25) splits AAA 0.6 and BBB 0.4; (10.75, 40.25) is AAA 1.0;
+  # (11.25, 40.25) splits BBB 0.5 and CCC 0.5; (11.75, 40.25) is CCC 1.0.
+  grid0 <- tibble::tribble(
+    ~lon,  ~lat, ~polity_code,    ~cell_area_frac, ~land_area_ha, ~start_year, ~end_year,
+    10.25, 40.25, "AAA-1900-2100",             0.6,           600,       1990L,     2020L,
+    10.25, 40.25, "BBB-1900-2100",             0.4,           400,       1990L,     2020L,
+    10.75, 40.25, "AAA-1900-2100",             1.0,          1000,       1990L,     2020L,
+    11.25, 40.25, "BBB-1900-2100",             0.5,           500,       1990L,     2020L,
+    11.25, 40.25, "CCC-1900-2100",             0.5,           500,       1990L,     2020L,
+    11.75, 40.25, "CCC-1900-2100",             1.0,          1000,       1990L,     2020L
+  )
+  grid_deep <- tibble::tribble(
+    ~lon,  ~lat, ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac, ~land_area_ha, ~start_year, ~end_year,
+    10.25, 40.25, "AAA-1900-2100", "AAA-D1",               2L,            0.25,           250,       1990L,     2020L,
+    10.25, 40.25, "AAA-1900-2100", "AAA-D2",               2L,            0.35,           350,       1990L,     2020L,
+    10.75, 40.25, "AAA-1900-2100", "AAA-D1",               2L,            0.40,           400,       1990L,     2020L,
+    10.75, 40.25, "AAA-1900-2100", "AAA-D2",               2L,            0.60,           600,       1990L,     2020L,
+    10.25, 40.25, "BBB-1900-2100", "BBB-P1",               1L,            0.40,           400,       1990L,     2020L,
+    11.25, 40.25, "BBB-1900-2100", "BBB-P1",               1L,            0.20,           200,       1990L,     2020L,
+    11.25, 40.25, "BBB-1900-2100", "BBB-P2",               1L,            0.30,           300,       1990L,     2020L,
+    11.75, 40.25, "CCC-1900-2100", "CCC-P1",               1L,            1.00,          1000,       1990L,     2020L
+  )
+  granted <- tibble::tribble(
+    ~polity_code,    ~level,
+    "AAA-1900-2100",     2L,
+    "BBB-1900-2100",     1L
+  )
+  list(grid0 = grid0, grid_deep = grid_deep, granted = granted)
+}
+
+.inv_alloc_fixture <- function() {
+  ml <- .inv_multi_level_fixture()
+  layer <- suppressMessages(whep::build_allocation_layer(
+    ml$grid0,
+    ml$grid_deep,
+    ml$granted
+  ))
+  country_areas <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+    2000L, "AAA-1900-2100",             15L,                300,                 60,
+    2000L, "AAA-1900-2100",             27L,                120,                 30,
+    2000L, "BBB-1900-2100",             15L,                200,                 40,
+    2000L, "CCC-1900-2100",             15L,                180,                 20,
+    2001L, "AAA-1900-2100",             15L,                360,                 90,
+    2001L, "BBB-1900-2100",             15L,                240,                 60,
+    2001L, "CCC-1900-2100",             15L,                150,                 15
+  )
+  crop_patterns <- tibble::tribble(
+    ~lon,  ~lat, ~item_prod_code, ~harvest_fraction,
+    10.25, 40.25,            15L,               0.5,
+    10.75, 40.25,            15L,               0.5,
+    11.25, 40.25,            15L,               0.4,
+    11.75, 40.25,            15L,               0.6,
+    10.25, 40.25,            27L,               0.3,
+    10.75, 40.25,            27L,               0.7
+  )
+  cropland <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+    10.25, 40.25, 2000L,          800,           200,
+    10.75, 40.25, 2000L,          900,           250,
+    11.25, 40.25, 2000L,          700,           180,
+    11.75, 40.25, 2000L,          600,           100,
+    10.25, 40.25, 2001L,          800,           200,
+    10.75, 40.25, 2001L,          900,           250,
+    11.25, 40.25, 2001L,          700,           180,
+    11.75, 40.25, 2001L,          600,           100
+  )
+  admin_shares <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~value, ~treatment,
+    2000L, "AAA-1900-2100", "AAA-D1",                       15L,    120, "observed",
+    2000L, "AAA-1900-2100", "AAA-D2",                       15L,    180, "observed",
+    2000L, "BBB-1900-2100", "BBB-P1",                       15L,     90, "observed",
+    2001L, "AAA-1900-2100", "AAA-D1",                       15L,    144, "luh2_bridge",
+    2001L, "AAA-1900-2100", "AAA-D2",                       15L,    216, "luh2_bridge"
+  ) |>
+    dplyr::mutate(indicator_used = "area_harvested")
+  list(
+    layer = layer,
+    country_areas = country_areas,
+    crop_patterns = crop_patterns,
+    cropland = cropland,
+    admin_shares = admin_shares
+  )
+}
+
+testthat::test_that("depth-2 hierarchy reads, scopes, filters, and refuses absent depths", {
+  edges <- tibble::tribble(
+    ~member_code, ~container_code, ~start_year, ~end_year,
+    "P1",         "JPN-1952-2025",       1952L,     2025L,
+    "P2",         "JPN-1952-2025",       1952L,     2025L,
+    "D1",         "P1",                  1952L,     2000L,
+    "D2",         "P1",                  1952L,     2025L,
+    "D3",         "P2",                  1952L,     2025L
+  )
+  support <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    137.25, 35.25, "D1",                  1952L,     2000L,          3000,           900,
+    137.25, 35.25, "D2",                  1952L,     2000L,          3000,          1500,
+    137.25, 35.25, "KOR-1948-2025",       1952L,     2000L,          3000,           600,
+    137.25, 35.25, "D2",                  2000L,     2025L,          3000,          2400,
+    137.25, 35.25, "KOR-1948-2025",       2000L,     2025L,          3000,           600,
+    137.75, 35.25, "D3",                  1952L,     2025L,          3000,          3000
+  )
+
+  g2 <- suppressMessages(whep::read_level_country_grid(
+    level = 2L,
+    support = support,
+    containment = edges,
+    geographic_key = "polity"
+  ))
+  testthat::expect_identical(unique(g2$level), 2L)
+  testthat::expect_setequal(unique(g2$polity_code), c("P1", "P2"))
+  testthat::expect_setequal(unique(g2$level_polity_code), c("D1", "D2", "D3"))
+
+  # Per cell-epoch, P1's district shares sum to P1's exact share of cell land.
+  early_p1 <- dplyr::filter(
+    g2,
+    .data$lon == 137.25,
+    .data$start_year == 1952L
+  )
+  testthat::expect_equal(
+    sum(early_p1$cell_area_frac),
+    2400 / 3000,
+    tolerance = 1e-12
+  )
+  late_p1 <- dplyr::filter(
+    g2,
+    .data$lon == 137.25,
+    .data$start_year == 2000L
+  )
+  testthat::expect_equal(
+    sum(late_p1$cell_area_frac),
+    2400 / 3000,
+    tolerance = 1e-12
+  )
+
+  # Container scoping at depth 2 keeps only P1 and respects reference_year.
+  g2_scoped <- suppressMessages(whep::read_level_country_grid(
+    level = 2L,
+    support = support,
+    containment = edges,
+    containers = "P1",
+    reference_year = 2010L,
+    geographic_key = "polity"
+  ))
+  testthat::expect_identical(g2_scoped$polity_code, "P1")
+  testthat::expect_identical(g2_scoped$level_polity_code, "D2")
+  testthat::expect_equal(g2_scoped$cell_area_frac, 0.8, tolerance = 1e-12)
+
+  # Absent depth 3 aborts cleanly with whep_level_no_edges.
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 3L,
+      support = support,
+      containment = edges,
+      geographic_key = "polity"
+    ),
+    class = "whep_level_no_edges"
+  )
+})
+
+testthat::test_that("mixed levels 0/1/2 conserve exact cell, unit, national, and water totals", {
+  ml <- .inv_multi_level_fixture()
+  layer <- suppressMessages(whep::build_allocation_layer(
+    ml$grid0,
+    ml$grid_deep,
+    ml$granted
+  ))
+
+  # Hierarchy precedence: CCC stayed at level 0 despite CCC-P1 in grid_deep.
+  ccc_rows <- dplyr::filter(layer, .data$polity_code == "CCC-1900-2100")
+  testthat::expect_identical(unique(ccc_rows$level), 0L)
+  testthat::expect_true(all(is.na(ccc_rows$level_polity_code)))
+  testthat::expect_identical(
+    unique(dplyr::filter(layer, .data$polity_code == "AAA-1900-2100")$level),
+    2L
+  )
+  testthat::expect_identical(
+    unique(dplyr::filter(layer, .data$polity_code == "BBB-1900-2100")$level),
+    1L
+  )
+
+  # Exact partition: sum(cell_area_frac) == 1 per cell, zero diagnostics.
+  cell_sums <- dplyr::summarise(
+    layer,
+    frac_sum = sum(.data$cell_area_frac),
+    land_sum = sum(.data$land_area_ha),
+    .by = c("lon", "lat")
+  )
+  testthat::expect_true(all(abs(cell_sums$frac_sum - 1) < 1e-12))
+  testthat::expect_equal(sum(layer$land_area_ha), sum(ml$grid0$land_area_ha))
+  testthat::expect_identical(nrow(attr(layer, "ragged_coverage")), 0L)
+  testthat::expect_identical(nrow(attr(layer, "unclaimed_land")), 0L)
+
+  # End-to-end allocation across all 3 levels, 2 years, 2 crops.
+  fx <- .inv_alloc_fixture()
+  out <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    country_areas = fx$country_areas,
+    crop_patterns = fx$crop_patterns,
+    gridded_cropland = fx$cropland,
+    allocation_layer = fx$layer,
+    admin_shares = fx$admin_shares
+  )))
+
+  alloc <- out$allocation
+  tgts <- out$targets
+
+  # Non-negativity on every gridded cell and target row.
+  testthat::expect_true(all(alloc$rainfed_ha >= 0))
+  testthat::expect_true(all(alloc$irrigated_ha >= 0))
+  testthat::expect_true(all(tgts$target_ha >= 0))
+  testthat::expect_true(all(tgts$irrigated_target_ha >= 0))
+  testthat::expect_true(all(tgts$rainfed_target_ha >= 0))
+  testthat::expect_true(all(tgts$irrigation_clipped_ha >= 0))
+
+  # Rainfed + irrigated conservation on every unit target.
+  testthat::expect_equal(
+    tgts$rainfed_target_ha + tgts$irrigated_target_ha,
+    tgts$target_ha,
+    tolerance = 1e-10
+  )
+
+  # Gridded sum equals unit target for rainfed, irrigated, and total area.
+  by_unit <- dplyr::summarise(
+    alloc,
+    rf_sum = sum(.data$rainfed_ha),
+    ir_sum = sum(.data$irrigated_ha),
+    tot_sum = sum(.data$rainfed_ha + .data$irrigated_ha),
+    .by = c("year", "polity_code", "level_polity_code", "item_prod_code")
+  ) |>
+    dplyr::inner_join(
+      tgts,
+      by = c("year", "polity_code", "level_polity_code", "item_prod_code")
+    )
+  testthat::expect_identical(nrow(by_unit), nrow(tgts))
+  testthat::expect_equal(
+    by_unit$rf_sum,
+    by_unit$rainfed_target_ha,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    by_unit$ir_sum,
+    by_unit$irrigated_target_ha,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(by_unit$tot_sum, by_unit$target_ha, tolerance = 1e-6)
+
+  # Gridded sum equals national total for every (year, polity_code, item).
+  by_nat <- dplyr::summarise(
+    alloc,
+    tot_sum = sum(.data$rainfed_ha + .data$irrigated_ha),
+    ir_sum = sum(.data$irrigated_ha),
+    .by = c("year", "polity_code", "item_prod_code")
+  ) |>
+    dplyr::inner_join(
+      fx$country_areas,
+      by = c("year", "polity_code", "item_prod_code")
+    )
+  testthat::expect_identical(nrow(by_nat), nrow(fx$country_areas))
+  testthat::expect_equal(
+    by_nat$tot_sum,
+    by_nat$harvested_area_ha,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    by_nat$ir_sum,
+    by_nat$irrigated_area_ha,
+    tolerance = 1e-6
+  )
+
+  # Capacity ceiling respected when targets fit cell cropland (zero breach).
+  testthat::expect_identical(nrow(out$breach), 0L)
+  cell_cap <- dplyr::summarise(
+    alloc,
+    cell_alloc = sum(.data$rainfed_ha + .data$irrigated_ha),
+    .by = c("year", "lon", "lat")
+  ) |>
+    dplyr::inner_join(fx$cropland, by = c("year", "lon", "lat"))
+  testthat::expect_true(all(cell_cap$cell_alloc <= cell_cap$cropland_ha + 1e-6))
+
+  # Conservation table reports zero error at both container and unit grains.
+  testthat::expect_true(all(abs(out$conservation$difference_ha) < 1e-6))
+
+  # Folding granted-depth allocation onto level 0 conserves exact rainfed and
+  # irrigated sums and produces unique container-grain cell keys.
+  folded <- suppressMessages(whep:::.level_fold_output(
+    alloc,
+    output_level = 0L
+  ))
+  testthat::expect_false("level_polity_code" %in% names(folded))
+  testthat::expect_equal(
+    sum(folded$rainfed_ha),
+    sum(alloc$rainfed_ha),
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    sum(folded$irrigated_ha),
+    sum(alloc$irrigated_ha),
+    tolerance = 1e-10
+  )
+  testthat::expect_identical(
+    nrow(folded),
+    nrow(dplyr::distinct(
+      folded,
+      .data$year,
+      .data$polity_code,
+      .data$lon,
+      .data$lat,
+      .data$item_prod_code
+    ))
+  )
+
+  # Bridge report captures AAA's 2001 luh2_bridge run exactly.
+  testthat::expect_identical(nrow(out$bridges), 1L)
+  testthat::expect_identical(out$bridges$polity_code, "AAA-1900-2100")
+  testthat::expect_identical(out$bridges$treatment, "luh2_bridge")
+  testthat::expect_identical(out$bridges$n_years, 1L)
+  testthat::expect_identical(out$bridges$longest_run, 1L)
+})
+
+testthat::test_that("capacity breach isolates offending unit and honours multicropping config", {
+  # Two units with 1 cell each: U1 has 100 ha cropland (target 160 -> breaches),
+  # U2 has 800 ha cropland (target 140 -> fits).
+  layer <- tibble::tribble(
+    ~lon,  ~lat, ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "AAA-1900-2100", "U1",                   1L,             1.0,
+    10.75, 40.25, "AAA-1900-2100", "U2",                   1L,             1.0
+  )
+  ca <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA-1900-2100",
+    item_prod_code = 15L,
+    harvested_area_ha = 300
+  )
+  cp <- tibble::tribble(
+    ~lon,  ~lat, ~item_prod_code, ~harvest_fraction,
+    10.25, 40.25,            15L,               0.5,
+    10.75, 40.25,            15L,               0.5
+  )
+  gc <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    10.25, 40.25, 2000L,          100,
+    10.75, 40.25, 2000L,          800
+  )
+  sh <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~value,
+    2000L, "AAA-1900-2100", "U1",                           15L,    160,
+    2000L, "AAA-1900-2100", "U2",                           15L,    140
+  ) |>
+    dplyr::mutate(indicator_used = "area_harvested")
+
+  out_default <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    ca,
+    cp,
+    gc,
+    layer,
+    sh
+  )))
+  u1_alloc <- dplyr::filter(
+    out_default$allocation,
+    .data$level_polity_code == "U1"
+  )
+  u2_alloc <- dplyr::filter(
+    out_default$allocation,
+    .data$level_polity_code == "U2"
+  )
+  # Binding targets win without spilling into sibling U2.
+  testthat::expect_equal(sum(u1_alloc$rainfed_ha), 160, tolerance = 1e-6)
+  testthat::expect_equal(sum(u2_alloc$rainfed_ha), 140, tolerance = 1e-6)
+  testthat::expect_identical(nrow(out_default$breach), 1L)
+  testthat::expect_identical(out_default$breach$level_polity_code, "U1")
+  testthat::expect_identical(out_default$breach$mc_basis, "national")
+  testthat::expect_false(out_default$breach$in_force)
+  testthat::expect_equal(out_default$breach$over_ha, 60, tolerance = 1e-6)
+
+  # Switching to mc_factor = "national" puts the national ceiling in force.
+  out_nat_mc <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    ca,
+    cp,
+    gc,
+    layer,
+    sh,
+    config = list(mc_factor = "national")
+  )))
+  testthat::expect_identical(nrow(out_nat_mc$breach), 1L)
+  testthat::expect_identical(out_nat_mc$breach$mc_basis, "national")
+  testthat::expect_true(out_nat_mc$breach$in_force)
+  testthat::expect_equal(out_nat_mc$breach$over_ha, 60, tolerance = 1e-6)
+
+  # Raising the multicropping cap to 2.0 absorbs U1's 160 ha inside 200 ha.
+  mc <- tibble::tibble(
+    lon = c(10.25, 10.75),
+    lat = c(40.25, 40.25),
+    year = 2000L,
+    mc_rainfed = c(2.0, 2.0),
+    mc_irrigated = c(2.0, 2.0)
+  )
+  out_mc <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    ca,
+    cp,
+    gc,
+    layer,
+    sh,
+    config = list(multicropping = mc)
+  )))
+  testthat::expect_equal(
+    sum(out_mc$allocation$rainfed_ha + out_mc$allocation$irrigated_ha),
+    300,
+    tolerance = 1e-6
+  )
+})
+
+testthat::test_that("row-order invariance, determinism, and idempotency hold across pipeline", {
+  # 1. read_level_country_grid row-order invariance & determinism (level 0 & 1)
+  sup_l0 <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    137.25, 35.25, "JPN-1952-2025",       1952L,     2025L,          3000,          2000,
+    137.25, 35.25, "KOR-1948-2025",       1952L,     2025L,          3000,          1000,
+    137.75, 35.25, "JPN-1952-2025",       1952L,     2025L,          4000,          3000,
+    137.75, 35.25, "USA-1959-2025",       1952L,     2025L,          4000,          1000
+  )
+  g0_a <- suppressMessages(whep::read_level_country_grid(
+    level = 0L,
+    support = sup_l0,
+    geographic_key = "polity"
+  ))
+  g0_b <- suppressMessages(whep::read_level_country_grid(
+    level = 0L,
+    support = sup_l0[c(4L, 2L, 1L, 3L), ],
+    geographic_key = "polity"
+  ))
+  g0_a2 <- suppressMessages(whep::read_level_country_grid(
+    level = 0L,
+    support = sup_l0,
+    geographic_key = "polity"
+  ))
+  testthat::expect_identical(g0_a, g0_a2)
+  testthat::expect_equal(
+    .inv_sort_tbl(g0_a),
+    .inv_sort_tbl(g0_b),
+    tolerance = 1e-12
+  )
+
+  sup_l1 <- dplyr::select(.lv_support(), -"area_code")
+  edges_l1 <- .lv_containment()
+  g1_a <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = sup_l1,
+    containment = edges_l1,
+    geographic_key = "polity"
+  ))
+  g1_b <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = sup_l1[rev(seq_len(nrow(sup_l1))), ],
+    containment = edges_l1[rev(seq_len(nrow(edges_l1))), ],
+    geographic_key = "polity"
+  ))
+  testthat::expect_equal(
+    .inv_sort_tbl(g1_a),
+    .inv_sort_tbl(g1_b),
+    tolerance = 1e-12
+  )
+
+  # 2. build_allocation_layer row-order invariance & determinism
+  ml <- .inv_multi_level_fixture()
+  lay_a <- suppressMessages(whep::build_allocation_layer(
+    ml$grid0,
+    ml$grid_deep,
+    ml$granted
+  ))
+  lay_b <- suppressMessages(whep::build_allocation_layer(
+    ml$grid0[rev(seq_len(nrow(ml$grid0))), ],
+    ml$grid_deep[rev(seq_len(nrow(ml$grid_deep))), ],
+    ml$granted[rev(seq_len(nrow(ml$granted))), ]
+  ))
+  testthat::expect_equal(
+    .inv_sort_tbl(lay_a),
+    .inv_sort_tbl(lay_b),
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    attr(lay_a, "ragged_coverage"),
+    attr(lay_b, "ragged_coverage")
+  )
+  testthat::expect_identical(
+    attr(lay_a, "unclaimed_land"),
+    attr(lay_b, "unclaimed_land")
+  )
+
+  # 3. build_level_crop_targets & allocate_level_crops row-order invariance
+  fx <- .inv_alloc_fixture()
+  out_a <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    fx$country_areas,
+    fx$crop_patterns,
+    fx$cropland,
+    fx$layer,
+    fx$admin_shares
+  )))
+  out_b <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    fx$country_areas[rev(seq_len(nrow(fx$country_areas))), ],
+    fx$crop_patterns[rev(seq_len(nrow(fx$crop_patterns))), ],
+    fx$cropland[rev(seq_len(nrow(fx$cropland))), ],
+    fx$layer[rev(seq_len(nrow(fx$layer))), ],
+    fx$admin_shares[rev(seq_len(nrow(fx$admin_shares))), ]
+  )))
+  for (nm in names(out_a)) {
+    testthat::expect_equal(
+      .inv_sort_tbl(out_a[[nm]]),
+      .inv_sort_tbl(out_b[[nm]]),
+      tolerance = 1e-10,
+      info = paste("row-order mismatch in", nm)
+    )
+  }
+
+  # 4. Idempotency: reconcile_border, align_cell_epochs, cut_intervals, fold
+  border_sup <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    10.25, 40.25, "P1",               1990L,     2020L,          1000,             750,           700,               30,           20,
+    10.25, 40.25, "N1",               1990L,     2020L,          1000,             500,           400,               60,           40
+  )
+  rec1 <- suppressMessages(whep:::.level_reconcile_border(
+    border_sup,
+    "P1",
+    border_overlap = "cap_national"
+  ))
+  rec2 <- suppressMessages(whep:::.level_reconcile_border(
+    rec1,
+    "P1",
+    border_overlap = "cap_national"
+  ))
+  testthat::expect_equal(
+    .inv_sort_tbl(rec1),
+    .inv_sort_tbl(rec2),
+    tolerance = 1e-12
+  )
+
+  ov_rows <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~start_year, ~end_year,
+    10.25, 40.25, "A",                1960L,     2010L,
+    10.25, 40.25, "B",                1980L,     2020L
+  )
+  al1 <- whep:::.level_align_cell_epochs(ov_rows)
+  al2 <- whep:::.level_align_cell_epochs(al1)
+  testthat::expect_identical(al1, al2)
+
+  cut1 <- whep:::.level0_cut_intervals(ov_rows, c(1970L, 1990L))
+  cut2 <- whep:::.level0_cut_intervals(cut1, c(1970L, 1990L))
+  testthat::expect_identical(cut1, cut2)
+
+  fold1 <- suppressMessages(whep:::.level_fold_output(
+    out_a$allocation,
+    output_level = 0L
+  ))
+  fold2 <- suppressMessages(whep:::.level_fold_output(
+    fold1,
+    output_level = 0L
+  ))
+  testthat::expect_identical(fold1, fold2)
+})
+
+testthat::test_that("build_level_crop_targets enforces invariants across all six allocation regimes", {
+  weights <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~weight_rainfed, ~weight_irrigated, ~cropland_rainfed_ha, ~cropland_irrigated_ha, ~n_cells,
+    # 1. Level-0 container -> pattern_national
+    2000L, "C0-1900-2100",  NA_character_,                  15L,             500,                50,                  800,                    100,       2L,
+    # 2. Level-1 no admin -> pattern_implied
+    2000L, "C1-1900-2100",  "C1-U1",                        15L,             300,                60,                  400,                    100,       1L,
+    2000L, "C1-1900-2100",  "C1-U2",                        15L,             700,                40,                  600,                    100,       1L,
+    # 3. Complete valued admin -> admin_area_shares (rescale onto national)
+    2000L, "C2-1900-2100",  "C2-U1",                        15L,             100,                90,                  500,                    100,       1L,
+    2000L, "C2-1900-2100",  "C2-U2",                        15L,             900,                10,                  500,                    100,       1L,
+    # 4. Partial valued admin (admin_sum < national) -> admin_area_shares + admin_residual
+    2000L, "C3-1900-2100",  "C3-U1",                        15L,             200,                 0,                  400,                    100,       1L,
+    2000L, "C3-1900-2100",  "C3-U2",                        15L,             300,                 0,                  400,                    300,       1L,
+    2000L, "C3-1900-2100",  "C3-U3",                        15L,             700,                 0,                  400,                      0,       1L,
+    # 5. Partial valued admin (admin_sum > national) -> rescaled down, silent gets 0
+    2000L, "C4-1900-2100",  "C4-U1",                        15L,             500,                 0,                  500,                      0,       1L,
+    2000L, "C4-1900-2100",  "C4-U2",                        15L,             500,                 0,                  500,                      0,       1L,
+    # 6. Share-normalised covering 1 of 2 units -> admin_backcast_luh2 + unallocated
+    2000L, "C5-1900-2100",  "C5-U1",                        15L,             400,                 0,                  500,                      0,       1L,
+    2000L, "C5-1900-2100",  "C5-U2",                        15L,             600,                 0,                  500,                      0,       1L,
+    # 7. Zero pattern weights, positive cropland -> weight_basis == "cropland"
+    2000L, "C6-1900-2100",  "C6-U1",                        15L,               0,                 0,                  250,                      0,       1L,
+    2000L, "C6-1900-2100",  "C6-U2",                        15L,               0,                 0,                  750,                      0,       1L,
+    # 8. Zero weights & zero cropland -> weight_basis == "none", unallocated
+    2000L, "C7-1900-2100",  "C7-U1",                        15L,               0,                 0,                    0,                      0,       1L,
+    # 9. Partial valued + ALL residual candidates declare shares -> weight_basis == "declared"
+    2000L, "C8-1900-2100",  "C8-U1",                        15L,             100,                 0,                  500,                      0,       1L,
+    2000L, "C8-1900-2100",  "C8-U2",                        15L,             900,                 0,                  500,                      0,       1L,
+    2000L, "C8-1900-2100",  "C8-U3",                        15L,             100,                 0,                  500,                      0,       1L
+  )
+
+  national <- tibble::tribble(
+    ~year, ~polity_code,   ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+    2000L, "C0-1900-2100",             15L,                400,                 50,
+    2000L, "C1-1900-2100",             15L,                500,                100,
+    2000L, "C2-1900-2100",             15L,                500,                200,
+    2000L, "C3-1900-2100",             15L,               1000,                200,
+    2000L, "C4-1900-2100",             15L,                400,                  0,
+    2000L, "C5-1900-2100",             15L,                600,                  0,
+    2000L, "C6-1900-2100",             15L,                400,                 50,
+    2000L, "C7-1900-2100",             15L,                300,                  0,
+    2000L, "C8-1900-2100",             15L,               1000,                  0
+  )
+
+  # Exercise all 4 valid area indicators + non-area indicator dropped with warn.
+  shares <- tibble::tribble(
+    ~year, ~polity_code,   ~level_polity_code, ~item_prod_code, ~value,   ~share, ~indicator_used,        ~treatment,
+    2000L, "C2-1900-2100", "C2-U1",                        15L,     95, NA_real_, "area_harvested",       "observed",
+    2000L, "C2-1900-2100", "C2-U2",                        15L,    380, NA_real_, "area_planted_or_sown", "observed",
+    2000L, "C3-1900-2100", "C3-U1",                        15L,    400, NA_real_, "area_main",            "observed",
+    2000L, "C4-1900-2100", "C4-U1",                        15L,    600, NA_real_, "area_cultivated",      "observed",
+    2000L, "C5-1900-2100", "C5-U1",                        15L, NA_real_,    1.0, "area_harvested",       "backcast",
+    2000L, "C8-1900-2100", "C8-U1",                        15L,    200, NA_real_, "area_harvested",       "observed",
+    2000L, "C8-1900-2100", "C8-U2",                        15L, NA_real_,    0.2, "area_harvested",       "observed",
+    2000L, "C8-1900-2100", "C8-U3",                        15L, NA_real_,    0.8, "area_harvested",       "observed",
+    2000L, "C1-1900-2100", "C1-U1",                        15L,    999, NA_real_, "yield",                "observed"
+  )
+
+  # Expect both the non-area drop warning and the C2-U1 irrigation clip warning.
+  warns <- new.env(parent = emptyenv())
+  warns$msgs <- character()
+  built <- withCallingHandlers(
+    whep::build_level_crop_targets(national, weights, shares),
+    warning = function(w) {
+      warns$msgs <- c(warns$msgs, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_true(any(grepl("area indicator", warns$msgs)))
+  testthat::expect_true(any(grepl("clipped", warns$msgs)))
+
+  tgts <- built$targets
+  cov <- built$coverage
+
+  # All six method_crop_alloc regimes appear as expected.
+  expected_methods <- c(
+    "pattern_national",
+    "pattern_implied",
+    "admin_area_shares",
+    "admin_residual",
+    "admin_backcast_luh2",
+    "unallocated"
+  )
+  testthat::expect_true(all(
+    expected_methods %in% unique(tgts$method_crop_alloc)
+  ))
+
+  # Universal mathematical invariants across every group:
+  testthat::expect_equal(
+    tgts$rainfed_target_ha + tgts$irrigated_target_ha,
+    tgts$target_ha,
+    tolerance = 1e-10
+  )
+  testthat::expect_true(all(tgts$irrigated_target_ha <= tgts$target_ha + 1e-12))
+  testthat::expect_true(all(tgts$irrigation_clipped_ha >= 0))
+
+  grp_chk <- dplyr::summarise(
+    tgts,
+    sh_sum = sum(.data$share),
+    tgt_sum = sum(.data$target_ha),
+    .by = c("year", "polity_code", "item_prod_code")
+  ) |>
+    dplyr::inner_join(cov, by = c("year", "polity_code", "item_prod_code"))
+  testthat::expect_equal(
+    grp_chk$sh_sum,
+    grp_chk$allocated_share,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    grp_chk$tgt_sum + grp_chk$dropped_ha,
+    grp_chk$national_total_ha,
+    tolerance = 1e-9
+  )
+
+  # Specific regime numerical checks:
+  # C2: U1 gets 95/475 = 0.2 * 500 = 100 ha, raw ir = 200 * 0.9 = 180 -> 80 clipped
+  c2_u1 <- dplyr::filter(tgts, .data$level_polity_code == "C2-U1")
+  testthat::expect_equal(c2_u1$target_ha, 100, tolerance = 1e-10)
+  testthat::expect_equal(c2_u1$irrigated_target_ha, 100, tolerance = 1e-10)
+  testthat::expect_equal(c2_u1$irrigation_clipped_ha, 80, tolerance = 1e-10)
+  testthat::expect_equal(c2_u1$rainfed_target_ha, 0, tolerance = 1e-10)
+
+  # C3: U1 binds at 400; residual 600 splits 300:700 -> U2=180, U3=420;
+  # irrigation falls back to cropland_irrigated_ha (100:300 -> 50, 150, 0).
+  c3 <- dplyr::filter(tgts, .data$polity_code == "C3-1900-2100") |>
+    dplyr::arrange(.data$level_polity_code)
+  testthat::expect_equal(c3$target_ha, c(400, 180, 420), tolerance = 1e-10)
+  testthat::expect_equal(
+    c3$irrigated_target_ha,
+    c(50, 150, 0),
+    tolerance = 1e-10
+  )
+  c3_cov <- dplyr::filter(cov, .data$polity_code == "C3-1900-2100")
+  testthat::expect_identical(c3_cov$irrigation_basis, "cropland")
+  testthat::expect_equal(c3_cov$residual_target_ha, 600, tolerance = 1e-10)
+
+  # C4: admin_sum (600) > national (400) -> U1 gets all 400, silent U2 gets 0.
+  c4 <- dplyr::filter(tgts, .data$polity_code == "C4-1900-2100") |>
+    dplyr::arrange(.data$level_polity_code)
+  testthat::expect_equal(c4$target_ha, c(400, 0), tolerance = 1e-10)
+  testthat::expect_equal(
+    dplyr::filter(cov, .data$polity_code == "C4-1900-2100")$residual_target_ha,
+    0
+  )
+
+  # C6: cropland fallback for area, none for irrigation -> all 50 ir unplaceable.
+  c6 <- dplyr::filter(tgts, .data$polity_code == "C6-1900-2100") |>
+    dplyr::arrange(.data$level_polity_code)
+  testthat::expect_equal(c6$target_ha, c(100, 300), tolerance = 1e-10)
+  c6_cov <- dplyr::filter(cov, .data$polity_code == "C6-1900-2100")
+  testthat::expect_identical(c6_cov$weight_basis, "cropland")
+  testthat::expect_identical(c6_cov$irrigation_basis, "none")
+  testthat::expect_equal(
+    c6_cov$irrigation_unplaceable_ha,
+    50,
+    tolerance = 1e-10
+  )
+
+  # C7: zero weights and zero cropland -> dropped_ha == 300, unallocated.
+  c7_cov <- dplyr::filter(cov, .data$polity_code == "C7-1900-2100")
+  testthat::expect_identical(c7_cov$weight_basis, "none")
+  testthat::expect_equal(c7_cov$dropped_ha, 300, tolerance = 1e-10)
+  testthat::expect_identical(
+    dplyr::filter(tgts, .data$polity_code == "C7-1900-2100")$method_crop_alloc,
+    "unallocated"
+  )
+
+  # C8: partial valued (200) + all residual candidates declare shares (0.2, 0.8)
+  # -> U2 gets 160, U3 gets 640, weight_basis == "declared".
+  c8 <- dplyr::filter(tgts, .data$polity_code == "C8-1900-2100") |>
+    dplyr::arrange(.data$level_polity_code)
+  testthat::expect_equal(c8$target_ha, c(200, 160, 640), tolerance = 1e-10)
+  testthat::expect_identical(
+    dplyr::filter(cov, .data$polity_code == "C8-1900-2100")$weight_basis,
+    "declared"
+  )
+  testthat::expect_true(all(c8$method_crop_alloc == "admin_area_shares"))
+})
+
+testthat::test_that("single-cell single-polity single-year and zero-row edge cases behave cleanly", {
+  # Single-cell, single-polity, single-year end-to-end (native polity_code).
+  sup1 <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "U1",
+    start_year = 2000L,
+    end_year = 2001L,
+    cell_area_ha = 2000,
+    land_area_ha = 1500
+  )
+  edge1 <- tibble::tibble(
+    member_code = "U1",
+    container_code = "AAA-1900-2100",
+    start_year = 2000L,
+    end_year = 2001L
+  )
+  g_deep <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = sup1,
+    containment = edge1,
+    reference_year = 2000L,
+    geographic_key = "polity"
+  ))
+  g_base <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA-1900-2100",
+    cell_area_frac = 1.0,
+    land_area_ha = 1500,
+    start_year = 2000L,
+    end_year = 2001L
+  )
+  layer1 <- suppressMessages(whep::build_allocation_layer(
+    g_base,
+    g_deep,
+    tibble::tibble(polity_code = "AAA-1900-2100", level = 1L)
+  ))
+  alloc1 <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    country_areas = tibble::tibble(
+      year = 2000L,
+      polity_code = "AAA-1900-2100",
+      item_prod_code = 15L,
+      harvested_area_ha = 100
+    ),
+    crop_patterns = tibble::tibble(
+      lon = 10.25,
+      lat = 40.25,
+      item_prod_code = 15L,
+      harvest_fraction = 0.5
+    ),
+    gridded_cropland = tibble::tibble(
+      lon = 10.25,
+      lat = 40.25,
+      year = 2000L,
+      cropland_ha = 500
+    ),
+    allocation_layer = layer1
+  )))
+  testthat::expect_identical(nrow(alloc1$allocation), 1L)
+  testthat::expect_equal(alloc1$allocation$rainfed_ha, 100, tolerance = 1e-8)
+  testthat::expect_equal(alloc1$allocation$irrigated_ha, 0, tolerance = 1e-8)
+  testthat::expect_identical(alloc1$straddle$n_cells, 1L)
+  testthat::expect_true(alloc1$straddle$cell_limited)
+  testthat::expect_equal(alloc1$straddle$straddle_sibling, 0)
+  testthat::expect_equal(alloc1$straddle$straddle_foreign, 0)
+
+  # admin_coverage_prototype round-trips through .write_admin_coverage().
+  proto <- whep::admin_coverage_prototype()
+  testthat::expect_identical(nrow(proto), 0L)
+  testthat::expect_true(tibble::is_tibble(proto))
+  tmp_dir <- tempfile("whep_cov_")
+  dir.create(tmp_dir)
+  on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
+  out_csv <- whep:::.write_admin_coverage(tmp_dir)
+  testthat::expect_true(file.exists(out_csv))
+  read_back <- data.table::fread(out_csv)
+  testthat::expect_identical(nrow(read_back), 0L)
+  testthat::expect_identical(names(read_back), names(proto))
+
+  # 0-row build_level_crop_targets (both native and legacy schemas).
+  empty_nat <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    harvested_area_ha = numeric()
+  )
+  empty_w <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    level_polity_code = character(),
+    item_prod_code = integer(),
+    weight_rainfed = numeric(),
+    weight_irrigated = numeric(),
+    cropland_rainfed_ha = numeric(),
+    cropland_irrigated_ha = numeric(),
+    n_cells = integer()
+  )
+  b0 <- whep::build_level_crop_targets(empty_nat, empty_w)
+  testthat::expect_identical(nrow(b0$targets), 0L)
+  testthat::expect_identical(nrow(b0$coverage), 0L)
+
+  empty_nat_leg <- tibble::tibble(
+    year = integer(),
+    area_code = integer(),
+    item_prod_code = integer(),
+    harvested_area_ha = numeric()
+  )
+  empty_w_leg <- tibble::tibble(
+    year = integer(),
+    area_code = integer(),
+    level_polity_code = character(),
+    item_prod_code = integer(),
+    weight_rainfed = numeric(),
+    weight_irrigated = numeric(),
+    cropland_rainfed_ha = numeric(),
+    cropland_irrigated_ha = numeric(),
+    n_cells = integer()
+  )
+  b0_leg <- whep::build_level_crop_targets(empty_nat_leg, empty_w_leg)
+  testthat::expect_identical(nrow(b0_leg$targets), 0L)
+  testthat::expect_identical(nrow(b0_leg$coverage), 0L)
+  testthat::expect_true("area_code" %in% names(b0_leg$targets))
+
+  # 0-row build_allocation_layer with empty granted returns empty layer + attrs.
+  empty_g0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    cell_area_frac = numeric()
+  )
+  l0 <- suppressMessages(whep::build_allocation_layer(empty_g0, empty_g0, NULL))
+  testthat::expect_identical(nrow(l0), 0L)
+  testthat::expect_identical(nrow(attr(l0, "ragged_coverage")), 0L)
+  testthat::expect_identical(nrow(attr(l0, "unclaimed_land")), 0L)
+
+  # 0-row helper sweeps: reconcile_border, border_overlap_summary, cell_land,
+  # compartment_shares, cell_segments, fold_output, breach, straddle, bridges.
+  empty_sup <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    cell_area_ha = numeric(),
+    land_area_ha = numeric()
+  )
+  testthat::expect_identical(
+    nrow(whep:::.level_reconcile_border(empty_sup, "P1", "cap_national")),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.level_border_overlap_summary(empty_sup, "P1")),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.level_border_overlap_summary(empty_sup, "P1", year = 2000L)),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.level_cell_land(empty_sup, integer())),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.level_cell_land(empty_sup, 2000L)),
+    0L
+  )
+
+  empty_sh <- whep:::.level_compartment_shares(tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    level_polity_code = character(),
+    start_year = integer(),
+    end_year = integer(),
+    cell_area_frac = numeric(),
+    land_area_ha = numeric()
+  ))
+  testthat::expect_identical(nrow(empty_sh), 0L)
+  empty_seg <- whep:::.level_cell_segments(empty_sh, empty_sh)
+  testthat::expect_identical(nrow(empty_seg), 0L)
+  testthat::expect_true("claimed_ha" %in% names(empty_seg))
+
+  empty_alloc <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    level_polity_code = character(),
+    lon = numeric(),
+    lat = numeric(),
+    item_prod_code = integer(),
+    rainfed_ha = numeric(),
+    irrigated_ha = numeric()
+  )
+  folded0 <- suppressMessages(whep:::.level_fold_output(empty_alloc, 0L))
+  testthat::expect_identical(nrow(folded0), 0L)
+  testthat::expect_false("level_polity_code" %in% names(folded0))
+  # output_level > 0 is an exact no-op pass-through.
+  testthat::expect_identical(
+    whep:::.level_fold_output(empty_alloc, output_level = 1L),
+    empty_alloc
+  )
+  # No group columns (only value columns + level_polity_code) sums into 1 row.
+  vals_only <- tibble::tibble(
+    level_polity_code = c("U1", "U2"),
+    rainfed_ha = c(10, 20),
+    irrigated_ha = c(3, 7)
+  )
+  folded_vals <- suppressMessages(whep:::.level_fold_output(vals_only, 0L))
+  testthat::expect_identical(nrow(folded_vals), 1L)
+  testthat::expect_equal(folded_vals$rainfed_ha, 30)
+  testthat::expect_equal(folded_vals$irrigated_ha, 10)
+  # No value columns deduplicates group keys cleanly.
+  keys_only <- tibble::tibble(
+    lon = c(10.25, 10.25),
+    lat = c(40.25, 40.25),
+    polity_code = c("AAA", "AAA"),
+    level_polity_code = c("U1", "U2")
+  )
+  folded_keys <- suppressMessages(whep:::.level_fold_output(
+    keys_only,
+    output_level = 0L,
+    value_cols = character()
+  ))
+  testthat::expect_identical(nrow(folded_keys), 1L)
+
+  testthat::expect_identical(
+    nrow(whep:::.alloc_unit_breach(tibble::tibble())),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.alloc_straddle(empty_alloc, layer1)),
+    0L
+  )
+  testthat::expect_identical(nrow(whep:::.alloc_bridge_report(NULL)), 0L)
+  testthat::expect_identical(
+    nrow(whep:::.alloc_bridge_report(tibble::tibble(
+      polity_code = "A",
+      item_prod_code = 15L,
+      year = 2000L
+    ))),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.alloc_bridge_report(tibble::tibble(
+      polity_code = "A",
+      item_prod_code = 15L,
+      treatment = "observed",
+      year = 2000L
+    ))),
+    0L
+  )
+  # Non-contiguous runs with duplicate unit-year rows deduplicate before run calc.
+  br_multi <- whep:::.alloc_bridge_report(tibble::tibble(
+    polity_code = "A",
+    item_prod_code = 15L,
+    treatment = "backcast_luh2",
+    year = c(1990L, 1991L, 1991L, 1994L, 1995L, 1996L, 1997L)
+  ))
+  testthat::expect_identical(br_multi$n_years, 6L)
+  testthat::expect_identical(br_multi$longest_run, 4L)
+
+  # Low-level .slp_lv_* helpers on empty, singleton, and NA inputs.
+  testthat::expect_identical(
+    whep:::.slp_lv_same_next(tibble::tibble(a = 1L), "a"),
+    logical(0L)
+  )
+  testthat::expect_identical(
+    whep:::.slp_lv_same_next(
+      tibble::tibble(a = c(1L, NA_integer_, NA_integer_, 2L)),
+      "a"
+    ),
+    c(FALSE, TRUE, FALSE)
+  )
+  testthat::expect_identical(
+    whep:::.slp_lv_run_lengths(logical(0L), 0L),
+    integer(0L)
+  )
+  testthat::expect_identical(whep:::.slp_lv_run_lengths(logical(0L), 1L), 1L)
+  testthat::expect_identical(
+    whep:::.slp_lv_sorted_cumsum(c(1, 2, 3, 10, 20), c(3L, 2L)),
+    c(1, 3, 6, 10, 30)
+  )
+  testthat::expect_identical(whep:::.slp_lv_year_index(NULL), list())
+  static_grid <- tibble::tibble(lon = 10.25, lat = 40.25, polity_code = "A")
+  by_yr <- whep:::.slp_lv_grids_by_year(static_grid, c(2000L, 2001L))
+  testthat::expect_identical(names(by_yr), c("2000", "2001"))
+  testthat::expect_identical(by_yr[["2000"]], static_grid)
+})
+
+testthat::test_that("all cli validation and error branches abort with expected classes", {
+  # Level and vintage checks.
+  testthat::expect_identical(whep:::.check_grid_level(NULL), 0L)
+  testthat::expect_identical(whep:::.check_grid_level(2), 2L)
+  for (bad_lvl in list(-1L, 0.5, c(0L, 1L), NA_integer_, NaN, "1")) {
+    testthat::expect_error(
+      whep:::.check_grid_level(bad_lvl),
+      class = "rlang_error"
+    )
+  }
+  testthat::expect_identical(whep:::.check_grid_vintage(NULL), "year_aware")
+  testthat::expect_error(
+    whep:::.check_grid_vintage("bad"),
+    class = "rlang_error"
+  )
+
+  # Container validation on both geographic_key modes.
+  for (bad_pol in list(character(0L), "", "   ", NA_character_, 110L)) {
+    testthat::expect_error(
+      whep:::.level_check_containers(bad_pol, geographic_key = "polity"),
+      class = "rlang_error"
+    )
+  }
+  for (bad_area in list(integer(0L), 110.5, NA_integer_, "110")) {
+    testthat::expect_error(
+      whep:::.level_check_containers(
+        bad_area,
+        geographic_key = "reporting_area"
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  # Snapshot vintage refuses active_polities as well as support/containment/year.
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 0L,
+      grid_vintage = "snapshot_2015",
+      geographic_key = "reporting_area",
+      active_polities = "JPN-1952-2025"
+    ),
+    "active_polities"
+  )
+
+  # Containment cycles (2-cycle and self-loop) and missing columns abort.
+  testthat::expect_error(
+    whep:::.level_edge_depth(tibble::tribble(
+      ~member_code, ~container_code, ~start_year, ~end_year,
+      "A",          "B",                   1900L,     2000L,
+      "B",          "A",                   1900L,     2000L
+    )),
+    "cycle"
+  )
+  testthat::expect_error(
+    whep:::.level_edge_depth(tibble::tibble(
+      member_code = "A",
+      container_code = "A",
+      start_year = 1900L,
+      end_year = 2000L
+    )),
+    "cycle"
+  )
+  testthat::expect_error(
+    whep:::.level_admit_edges(tibble::tibble(member_code = "A"), 1L),
+    class = "rlang_error"
+  )
+
+  # Nested support missing container row aborts with whep_level_container_missing.
+  nested_no_con <- tibble::tibble(
+    lon = 137.25,
+    lat = 35.25,
+    polity_code = "JPN-23-1871-2025",
+    start_year = 1952L,
+    end_year = 2025L,
+    cell_area_ha = 3000,
+    land_area_ha = 1000,
+    container_frac = 0.5
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 1L,
+      support = nested_no_con,
+      containment = .lv_containment(),
+      geographic_key = "polity"
+    ),
+    class = "whep_level_container_missing"
+  )
+
+  # .level_border_overlap_summary validates tol and year strictly.
+  sup_min <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "P1",
+    cell_area_ha = 1000,
+    land_area_ha = 500
+  )
+  for (bad_tol in list(-0.1, NA_real_, Inf, "0.1", c(0.1, 0.2))) {
+    testthat::expect_error(
+      whep:::.level_border_overlap_summary(sup_min, "P1", tol = bad_tol),
+      class = "rlang_error"
+    )
+  }
+  for (bad_yr in list(integer(0L), 2000.5, NA_integer_, "2000")) {
+    testthat::expect_error(
+      whep:::.level_border_overlap_summary(sup_min, "P1", year = bad_yr),
+      class = "rlang_error"
+    )
+  }
+
+  # build_allocation_layer validation branches.
+  g0 <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA-1900-2100",
+    cell_area_frac = 1.0
+  )
+  gd <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA-1900-2100",
+    level_polity_code = "U1",
+    level = 1L,
+    cell_area_frac = 1.0
+  )
+  gr <- tibble::tibble(polity_code = "AAA-1900-2100", level = 1L)
+  testthat::expect_error(
+    whep::build_allocation_layer(dplyr::select(g0, -"lon"), gd, gr),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_allocation_layer(g0, dplyr::select(gd, -"level"), gr),
+    "level"
+  )
+  testthat::expect_error(
+    whep::build_allocation_layer(g0, dplyr::select(gd, -"cell_area_frac"), gr),
+    class = "rlang_error"
+  )
+  for (bad_gr in list(
+    tibble::tibble(polity_code = "AAA-1900-2100", level = 0L),
+    tibble::tibble(polity_code = "   ", level = 1L),
+    tibble::tibble(polity_code = NA_character_, level = 1L),
+    tibble::tibble(polity_code = c("AAA", "AAA"), level = c(1L, 1L))
+  )) {
+    testthat::expect_error(
+      whep::build_allocation_layer(g0, gd, bad_gr),
+      class = "rlang_error"
+    )
+  }
+  for (bad_frac in c(NA_real_, NaN, Inf, -Inf, -0.05)) {
+    gd_bad <- dplyr::mutate(gd, cell_area_frac = bad_frac)
+    testthat::expect_error(
+      whep::build_allocation_layer(g0, gd_bad, gr),
+      class = "whep_alloc_layer_share_not_finite"
+    )
+  }
+
+  # allocate_level_crops config, key, missing column, and target guards.
+  fx <- .inv_alloc_fixture()
+  testthat::expect_error(
+    whep::allocate_level_crops(
+      fx$country_areas,
+      fx$crop_patterns,
+      fx$cropland,
+      fx$layer,
+      config = "not_a_list"
+    ),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::allocate_level_crops(
+      fx$country_areas,
+      fx$crop_patterns,
+      fx$cropland,
+      fx$layer,
+      config = list(1, 2)
+    ),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::allocate_level_crops(
+      fx$country_areas,
+      fx$crop_patterns,
+      fx$cropland,
+      fx$layer,
+      config = list(cft_mapping = tibble::tibble())
+    ),
+    "cft_mapping"
+  )
+  testthat::expect_error(
+    whep::allocate_level_crops(
+      fx$country_areas,
+      fx$crop_patterns,
+      fx$cropland,
+      fx$layer,
+      config = list(pattern_extension = "national")
+    ),
+    "pattern_extension"
+  )
+  testthat::expect_error(
+    whep::allocate_level_crops(
+      fx$country_areas,
+      fx$crop_patterns,
+      fx$cropland,
+      fx$layer,
+      config = list(area_key = "polity_area")
+    ),
+    class = "whep_polity_key"
+  )
+  # Year absent from allocation_layer aborts inside .alloc_weights_one_year().
+  ca_oob <- dplyr::mutate(fx$country_areas[1L, ], year = 1950L)
+  testthat::expect_error(
+    whep::allocate_level_crops(
+      ca_oob,
+      fx$crop_patterns,
+      fx$cropland,
+      fx$layer
+    ),
+    "valid for year 1950"
+  )
+  # Negative admin share aborts with whep_alloc_negative_value.
+  sh_neg <- dplyr::mutate(fx$admin_shares[1L, ], value = NA_real_, share = -0.1)
+  testthat::expect_error(
+    whep::build_level_crop_targets(
+      fx$country_areas,
+      tibble::tibble(
+        year = 2000L,
+        polity_code = "AAA-1900-2100",
+        level_polity_code = c("AAA-D1", "AAA-D2"),
+        item_prod_code = 15L,
+        weight_rainfed = c(100, 100),
+        weight_irrigated = c(0, 0),
+        cropland_rainfed_ha = c(500, 500),
+        cropland_irrigated_ha = c(0, 0),
+        n_cells = c(1L, 1L)
+      ),
+      sh_neg
+    ),
+    class = "whep_alloc_negative_value"
+  )
+  # Missing national_total_ha in .alloc_national_totals aborts cleanly.
+  testthat::expect_error(
+    whep:::.alloc_national_totals(tibble::tibble(
+      year = 2000L,
+      polity_code = "AAA",
+      item_prod_code = 15L
+    )),
+    "national_total_ha"
+  )
+  # .level_check_output_key aborts when a varying unit column survives the fold.
+  dup_fold <- tibble::tibble(
+    year = c(2000L, 2000L),
+    polity_code = c("AAA", "AAA"),
+    level_polity_code = c("U1", "U2"),
+    lon = c(10.25, 10.25),
+    lat = c(40.25, 40.25),
+    item_prod_code = c(15L, 15L),
+    extra_varying = c("a", "b"),
+    rainfed_ha = c(10, 20),
+    irrigated_ha = c(0, 0)
+  )
+  testthat::expect_error(
+    suppressMessages(whep:::.level_fold_output(dup_fold, output_level = 0L)),
+    "duplicated key"
+  )
+})
+
+testthat::test_that("data.table inputs return pure tibbles matching tibble calls without mutation", {
+  # 1. read_level_country_grid (level 0 & level 1, dilute & cap_national)
+  sup_tbl <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,       ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha,
+    137.25, 35.25, "JPN-23-1871-2025",       1952L,     2025L,          3000,            2200,          2200,
+    137.25, 35.25, "USA-1959-2025",          1952L,     2025L,          3000,            1200,          1200
+  )
+  edges_tbl <- tibble::tibble(
+    member_code = "JPN-23-1871-2025",
+    container_code = "JPN-1952-2025",
+    start_year = 1952L,
+    end_year = 2025L
+  )
+  sup_dt <- data.table::as.data.table(sup_tbl)
+  edges_dt <- data.table::as.data.table(edges_tbl)
+  sup_snap <- data.table::copy(sup_dt)
+  edges_snap <- data.table::copy(edges_dt)
+
+  g_tbl <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = sup_tbl,
+    containment = edges_tbl,
+    geographic_key = "polity",
+    border_overlap = "cap_national"
+  ))
+  g_dt <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = sup_dt,
+    containment = edges_dt,
+    geographic_key = "polity",
+    border_overlap = "cap_national"
+  ))
+  testthat::expect_true(tibble::is_tibble(g_dt))
+  testthat::expect_false(data.table::is.data.table(g_dt))
+  testthat::expect_equal(
+    g_dt,
+    g_tbl,
+    tolerance = 1e-12,
+    ignore_attr = ".internal.selfref"
+  )
+  testthat::expect_identical(sup_dt, sup_snap)
+  testthat::expect_identical(edges_dt, edges_snap)
+
+  # 2. build_allocation_layer with data.table inputs
+  ml <- .inv_multi_level_fixture()
+  g0_dt <- data.table::as.data.table(ml$grid0)
+  gd_dt <- data.table::as.data.table(ml$grid_deep)
+  gr_dt <- data.table::as.data.table(ml$granted)
+  g0_snap <- data.table::copy(g0_dt)
+  gd_snap <- data.table::copy(gd_dt)
+  gr_snap <- data.table::copy(gr_dt)
+
+  lay_tbl <- suppressMessages(whep::build_allocation_layer(
+    ml$grid0,
+    ml$grid_deep,
+    ml$granted
+  ))
+  lay_dt <- suppressMessages(whep::build_allocation_layer(g0_dt, gd_dt, gr_dt))
+  testthat::expect_true(tibble::is_tibble(lay_dt))
+  testthat::expect_false(data.table::is.data.table(lay_dt))
+  testthat::expect_true(tibble::is_tibble(attr(lay_dt, "ragged_coverage")))
+  testthat::expect_true(tibble::is_tibble(attr(lay_dt, "unclaimed_land")))
+  testthat::expect_equal(
+    lay_dt,
+    lay_tbl,
+    tolerance = 1e-12,
+    ignore_attr = ".internal.selfref"
+  )
+  testthat::expect_identical(g0_dt, g0_snap)
+  testthat::expect_identical(gd_dt, gd_snap)
+  testthat::expect_identical(gr_dt, gr_snap)
+
+  # 3. build_level_crop_targets and allocate_level_crops with data.table inputs
+  fx <- .inv_alloc_fixture()
+  ca_dt <- data.table::as.data.table(fx$country_areas)
+  cp_dt <- data.table::as.data.table(fx$crop_patterns)
+  gc_dt <- data.table::as.data.table(fx$cropland)
+  ly_dt <- data.table::as.data.table(fx$layer)
+  sh_dt <- data.table::as.data.table(fx$admin_shares)
+  ca_snap <- data.table::copy(ca_dt)
+  cp_snap <- data.table::copy(cp_dt)
+  gc_snap <- data.table::copy(gc_dt)
+  ly_snap <- data.table::copy(ly_dt)
+  sh_snap <- data.table::copy(sh_dt)
+
+  out_tbl <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    fx$country_areas,
+    fx$crop_patterns,
+    fx$cropland,
+    fx$layer,
+    fx$admin_shares
+  )))
+  out_dt <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    ca_dt,
+    cp_dt,
+    gc_dt,
+    ly_dt,
+    sh_dt
+  )))
+  for (nm in names(out_tbl)) {
+    testthat::expect_true(tibble::is_tibble(out_dt[[nm]]))
+    testthat::expect_false(data.table::is.data.table(out_dt[[nm]]))
+    testthat::expect_equal(out_dt[[nm]], out_tbl[[nm]], tolerance = 1e-12)
+  }
+  testthat::expect_identical(ca_dt, ca_snap)
+  testthat::expect_identical(cp_dt, cp_snap)
+  testthat::expect_identical(gc_dt, gc_snap)
+  testthat::expect_identical(ly_dt, ly_snap)
+  testthat::expect_identical(sh_dt, sh_snap)
+})
+
+testthat::test_that("restricted-access provenance propagates across all exported entry points", {
+  # 1. read_level_country_grid: restricted support OR restricted containment
+  sup <- dplyr::select(.lv_support(), -"area_code")
+  edges <- .lv_containment()
+  g_pub <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = sup,
+    containment = edges,
+    geographic_key = "polity"
+  ))
+  testthat::expect_false(identical(whep::whep_data_access(g_pub), "restricted"))
+
+  g_rsup <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = whep:::.mark_restricted_derived(sup),
+    containment = edges,
+    geographic_key = "polity"
+  ))
+  testthat::expect_identical(whep::whep_data_access(g_rsup), "restricted")
+
+  g_redge <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = sup,
+    containment = whep:::.mark_restricted_derived(edges),
+    geographic_key = "polity"
+  ))
+  testthat::expect_identical(whep::whep_data_access(g_redge), "restricted")
+
+  # Level 0 reporting_area with restricted support
+  g_l0_rep <- suppressMessages(.lv_epoch_grid(
+    whep:::.mark_restricted_derived(.lv_epoch_support())
+  ))
+  testthat::expect_identical(whep::whep_data_access(g_l0_rep), "restricted")
+
+  # 2. build_allocation_layer: restricted grid_deep or granted propagates to
+  #    layer AND both diagnostic attributes (ragged_coverage, unclaimed_land).
+  ml <- .inv_multi_level_fixture()
+  lay_rdeep <- suppressMessages(whep::build_allocation_layer(
+    ml$grid0,
+    whep:::.mark_restricted_derived(ml$grid_deep),
+    ml$granted
+  ))
+  testthat::expect_identical(whep::whep_data_access(lay_rdeep), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(attr(lay_rdeep, "ragged_coverage")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(attr(lay_rdeep, "unclaimed_land")),
+    "restricted"
+  )
+
+  lay_rgr <- suppressMessages(whep::build_allocation_layer(
+    ml$grid0,
+    ml$grid_deep,
+    whep:::.mark_restricted_derived(ml$granted)
+  ))
+  testthat::expect_identical(whep::whep_data_access(lay_rgr), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(attr(lay_rgr, "ragged_coverage")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(attr(lay_rgr, "unclaimed_land")),
+    "restricted"
+  )
+
+  # 3. build_level_crop_targets: restricted national OR admin_shares propagates
+  weights <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA-1900-2100",
+    level_polity_code = c("U1", "U2"),
+    item_prod_code = 15L,
+    weight_rainfed = c(400, 600),
+    weight_irrigated = c(0, 0),
+    cropland_rainfed_ha = c(800, 1200),
+    cropland_irrigated_ha = c(0, 0),
+    n_cells = c(1L, 1L)
+  )
+  nat <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA-1900-2100",
+    item_prod_code = 15L,
+    harvested_area_ha = 1000
+  )
+  sh <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA-1900-2100",
+    level_polity_code = c("U1", "U2"),
+    item_prod_code = 15L,
+    value = c(400, 600),
+    indicator_used = "area_harvested"
+  )
+  b_rnat <- whep::build_level_crop_targets(
+    whep:::.mark_restricted_derived(nat),
+    weights,
+    sh
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(b_rnat$targets),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(b_rnat$coverage),
+    "restricted"
+  )
+
+  b_rsh <- whep::build_level_crop_targets(
+    nat,
+    weights,
+    whep:::.mark_restricted_derived(sh)
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(b_rsh$targets),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(b_rsh$coverage),
+    "restricted"
+  )
+
+  # 4. allocate_level_crops: restricted admin_shares OR restricted crop_patterns
+  #    propagates to ALL seven output tibbles (and empty-allocation path too).
+  fx <- .inv_alloc_fixture()
+  out_rsh <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    fx$country_areas,
+    fx$crop_patterns,
+    fx$cropland,
+    fx$layer,
+    whep:::.mark_restricted_derived(fx$admin_shares)
+  )))
+  for (nm in names(out_rsh)) {
+    testthat::expect_identical(
+      whep::whep_data_access(out_rsh[[nm]]),
+      "restricted",
+      info = paste("restricted access lost on", nm)
+    )
+  }
+
+  # All-zero target path (empty allocation) also propagates restricted access.
+  ca_zero <- dplyr::mutate(
+    fx$country_areas[1L, ],
+    harvested_area_ha = 0,
+    irrigated_area_ha = 0
+  )
+  out_zero <- suppressWarnings(suppressMessages(whep::allocate_level_crops(
+    whep:::.mark_restricted_derived(ca_zero),
+    fx$crop_patterns,
+    fx$cropland,
+    fx$layer
+  )))
+  testthat::expect_identical(nrow(out_zero$allocation), 0L)
+  for (nm in names(out_zero)) {
+    testthat::expect_identical(
+      whep::whep_data_access(out_zero[[nm]]),
+      "restricted",
+      info = paste("restricted access lost on empty-alloc", nm)
+    )
+  }
+})
+
+testthat::test_that("mocked external support readers exercise default-load and overlap paths offline", {
+  # 1. Mock read_polycell_support() & .read_subnational_support() with
+  #    border_overlap = "cap_national" on both compose-time and active-polity paths.
+  world <- tibble::tribble(
+    ~polycell_id, ~cell_id, ~lon,   ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    "JPN@1",            1L, 137.25, 35.25, "JPN-1952-2025",       1952L,     2025L,          4000,            3000,          2800,              200,            0,
+    "KOR@1",            1L, 137.25, 35.25, "KOR-1948-2025",       1952L,     2025L,          4000,            1800,          1600,              200,            0,
+    "USA@1",            1L, 137.25, 35.25, "USA-1959-2025",       1952L,     2025L,          4000,             600,           600,                0,            0
+  )
+  provs <- tibble::tribble(
+    ~polycell_id, ~cell_id, ~lon,   ~lat,  ~polity_code,       ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    "JPN-23@1",         1L, 137.25, 35.25, "JPN-23-1871-2025",       1952L,     2025L,          4000,            3000,          2800,              200,            0
+  )
+  edges <- tibble::tibble(
+    member_code = "JPN-23-1871-2025",
+    container_code = "JPN-1952-2025",
+    start_year = 1952L,
+    end_year = 2025L
+  )
+
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) world,
+    .read_subnational_support = function(...) provs,
+    .package = "whep"
+  )
+
+  # Compose-time cap_national (support = NULL, active_polities = NULL):
+  # Room = 4000 - 3000 = 1000; national terr = 1800 + 600 = 2400 -> scale = 1000/2400.
+  # Capped national land = (1600 + 600) * (1000/2400) = 2200 * 5/12 = 916.6667.
+  g_cap <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    containment = edges,
+    geographic_key = "polity",
+    border_overlap = "cap_national"
+  ))
+  expected_cap <- 2800 / (2800 + 2200 * (1000 / 2400))
+  testthat::expect_equal(g_cap$cell_area_frac, expected_cap, tolerance = 1e-12)
+
+  # Active-polities post-filter cap_national (excludes USA-1959-2025):
+  # Room = 4000 - 3000 = 1000; KOR terr = 1800 -> scale = 1000/1800 = 5/9.
+  # Capped KOR land = 1600 * 5/9 = 888.8889.
+  g_act <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    containment = edges,
+    geographic_key = "polity",
+    active_polities = c("JPN-23-1871-2025", "KOR-1948-2025"),
+    border_overlap = "cap_national"
+  ))
+  expected_act <- 2800 / (2800 + 1600 * (1000 / 1800))
+  testthat::expect_equal(g_act$cell_area_frac, expected_act, tolerance = 1e-12)
+
+  # 2. Mocked restricted world pin on level-0 year_aware (polity + reporting_area)
+  #    and mocked restricted snapshot_2015 propagate restricted access.
+  world_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~area_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~support_role,
+    10.25, 40.25, "BLX-1850-1999",        15L,       1850L,     1999L,          3000,          1500, "overlap",
+    10.25, 40.25, "FRA-1919-2025",        68L,       1919L,     2025L,          3000,          1500, "partition"
+  ))
+  snap_r <- whep:::.mark_restricted_derived(tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    area_code = 68L,
+    cell_area_ha = 3000,
+    land_area_ha = 1500,
+    cell_area_frac = 1.0
+  ))
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) world_r,
+    .read_polycell_country_grid = function() snap_r,
+    .package = "whep"
+  )
+
+  # Level-0 polity with active_polities triggers .level0_align_overlap_epochs()
+  # on non-coinciding epochs (1850-1999 vs 1919-2025) and keeps restricted access.
+  g_ov <- suppressMessages(whep::read_level_country_grid(
+    level = 0L,
+    geographic_key = "polity",
+    active_polities = c("BLX-1850-1999", "FRA-1919-2025")
+  ))
+  testthat::expect_identical(whep::whep_data_access(g_ov), "restricted")
+  # Overlap epoch 1919-1999 shares the cell 50/50; solo epochs hold share 1.
+  ep_sums <- dplyr::summarise(
+    g_ov,
+    s = sum(.data$cell_area_frac),
+    .by = c("lon", "lat", "start_year", "end_year")
+  )
+  testthat::expect_true(all(abs(ep_sums$s - 1) < 1e-12))
+  testthat::expect_setequal(unique(g_ov$start_year), c(1850L, 1919L, 1999L))
+
+  g_snap <- whep::read_level_country_grid(
+    level = 0L,
+    grid_vintage = "snapshot_2015",
+    geographic_key = "reporting_area"
+  )
+  testthat::expect_identical(whep::whep_data_access(g_snap), "restricted")
+})
+
+testthat::test_that("cap_national scales all area columns proportionally and preserves non-overfull epochs", {
+  # Cell 1 has two epochs:
+  # - 1960-1990 over-full (P1 700 + N1 300 + N2 600 = 1600 > 1000 -> nat_scale = 300/900 = 1/3)
+  # - 1990-2020 within capacity (P1 500 + N1 400 = 900 <= 1000 -> untouched!)
+  # Cell 2 has province territory >= cell_area_ha -> national floored to 0.
+  # Cell 3 is an interior province-only cell -> untouched.
+  sup <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    10.25, 40.25, "P1",               1960L,     1990L,          1000,             700,           650,               50,            0,
+    10.25, 40.25, "N1",               1960L,     1990L,          1000,             300,           240,               30,           30,
+    10.25, 40.25, "N2",               1960L,     1990L,          1000,             600,           540,               60,            0,
+    10.25, 40.25, "P1",               1990L,     2020L,          1000,             500,           480,               20,            0,
+    10.25, 40.25, "N1",               1990L,     2020L,          1000,             400,           360,               40,            0,
+    10.75, 40.25, "P1",               1960L,     2020L,          1000,            1100,          1000,              100,            0,
+    10.75, 40.25, "N1",               1960L,     2020L,          1000,             400,           350,               50,            0,
+    11.25, 40.25, "P1",               1960L,     2020L,          1000,             900,           850,               50,            0
+  )
+  rec <- suppressMessages(whep:::.level_reconcile_border(
+    sup,
+    province_codes = "P1",
+    border_overlap = "cap_national"
+  ))
+
+  # Cell 1 epoch 1: N1 & N2 scaled by exact 1/3 across all 4 area columns.
+  c1_e1_n1 <- dplyr::filter(
+    rec,
+    .data$lon == 10.25,
+    .data$start_year == 1960L,
+    .data$polity_code == "N1"
+  )
+  c1_e1_n2 <- dplyr::filter(
+    rec,
+    .data$lon == 10.25,
+    .data$start_year == 1960L,
+    .data$polity_code == "N2"
+  )
+  testthat::expect_equal(c1_e1_n1$polity_area_ha, 100, tolerance = 1e-12)
+  testthat::expect_equal(c1_e1_n1$land_area_ha, 80, tolerance = 1e-12)
+  testthat::expect_equal(c1_e1_n1$inland_water_ha, 10, tolerance = 1e-12)
+  testthat::expect_equal(c1_e1_n1$ice_area_ha, 10, tolerance = 1e-12)
+  testthat::expect_equal(c1_e1_n2$polity_area_ha, 200, tolerance = 1e-12)
+  testthat::expect_equal(c1_e1_n2$land_area_ha, 180, tolerance = 1e-12)
+  # Relative ratio between N1 and N2 is preserved exactly (1:2).
+  testthat::expect_equal(
+    c1_e1_n1$polity_area_ha / c1_e1_n2$polity_area_ha,
+    0.5,
+    tolerance = 1e-12
+  )
+
+  # Cell 1 epoch 2 (within capacity) is untouched.
+  c1_e2_n1 <- dplyr::filter(
+    rec,
+    .data$lon == 10.25,
+    .data$start_year == 1990L,
+    .data$polity_code == "N1"
+  )
+  testthat::expect_equal(c1_e2_n1$polity_area_ha, 400, tolerance = 1e-12)
+  testthat::expect_equal(c1_e2_n1$land_area_ha, 360, tolerance = 1e-12)
+
+  # Cell 2 national row is floored to 0 across all area columns (never negative).
+  c2_n1 <- dplyr::filter(rec, .data$lon == 10.75, .data$polity_code == "N1")
+  testthat::expect_equal(c2_n1$polity_area_ha, 0)
+  testthat::expect_equal(c2_n1$land_area_ha, 0)
+  testthat::expect_equal(c2_n1$inland_water_ha, 0)
+
+  # Cell 3 interior province cell is untouched.
+  c3_p1 <- dplyr::filter(rec, .data$lon == 11.25)
+  testthat::expect_equal(c3_p1$polity_area_ha, 900)
+  testthat::expect_equal(c3_p1$land_area_ha, 850)
+
+  # Overlap summary on reconciled support sees zero over-full national excess
+  # on cell 1 (and cell 2 still has only province self-excess).
+  summ_after <- whep:::.level_border_overlap_summary(rec, "P1", tol = 1e-6)
+  testthat::expect_false(10.25 %in% summ_after$lon)
+  testthat::expect_equal(
+    dplyr::filter(summ_after, .data$lon == 10.75)$national_territory_ha,
+    0
+  )
+})
+
+testthat::test_that("vintage reassignment conserves exact per-year land and respects half-open support", {
+  # Support coverage boundary checks: half-open [start_year, end_year).
+  sup <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA-1950-1991",
+    start_year = 1950L,
+    end_year = 1991L
+  )
+  testthat::expect_identical(
+    whep:::.level0_support_covers(sup, c(1949L, 1950L, 1990L, 1991L)),
+    c(FALSE, TRUE, TRUE, FALSE)
+  )
+
+  # .grid_reassign_year cuts a multi-year successor interval into [before, yr, after],
+  # conserving exact total cell land across every calendar year.
+  grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_frac, ~land_area_ha,
+    35.25, 50.25, "RUS-1991-2014",       1991L,     2000L,             1.0,          1000,
+    35.75, 50.25, "UKR-1991-2014",       1991L,     2000L,             1.0,           800,
+    36.25, 50.25, "POL-1945-2025",       1985L,     2000L,             1.0,           500
+  )
+  # Reassign middle year 1993 so before=[1991,1993), moved=[1993,1994), after=[1994,2000).
+  re <- whep:::.grid_reassign_year(
+    grid,
+    year = 1993L,
+    from_areas = c("RUS-1991-2014", "UKR-1991-2014"),
+    to_area = "F228-1945-1991",
+    key_col = "polity_code"
+  )
+  for (yr in seq.int(1991L, 1999L)) {
+    before_land <- sum(
+      grid$land_area_ha[grid$start_year <= yr & grid$end_year > yr]
+    )
+    after_land <- sum(
+      re$land_area_ha[re$start_year <= yr & re$end_year > yr]
+    )
+    testthat::expect_equal(after_land, before_land, tolerance = 1e-12)
+  }
+  # Only 1993 moved to F228; 1992 and 1994 stayed on RUS & UKR; POL untouched.
+  at93 <- dplyr::filter(re, .data$start_year <= 1993L, .data$end_year > 1993L)
+  testthat::expect_setequal(
+    unique(at93$polity_code),
+    c("F228-1945-1991", "POL-1945-2025")
+  )
+  at92 <- dplyr::filter(re, .data$start_year <= 1992L, .data$end_year > 1992L)
+  testthat::expect_setequal(
+    unique(at92$polity_code),
+    c("RUS-1991-2014", "UKR-1991-2014", "POL-1945-2025")
+  )
+  at94 <- dplyr::filter(re, .data$start_year <= 1994L, .data$end_year > 1994L)
+  testthat::expect_setequal(
+    unique(at94$polity_code),
+    c("RUS-1991-2014", "UKR-1991-2014", "POL-1945-2025")
+  )
+
+  # Reassigning a year outside from_areas is an exact no-op.
+  re_noop <- whep:::.grid_reassign_year(
+    grid,
+    year = 1988L,
+    from_areas = "RUS-1991-2014",
+    to_area = "F228-1945-1991",
+    key_col = "polity_code"
+  )
+  testthat::expect_identical(re_noop, grid)
+})
+
+# --- Red-before-fix mechanical bug regressions (PR #2170 catalog) ------------
+
+testthat::test_that("restricted provenance survives no-grant, default depth, and fold", {
+  # Bug 2: build_allocation_layer early-return (granted = NULL / 0-row)
+  g0 <- whep:::.mark_restricted_derived(tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA",
+    cell_area_frac = 1
+  ))
+  lay_null <- suppressMessages(whep::build_allocation_layer(g0, g0, NULL))
+  testthat::expect_identical(whep::whep_data_access(lay_null), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(attr(lay_null, "ragged_coverage")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(attr(lay_null, "unclaimed_land")),
+    "restricted"
+  )
+  empty_gr <- tibble::tibble(polity_code = character(), level = integer())
+  lay_zero <- suppressMessages(whep::build_allocation_layer(g0, g0, empty_gr))
+  testthat::expect_identical(
+    whep::whep_data_access(attr(lay_zero, "unclaimed_land")),
+    "restricted"
+  )
+
+  # Bug 3: read_level_country_grid default-loaded restricted subnational support
+  world_pub <- tibble::tribble(
+    ~polycell_id, ~cell_id, ~lon,   ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    "JPN@1",            1L, 137.25, 35.25, "JPN-1952-2025",       1952L,     2025L,          3000,          3000,
+    "KOR@2",            2L, 137.75, 35.25, "KOR-1948-2025",       1948L,     2025L,          4000,          1000
+  )
+  provs_res <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~polycell_id, ~cell_id, ~lon,   ~lat,  ~polity_code,       ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    "AICHI@1",          1L, 137.25, 35.25, "JPN-23-1871-2025",       1952L,     2025L,          3000,          3000
+  ))
+  edges <- tibble::tibble(
+    member_code = "JPN-23-1871-2025",
+    container_code = "JPN-1952-2025",
+    start_year = 1952L,
+    end_year = 2025L
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) world_pub,
+    .read_subnational_support = function(...) provs_res,
+    .package = "whep"
+  )
+  g_def <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    containment = edges,
+    geographic_key = "polity"
+  ))
+  testthat::expect_identical(whep::whep_data_access(g_def), "restricted")
+
+  # Bug 4: .level_fold_output preserves restricted provenance
+  alloc_res <- whep:::.mark_restricted_derived(tibble::tibble(
+    year = 2000L,
+    polity_code = "A",
+    level_polity_code = c("U1", "U2"),
+    lon = 10.25,
+    lat = 40.25,
+    item_prod_code = 15L,
+    rainfed_ha = c(10, 20),
+    irrigated_ha = c(0, 0)
+  ))
+  folded <- suppressMessages(whep:::.level_fold_output(alloc_res, 0L))
+  testthat::expect_identical(whep::whep_data_access(folded), "restricted")
+})
+
+testthat::test_that("data.table inputs never leak .internal.selfref onto tibbles", {
+  # Bug 5: build_allocation_layer, read_level_country_grid, build_level_crop_targets
+  dt0 <- data.table::data.table(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA",
+    cell_area_frac = 1
+  )
+  dt_deep <- data.table::data.table(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA",
+    level_polity_code = "U1",
+    level = 1L,
+    cell_area_frac = 1
+  )
+  lay <- suppressMessages(whep::build_allocation_layer(
+    dt0,
+    dt_deep,
+    tibble::tibble(polity_code = "AAA", level = 1L)
+  ))
+  testthat::expect_null(attr(lay, ".internal.selfref", exact = TRUE))
+
+  lay_ng <- suppressMessages(whep::build_allocation_layer(dt0, dt_deep, NULL))
+  testthat::expect_null(attr(lay_ng, ".internal.selfref", exact = TRUE))
+
+  sup_dt <- data.table::data.table(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "JPN-23-1871-2025",
+    area_code = 110L,
+    start_year = 1952L,
+    end_year = 2025L,
+    cell_area_ha = 3000,
+    land_area_ha = 1500
+  )
+  ed_dt <- data.table::data.table(
+    member_code = "JPN-23-1871-2025",
+    container_code = "JPN-1952-2025",
+    start_year = 1952L,
+    end_year = 2025L
+  )
+  g1 <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = sup_dt,
+    containment = ed_dt,
+    geographic_key = "polity"
+  ))
+  testthat::expect_null(attr(g1, ".internal.selfref", exact = TRUE))
+
+  g0_rep <- suppressMessages(whep::read_level_country_grid(
+    level = 0L,
+    support = sup_dt,
+    grid_vintage = "year_aware",
+    geographic_key = "reporting_area"
+  ))
+  testthat::expect_null(attr(g0_rep, ".internal.selfref", exact = TRUE))
+
+  w_dt <- data.table::data.table(
+    year = 2000L,
+    polity_code = "AAA",
+    level_polity_code = "U1",
+    item_prod_code = 15L,
+    weight_rainfed = 100,
+    weight_irrigated = 0,
+    cropland_rainfed_ha = 200,
+    cropland_irrigated_ha = 0,
+    n_cells = 1L
+  )
+  nat_dt <- data.table::data.table(
+    year = 2000L,
+    polity_code = "AAA",
+    item_prod_code = 15L,
+    harvested_area_ha = 50
+  )
+  built <- whep::build_level_crop_targets(nat_dt, w_dt)
+  testthat::expect_null(attr(built$targets, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(built$coverage, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("non-finite, overflow, fractional, and bad reference_year abort cleanly", {
+  # Bug 6: .check_grid_level, .level_check_containers, .level_border_overlap_summary,
+  # .level_check_granted, and reference_year
+  for (bad_lv in list(Inf, -Inf, 1e12, 1.5)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.check_grid_level(bad_lv),
+        "whole number"
+      )
+    )
+  }
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::read_level_country_grid(level = Inf),
+      "whole number"
+    )
+  )
+
+  for (bad_ct in list(Inf, 1e12, 1.5)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.level_check_containers(
+          bad_ct,
+          geographic_key = "reporting_area"
+        ),
+        "whole"
+      )
+    )
+  }
+
+  sup_min <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "P1",
+    start_year = 1990L,
+    end_year = 2020L,
+    cell_area_ha = 1000,
+    land_area_ha = 500
+  )
+  for (bad_yr in list(Inf, 1e12, 2000.5)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.level_border_overlap_summary(sup_min, "P1", year = bad_yr),
+        "whole years"
+      )
+    )
+  }
+
+  for (bad_glv in list(1.5, Inf, 1e12)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.level_check_granted(
+          tibble::tibble(polity_code = "A", level = bad_glv)
+        ),
+        "at least 1"
+      )
+    )
+  }
+
+  sup_ref <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "JPN-1952-2025",
+    area_code = 110L,
+    start_year = 1990L,
+    end_year = 2020L,
+    cell_area_ha = 3000,
+    land_area_ha = 1500
+  )
+  for (bad_ry in list("bad", c(2000L, 2005L), Inf, 2000.5, NA_integer_)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_level_country_grid(
+          level = 0L,
+          support = sup_ref,
+          grid_vintage = "year_aware",
+          geographic_key = "reporting_area",
+          reference_year = bad_ry
+        ),
+        "reference_year.*NULL",
+        class = "whep_polity_grid_year"
+      )
+    )
+  }
+})
+
+testthat::test_that(".level_base_land_gap preserves NA and does not double-count base epochs", {
+  # Bug 7: all-NA matched base rows return NA_real_, never 0
+  u_na <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    start_year = 1990L,
+    end_year = 2020L
+  )
+  b_na <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    start_year = 1990L,
+    end_year = 2020L,
+    land_area_ha = NA_real_
+  )
+  res_na <- whep:::.level_base_land_gap(u_na, b_na)
+  testthat::expect_identical(res_na, NA_real_)
+
+  # Bug 8: multi-epoch base rows in one unclaimed segment do not double-count
+  g0_multi <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~cell_area_frac, ~land_area_ha, ~start_year, ~end_year,
+    10.25, 40.25, "AAA",                      1,          1000,       1950L,     1980L,
+    10.25, 40.25, "AAA",                      1,          1000,       1980L,     2020L
+  )
+  gd_short <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA",
+    level_polity_code = "U1",
+    level = 1L,
+    cell_area_frac = 1,
+    land_area_ha = 1000,
+    start_year = 1950L,
+    end_year = 1960L
+  )
+  lay_multi <- suppressWarnings(suppressMessages(
+    whep::build_allocation_layer(
+      g0_multi,
+      gd_short,
+      tibble::tibble(polity_code = "AAA", level = 1L)
+    )
+  ))
+  unc <- attr(lay_multi, "unclaimed_land")
+  testthat::expect_equal(unc$unclaimed_ha, 1000, tolerance = 1e-9)
+
+  # Coexisting base rows still sum within each elementary sub-epoch
+  b_co <- tibble::tribble(
+    ~lon,  ~lat,  ~start_year, ~end_year, ~land_area_ha,
+    10.25, 40.25,       1950L,     2020L,           600,
+    10.25, 40.25,       1950L,     1980L,           400,
+    10.25, 40.25,       1980L,     2020L,           400
+  )
+  u_co <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    start_year = 1960L,
+    end_year = 2020L
+  )
+  testthat::expect_equal(
+    whep:::.level_base_land_gap(u_co, b_co),
+    1000,
+    tolerance = 1e-9
+  )
+})
+
+testthat::test_that("measured double-claim respects elementary epochs and refuses NA cell_area_ha", {
+  # Bug 9: successive non-coexisting neighbor epochs are not summed together
+  sup_seq <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    10.25, 40.25, "USA",              1900L,     2000L,          3000,          1500,
+    10.25, 40.25, "ALK",              1900L,     2000L,          3000,           500,
+    10.25, 40.25, "CAN1",             1900L,     1950L,          3000,          1000,
+    10.25, 40.25, "CAN2",             1950L,     2000L,          3000,          1000
+  )
+  units_seq <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "ALK",
+    container_code = "USA",
+    start_year = 1900L,
+    end_year = 2000L
+  )
+  testthat::expect_warning(
+    whep:::.level_check_no_double_claim(
+      units_seq,
+      sup_seq,
+      double_claim = "measured"
+    ),
+    "does not refute"
+  )
+
+  # Genuine excess inside one sub-epoch is still refused
+  sup_over <- dplyr::mutate(
+    sup_seq,
+    land_area_ha = c(2000, 500, 1000, 1000)
+  )
+  testthat::expect_error(
+    whep:::.level_check_no_double_claim(
+      units_seq,
+      sup_over,
+      double_claim = "measured"
+    ),
+    class = "whep_level_support_double_claim"
+  )
+
+  # Bug 10: NA cell_area_ha on a clashing cell aborts under measured rule
+  sup_naca <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    10.25, 40.25, "USA",              1900L,     2000L,      NA_real_,          2000,
+    10.25, 40.25, "ALK",              1900L,     2000L,      NA_real_,          2000
+  )
+  testthat::expect_error(
+    whep:::.level_check_no_double_claim(
+      units_seq,
+      sup_naca,
+      double_claim = "measured"
+    ),
+    "cell_area_ha"
+  )
+})
+
+testthat::test_that("allocate_level_crops handles 0-row inputs and emits no synthetic-slot warning", {
+  # Bug 11: 0-row country_areas & non-matching config$years in allocate_level_crops
+  layer_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AAA",
+    level_polity_code = "U1",
+    level = 1L,
+    cell_area_frac = 1
+  )
+  ca_empty <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    harvested_area_ha = numeric()
+  )
+  cp_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 0.5
+  )
+  gc_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 1000
+  )
+  res_empty <- suppressMessages(whep::allocate_level_crops(
+    ca_empty,
+    cp_ok,
+    gc_ok,
+    layer_ok
+  ))
+  testthat::expect_identical(nrow(res_empty$allocation), 0L)
+  testthat::expect_identical(nrow(res_empty$targets), 0L)
+  testthat::expect_identical(nrow(res_empty$coverage), 0L)
+
+  ca_one <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA",
+    item_prod_code = 15L,
+    harvested_area_ha = 100
+  )
+  res_yr_miss <- suppressMessages(whep::allocate_level_crops(
+    ca_one,
+    cp_ok,
+    gc_ok,
+    layer_ok,
+    config = list(years = 1999L)
+  ))
+  testthat::expect_identical(nrow(res_yr_miss$allocation), 0L)
+})
+
+testthat::test_that("native polity allocate_level_crops has no synthetic-slot warning and rejects unnamed config", {
+  # Bug 23(a): native polity_code allocate_level_crops emits no synthetic-slot warning
+  layer_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AAA",
+    level_polity_code = "U1",
+    level = 1L,
+    cell_area_frac = 1
+  )
+  cp_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 0.5
+  )
+  gc_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 1000
+  )
+  ca_one <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA",
+    item_prod_code = 15L,
+    harvested_area_ha = 100
+  )
+  res_clean <- testthat::expect_no_warning(suppressMessages(
+    whep::allocate_level_crops(ca_one, cp_ok, gc_ok, layer_ok)
+  ))
+  testthat::expect_equal(res_clean$allocation$rainfed_ha, 100, tolerance = 1e-8)
+
+  # Bug 23(b): partially unnamed config list aborts
+  testthat::expect_error(
+    whep:::.alloc_split_config(list(tolerance_relative = 0.2, 5)),
+    "named list"
+  )
+})
+
+testthat::test_that("crop targets guard 0/0 residual, negative irrigation, non-finite inputs, and missing cols", {
+  layer_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AAA",
+    level_polity_code = "U1",
+    level = 1L,
+    cell_area_frac = 1
+  )
+  cp_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 0.5
+  )
+  gc_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 1000
+  )
+
+  # Bug 12: partial coverage with harvested_area_ha = 0 and reported value = 0
+  w_two <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA",
+    level_polity_code = c("U1", "U2"),
+    item_prod_code = 15L,
+    weight_rainfed = c(400, 600),
+    weight_irrigated = c(100, 100),
+    cropland_rainfed_ha = c(800, 1200),
+    cropland_irrigated_ha = c(200, 200),
+    n_cells = 1L
+  )
+  nat_zero <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA",
+    item_prod_code = 15L,
+    harvested_area_ha = 0
+  )
+  sh_zero <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA",
+    level_polity_code = "U1",
+    item_prod_code = 15L,
+    value = 0,
+    indicator_used = "area_harvested"
+  )
+  built_zero <- whep::build_level_crop_targets(nat_zero, w_two, sh_zero)
+  testthat::expect_identical(built_zero$targets$share, c(0, 0))
+  testthat::expect_identical(built_zero$targets$target_ha, c(0, 0))
+  testthat::expect_false(any(is.nan(built_zero$coverage$residual_target_ha)))
+  testthat::expect_false(any(is.nan(built_zero$coverage$dropped_ha)))
+
+  # Bug 13: negative irrigated_area_ha refused in both targets and driver
+  nat_neg_ir <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA",
+    item_prod_code = 15L,
+    harvested_area_ha = 1000,
+    irrigated_area_ha = -50
+  )
+  testthat::expect_error(
+    whep::build_level_crop_targets(nat_neg_ir, w_two),
+    class = "whep_alloc_negative_national"
+  )
+  testthat::expect_error(
+    whep::allocate_level_crops(nat_neg_ir, cp_ok, gc_ok, layer_ok),
+    class = "whep_alloc_negative_national"
+  )
+
+  # Bug 14: non-finite values in admin_shares and country_areas abort cleanly
+  nat_ok <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA",
+    item_prod_code = 15L,
+    harvested_area_ha = 1000
+  )
+  sh_inf_v <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA",
+    level_polity_code = "U1",
+    item_prod_code = 15L,
+    value = Inf,
+    indicator_used = "area_harvested"
+  )
+  testthat::expect_error(
+    whep::build_level_crop_targets(nat_ok, w_two, sh_inf_v),
+    class = "whep_alloc_nonfinite_value"
+  )
+  sh_inf_s <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA",
+    level_polity_code = "U1",
+    item_prod_code = 15L,
+    share = Inf,
+    indicator_used = "area_harvested"
+  )
+  testthat::expect_error(
+    whep::build_level_crop_targets(nat_ok, w_two, sh_inf_s),
+    class = "whep_alloc_nonfinite_value"
+  )
+  for (bad_nat in list(
+    dplyr::mutate(nat_ok, harvested_area_ha = Inf),
+    dplyr::mutate(nat_ok, harvested_area_ha = NA_real_),
+    dplyr::mutate(nat_ok, irrigated_area_ha = Inf),
+    dplyr::mutate(nat_ok, irrigated_area_ha = NA_real_)
+  )) {
+    testthat::expect_error(
+      whep::build_level_crop_targets(bad_nat, w_two),
+      class = "whep_alloc_nonfinite_national"
+    )
+    testthat::expect_error(
+      whep::allocate_level_crops(bad_nat, cp_ok, gc_ok, layer_ok),
+      class = "whep_alloc_nonfinite_national"
+    )
+  }
+
+  # Bug 23(c): build_level_crop_targets validates country_areas columns up front
+  testthat::expect_error(
+    whep::build_level_crop_targets(
+      dplyr::select(nat_ok, -"harvested_area_ha"),
+      w_two
+    ),
+    "country_areas"
+  )
+})
+
+testthat::test_that(".level0_reconcile_vintage handles 0-row national cleanly", {
+  # Bug 15: 0-row national does not crash .level0_reconcile_vintage
+  nat_0 <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    harvested_area_ha = numeric()
+  )
+  g_min <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA",
+    start_year = 1990L,
+    end_year = 2025L,
+    cell_area_frac = 1
+  )
+  s_min <- tibble::tibble(
+    lon = 10.25,
+    lat = 40.25,
+    polity_code = "AAA",
+    start_year = 1990L,
+    end_year = 2025L,
+    land_area_ha = 1000
+  )
+  rec_0 <- whep:::.level0_reconcile_vintage(nat_0, g_min, s_min)
+  testthat::expect_identical(nrow(rec_0$national), 0L)
+  testthat::expect_identical(rec_0$grid, g_min)
+})
+
+testthat::test_that("semicolon predecessors and border-cell reassignment folds work cleanly", {
+  # Bug 16: semicolon-delimited predecessors match in both polity and area helpers
+  g_bdi <- tibble::tibble(
+    lon = 10.25,
+    lat = 50.25,
+    polity_code = "BDI-1962-2025",
+    start_year = 1962L,
+    end_year = 2025L,
+    cell_area_frac = 1
+  )
+  nat_bdk <- tibble::tibble(polity_code = "BDK-1800-1890", year = 1962L)
+  testthat::expect_identical(
+    whep:::.level0_successor_polities("BDK-1800-1890", g_bdi, nat_bdk, 1962L),
+    "BDI-1962-2025"
+  )
+  g_bdi_a <- tibble::tibble(
+    lon = 10.25,
+    lat = 50.25,
+    area_code = 29L,
+    start_year = 1962L,
+    end_year = 2025L,
+    cell_area_frac = 1
+  )
+  nat_bdk_a <- tibble::tibble(area_code = 999L, year = 1962L)
+  testthat::expect_identical(
+    whep:::.level0_successor_areas("BDK-1800-1890", g_bdi_a, nat_bdk_a, 1962L),
+    29L
+  )
+
+  # Bug 17: .grid_reassign_year folds colliding border-cell successors
+  g_brd <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_frac, ~land_area_ha,
+    35.25, 50.25, "RUS-1991-2014",       1991L,     2014L,             0.4,           400,
+    35.25, 50.25, "UKR-1991-2014",       1991L,     2014L,             0.6,           600
+  )
+  re_brd <- whep:::.grid_reassign_year(
+    g_brd,
+    year = 1991L,
+    from_areas = c("RUS-1991-2014", "UKR-1991-2014"),
+    to_area = "F228-1945-1991",
+    key_col = "polity_code"
+  )
+  m91 <- dplyr::filter(re_brd, .data$start_year == 1991L)
+  testthat::expect_identical(nrow(m91), 1L)
+  testthat::expect_equal(m91$cell_area_frac, 1.0, tolerance = 1e-12)
+  testthat::expect_equal(m91$land_area_ha, 1000, tolerance = 1e-12)
+  testthat::expect_no_error(whep:::.level_compartment_shares(
+    dplyr::mutate(re_brd, level_polity_code = NA_character_)
+  ))
+})
+
+testthat::test_that("0-row compare and nested dry cells handle edge boundaries cleanly", {
+  # Bug 18: 0-row .compare_spatialize_outputs emits no warnings
+  empty_cmp <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    lon = numeric(),
+    lat = numeric(),
+    item_prod_code = integer(),
+    rainfed_ha = numeric(),
+    irrigated_ha = numeric()
+  )
+  cmp_res <- testthat::expect_no_warning(
+    whep:::.compare_spatialize_outputs(empty_cmp, empty_cmp)
+  )
+  testthat::expect_identical(cmp_res$max_abs_diff, 0)
+
+  # Bug 19(a): .level_share_nested drops dry cells with warning instead of NaN abort
+  sup_dry <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,       ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~container_frac,
+    10.25, 40.25, "JPN-1952-2025",          1952L,     2025L,          3000,             0,        NA_real_,
+    10.25, 40.25, "JPN-23-1871-2025",       1952L,     2025L,          3000,             0,             1.0
+  )
+  ed_dry <- tibble::tibble(
+    member_code = "JPN-23-1871-2025",
+    container_code = "JPN-1952-2025",
+    start_year = 1952L,
+    end_year = 2025L
+  )
+  testthat::expect_warning(
+    g_dry <- suppressMessages(whep::read_level_country_grid(
+      level = 1L,
+      support = sup_dry,
+      containment = ed_dry,
+      geographic_key = "polity"
+    )),
+    "hold no land"
+  )
+  testthat::expect_identical(nrow(g_dry), 0L)
+})
+
+testthat::test_that("year-aware straddle, border Inf guard, and NA cut/fold work cleanly", {
+  # Bug 20: .alloc_straddle respects (start_year, end_year) on year-aware layers
+  lay_ep <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~start_year, ~end_year, ~cell_area_frac,
+    35.25, 50.25, "SUN-1945-1991", "SUN-U1",               1L,       1945L,     1991L,               1,
+    35.25, 50.25, "RUS-1991-2014", "RUS-U1",               1L,       1991L,     2014L,               1
+  )
+  al_ep <- tibble::tibble(
+    year = 2000L,
+    polity_code = "RUS-1991-2014",
+    level_polity_code = "RUS-U1",
+    lon = 35.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    rainfed_ha = 100,
+    irrigated_ha = 0
+  )
+  st_ep <- whep:::.alloc_straddle(al_ep, lay_ep)
+  testthat::expect_equal(st_ep$straddle_foreign, 0, tolerance = 1e-12)
+  testthat::expect_equal(st_ep$straddle_sibling, 0, tolerance = 1e-12)
+  testthat::expect_identical(st_ep$n_cells, 1L)
+
+  # Bug 21: .level_reconcile_border rejects non-finite area values up front
+  sup_inf <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha,
+    10.25, 40.25, "P1",               2000L,     2020L,          1000,             800,           700,
+    10.25, 40.25, "N1",               2000L,     2020L,          1000,             Inf,           400
+  )
+  testthat::expect_error(
+    whep:::.level_reconcile_border(sup_inf, "P1", "cap_national"),
+    class = "whep_level_nonfinite_area"
+  )
+
+  # Bug 22(b): .level0_fold_epochs sums finite land_area_ha cleanly when one row is NA
+  sup_fold_na <- tibble::tribble(
+    ~lon,  ~lat, ~area_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~polity_code,
+    10.25, 40.25,       10L,       1900L,     2000L,          1000,           500, "A1-1900-2000",
+    10.25, 40.25,       10L,       1900L,     2000L,          1000,      NA_real_, "A2-1900-2000"
+  )
+  folded_na <- suppressWarnings(whep:::.level0_fold_epochs(sup_fold_na))
+  testthat::expect_equal(folded_na$land_area_ha, 500, tolerance = 1e-12)
+
+  # Bug 22(a): .level0_cut_intervals handles NA open bounds without crashing
+  cut_na <- whep:::.level0_cut_intervals(
+    tibble::tibble(
+      lon = 10.25,
+      lat = 40.25,
+      polity_code = "A",
+      start_year = NA_integer_,
+      end_year = 2000L
+    ),
+    1950L
+  )
+  testthat::expect_identical(cut_na$start_year, c(NA_integer_, 1950L))
+  testthat::expect_identical(cut_na$end_year, c(1950L, 2000L))
+
+  cut_na_end <- whep:::.level0_cut_intervals(
+    tibble::tibble(
+      lon = 10.25,
+      lat = 40.25,
+      polity_code = "A",
+      start_year = 1900L,
+      end_year = NA_integer_
+    ),
+    1950L
+  )
+  testthat::expect_identical(cut_na_end$start_year, c(1900L, 1950L))
+  testthat::expect_identical(cut_na_end$end_year, c(1950L, NA_integer_))
 })

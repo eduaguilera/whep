@@ -704,3 +704,168 @@ testthat::test_that("diagnose_reused_iso3_partitions handles sfc, data.table, em
   testthat::expect_identical(srb_m$recovered_iso3, "KOS")
   testthat::expect_equal(srb_m$pop_diff, (900 + 907) * 1000)
 })
+
+testthat::test_that("diagnose_reused_iso3_partitions carries restricted provenance on empty and non-empty paths (R1)", {
+  pol_nonempty <- tibble::tribble(
+    ~polity_code,    ~polity_name,  ~iso3_code, ~start_year, ~end_year, ~successor,
+    "SUD-1956-2011", "Sudan",       "SDN",      1956L,       2011L,     "SDN-2011-2025; SSD-2011-2025",
+    "SDN-2011-2025", "Sudan new",   "SDN",      2011L,       2025L,     NA_character_,
+    "SSD-2011-2025", "South Sudan", "SSD",      2011L,       2025L,     NA_character_
+  )
+  pol_empty <- tibble::tribble(
+    ~polity_code,    ~polity_name, ~iso3_code, ~start_year, ~end_year, ~successor,
+    "AAA-1950-2025", "A",          "AAA",      1950L,       2025L,     NA_character_
+  )
+  wpp_small <- tibble::tibble(
+    year = c(2010L, 2010L),
+    iso3c = c("SDN", "SSD"),
+    population = c(35400000, 9740000)
+  )
+  cw_small <- tibble::tibble(
+    polity_code = "SUD-1956-2011",
+    polity_name = "Sudan",
+    iso3_code = "SDN",
+    map_year_start = 1961L,
+    map_year_end = 2011L
+  )
+  mark_r <- function(df) dplyr::mutate(df, data_access = "restricted")
+
+  for (pol_case in list(
+    list(name = "nonempty", pol = pol_nonempty),
+    list(name = "empty", pol = pol_empty)
+  )) {
+    res_wpp <- whep::diagnose_reused_iso3_partitions(
+      wpp_population = mark_r(wpp_small),
+      polities = pol_case$pol,
+      crosswalk = cw_small
+    )
+    res_pol <- whep::diagnose_reused_iso3_partitions(
+      wpp_population = wpp_small,
+      polities = mark_r(pol_case$pol),
+      crosswalk = cw_small
+    )
+    res_cw <- whep::diagnose_reused_iso3_partitions(
+      wpp_population = wpp_small,
+      polities = pol_case$pol,
+      crosswalk = mark_r(cw_small)
+    )
+    for (out in list(res_wpp, res_pol, res_cw)) {
+      testthat::expect_identical(
+        whep::whep_data_access(out),
+        "restricted",
+        info = pol_case$name
+      )
+      testthat::expect_error(
+        whep::whep_assert_publishable(out),
+        class = "whep_restricted_publish"
+      )
+    }
+  }
+})
+
+testthat::test_that("diagnose_reused_iso3_partitions handles 0-row or all-NA end_year polities without warning (R2)", {
+  d_zero <- testthat::expect_no_warning(
+    whep::diagnose_reused_iso3_partitions(
+      polities = whep::polities[0L, ],
+      crosswalk = NULL
+    )
+  )
+  testthat::expect_identical(nrow(d_zero), 0L)
+
+  pol_na_end <- tibble::tribble(
+    ~polity_code,    ~polity_name,  ~iso3_code, ~start_year, ~end_year,   ~successor,
+    "SUD-1956-2011", "Sudan",       "SDN",      1956L,       NA_integer_, "SDN-2011-2025; SSD-2011-2025",
+    "SDN-2011-2025", "Sudan new",   "SDN",      2011L,       NA_integer_, NA_character_,
+    "SSD-2011-2025", "South Sudan", "SSD",      2011L,       NA_integer_, NA_character_
+  )
+  d_na <- testthat::expect_no_warning(
+    whep::diagnose_reused_iso3_partitions(
+      polities = pol_na_end,
+      crosswalk = NULL
+    )
+  )
+  testthat::expect_identical(nrow(d_na), 1L)
+  testthat::expect_identical(d_na$n_iso3_stop, 0L)
+  testthat::expect_identical(d_na$n_iso3_descend, 0L)
+})
+
+testthat::test_that("diagnose_reused_iso3_partitions rejects non-data-frame crosswalk with typed error (R3)", {
+  pol_empty <- whep::polities[0L, ]
+  for (bad_cw in list("not_a_df", list(a = 1), 123L)) {
+    testthat::expect_error(
+      whep::diagnose_reused_iso3_partitions(crosswalk = bad_cw),
+      class = "whep_reused_iso3_crosswalk"
+    )
+    testthat::expect_error(
+      whep::diagnose_reused_iso3_partitions(
+        polities = pol_empty,
+        crosswalk = bad_cw
+      ),
+      class = "whep_reused_iso3_crosswalk"
+    )
+  }
+})
+
+testthat::test_that("diagnose_reused_iso3_partitions rejects duplicate, NA, or blank polity_code (R4)", {
+  pol_dup <- tibble::tribble(
+    ~polity_code,    ~polity_name,  ~iso3_code, ~start_year, ~end_year, ~successor,
+    "SUD-1956-2011", "Sudan 1",     "SDN",      1956L,       2011L,     "SDN-2011-2025; SSD-2011-2025",
+    "SUD-1956-2011", "Sudan 2",     "SDN",      1956L,       2011L,     "SDN-2011-2025",
+    "SDN-2011-2025", "Sudan new",   "SDN",      2011L,       2025L,     NA_character_,
+    "SSD-2011-2025", "South Sudan", "SSD",      2011L,       2025L,     NA_character_
+  )
+  testthat::expect_error(
+    whep::diagnose_reused_iso3_partitions(polities = pol_dup, crosswalk = NULL),
+    class = "whep_reused_iso3_polities"
+  )
+
+  pol_na <- dplyr::mutate(
+    pol_dup[c(1L, 3L, 4L), ],
+    polity_code = c(NA_character_, "SDN-2011-2025", "SSD-2011-2025")
+  )
+  testthat::expect_error(
+    whep::diagnose_reused_iso3_partitions(polities = pol_na, crosswalk = NULL),
+    class = "whep_reused_iso3_polities"
+  )
+
+  pol_blank <- dplyr::mutate(
+    pol_dup[c(1L, 3L, 4L), ],
+    polity_code = c("   ", "SDN-2011-2025", "SSD-2011-2025")
+  )
+  testthat::expect_error(
+    whep::diagnose_reused_iso3_partitions(
+      polities = pol_blank,
+      crosswalk = NULL
+    ),
+    class = "whep_reused_iso3_polities"
+  )
+})
+
+testthat::test_that("diagnose_reused_iso3_partitions rejects all-NA or blank iso3_codes (R5)", {
+  for (bad_iso in list(
+    NA_character_,
+    c(NA_character_, NA_character_),
+    "",
+    "   ",
+    c("", "  ", NA_character_)
+  )) {
+    testthat::expect_error(
+      whep::diagnose_reused_iso3_partitions(
+        iso3_codes = bad_iso,
+        crosswalk = NULL
+      ),
+      class = "whep_bad_iso3_vocabulary"
+    )
+  }
+
+  # Mixed valid + blank/NA filters out blanks and matches clean vocabulary
+  d_clean <- whep::diagnose_reused_iso3_partitions(
+    iso3_codes = c("SDN", "SSD"),
+    crosswalk = NULL
+  )
+  d_mixed <- whep::diagnose_reused_iso3_partitions(
+    iso3_codes = c("SDN", "", "  ", NA_character_, "SSD"),
+    crosswalk = NULL
+  )
+  testthat::expect_identical(d_mixed, d_clean)
+})

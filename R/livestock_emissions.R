@@ -300,7 +300,7 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
   )
   data.table::setorderv(combined, ".tier2_row")
   data.table::set(combined, j = ".tier2_row", value = NULL)
-  .lve_dt_to_tibble(combined)
+  whep_carry_access(.lve_dt_to_tibble(combined), data, tier2_rows, tier1_rows)
 }
 
 #' Whether WHEP has a Tier 2 method for each species label.

@@ -552,3 +552,526 @@ testthat::test_that("build_n_loss_drivers carries restricted access on both tabl
   ))
   testthat::expect_null(attr(out_ft$n_balance_drivers, ".internal.selfref"))
 })
+
+# Offline invariants, monotonicity, edge cases, and mocked readers -------------
+
+testthat::test_that("moisture classification is monotonic in precipitation and PET, with non-negative fill distance", {
+  # Sweeping precipitation upward at fixed PET = 1000 mm must transition dry ->
+  # wet monotonically (never reversing wet -> dry).
+  row_one <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~water_regime, ~n_input_t,
+    9.25, 47.75, "DEU-1990-2025", 2514L,          2010L, "rainfed",     3
+  )
+  precip_grid <- c(200, 600, 999, 1001, 1500)
+  cls_by_p <- vapply(
+    precip_grid,
+    \(p) {
+      inp <- .nld_inputs(2010L)
+      inp$climate$annual_precip_mm <- p
+      inp$regime_areas <- inp$regime_areas |>
+        dplyr::mutate(polity_code = "DEU-1990-2025") |>
+        dplyr::select(-"area_code")
+      out <- suppressMessages(whep::build_n_loss_drivers(
+        row_one,
+        window = "annual",
+        data = inp
+      ))
+      out$n_balance_leaching_drivers$moisture_regime
+    },
+    character(1L)
+  )
+  wet_flag_p <- as.integer(cls_by_p == "wet")
+  testthat::expect_true(all(diff(wet_flag_p) >= 0L))
+  testthat::expect_identical(cls_by_p[[1L]], "dry")
+  testthat::expect_identical(cls_by_p[[length(cls_by_p)]], "wet")
+
+  # Sweeping PET upward at fixed precipitation = 1000 mm transitions wet -> dry.
+  pet_grid <- c(500, 999, 1001, 1500)
+  cls_by_pet <- vapply(
+    pet_grid,
+    \(pet) {
+      inp <- .nld_inputs(2010L)
+      inp$climate$annual_precip_mm <- 1000
+      inp$climate$annual_pet_mm <- pet
+      inp$regime_areas <- inp$regime_areas |>
+        dplyr::mutate(polity_code = "DEU-1990-2025") |>
+        dplyr::select(-"area_code")
+      out <- suppressMessages(whep::build_n_loss_drivers(
+        row_one,
+        window = "annual",
+        data = inp
+      ))
+      out$n_balance_leaching_drivers$moisture_regime
+    },
+    character(1L)
+  )
+  wet_flag_pet <- as.integer(cls_by_pet == "wet")
+  testthat::expect_true(all(diff(wet_flag_pet) <= 0L))
+  testthat::expect_identical(cls_by_pet[[1L]], "wet")
+  testthat::expect_identical(cls_by_pet[[length(cls_by_pet)]], "dry")
+
+  # Fill distance invariant: NA on covered cells, strictly positive finite km
+  # on off-mask cells.
+  out_all <- .nld_build()$n_balance_leaching_drivers
+  filled <- !is.na(out_all$climate_fill_km)
+  testthat::expect_true(any(filled) && any(!filled))
+  testthat::expect_true(all(
+    is.finite(out_all$climate_fill_km[filled]) &
+      out_all$climate_fill_km[filled] > 0
+  ))
+})
+
+testthat::test_that("build_n_loss_drivers is idempotent, order-invariant, and preserves caller coordinates", {
+  rows <- .nld_rows()
+  out1 <- .nld_build(rows)
+  out2 <- .nld_build(rows)
+  testthat::expect_identical(out1, out2)
+
+  # Reversing row order yields identical per-key assignments.
+  rev_rows <- rows[rev(seq_len(nrow(rows))), , drop = FALSE]
+  out_rev <- .nld_build(rev_rows)
+  key <- c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  ord_l1 <- dplyr::arrange(
+    out1$n_balance_leaching_drivers,
+    dplyr::across(dplyr::all_of(key))
+  )
+  ord_l2 <- dplyr::arrange(
+    out_rev$n_balance_leaching_drivers,
+    dplyr::across(dplyr::all_of(key))
+  )
+  testthat::expect_identical(ord_l1, ord_l2)
+
+  ord_d1 <- dplyr::arrange(
+    out1$n_balance_drivers,
+    dplyr::across(dplyr::all_of(c(key, "fert_type")))
+  )
+  ord_d2 <- dplyr::arrange(
+    out_rev$n_balance_drivers,
+    dplyr::across(dplyr::all_of(c(key, "fert_type")))
+  )
+  testthat::expect_identical(ord_d1, ord_d2)
+
+  # Duplicate input rows collapse to unique balance keys (and unique key +
+  # fert_type pairs when fert_type is supplied).
+  dup_rows <- dplyr::bind_rows(rows, rows[seq_len(3L), ])
+  out_dup <- .nld_build(dup_rows)
+  testthat::expect_identical(
+    nrow(out_dup$n_balance_leaching_drivers),
+    nrow(rows)
+  )
+  testthat::expect_identical(nrow(out_dup$n_balance_drivers), nrow(rows) * 7L)
+
+  # Unrounded lon/lat still join rounded moisture classes and preserve exact
+  # caller coordinates in both output tables.
+  unrnd <- tibble::tribble(
+    ~lon,    ~lat,    ~polity_code,    ~item_cbs_code, ~year, ~water_regime, ~n_input_t,
+    9.25001, 47.75001, "DEU-1990-2025", 2514L,         2010L, "rainfed",     3,
+    9.25002, 47.75002, "DEU-1990-2025", 2514L,         2010L, "rainfed",     4
+  )
+  inp_pol <- .nld_inputs(2010L)
+  inp_pol$regime_areas <- inp_pol$regime_areas |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  out_unrnd <- suppressMessages(whep::build_n_loss_drivers(
+    unrnd,
+    window = "annual",
+    data = inp_pol
+  ))
+  testthat::expect_equal(
+    out_unrnd$n_balance_leaching_drivers$lon,
+    c(9.25001, 9.25002)
+  )
+  testthat::expect_true(all(
+    out_unrnd$n_balance_leaching_drivers$moisture_regime == "dry"
+  ))
+})
+
+testthat::test_that("normal window, fracleach_surplus, multi-year flip, and single-row inputs work offline", {
+  # Normal 1991-2020 window stamps normal_1991_2020 cleanly
+  out_norm <- suppressMessages(whep::build_n_loss_drivers(
+    .nld_rows(),
+    window = "normal",
+    data = .nld_inputs(1991:2020)
+  ))
+  testthat::expect_true(all(stringr::str_detect(
+    out_norm$n_balance_leaching_drivers$method_moisture_regime,
+    "^ipcc2019_wet_dry;normal_1991_2020;precip"
+  )))
+  testthat::expect_false(anyNA(
+    out_norm$n_balance_leaching_drivers$moisture_regime
+  ))
+
+  # fracleach_surplus emits identical leaching drivers to ipcc_fracleach
+  out_ipcc <- .nld_build(methods = list(leaching = "ipcc_fracleach"))
+  out_surp <- .nld_build(methods = list(leaching = "fracleach_surplus"))
+  testthat::expect_identical(
+    out_surp$n_balance_leaching_drivers,
+    out_ipcc$n_balance_leaching_drivers
+  )
+
+  # Multi-year input where cell A flips dry (2009) -> wet (2010)
+  inp_2y <- .nld_inputs(c(2009L, 2010L))
+  inp_2y$climate$annual_precip_mm[
+    inp_2y$climate$lon == 9.25 & inp_2y$climate$year == 2010L
+  ] <- 1400
+  rows_2y <- tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~item_cbs_code, ~year, ~water_regime, ~n_input_t,
+    9.25, 47.75, 79L,        2514L,          2009L, "rainfed",     3,
+    9.25, 47.75, 79L,        2514L,          2010L, "rainfed",     3
+  )
+  out_2y <- suppressMessages(whep::build_n_loss_drivers(
+    rows_2y,
+    window = "annual",
+    data = inp_2y
+  ))$n_balance_leaching_drivers
+  testthat::expect_identical(
+    out_2y$moisture_regime[order(out_2y$year)],
+    c("dry", "wet")
+  )
+
+  # Single-row, single-year minimal call
+  out_1 <- .nld_build(.nld_rows()[2L, ])
+  testthat::expect_identical(nrow(out_1$n_balance_leaching_drivers), 1L)
+  testthat::expect_identical(nrow(out_1$n_balance_drivers), 7L)
+})
+
+testthat::test_that("edge cases: all-NA fert_type, empty/minimal moisture_regime, duplicate N, and aborts", {
+  # All fert_type = NA yields 0-row n_balance_drivers with full schema while
+  # preserving all leaching driver rows
+  rows_na_ft <- dplyr::mutate(.nld_rows(), fert_type = NA_character_)
+  out_na_ft <- .nld_build(rows_na_ft)
+  testthat::expect_identical(nrow(out_na_ft$n_balance_drivers), 0L)
+  testthat::expect_true(all(
+    c(
+      "lon",
+      "lat",
+      "area_code",
+      "item_cbs_code",
+      "year",
+      "water_regime",
+      "fert_type",
+      "moisture_regime",
+      "climate",
+      "irrig_type",
+      "method_moisture_regime",
+      "method_climate",
+      "climate_fill_km"
+    ) %in%
+      names(out_na_ft$n_balance_drivers)
+  ))
+  testthat::expect_identical(
+    nrow(out_na_ft$n_balance_leaching_drivers),
+    nrow(.nld_rows())
+  )
+
+  # 0-row data$moisture_regime sends every rainfed / zero-N irrigated row to
+  # its cell precipitation-only class with stamped reason
+  classes <- suppressMessages(whep::build_cell_moisture_regime(
+    2010L,
+    window = "annual",
+    data = .nld_inputs(2010L)
+  ))
+  inp_empty_mr <- .nld_inputs(2010L)
+  inp_empty_mr$moisture_regime <- classes[0L, ]
+  rainfed_only <- .nld_rows()[.nld_rows()$water_regime == "rainfed", ]
+  out_empty_mr <- suppressMessages(whep::build_n_loss_drivers(
+    rainfed_only,
+    window = "annual",
+    data = inp_empty_mr
+  ))
+  testthat::expect_true(all(stringr::str_detect(
+    out_empty_mr$n_balance_leaching_drivers$method_moisture_regime,
+    "cell_rainfed_class="
+  )))
+
+  # data$moisture_regime without optional climate_fill_km column still works
+  inp_no_km <- .nld_inputs(2010L)
+  inp_no_km$moisture_regime <- dplyr::select(classes, -"climate_fill_km")
+  out_no_km <- suppressMessages(whep::build_n_loss_drivers(
+    .nld_rows(),
+    window = "annual",
+    data = inp_no_km
+  ))
+  testthat::expect_identical(
+    nrow(out_no_km$n_balance_leaching_drivers),
+    nrow(.nld_rows())
+  )
+
+  # Duplicate keys in data$moisture_regime abort in many-to-one join
+  inp_dup_mr <- .nld_inputs(2010L)
+  inp_dup_mr$moisture_regime <- dplyr::bind_rows(classes, classes[1L, ])
+  testthat::expect_error(
+    suppressMessages(whep::build_n_loss_drivers(
+      .nld_rows(),
+      window = "annual",
+      data = inp_dup_mr
+    )),
+    "Duplicate join keys"
+  )
+
+  # Duplicate irrigated key with mixed n_input_t: (0, 5) and (0, NA) abort;
+  # (0, 0) succeeds; negative (-1) aborts
+  irr_rice <- .nld_rows()[5L, ]
+  testthat::expect_error(
+    .nld_build(dplyr::bind_rows(
+      irr_rice,
+      dplyr::mutate(irr_rice, n_input_t = 5)
+    )),
+    class = "whep_n_loss_drivers_irrigated_cell_class"
+  )
+  testthat::expect_error(
+    .nld_build(dplyr::bind_rows(
+      irr_rice,
+      dplyr::mutate(irr_rice, n_input_t = NA_real_)
+    )),
+    class = "whep_n_loss_drivers_irrigated_cell_class"
+  )
+  testthat::expect_error(
+    .nld_build(dplyr::mutate(irr_rice, n_input_t = -1)),
+    class = "whep_n_loss_drivers_irrigated_cell_class"
+  )
+  out_zero_dup <- .nld_build(dplyr::bind_rows(irr_rice, irr_rice))
+  testthat::expect_identical(nrow(out_zero_dup$n_balance_leaching_drivers), 1L)
+
+  # Validation aborts: non-df, NA/NaN coords, missing key cols, invalid args
+  testthat::expect_error(
+    whep::build_n_loss_drivers(list(lon = 9.25)),
+    class = "whep_n_loss_drivers_rows"
+  )
+  testthat::expect_error(
+    whep::build_n_loss_drivers(dplyr::mutate(.nld_rows()[1L, ], lat = NaN)),
+    class = "whep_n_loss_drivers_rows"
+  )
+  testthat::expect_error(
+    whep::build_n_loss_drivers(
+      dplyr::mutate(.nld_rows()[1L, ], year = NA_integer_)
+    ),
+    class = "whep_n_loss_drivers_rows"
+  )
+  testthat::expect_error(
+    whep::build_n_loss_drivers(dplyr::select(.nld_rows(), -"item_cbs_code")),
+    class = "whep_n_loss_drivers_rows"
+  )
+  testthat::expect_error(
+    .nld_build(window = "decadal"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    .nld_build(water = "groundwater"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    .nld_build(methods = list(unknown_opt = TRUE)),
+    class = "whep_n_loss_drivers_methods"
+  )
+  testthat::expect_error(
+    .nld_build(methods = list(leaching = "bad_method")),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("build_n_loss_drivers works with mocked external climate/regime readers, data.table, and restricted data layers", {
+  # Mocked external readers when data = NULL (no network, no files, no <<-)
+  mock_env <- new.env(parent = emptyenv())
+  mock_env$clim_calls <- 0L
+  mock_env$cmr_calls <- 0L
+  inp <- .nld_inputs(2010L)
+  ref_classes <- suppressMessages(whep::build_cell_moisture_regime(
+    2010L,
+    window = "annual",
+    data = inp
+  ))
+  ref_out <- .nld_build()
+  clim_tbl <- whep:::.cmr_rename_climate(inp$climate)
+
+  testthat::local_mocked_bindings(
+    .cmr_read_cru = function(spec) {
+      mock_env$clim_calls <- mock_env$clim_calls + 1L
+      list(table = clim_tbl, record = sort(unique(clim_tbl$year)))
+    },
+    build_cell_moisture_regime = function(...) {
+      mock_env$cmr_calls <- mock_env$cmr_calls + 1L
+      ref_classes
+    }
+  )
+  via_mock <- suppressMessages(whep::build_n_loss_drivers(
+    .nld_rows(),
+    window = "annual",
+    data = NULL
+  ))
+  testthat::expect_identical(mock_env$clim_calls, 1L)
+  testthat::expect_identical(mock_env$cmr_calls, 1L)
+  testthat::expect_identical(via_mock, ref_out)
+
+  # data.table rows (area_code) and data.table moisture_regime parity + no
+  # .internal.selfref leak + immutability
+  dt_rows <- data.table::as.data.table(.nld_rows())
+  dt_mr <- data.table::as.data.table(ref_classes)
+  orig_names <- names(dt_rows)
+  inp_dt <- inp
+  inp_dt$moisture_regime <- dt_mr
+  out_dt <- suppressMessages(whep::build_n_loss_drivers(
+    dt_rows,
+    window = "annual",
+    data = inp_dt
+  ))
+  testthat::expect_identical(out_dt, ref_out)
+  testthat::expect_identical(names(dt_rows), orig_names)
+  for (tbl in out_dt) {
+    testthat::expect_s3_class(tbl, "tbl_df")
+    testthat::expect_false(inherits(tbl, "data.table"))
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+  }
+
+  # Restricted provenance propagates from data$climate and data$moisture_regime
+  # (even without a data_access column) AND on 0-row all-NA fert_type drivers
+  r_tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  inp_r_clim <- inp
+  inp_r_clim$climate <- whep::whep_carry_access(inp$climate, r_tag)
+  out_r_clim <- suppressMessages(whep::build_n_loss_drivers(
+    .nld_rows(),
+    window = "annual",
+    data = inp_r_clim
+  ))
+  for (tbl in out_r_clim) {
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+    testthat::expect_true(inherits(tbl, "whep_restricted_tbl"))
+  }
+
+  inp_r_mr <- inp
+  inp_r_mr$moisture_regime <- whep::whep_carry_access(ref_classes, r_tag)
+  out_r_mr <- suppressMessages(whep::build_n_loss_drivers(
+    dplyr::mutate(.nld_rows(), fert_type = NA_character_),
+    window = "annual",
+    data = inp_r_mr
+  ))
+  testthat::expect_identical(nrow(out_r_mr$n_balance_drivers), 0L)
+  testthat::expect_identical(
+    whep::whep_data_access(out_r_mr$n_balance_drivers),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(out_r_mr$n_balance_leaching_drivers),
+    "restricted"
+  )
+
+  # .nld_left_join direct edge cases: 0-row x, 0-row y, NA keys, restricted
+  x_tbl <- tibble::tibble(k = c(1L, NA_integer_, 2L))
+  y_tbl <- whep::whep_carry_access(
+    tibble::tibble(k = c(1L, NA_integer_), v = c("a", "na_val")),
+    r_tag
+  )
+  joined <- whep:::.nld_left_join(x_tbl, y_tbl, by = "k")
+  testthat::expect_identical(joined$v, c("a", "na_val", NA_character_))
+  testthat::expect_identical(whep::whep_data_access(joined), "restricted")
+
+  j_empty_x <- whep:::.nld_left_join(x_tbl[0L, ], y_tbl, by = "k")
+  testthat::expect_identical(nrow(j_empty_x), 0L)
+  testthat::expect_identical(j_empty_x$v, character())
+  testthat::expect_identical(whep::whep_data_access(j_empty_x), "restricted")
+
+  j_empty_y <- whep:::.nld_left_join(x_tbl, y_tbl[0L, ], by = "k")
+  testthat::expect_identical(j_empty_y$v, rep(NA_character_, 3L))
+})
+
+# Regression tests for mechanical bugs (W679 Bugs 5-7) -----------------------
+
+testthat::test_that("build_n_loss_drivers and .nld_check_row_values accept native polity_code data.table", {
+  pol_tbl <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~water_regime, ~n_input_t,
+    9.25, 47.75, "DEU-1990-2025", 2514L,          2010L, "rainfed",     3,
+    9.25, 47.75, "DEU-1990-2025", 2514L,          2010L, "irrigated",   2,
+    9.75, 47.75, "DEU-1990-2025", NA_integer_,    2010L, "rainfed",     0
+  )
+  pol_dt <- data.table::as.data.table(pol_tbl)
+  snap_names <- names(pol_dt)
+
+  testthat::expect_no_error(whep:::.nld_check_row_values(pol_dt))
+
+  inp <- .nld_inputs(2010L)
+  inp$regime_areas <- inp$regime_areas |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  out_tbl <- suppressMessages(whep::build_n_loss_drivers(
+    pol_tbl,
+    window = "annual",
+    data = inp
+  ))
+  out_dt <- suppressMessages(whep::build_n_loss_drivers(
+    pol_dt,
+    window = "annual",
+    data = inp
+  ))
+  testthat::expect_identical(out_dt, out_tbl)
+  testthat::expect_identical(names(pol_dt), snap_names)
+  for (tbl in out_dt) {
+    testthat::expect_s3_class(tbl, "tbl_df")
+    testthat::expect_false(inherits(tbl, "data.table"))
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+  }
+})
+
+testthat::test_that(".nld_check_row_values and build_n_loss_drivers reject Inf/-Inf coordinates and years", {
+  base_row <- tibble::tibble(
+    lon = 9.25,
+    lat = 47.75,
+    polity_code = "DEU-1990-2025",
+    item_cbs_code = 2514L,
+    year = 2010L,
+    water_regime = "rainfed",
+    n_input_t = 3
+  )
+  for (col in c("lon", "lat", "year")) {
+    for (bad_v in c(Inf, -Inf)) {
+      bad_row <- base_row
+      bad_row[[col]] <- bad_v
+      testthat::expect_error(
+        whep:::.nld_check_row_values(bad_row),
+        class = "whep_n_loss_drivers_rows"
+      )
+      testthat::expect_error(
+        whep::build_n_loss_drivers(bad_row, window = "annual"),
+        class = "whep_n_loss_drivers_rows"
+      )
+    }
+  }
+})
+
+testthat::test_that(".nld_left_join handles data.table inputs without mutation or .internal.selfref", {
+  x_tbl <- tibble::tibble(a = c(1L, 2L, 3L), keep = c("p", "q", "r"))
+  y_tbl <- tibble::tibble(a = c(1L, 2L), b = c(10L, 11L))
+  x_dt <- data.table::as.data.table(x_tbl)
+  y_dt <- data.table::as.data.table(y_tbl)
+  snap_x <- names(x_dt)
+  snap_y <- names(y_dt)
+
+  ref <- whep:::.nld_left_join(x_tbl, y_tbl, by = "a")
+  res_both <- whep:::.nld_left_join(x_dt, y_dt, by = "a")
+  res_x <- whep:::.nld_left_join(x_dt, y_tbl, by = "a")
+  res_y <- whep:::.nld_left_join(x_tbl, y_dt, by = "a")
+
+  testthat::expect_identical(res_both, ref)
+  testthat::expect_identical(res_x, ref)
+  testthat::expect_identical(res_y, ref)
+  testthat::expect_s3_class(res_both, "tbl_df")
+  testthat::expect_false(inherits(res_both, "data.table"))
+  testthat::expect_null(attr(res_both, ".internal.selfref"))
+  testthat::expect_identical(names(x_dt), snap_x)
+  testthat::expect_identical(names(y_dt), snap_y)
+
+  # 0-row data.table x still returns clean tibble without .internal.selfref
+  res_empty <- whep:::.nld_left_join(x_dt[0L, ], y_dt, by = "a")
+  testthat::expect_identical(nrow(res_empty), 0L)
+  testthat::expect_s3_class(res_empty, "tbl_df")
+  testthat::expect_false(inherits(res_empty, "data.table"))
+  testthat::expect_null(attr(res_empty, ".internal.selfref"))
+
+  # Duplicate keys in data.table y still abort cleanly
+  dup_y <- data.table::rbindlist(list(y_dt, y_dt[1L, ]))
+  testthat::expect_error(
+    whep:::.nld_left_join(x_dt, dup_y, by = "a"),
+    "Duplicate join keys"
+  )
+})

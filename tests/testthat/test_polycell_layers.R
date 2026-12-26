@@ -1087,3 +1087,75 @@ testthat::test_that("read_polycell_support handles mocked pin, role edge cases, 
     .package = "whep"
   )
 })
+
+# ---- Regression tests for mechanical fixes ----------------------------------
+
+testthat::test_that("0-row stamped polycell support passes supplied-layers gate", {
+  dir <- withr::local_tempdir()
+  empty_path <- file.path(dir, "empty_stamped.parquet")
+  nanoparquet::write_parquet(
+    tibble::tibble(
+      polycell_id = character(),
+      polity_area_ha = numeric(),
+      land_area_ha = numeric(),
+      inland_water_ha = numeric(),
+      ice_area_ha = numeric(),
+      layers_supplied = character()
+    ),
+    empty_path
+  )
+
+  out_main <- whep::read_polycell_support(path = empty_path)
+  testthat::expect_s3_class(out_main, "tbl_df")
+  testthat::expect_identical(nrow(out_main), 0L)
+  testthat::expect_true("layers_supplied" %in% names(out_main))
+
+  out_sub <- whep:::.read_subnational_support(path = empty_path)
+  testthat::expect_s3_class(out_sub, "tbl_df")
+  testthat::expect_identical(nrow(out_sub), 0L)
+
+  # Negative control: non-empty support with NA stamp still aborts.
+  na_path <- file.path(dir, "na_stamped.parquet")
+  nanoparquet::write_parquet(
+    tibble::tibble(
+      polycell_id = "A@1",
+      polity_area_ha = 100,
+      land_area_ha = 100,
+      inland_water_ha = 0,
+      ice_area_ha = 0,
+      layers_supplied = NA_character_
+    ),
+    na_path
+  )
+  testthat::expect_error(
+    whep::read_polycell_support(path = na_path),
+    class = "whep_polycell_absent_layers"
+  )
+})
+
+testthat::test_that("glwd_water_fraction propagates restricted provenance from cells", {
+  testthat::skip_if_not_installed("terra")
+  dir <- pcl_write_glwd(classes = rep(1L, 16L))
+  glwd_dir <- file.path(dir, "GLWD")
+
+  pub_cells <- tibble::tibble(lon = c(0.25, 0.75), lat = c(0.75, 0.25))
+  res_cells <- whep::whep_carry_access(
+    pub_cells,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_pub <- whep::glwd_water_fraction(glwd_dir, cells = pub_cells)
+  out_res <- whep::glwd_water_fraction(glwd_dir, cells = res_cells)
+
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+  testthat::expect_s3_class(out_res, "whep_restricted_tbl")
+  testthat::expect_identical(attr(out_res, "glwd_version"), "v2")
+  testthat::expect_equal(out_res$water_frac, out_pub$water_frac)
+
+  empty_res <- whep::whep_carry_access(
+    tibble::tibble(lon = double(), lat = double()),
+    tibble::tibble(data_access = "restricted")
+  )
+  out_empty <- whep::glwd_water_fraction(glwd_dir, cells = empty_res)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
+})

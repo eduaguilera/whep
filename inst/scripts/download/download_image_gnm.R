@@ -20,6 +20,14 @@
 #   doi:10.5194/gmd-8-4045-2015-supplement (CC BY 3.0, 59.7 MB).
 
 download_image_gnm <- function(dest_dir) {
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
+  }
   gnm_dir <- file.path(dest_dir, "IMAGE_GNM")
   whep:::.gnm_cached_dir(gnm_dir)
   # Read once with verification, so a corrupted unpack fails here and not in

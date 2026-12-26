@@ -1639,3 +1639,928 @@ testthat::test_that(".nearest_class_rate matches brute-force haversine on grid t
     )
   )
 })
+
+# ---- Expanded offline invariants and edge cases -----------------------------
+
+testthat::test_that(".classify_grassland_cells satisfies monotonicity, area conservation, and idempotency", {
+  cells <- tibble::tribble(
+    ~cell_id, ~country_2010, ~grass_ha, ~image_class_2010, ~manure_n_kg_ha,
+    10L,      1L,            12,        "intensive",       60,
+    20L,      1L,            18,        "intensive",       35,
+    30L,      1L,            10,        "intensive",       15,
+    40L,      1L,            25,        "extensive",       20,
+    50L,      1L,            35,        "extensive",       5
+  )
+  ratio_grid <- c(0, 0.25, 0.5, 0.75, 1, 1.5, 2, 5)
+  ratios <- purrr::map2_dfr(
+    seq_along(ratio_grid),
+    ratio_grid,
+    function(k, r) {
+      tibble::tibble(
+        cell_id = cells$cell_id,
+        year = 1990L + k,
+        density_ratio = r
+      )
+    }
+  )
+
+  out <- whep:::.classify_grassland_cells(cells, ratios)
+  by_yr <- out |>
+    dplyr::left_join(
+      dplyr::select(cells, "cell_id", "grass_ha"),
+      by = "cell_id"
+    ) |>
+    dplyr::summarise(
+      target_share = unique(.data$target_share),
+      int_ha = sum(.data$grass_ha[.data$grassland_class == "intensive"]),
+      ext_ha = sum(.data$grass_ha[.data$grassland_class == "extensive"]),
+      tot_ha = sum(.data$grass_ha),
+      .by = "year"
+    ) |>
+    dplyr::arrange(.data$year)
+
+  # Total area is strictly conserved and target_share stays within [0, 1].
+  testthat::expect_equal(by_yr$int_ha + by_yr$ext_ha, by_yr$tot_ha)
+  testthat::expect_true(all(by_yr$tot_ha == sum(cells$grass_ha)))
+  testthat::expect_true(all(by_yr$target_share >= 0 & by_yr$target_share <= 1))
+  # Target share and realized intensive area are monotonically non-decreasing.
+  testthat::expect_true(all(diff(by_yr$target_share) >= 0))
+  testthat::expect_true(all(diff(by_yr$int_ha) >= 0))
+  testthat::expect_equal(by_yr$int_ha[[1L]], 0)
+  testthat::expect_equal(by_yr$int_ha[[nrow(by_yr)]], sum(cells$grass_ha))
+
+  # Order-invariance: reversing both inputs gives identical sorted output.
+  rev_out <- whep:::.classify_grassland_cells(
+    cells[rev(seq_len(nrow(cells))), ],
+    ratios[rev(seq_len(nrow(ratios))), ]
+  )
+  testthat::expect_identical(rev_out, out)
+
+  # Idempotency at ratio = 1: re-classifying classified classes stays fixed.
+  yr_half <- dplyr::filter(out, .data$year == 1993L)
+  re_cells <- cells |>
+    dplyr::left_join(
+      dplyr::select(yr_half, "cell_id", new_cls = "grassland_class"),
+      by = "cell_id"
+    ) |>
+    dplyr::mutate(image_class_2010 = .data$new_cls) |>
+    dplyr::select(-"new_cls")
+  re_out <- whep:::.classify_grassland_cells(
+    re_cells,
+    .gi_ratios(re_cells, 1, years = 2000L)
+  )
+  testthat::expect_identical(re_out$grassland_class, re_cells$image_class_2010)
+})
+
+testthat::test_that(".classify_grassland_cells handles single-cell, all-intensive, 0-row ratios, and data.table", {
+  # Single intensive cell exercises n == 1L path in .reclassify_ranked().
+  one_int <- tibble::tribble(
+    ~cell_id, ~country_2010, ~grass_ha, ~image_class_2010, ~manure_n_kg_ha,
+    1L,       10L,           20,        "intensive",       15
+  )
+  # Demotion tie at 0.5 keeps the single intensive cell; < 0.5 demotes it.
+  r_one <- tibble::tribble(
+    ~cell_id, ~year, ~density_ratio,
+    1L,       1990L, 0,
+    1L,       1991L, 0.49,
+    1L,       1992L, 0.5,
+    1L,       1993L, 1,
+    1L,       1994L, 2
+  )
+  out_one <- whep:::.classify_grassland_cells(one_int, r_one)
+  testthat::expect_equal(
+    out_one$grassland_class,
+    c("extensive", "extensive", "intensive", "intensive", "intensive")
+  )
+  testthat::expect_equal(out_one$target_share, c(0, 0.49, 0.5, 1, 1))
+
+  # All-intensive multi-cell country clamps at 1 for ratio > 1.
+  all_int <- tibble::tribble(
+    ~cell_id, ~country_2010, ~grass_ha, ~image_class_2010, ~manure_n_kg_ha,
+    1L,       10L,           10,        "intensive",       40,
+    2L,       10L,           10,        "intensive",       10
+  )
+  out_hi <- whep:::.classify_grassland_cells(all_int, .gi_ratios(all_int, 3))
+  testthat::expect_equal(out_hi$grassland_class, c("intensive", "intensive"))
+  testthat::expect_equal(out_hi$target_share, c(1, 1))
+
+  # 0-row ratios returns an empty typed tibble without error.
+  empty_ratios <- tibble::tibble(
+    cell_id = integer(),
+    year = integer(),
+    density_ratio = double()
+  )
+  empty_out <- whep:::.classify_grassland_cells(all_int, empty_ratios)
+  testthat::expect_identical(nrow(empty_out), 0L)
+  testthat::expect_named(
+    empty_out,
+    c(
+      "cell_id",
+      "year",
+      "country_2010",
+      "image_class_2010",
+      "grassland_class",
+      "density_ratio",
+      "target_share",
+      "method_grassland_split"
+    )
+  )
+
+  # data.table inputs are not mutated and output has no .internal.selfref.
+  cells_dt <- data.table::as.data.table(all_int)
+  ratios_dt <- data.table::as.data.table(.gi_ratios(all_int, 0.4))
+  snap_c <- serialize(cells_dt, NULL)
+  snap_r <- serialize(ratios_dt, NULL)
+  out_dt <- whep:::.classify_grassland_cells(cells_dt, ratios_dt)
+  testthat::expect_identical(serialize(cells_dt, NULL), snap_c)
+  testthat::expect_identical(serialize(ratios_dt, NULL), snap_r)
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+
+  # Additional invalid-input branches: 0-row cells, NA keys, Inf, negative manure.
+  testthat::expect_error(
+    whep:::.classify_grassland_cells(all_int[0L, ], empty_ratios),
+    class = "whep_grassland_input"
+  )
+  testthat::expect_error(
+    whep:::.classify_grassland_cells(
+      dplyr::mutate(all_int, manure_n_kg_ha = c(40, -1)),
+      .gi_ratios(all_int, 1)
+    ),
+    class = "whep_grassland_input"
+  )
+  testthat::expect_error(
+    whep:::.classify_grassland_cells(
+      dplyr::mutate(all_int, grass_ha = c(10, Inf)),
+      .gi_ratios(all_int, 1)
+    ),
+    class = "whep_grassland_input"
+  )
+  testthat::expect_error(
+    whep:::.classify_grassland_cells(
+      dplyr::mutate(all_int, country_2010 = c(10L, NA_integer_)),
+      .gi_ratios(all_int, 1)
+    ),
+    class = "whep_grassland_input"
+  )
+  testthat::expect_error(
+    whep:::.classify_grassland_cells(
+      all_int,
+      tibble::tibble(
+        cell_id = c(1L, 2L),
+        year = c(2000L, NA_integer_),
+        density_ratio = c(1, 1)
+      )
+    ),
+    class = "whep_grassland_input"
+  )
+})
+
+testthat::test_that(".grazing_density preserves NA propagation, non-positivity guards, empty and DT inputs", {
+  # Partial NA in grazer rows propagates NA (no silent na.rm = TRUE).
+  stock_mix <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "ARG-1902-2025", 961L,            "LU",  40,
+    2010L, "ARG-1902-2025", 976L,            "LU",  NA_real_,
+    2010L, "BRA-1909-2025", 961L,            "LU",  -5,
+    2010L, "ESP-1800-2025", 961L,            "LU",  30,
+    2010L, "FRA-1919-2025", 961L,            "LU",  25
+  )
+  grass_mix <- tibble::tribble(
+    ~polity_code,    ~year, ~grassland_ha,
+    "ARG-1902-2025", 2010L, 100,
+    "BRA-1909-2025", 2010L, 100,
+    "ESP-1800-2025", 2010L, -10
+  )
+
+  out <- whep:::.grazing_density(stock_mix, grass_mix)
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_equal(nrow(out), 4L)
+  testthat::expect_true(all(is.na(out$grazing_density)))
+  arg_row <- dplyr::filter(out, .data$polity_code == "ARG-1902-2025")
+  testthat::expect_true(is.na(arg_row$grazing_lu))
+  fra_row <- dplyr::filter(out, .data$polity_code == "FRA-1919-2025")
+  testthat::expect_equal(fra_row$grazing_lu, 25)
+  testthat::expect_true(is.na(fra_row$grassland_ha))
+
+  # Conservation identity: density * grassland_ha == grazing_lu when defined.
+  stock_ok <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "ARG-1902-2025", 961L,            "LU",  75,
+    2010L, "BRA-1909-2025", 976L,            "LU",  120
+  )
+  grass_ok <- tibble::tribble(
+    ~polity_code,    ~year, ~grassland_ha,
+    "ARG-1902-2025", 2010L, 300,
+    "BRA-1909-2025", 2010L, 400
+  )
+  ok_dt_s <- data.table::as.data.table(stock_ok)
+  ok_dt_g <- data.table::as.data.table(grass_ok)
+  snap_s <- serialize(ok_dt_s, NULL)
+  snap_g <- serialize(ok_dt_g, NULL)
+  out_ok <- whep:::.grazing_density(ok_dt_s, ok_dt_g)
+  testthat::expect_identical(serialize(ok_dt_s, NULL), snap_s)
+  testthat::expect_identical(serialize(ok_dt_g, NULL), snap_g)
+  testthat::expect_s3_class(out_ok, "data.frame")
+  testthat::expect_false(data.table::is.data.table(out_ok))
+  testthat::expect_null(attr(out_ok, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(
+    out_ok$grazing_density * out_ok$grassland_ha,
+    out_ok$grazing_lu
+  )
+  testthat::expect_true(all(out_ok$grazing_density > 0))
+
+  # 0-row inputs return typed 0-row tibble; missing columns abort.
+  empty_gd <- whep:::.grazing_density(stock_ok[0L, ], grass_ok[0L, ])
+  testthat::expect_identical(nrow(empty_gd), 0L)
+  testthat::expect_named(
+    empty_gd,
+    c("polity_code", "year", "grazing_lu", "grassland_ha", "grazing_density")
+  )
+  testthat::expect_error(
+    whep:::.grazing_density(dplyr::select(stock_ok, -"unit"), grass_ok),
+    "unit"
+  )
+  testthat::expect_error(
+    whep:::.grazing_density(stock_ok, dplyr::select(grass_ok, -"grassland_ha")),
+    "grassland_ha"
+  )
+})
+
+testthat::test_that(".haversine_km_matrix and .nearest_class_rate uphold metric invariants and idempotency", {
+  # Metric invariants: zero diagonal, symmetry, triangle inequality, antipodes.
+  lons <- c(0, 10, -179.5, 180, 45)
+  lats <- c(0, 20, 0, 0, 90)
+  d_mat <- whep:::.haversine_km_matrix(lons, lats, lons, lats)
+  testthat::expect_equal(dim(d_mat), c(5L, 5L))
+  testthat::expect_equal(diag(d_mat), rep(0, 5L), tolerance = 1e-12)
+  testthat::expect_equal(d_mat, t(d_mat), tolerance = 1e-12)
+  testthat::expect_true(all(d_mat >= 0))
+  # Antipodes (0, 0) to (180, 0) equal pi * 6371 km.
+  testthat::expect_equal(d_mat[1L, 4L], pi * 6371, tolerance = 1e-8)
+  # Triangle inequality across sample triples.
+  testthat::expect_lte(d_mat[1L, 3L], d_mat[1L, 2L] + d_mat[2L, 3L] + 1e-9)
+  testthat::expect_lte(d_mat[2L, 5L], d_mat[2L, 1L] + d_mat[1L, 5L] + 1e-9)
+
+  # Non-finite rates (Inf, -Inf, NaN) are treated as absent and filled from donor.
+  cells <- tibble::tribble(
+    ~cell_id, ~lon, ~lat, ~country, ~image_region, ~managed_rate, ~extensive_rate,
+    1L,       0,    0,    10L,      1L,            Inf,           NaN,
+    2L,       1,    0,    10L,      1L,            -Inf,          12,
+    3L,       2,    0,    10L,      1L,            33,            NA_real_,
+    4L,       3,    0,    20L,      1L,            NA_real_,      NA_real_
+  )
+  cells_dt <- data.table::as.data.table(cells)
+  snap <- serialize(cells_dt, NULL)
+  out1 <- whep:::.nearest_class_rate(cells_dt)
+  testthat::expect_identical(serialize(cells_dt, NULL), snap)
+  testthat::expect_s3_class(out1, "tbl_df")
+  testthat::expect_null(attr(out1, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(out1$managed_rate, c(33, 33, 33, 33))
+  testthat::expect_equal(
+    out1$managed_method,
+    c("nearest_country", "nearest_country", "archive", "nearest_region")
+  )
+  testthat::expect_equal(out1$extensive_rate, c(12, 12, 12, 12))
+  testthat::expect_equal(
+    out1$extensive_method,
+    c("nearest_country", "archive", "nearest_country", "nearest_region")
+  )
+
+  # Idempotency: re-running on filled rates keeps values and stamps "archive".
+  re_in <- cells |>
+    dplyr::mutate(
+      managed_rate = out1$managed_rate,
+      extensive_rate = out1$extensive_rate
+    )
+  out2 <- whep:::.nearest_class_rate(re_in)
+  testthat::expect_identical(out2$managed_rate, out1$managed_rate)
+  testthat::expect_identical(out2$extensive_rate, out1$extensive_rate)
+  testthat::expect_true(all(out2$managed_method == "archive"))
+  testthat::expect_true(all(out2$extensive_method == "archive"))
+
+  # Missing required column aborts.
+  testthat::expect_error(
+    whep:::.nearest_class_rate(dplyr::select(cells, -"extensive_rate")),
+    "extensive_rate"
+  )
+})
+
+testthat::test_that("build_grassland_intensity_classes runs with mocked external readers and validates inputs", {
+  cap <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    .gic_read_archive = function() .gic_fx_layers(),
+    .gic_read_gridded_pasture = function() .gic_fx_pasture(),
+    get_primary_production = function(years) {
+      cap$years <- years
+      .gic_fx_stock_lu()
+    },
+    read_polycell_support = function(...) .gic_fx_support()
+  )
+
+  out_mock <- suppressMessages(
+    whep::build_grassland_intensity_classes(years = c(2010L, 1961L, 2010L))
+  )
+  testthat::expect_equal(cap$years, seq.int(1961L, 2010L))
+  testthat::expect_equal(unique(out_mock$method_cell_polity), "year_aware")
+  testthat::expect_equal(
+    dplyr::select(out_mock, -"method_cell_polity"),
+    dplyr::select(.gic_fx_default(), -"method_cell_polity")
+  )
+
+  # Output invariants across every row.
+  testthat::expect_true(all(
+    out_mock$grassland_class %in% c("intensive", "extensive")
+  ))
+  testthat::expect_true(all(
+    out_mock$method_grassland_split %in%
+      c(
+        "image2010_density_rank",
+        "image2010_fixed_no_density",
+        "no_image_grassland"
+      )
+  ))
+  is_ranked <- out_mock$method_grassland_split == "image2010_density_rank"
+  testthat::expect_true(all(!is.na(out_mock$target_share[is_ranked])))
+  testthat::expect_true(all(
+    out_mock$target_share[is_ranked] >= 0 &
+      out_mock$target_share[is_ranked] <= 1
+  ))
+  testthat::expect_true(all(is.na(out_mock$target_share[!is_ranked])))
+  testthat::expect_true(all(out_mock$whep_grass_ha >= 0))
+  testthat::expect_true(all(out_mock$grass_ha_image >= 0))
+  testthat::expect_true(all(out_mock$a_crop_ha >= 0))
+
+  # Invalid years abort with whep_grassland_input.
+  for (bad_y in list(
+    integer(),
+    2010.5,
+    "2010",
+    NA_real_,
+    TRUE,
+    c(2010L, NA_integer_)
+  )) {
+    testthat::expect_error(
+      whep::build_grassland_intensity_classes(
+        years = bad_y,
+        data = .gic_fx_data()
+      ),
+      class = "whep_grassland_input"
+    )
+  }
+
+  # Missing pasture year, duplicate layer/pasture keys, and missing LU unit abort.
+  d_miss_p <- .gic_fx_data()
+  d_miss_p$gridded_pasture <- dplyr::filter(
+    d_miss_p$gridded_pasture,
+    .data$year != 1961L
+  )
+  testthat::expect_error(
+    .gic_fx_run(data = d_miss_p),
+    class = "whep_grassland_year_coverage"
+  )
+
+  d_dup_l <- .gic_fx_data()
+  d_dup_l$grassland_layers <- dplyr::bind_rows(
+    d_dup_l$grassland_layers,
+    d_dup_l$grassland_layers[1L, ]
+  )
+  testthat::expect_error(
+    .gic_fx_run(data = d_dup_l),
+    class = "whep_grassland_input"
+  )
+
+  d_dup_p <- .gic_fx_data()
+  d_dup_p$gridded_pasture <- dplyr::bind_rows(
+    d_dup_p$gridded_pasture,
+    d_dup_p$gridded_pasture[1L, ]
+  )
+  testthat::expect_error(
+    .gic_fx_run(data = d_dup_p),
+    class = "whep_grassland_input"
+  )
+
+  d_no_lu <- .gic_fx_data()
+  d_no_lu$stock_lu <- dplyr::mutate(d_no_lu$stock_lu, unit = "heads")
+  testthat::expect_error(
+    .gic_fx_run(data = d_no_lu),
+    class = "whep_absent_input"
+  )
+})
+
+testthat::test_that("build_grassland_intensity_classes conserves split polity_frac, handles outside-archive cells and data.table", {
+  # Cell (40.25, 55.25) is split 50/50 between ARG and BRA: tie breaks to
+  # alphabetically smallest polity_code ("ARG-1902-2025" -> country 9L), while
+  # both polities receive 50% of its grassland in their national denominators.
+  layers <- tibble::tribble(
+    ~cell_id, ~lon,   ~lat,   ~a_crop_ha, ~a_gr_int_ha, ~a_gr_ext_ha,
+    ~manure_int_n_kg, ~manure_ext_n_kg, ~image_class_2010, ~image_region,
+    50121L,   40.25,  55.25,  10,         100,          0,
+    5000,             NA_real_,         "intensive",       15L,
+    50123L,   41.25,  55.25,  0,          0,            100,
+    NA_real_,         1000,             "extensive",       15L
+  )
+  cell_pol <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,    ~polity_frac,
+    40.25,  55.25,  "BRA-1909-2025", 0.5,
+    40.25,  55.25,  "ARG-1902-2025", 0.5,
+    41.25,  55.25,  "BRA-1909-2025", 1,
+    -59.25, -34.75, "ARG-1902-2025", 1
+  )
+  # Third cell (-59.25, -34.75) exists ONLY in gridded_pasture (outside archive).
+  pasture <- tibble::tribble(
+    ~lon,   ~lat,   ~year, ~pasture_ha, ~rangeland_ha,
+    40.25,  55.25,  2010L, 100,         100,
+    41.25,  55.25,  2010L, 100,         0,
+    -59.25, -34.75, 2010L, 50,          50,
+    40.25,  55.25,  2015L, 100,         100,
+    41.25,  55.25,  2015L, 100,         0,
+    -59.25, -34.75, 2015L, 50,          50
+  )
+  stock <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "ARG-1902-2025", 961L,            "LU",  200,
+    2010L, "BRA-1909-2025", 961L,            "LU",  200,
+    2015L, "ARG-1902-2025", 961L,            "LU",  50,
+    2015L, "BRA-1909-2025", 961L,            "LU",  400
+  )
+
+  # Check exact grassland area conservation across polities in .gic_polity_grassland.
+  inputs <- whep:::.gic_inputs(
+    list(
+      stock_lu = stock,
+      gridded_pasture = pasture,
+      cell_polity = cell_pol,
+      grassland_layers = layers
+    ),
+    c(2010L, 2015L),
+    "year_aware"
+  )
+  lin <- whep:::.gic_reporting_map(
+    sort(unique(inputs$cell_polity$polity_code)),
+    c(2010L, 2015L),
+    inputs$grazers
+  )
+  pg <- whep:::.gic_polity_grassland(inputs, lin$map) |>
+    dplyr::filter(.data$year == 2010L) |>
+    dplyr::arrange(.data$polity_code)
+  # Both Argentina and Brazil receive 200 ha (400 ha total).
+  testthat::expect_equal(pg$grassland_ha, c(200, 200))
+  testthat::expect_equal(
+    sum(pg$grassland_ha),
+    sum(dplyr::filter(inputs$pasture, .data$year == 2010L)$whep_grass_ha)
+  )
+
+  # Run full builder with data.table inputs and request only post-2010 year 2015L.
+  dt_in <- list(
+    stock_lu = data.table::as.data.table(stock),
+    gridded_pasture = data.table::as.data.table(pasture),
+    cell_polity = data.table::as.data.table(cell_pol),
+    grassland_layers = data.table::as.data.table(layers)
+  )
+  snaps <- lapply(dt_in, serialize, NULL)
+  out_15 <- whep::build_grassland_intensity_classes(years = 2015L, data = dt_in)
+  testthat::expect_true(all(mapply(
+    identical,
+    lapply(dt_in, serialize, NULL),
+    snaps
+  )))
+  testthat::expect_s3_class(out_15, "tbl_df")
+  testthat::expect_null(attr(out_15, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(unique(out_15$year), 2015L)
+  testthat::expect_equal(nrow(out_15), 3L)
+
+  # Split cell picks smallest polity code (ARG = 9L); ratio = 50 / 200 = 0.25 -> demoted.
+  split_row <- dplyr::filter(out_15, .data$cell_id == 50121L)
+  testthat::expect_equal(split_row$country_2010, 9L)
+  testthat::expect_equal(split_row$density_ratio, 0.25)
+  testthat::expect_equal(split_row$grassland_class, "extensive")
+
+  # Outside-archive WHEP grassland cell gets structural zeros and extensive class.
+  out_row <- dplyr::filter(out_15, is.na(.data$image_class_2010))
+  testthat::expect_equal(nrow(out_row), 1L)
+  testthat::expect_equal(out_row$a_crop_ha, 0)
+  testthat::expect_equal(out_row$grass_ha_image, 0)
+  testthat::expect_equal(out_row$whep_grass_ha, 100)
+  testthat::expect_true(is.na(out_row$image_region))
+  testthat::expect_equal(out_row$grassland_class, "extensive")
+  testthat::expect_equal(out_row$method_grassland_split, "no_image_grassland")
+
+  # All-stateless IMAGE cells skip .gic_rank() cleanly and preserve IMAGE classes.
+  cp_miss <- tibble::tibble(
+    lon = -59.25,
+    lat = -34.75,
+    polity_code = "ARG-1902-2025",
+    polity_frac = 1
+  )
+  out_sl <- suppressMessages(whep::build_grassland_intensity_classes(
+    years = 2010L,
+    data = list(
+      stock_lu = stock,
+      gridded_pasture = pasture,
+      cell_polity = cp_miss,
+      grassland_layers = layers
+    )
+  ))
+  img_sl <- dplyr::filter(out_sl, !is.na(.data$image_class_2010))
+  testthat::expect_equal(img_sl$grassland_class, img_sl$image_class_2010)
+  testthat::expect_true(all(
+    img_sl$method_grassland_split == "image2010_fixed_no_density"
+  ))
+})
+
+testthat::test_that(".gic_code_density, .gic_polity_grassland, and .gic_inform_unresolved handle empty and unresolved cases", {
+  empty_map <- tibble::tibble(
+    present_polity = character(),
+    year = integer(),
+    polity_code = character(),
+    method_polity_lineage = character()
+  )
+  empty_den <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    grazing_density = double()
+  )
+  cd_empty <- whep:::.gic_code_density(empty_map, empty_den)
+  testthat::expect_identical(nrow(cd_empty), 0L)
+  testthat::expect_named(
+    cd_empty,
+    c("present_polity", "year", "code_density", "density_basis")
+  )
+
+  # Single-row map with unresolved polity -> NA density and NA basis.
+  one_map <- tibble::tibble(
+    present_polity = "ARG-1902-2025",
+    year = 2010L,
+    polity_code = NA_character_,
+    method_polity_lineage = "unresolved"
+  )
+  cd_one <- whep:::.gic_code_density(one_map, empty_den)
+  testthat::expect_true(is.na(cd_one$code_density))
+  testthat::expect_true(is.na(cd_one$density_basis))
+
+  # Disjoint cell_polity and pasture -> 0-row grassland summary.
+  pg_none <- whep:::.gic_polity_grassland(
+    list(
+      cell_polity = tibble::tibble(
+        cell_id = 1L,
+        polity_code = "ARG-1902-2025",
+        polity_frac = 1
+      ),
+      pasture = tibble::tibble(
+        cell_id = 2L,
+        year = 2010L,
+        whep_grass_ha = 100
+      )
+    ),
+    tibble::tibble(
+      present_polity = "ARG-1902-2025",
+      year = 2010L,
+      polity_code = "ARG-1902-2025"
+    )
+  )
+  testthat::expect_identical(nrow(pg_none), 0L)
+  testthat::expect_named(pg_none, c("polity_code", "year", "grassland_ha"))
+
+  # .gic_inform_unresolved emits message for in-scope unresolved polity, silent otherwise.
+  cells_scope <- tibble::tibble(cell_id = 1L, polity_2010 = "ARG-1902-2025")
+  testthat::expect_message(
+    whep:::.gic_inform_unresolved(one_map, cells_scope),
+    class = "whep_grassland_lineage_unresolved"
+  )
+  testthat::expect_no_message(
+    whep:::.gic_inform_unresolved(
+      dplyr::mutate(one_map, polity_code = "ARG-1902-2025"),
+      cells_scope
+    )
+  )
+})
+
+testthat::test_that(".gic_successor_hits handles open polities with zero unanchored sources (Bug 1)", {
+  grazers <- tibble::tibble(
+    year = 1961L,
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 961L,
+    unit = "LU",
+    value = 100
+  )
+  lin <- whep:::.gic_reporting_map(
+    c("ARG-1902-2025", "ESP-1800-2025"),
+    1961L,
+    grazers
+  )
+  arg_row <- dplyr::filter(lin$map, .data$present_polity == "ARG-1902-2025")
+  esp_row <- dplyr::filter(lin$map, .data$present_polity == "ESP-1800-2025")
+  testthat::expect_identical(arg_row$polity_code, "ARG-1902-2025")
+  testthat::expect_true(is.na(esp_row$polity_code))
+  testthat::expect_identical(esp_row$method_polity_lineage, "unresolved")
+
+  open <- tibble::tibble(present_polity = "ESP-1800-2025", year = 1961L)
+  sources <- tibble::tibble(polity_code = character(), year = integer())
+  hits <- whep:::.gic_successor_hits(
+    open,
+    sources,
+    c("ESP-1800-2025" = "ESP")
+  )
+  testthat::expect_identical(nrow(hits), 0L)
+  testthat::expect_named(hits, c("present_polity", "year", "fallback_code"))
+  testthat::expect_type(hits$present_polity, "character")
+  testthat::expect_type(hits$year, "integer")
+  testthat::expect_type(hits$fallback_code, "character")
+})
+
+testthat::test_that("build_grassland_intensity_classes carries restricted provenance from all inputs (Bug 2)", {
+  base_d <- list(
+    stock_lu = tibble::tibble(
+      year = 2010L,
+      polity_code = "ARG-1902-2025",
+      item_prod_code = 961L,
+      unit = "LU",
+      value = 100
+    ),
+    gridded_pasture = tibble::tibble(
+      lon = c(40.25, 41.25),
+      lat = c(55.25, 55.25),
+      year = 2010L,
+      pasture_ha = c(60, 50),
+      rangeland_ha = c(40, 150)
+    ),
+    cell_polity = tibble::tibble(
+      lon = c(40.25, 41.25),
+      lat = c(55.25, 55.25),
+      polity_code = "ARG-1902-2025",
+      polity_frac = 1
+    ),
+    grassland_layers = tibble::tibble(
+      cell_id = c(50121L, 50123L),
+      lon = c(40.25, 41.25),
+      lat = c(55.25, 55.25),
+      a_crop_ha = c(30, 0),
+      a_gr_int_ha = c(100, 0),
+      a_gr_ext_ha = c(0, 200),
+      manure_int_n_kg = c(5000, NA_real_),
+      manure_ext_n_kg = c(NA_real_, 1000),
+      image_class_2010 = c("intensive", "extensive"),
+      image_region = 15L
+    )
+  )
+
+  pub_out <- whep::build_grassland_intensity_classes(
+    years = 2010L,
+    data = base_d
+  )
+  testthat::expect_identical(whep::whep_data_access(pub_out), "unknown")
+
+  for (slot in names(base_d)) {
+    cur <- base_d
+    cur[[slot]] <- whep::whep_carry_access(
+      dplyr::mutate(cur[[slot]], data_access = "restricted")
+    )
+    out <- whep::build_grassland_intensity_classes(years = 2010L, data = cur)
+    testthat::expect_identical(
+      whep::whep_data_access(out),
+      "restricted",
+      info = slot
+    )
+    testthat::expect_error(
+      whep::whep_assert_publishable(out),
+      class = "whep_restricted_publish"
+    )
+  }
+
+  # Internal reader returning restricted stock_lu also propagates provenance.
+  res_stock <- whep::whep_carry_access(
+    dplyr::mutate(base_d$stock_lu, data_access = "restricted")
+  )
+  out_reader <- testthat::with_mocked_bindings(
+    whep::build_grassland_intensity_classes(
+      years = 2010L,
+      data = base_d[c("gridded_pasture", "cell_polity", "grassland_layers")]
+    ),
+    get_primary_production = function(years) {
+      force(years)
+      res_stock
+    },
+    .package = "whep"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_reader), "restricted")
+})
+
+testthat::test_that(".gic_inputs ignores NA years in gridded_pasture when reading stock_lu (Bug 3)", {
+  past_na <- tibble::tibble(
+    lon = c(40.25, 41.25, 40.25),
+    lat = c(55.25, 55.25, 55.25),
+    year = c(2010L, 2010L, NA_integer_),
+    pasture_ha = c(60, 50, 10),
+    rangeland_ha = c(40, 150, 0)
+  )
+  cell_pol <- tibble::tibble(
+    lon = c(40.25, 41.25),
+    lat = c(55.25, 55.25),
+    polity_code = "ARG-1902-2025",
+    polity_frac = 1
+  )
+  layers <- tibble::tibble(
+    cell_id = c(50121L, 50123L),
+    lon = c(40.25, 41.25),
+    lat = c(55.25, 55.25),
+    a_crop_ha = c(30, 0),
+    a_gr_int_ha = c(100, 0),
+    a_gr_ext_ha = c(0, 200),
+    manure_int_n_kg = c(5000, NA_real_),
+    manure_ext_n_kg = c(NA_real_, 1000),
+    image_class_2010 = c("intensive", "extensive"),
+    image_region = 15L
+  )
+  stock <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 961L,
+    unit = "LU",
+    value = 100
+  )
+  cap <- new.env(parent = emptyenv())
+  out <- testthat::with_mocked_bindings(
+    whep::build_grassland_intensity_classes(
+      years = 2010L,
+      data = list(
+        gridded_pasture = past_na,
+        cell_polity = cell_pol,
+        grassland_layers = layers
+      )
+    ),
+    get_primary_production = function(years) {
+      cap$years <- years
+      stock
+    },
+    .package = "whep"
+  )
+  testthat::expect_identical(cap$years, 2010L)
+  testthat::expect_identical(nrow(out), 2L)
+})
+
+testthat::test_that(".gic_check_years rejects non-finite and out-of-int32 years (Bug 4)", {
+  for (bad in list(Inf, -Inf, 1e12, -1e12, c(2010, Inf))) {
+    testthat::expect_error(
+      whep:::.gic_check_years(bad),
+      class = "whep_grassland_input"
+    )
+  }
+})
+
+testthat::test_that(".nearest_class_rate handles non-finite coordinates and empty-string groups (Bugs 5, 6)", {
+  # Bug 5a: NA-coordinate donor must not poison valid recipient or block valid donor.
+  cells_bad_don <- tibble::tribble(
+    ~cell_id, ~lon,     ~lat, ~country, ~image_region, ~managed_rate, ~extensive_rate,
+    1L,       0,        0,    10L,      1L,            NA_real_,      NA_real_,
+    2L,       1,        0,    10L,      1L,            40,            NA_real_,
+    3L,       NA_real_, 0,    10L,      1L,            99,            NA_real_
+  )
+  res_don <- whep:::.nearest_class_rate(cells_bad_don)
+  testthat::expect_equal(res_don$managed_rate, c(40, 40, 99))
+  testthat::expect_identical(
+    res_don$managed_method,
+    c("nearest_country", "archive", "archive")
+  )
+
+  # Bug 5b: NA-coordinate recipient stays NA/"none" (not falsely stamped),
+  # and valid recipient falls back to region when country only has NA-coord donor.
+  cells_bad_rec <- tibble::tribble(
+    ~cell_id, ~lon,     ~lat, ~country, ~image_region, ~managed_rate, ~extensive_rate,
+    1L,       NA_real_, 0,    10L,      1L,            NA_real_,      NA_real_,
+    2L,       0,        0,    20L,      1L,            NA_real_,      NA_real_,
+    3L,       NA_real_, 0,    20L,      1L,            88,            NA_real_,
+    4L,       1,        0,    10L,      1L,            40,            NA_real_,
+    5L,       2,        0,    10L,      1L,            60,            NA_real_
+  )
+  res_rec <- whep:::.nearest_class_rate(cells_bad_rec)
+  testthat::expect_true(is.na(res_rec$managed_rate[1L]))
+  testthat::expect_identical(res_rec$managed_method[1L], "none")
+  testthat::expect_equal(res_rec$managed_rate[2L], 40)
+  testthat::expect_identical(res_rec$managed_method[2L], "nearest_region")
+
+  # Bug 6: empty-string "" country or image_region must not crash split indexing.
+  cells_empty_c <- tibble::tribble(
+    ~cell_id, ~lon, ~lat, ~country, ~image_region, ~managed_rate, ~extensive_rate,
+    1L,       0,    0,    "",       1L,            NA_real_,      NA_real_,
+    2L,       1,    0,    "",       1L,            40,            NA_real_
+  )
+  res_ec <- whep:::.nearest_class_rate(cells_empty_c)
+  testthat::expect_equal(res_ec$managed_rate, c(40, 40))
+  testthat::expect_identical(
+    res_ec$managed_method,
+    c("nearest_country", "archive")
+  )
+
+  cells_empty_r <- tibble::tribble(
+    ~cell_id, ~lon, ~lat, ~country, ~image_region, ~managed_rate, ~extensive_rate,
+    1L,       0,    0,    "A",      "",            NA_real_,      NA_real_,
+    2L,       1,    0,    "B",      "",            55,            NA_real_
+  )
+  res_er <- whep:::.nearest_class_rate(cells_empty_r)
+  testthat::expect_equal(res_er$managed_rate, c(55, 55))
+  testthat::expect_identical(
+    res_er$managed_method,
+    c("nearest_region", "archive")
+  )
+
+  # Direct 0-recipient call to .nbrp_nearest_donor_pos() returns integer(0L).
+  empty_pos <- whep:::.nbrp_nearest_donor_pos(
+    numeric(0),
+    numeric(0),
+    matrix(numeric(0), nrow = 0L, ncol = 3L),
+    c(1, 2),
+    c(0, 0),
+    whep:::.nbrp_unit_sphere_xyz(c(1, 2), c(0, 0))
+  )
+  testthat::expect_identical(empty_pos, integer(0L))
+})
+
+testthat::test_that("partial-NA grassland layers do not drop cells and .grazing_density guards Inf and data.table (Bugs 7, 8)", {
+  # Bug 7a: partial NA in a_gr_int_ha or a_gr_ext_ha preserves finite sum and cell.
+  d_na <- list(
+    stock_lu = tibble::tibble(
+      year = 2010L,
+      polity_code = "ARG-1902-2025",
+      item_prod_code = 961L,
+      unit = "LU",
+      value = 100
+    ),
+    gridded_pasture = tibble::tibble(
+      lon = c(40.25, 41.25, 42.25),
+      lat = c(55.25, 55.25, 55.25),
+      year = 2010L,
+      pasture_ha = c(60, 50, 30),
+      rangeland_ha = c(40, 150, 20)
+    ),
+    cell_polity = tibble::tibble(
+      lon = c(40.25, 41.25, 42.25),
+      lat = c(55.25, 55.25, 55.25),
+      polity_code = "ARG-1902-2025",
+      polity_frac = 1
+    ),
+    grassland_layers = tibble::tibble(
+      cell_id = c(50121L, 50123L, 50125L),
+      lon = c(40.25, 41.25, 42.25),
+      lat = c(55.25, 55.25, 55.25),
+      a_crop_ha = c(30, 0, 10),
+      a_gr_int_ha = c(100, NA_real_, NA_real_),
+      a_gr_ext_ha = c(NA_real_, 200, NA_real_),
+      manure_int_n_kg = c(5000, NA_real_, NA_real_),
+      manure_ext_n_kg = c(NA_real_, 1000, NA_real_),
+      image_class_2010 = c("intensive", "extensive", NA_character_),
+      image_region = 15L
+    )
+  )
+  out_na <- whep::build_grassland_intensity_classes(years = 2010L, data = d_na)
+  testthat::expect_identical(nrow(out_na), 3L)
+  testthat::expect_equal(out_na$grass_ha_image[1:2], c(100, 200))
+  testthat::expect_true(is.na(out_na$grass_ha_image[3L]))
+  testthat::expect_identical(out_na$grassland_class[3L], "extensive")
+  testthat::expect_identical(
+    out_na$method_grassland_split[3L],
+    "no_image_grassland"
+  )
+
+  # Bug 7b: Inf in grazing_lu or grassland_ha yields NA_real_ grazing_density.
+  gd_inf <- whep:::.grazing_density(
+    tibble::tibble(
+      year = c(2010L, 2011L, 2012L),
+      polity_code = "ARG-1902-2025",
+      item_prod_code = 961L,
+      unit = "LU",
+      value = c(Inf, 50, Inf)
+    ),
+    tibble::tibble(
+      polity_code = "ARG-1902-2025",
+      year = c(2010L, 2011L, 2012L),
+      grassland_ha = c(100, Inf, Inf)
+    )
+  )
+  testthat::expect_true(all(is.na(gd_inf$grazing_density)))
+
+  # Bug 8: .grazing_density returns clean tbl_df (no .internal.selfref) on data.table
+  # inputs and propagates restricted provenance.
+  lu_dt <- whep::whep_carry_access(data.table::data.table(
+    year = 2010L,
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 961L,
+    unit = "LU",
+    value = 75,
+    data_access = "restricted"
+  ))
+  gh_dt <- data.table::data.table(
+    polity_code = "ARG-1902-2025",
+    year = 2010L,
+    grassland_ha = 300
+  )
+  snap_lu <- serialize(lu_dt, NULL)
+  snap_gh <- serialize(gh_dt, NULL)
+  gd_dt <- whep:::.grazing_density(lu_dt, gh_dt)
+  testthat::expect_s3_class(gd_dt, "tbl_df")
+  testthat::expect_null(attr(gd_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(gd_dt$grazing_density, 0.25)
+  testthat::expect_identical(whep::whep_data_access(gd_dt), "restricted")
+  testthat::expect_identical(serialize(lu_dt, NULL), snap_lu)
+  testthat::expect_identical(serialize(gh_dt, NULL), snap_gh)
+})

@@ -868,3 +868,586 @@ testthat::test_that("read_spam_yields matches .spam_combine_variables on shuffle
     "Duplicate"
   )
 })
+
+# ---- Offline invariants, edge cases, and mocked download path --------------
+
+testthat::test_that("SPAM example and parsed tables satisfy yield*area=production conservation and non-negativity", {
+  ex <- whep::read_spam_yields(example = TRUE)
+  testthat::expect_true(all(ex$harvested_area_ha >= 0))
+  testthat::expect_true(all(ex$production_t >= 0))
+  testthat::expect_true(all(ex$yield_kg_ha >= 0))
+  # Zero-area example rows carry zero production and zero yield.
+  zero_ex <- dplyr::filter(ex, .data$harvested_area_ha == 0)
+  testthat::expect_true(all(zero_ex$production_t == 0))
+  testthat::expect_true(all(zero_ex$yield_kg_ha == 0))
+  # Published SPAM rounding: production_t == area_ha * yield_kg_ha / 1000.
+  pos_ex <- dplyr::filter(ex, .data$harvested_area_ha > 0)
+  implied_prod <- pos_ex$harvested_area_ha * pos_ex$yield_kg_ha / 1000
+  testthat::expect_true(all(
+    abs(pos_ex$production_t - implied_prod) / pmax(pos_ex$production_t, 1) <
+      0.01
+  ))
+
+  # Exact conservation on a multi-country, multi-crop offline fixture.
+  base <- withr::local_tempdir()
+  ext <- file.path(base, "2010", "extracted")
+  ha_i <- list(whea_i = c(12.5, 0, 8.0), maiz_i = c(4.0, 15.0, 0))
+  yl_i <- list(whea_i = c(4200, 0, 3500), maiz_i = c(8500, 7200, 0))
+  pr_i <- list(
+    whea_i = ha_i$whea_i * yl_i$whea_i / 1000,
+    maiz_i = ha_i$maiz_i * yl_i$maiz_i / 1000
+  )
+  ha_r <- list(whea_r = c(25.0, 10.0, 0), maiz_r = c(0, 6.0, 9.5))
+  yl_r <- list(whea_r = c(2800, 3100, 0), maiz_r = c(0, 5000, 4400))
+  pr_r <- list(
+    whea_r = ha_r$whea_r * yl_r$whea_r / 1000,
+    maiz_r = ha_r$maiz_r * yl_r$maiz_r / 1000
+  )
+  iso3 <- c("ESP", "ESP", "FRA")
+  cells <- c(101L, 102L, 201L)
+
+  .spam_write_custom_member(
+    file.path(ext, "spam_2010_harvested_area_i.csv"),
+    .spam_rich_member_df(iso3, cells, "H", "I", "ha", ha_i)
+  )
+  .spam_write_custom_member(
+    file.path(ext, "spam_2010_harvested_area_r.csv"),
+    .spam_rich_member_df(iso3, cells, "H", "R", "ha", ha_r)
+  )
+  .spam_write_custom_member(
+    file.path(ext, "spam_2010_production_i.csv"),
+    .spam_rich_member_df(iso3, cells, "P", "I", "mt", pr_i)
+  )
+  .spam_write_custom_member(
+    file.path(ext, "spam_2010_production_r.csv"),
+    .spam_rich_member_df(iso3, cells, "P", "R", "mt", pr_r)
+  )
+  .spam_write_custom_member(
+    file.path(ext, "spam_2010_yield_i.csv"),
+    .spam_rich_member_df(iso3, cells, "Y", "I", "kg/ha", yl_i)
+  )
+  .spam_write_custom_member(
+    file.path(ext, "spam_2010_yield_r.csv"),
+    .spam_rich_member_df(iso3, cells, "Y", "R", "kg/ha", yl_r)
+  )
+
+  sp <- whep::read_spam_yields("2010", dir = base)
+  testthat::expect_true(all(sp$harvested_area_ha >= 0))
+  testthat::expect_true(all(sp$production_t >= 0))
+  testthat::expect_true(all(sp$yield_kg_ha >= 0))
+  testthat::expect_equal(
+    sp$production_t,
+    sp$harvested_area_ha * sp$yield_kg_ha / 1000,
+    tolerance = 1e-12
+  )
+
+  # Country totals sum identically to global totals and to pixel sums.
+  tots <- whep:::.read_spam_country_totals("2010", dir = base)
+  testthat::expect_equal(sum(tots$country$h_i), sum(tots$global$h_i))
+  testthat::expect_equal(sum(tots$country$h_r), sum(tots$global$h_r))
+  testthat::expect_equal(sum(tots$country$p_i), sum(tots$global$p_i))
+  testthat::expect_equal(sum(tots$country$p_r), sum(tots$global$p_r))
+  testthat::expect_equal(
+    sum(tots$global$h_i),
+    sum(sp$harvested_area_ha[sp$technology == "I"]),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(tots$global$p_r),
+    sum(sp$production_t[sp$technology == "R"]),
+    tolerance = 1e-12
+  )
+
+  # Shuffling pixel rows and reversing crop column order leaves totals identical.
+  base_shuf <- withr::local_tempdir()
+  ext_shuf <- file.path(base_shuf, "2010", "extracted")
+  perm_h <- c(3L, 1L, 2L)
+  perm_p <- c(2L, 3L, 1L)
+  .spam_write_custom_member(
+    file.path(ext_shuf, "spam_2010_harvested_area_i.csv"),
+    .spam_rich_member_df(iso3, cells, "H", "I", "ha", ha_i)[perm_h, ]
+  )
+  .spam_write_custom_member(
+    file.path(ext_shuf, "spam_2010_harvested_area_r.csv"),
+    .spam_rich_member_df(iso3, cells, "H", "R", "ha", ha_r)[perm_h, ]
+  )
+  .spam_write_custom_member(
+    file.path(ext_shuf, "spam_2010_production_i.csv"),
+    .spam_rich_member_df(iso3, cells, "P", "I", "mt", rev(pr_i))[perm_p, ]
+  )
+  .spam_write_custom_member(
+    file.path(ext_shuf, "spam_2010_production_r.csv"),
+    .spam_rich_member_df(iso3, cells, "P", "R", "mt", rev(pr_r))[perm_p, ]
+  )
+  .spam_write_custom_member(
+    file.path(ext_shuf, "spam_2010_yield_i.csv"),
+    .spam_rich_member_df(iso3, cells, "Y", "I", "kg/ha", rev(yl_i))[perm_p, ]
+  )
+  .spam_write_custom_member(
+    file.path(ext_shuf, "spam_2010_yield_r.csv"),
+    .spam_rich_member_df(iso3, cells, "Y", "R", "kg/ha", rev(yl_r))[perm_p, ]
+  )
+
+  tots_shuf <- whep:::.read_spam_country_totals("2010", dir = base_shuf)
+  testthat::expect_identical(
+    dplyr::arrange(tots_shuf$country, .data$iso3, .data$spam_crop),
+    dplyr::arrange(tots$country, .data$iso3, .data$spam_crop)
+  )
+  testthat::expect_identical(
+    dplyr::arrange(tots_shuf$global, .data$spam_crop),
+    dplyr::arrange(tots$global, .data$spam_crop)
+  )
+  sp_shuf <- whep::read_spam_yields("2010", dir = base_shuf)
+  ord_cols <- c("cell5m", "technology", "spam_crop")
+  testthat::expect_equal(
+    dplyr::arrange(sp_shuf, dplyr::across(dplyr::all_of(ord_cols))),
+    dplyr::arrange(sp, dplyr::across(dplyr::all_of(ord_cols))),
+    ignore_attr = TRUE
+  )
+})
+
+testthat::test_that("mocked on-demand download caches, attaches provenance, and is idempotent on re-read", {
+  # Build valid zips under src_base, then mock .spam_cache_dir and .spam_fetch
+  # so read_spam_yields("2010") runs the full origin == "cache" pipeline offline.
+  src_base <- .spam_fixture_dir(vintage = "2010")
+  src_vdir <- file.path(src_base, "2010")
+  cache_vdir <- file.path(withr::local_tempdir(), "spam", "2010")
+  withr::local_envvar(WHEP_SPAM_DIR = "")
+
+  manifest <- whep:::.spam_manifest()
+  id_to_zip <- stats::setNames(
+    manifest$zip_name[manifest$vintage == "2010"],
+    as.character(manifest$dataverse_file_id[manifest$vintage == "2010"])
+  )
+  state <- new.env(parent = emptyenv())
+  state$fetch_calls <- 0L
+  testthat::local_mocked_bindings(
+    .spam_cache_dir = function(vintage) cache_vdir,
+    .spam_fetch = function(file_id, path) {
+      state$fetch_calls <- state$fetch_calls + 1L
+      zname <- id_to_zip[[as.character(file_id)]]
+      file.copy(file.path(src_vdir, zname), path, overwrite = TRUE)
+      invisible(path)
+    },
+    .package = "whep"
+  )
+
+  first <- suppressMessages(whep::read_spam_yields(vintage = "2010"))
+  testthat::expect_identical(state$fetch_calls, 3L)
+  testthat::expect_true(all(first$method_spam_source == "cache"))
+  testthat::expect_null(attr(first, ".internal.selfref"))
+
+  prov <- whep::get_provenance(first)
+  testthat::expect_identical(prov$input_alias, "spam_yields")
+  testthat::expect_identical(prov$input_version, "2010")
+  testthat::expect_identical(prov$input_origin, "cache")
+  testthat::expect_identical(prov$input_source_id, "10.7910/DVN/PRFF8V")
+
+  # Delete zips; second read must reuse normalized extracted cache with 0 fetches.
+  unlink(list.files(cache_vdir, pattern = "\\.zip$", full.names = TRUE))
+  second <- suppressMessages(whep::read_spam_yields(vintage = "2010"))
+  testthat::expect_identical(state$fetch_calls, 3L)
+  testthat::expect_equal(second, first, ignore_attr = TRUE)
+
+  # Provenance for vintage 2020 carries the 2020 DOI and user_supplied origin.
+  dir20 <- .spam_fixture_dir(vintage = "2020")
+  out20 <- whep::read_spam_yields(vintage = "2020", dir = dir20)
+  prov20 <- whep::get_provenance(out20)
+  testthat::expect_identical(prov20$input_version, "2020")
+  testthat::expect_identical(prov20$input_origin, "user_supplied")
+  testthat::expect_identical(prov20$input_source_id, "10.7910/DVN/SWPENT")
+})
+
+testthat::test_that("SPAM zip discovery, MD5 verification, and edge-case column handling work cleanly", {
+  testthat::skip_if_not_installed("zip")
+  dir <- withr::local_tempdir()
+
+  # Optional T in _<H|P|Y>_T?<I|R>.csv: single _H_I.csv matches; two matching
+  # members abort with "Could not find a single".
+  f_not <- file.path(dir, "spam2020_H_I.csv")
+  f_with <- file.path(dir, "spam2020_H_TI.csv")
+  writeLines("x", f_not)
+  writeLines("x", f_with)
+  z_one <- file.path(dir, "one_not.zip")
+  z_two <- file.path(dir, "two_match.zip")
+  withr::with_dir(dir, zip::zip(basename(z_one), basename(f_not)))
+  withr::with_dir(
+    dir,
+    zip::zip(basename(z_two), c(basename(f_not), basename(f_with)))
+  )
+  testthat::expect_identical(
+    whep:::.spam_zip_find_member(z_one, "harvested_area", "I"),
+    basename(f_not)
+  )
+  testthat::expect_error(
+    whep:::.spam_zip_find_member(z_two, "harvested_area", "I"),
+    "Could not find a single"
+  )
+
+  # Same byte size as manifest, wrong content -> MD5 check still aborts.
+  good_zip <- file.path(dir, "same_size.zip")
+  writeBin(as.raw(seq_len(20L)), good_zip)
+  fake_row <- tibble::tibble(
+    vintage = "2010",
+    var = "harvested_area",
+    zip_name = basename(good_zip),
+    bytes = file.size(good_zip),
+    md5 = strrep("0", 32L),
+    dataverse_file_id = 1L
+  )
+  testthat::expect_error(
+    whep:::.spam_verify_zip(good_zip, fake_row, unlink_on_fail = FALSE),
+    "MD5"
+  )
+  testthat::expect_true(file.exists(good_zip))
+  testthat::expect_error(
+    whep:::.spam_verify_zip(good_zip, fake_row, unlink_on_fail = TRUE),
+    "MD5"
+  )
+  testthat::expect_false(file.exists(good_zip))
+
+  # Missing both extracted CSV and zip under user_supplied dir aborts.
+  resolved_empty <- list(dir = withr::local_tempdir(), origin = "user_supplied")
+  testthat::expect_error(
+    whep:::.spam_locate_member(
+      resolved_empty,
+      "2010",
+      "harvested_area",
+      "I",
+      download = function(...) testthat::fail("must not download")
+    ),
+    "Neither"
+  )
+
+  # Unknown vintage or variable in .spam_manifest_row() aborts.
+  testthat::expect_error(
+    whep:::.spam_manifest_row("1999", "harvested_area"),
+    "No SPAM manifest entry"
+  )
+  testthat::expect_error(
+    whep:::.spam_manifest_row("2010", "biomass"),
+    "No SPAM manifest entry"
+  )
+
+  # Wrong-technology crop columns abort in .spam_member_crop_cols().
+  only_r <- file.path(dir, "only_r.csv")
+  .spam_write_custom_member(
+    only_r,
+    .spam_rich_member_df("ESP", 1L, "H", "R", "ha", list(whea_r = 10))
+  )
+  testthat::expect_error(
+    whep:::.spam_member_crop_cols(only_r, "I"),
+    "no crop column ending"
+  )
+
+  # Crop column colliding with an ID column (`x_i` -> `x`, `year_i` -> `year`)
+  # exercises the `can_rename = FALSE` melt path without clobbering IDs.
+  col_base <- withr::local_tempdir()
+  col_ext <- file.path(col_base, "2010", "extracted")
+  for (v in c("harvested_area", "production", "yield")) {
+    .spam_write_custom_member(
+      file.path(col_ext, sprintf("spam_2010_%s_i.csv", v)),
+      .spam_rich_member_df("ESP", 1L, "H", "I", "ha", list(x_i = 4, year_i = 2))
+    )
+    .spam_write_custom_member(
+      file.path(col_ext, sprintf("spam_2010_%s_r.csv", v)),
+      .spam_rich_member_df("ESP", 1L, "H", "R", "ha", list(x_r = 3, year_r = 1))
+    )
+  }
+  out_col <- whep::read_spam_yields("2010", dir = col_base)
+  testthat::expect_setequal(out_col$spam_crop, c("x", "year"))
+  testthat::expect_true(all(out_col$lon == -10))
+
+  tots_col <- whep:::.read_spam_country_totals("2010", dir = col_base)
+  testthat::expect_setequal(tots_col$country$spam_crop, c("x", "year"))
+
+  # Single-row, single-crop fixture and duplicate cell5m in production/yield.
+  dup_base <- withr::local_tempdir()
+  dup_ext <- file.path(dup_base, "2010", "extracted")
+  .spam_write_custom_member(
+    file.path(dup_ext, "spam_2010_harvested_area_i.csv"),
+    .spam_rich_member_df("ESP", 1L, "H", "I", "ha", list(whea_i = 5))
+  )
+  .spam_write_custom_member(
+    file.path(dup_ext, "spam_2010_harvested_area_r.csv"),
+    .spam_rich_member_df("ESP", 1L, "H", "R", "ha", list(whea_r = 5))
+  )
+  .spam_write_custom_member(
+    file.path(dup_ext, "spam_2010_production_i.csv"),
+    .spam_rich_member_df(
+      c("ESP", "ESP"),
+      c(1L, 1L),
+      "P",
+      "I",
+      "mt",
+      list(whea_i = c(10, 20))
+    )
+  )
+  .spam_write_custom_member(
+    file.path(dup_ext, "spam_2010_production_r.csv"),
+    .spam_rich_member_df("ESP", 1L, "P", "R", "mt", list(whea_r = 10))
+  )
+  .spam_write_custom_member(
+    file.path(dup_ext, "spam_2010_yield_i.csv"),
+    .spam_rich_member_df("ESP", 1L, "Y", "I", "kg/ha", list(whea_i = 2000))
+  )
+  .spam_write_custom_member(
+    file.path(dup_ext, "spam_2010_yield_r.csv"),
+    .spam_rich_member_df("ESP", 1L, "Y", "R", "kg/ha", list(whea_r = 2000))
+  )
+  testthat::expect_error(
+    whep::read_spam_yields("2010", dir = dup_base),
+    "duplicated"
+  )
+  testthat::expect_error(
+    whep:::.read_spam_country_totals("2010", dir = dup_base),
+    "duplicated"
+  )
+
+  # 0-row tables and restricted provenance on every input of .spam_combine_variables().
+  empty_ha <- tibble::tibble(
+    cell5m = integer(),
+    technology = character(),
+    spam_crop = character(),
+    harvested_area_ha = numeric()
+  )
+  empty_pr <- tibble::tibble(
+    cell5m = integer(),
+    technology = character(),
+    spam_crop = character(),
+    production_t = numeric()
+  )
+  empty_yl <- tibble::tibble(
+    cell5m = integer(),
+    technology = character(),
+    spam_crop = character(),
+    yield_kg_ha = numeric()
+  )
+  comb0 <- whep:::.spam_combine_variables(list(
+    harvested_area = empty_ha,
+    production = empty_pr,
+    yield = empty_yl
+  ))
+  testthat::expect_identical(nrow(comb0), 0L)
+  testthat::expect_null(attr(comb0, ".internal.selfref"))
+
+  # Empty keep_p in .spam_prod_country_long() returns typed 0-row tibble.
+  pl0 <- whep:::.spam_prod_country_long(
+    only_r,
+    character(),
+    "_r",
+    2010L,
+    1L,
+    "ESP"
+  )
+  testthat::expect_identical(nrow(pl0), 0L)
+  testthat::expect_identical(
+    names(pl0),
+    c("iso3", "year", "spam_crop", "production_t")
+  )
+
+  # Duplicate RHS key (shuffled) and duplicate matched LHS key abort.
+  base_ha <- tibble::tibble(
+    cell5m = c(1L, 2L),
+    technology = c("I", "I"),
+    spam_crop = c("whea", "whea"),
+    harvested_area_ha = c(5, 10)
+  )
+  dup_rhs <- tibble::tibble(
+    cell5m = c(2L, 1L, 2L),
+    technology = c("I", "I", "I"),
+    spam_crop = c("whea", "whea", "whea"),
+    production_t = c(20, 10, 30)
+  )
+  ok_yl <- tibble::tibble(
+    cell5m = c(1L, 2L),
+    technology = c("I", "I"),
+    spam_crop = c("whea", "whea"),
+    yield_kg_ha = c(2000, 2000)
+  )
+  testthat::expect_error(
+    whep:::.spam_combine_variables(list(
+      harvested_area = base_ha,
+      production = dup_rhs,
+      yield = ok_yl
+    )),
+    "Duplicate"
+  )
+  dup_lhs <- dplyr::bind_rows(base_ha, base_ha[1L, ])
+  ok_pr <- tibble::tibble(
+    cell5m = c(1L, 2L),
+    technology = c("I", "I"),
+    spam_crop = c("whea", "whea"),
+    production_t = c(10, 20)
+  )
+  testthat::expect_error(
+    whep:::.spam_combine_variables(list(
+      harvested_area = dup_lhs,
+      production = ok_pr,
+      yield = ok_yl
+    )),
+    "Duplicate"
+  )
+
+  # Restricted provenance propagates from any one of the 3 combined tables.
+  for (slot in c("harvested_area", "production", "yield")) {
+    tbls <- list(
+      harvested_area = whep::whep_carry_access(
+        dplyr::mutate(base_ha, data_access = "public")
+      ),
+      production = whep::whep_carry_access(
+        dplyr::mutate(ok_pr, data_access = "public")
+      ),
+      yield = whep::whep_carry_access(
+        dplyr::mutate(ok_yl, data_access = "public")
+      )
+    )
+    tbls[[slot]] <- whep::whep_carry_access(
+      dplyr::mutate(tbls[[slot]], data_access = "restricted")
+    )
+    for (nm in names(tbls)) {
+      tbls[[nm]]$data_access <- NULL
+    }
+    res <- whep:::.spam_combine_variables(tbls)
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+  }
+})
+
+testthat::test_that(".spam_combine_variables rejects unmatched duplicate LHS keys and accepts data.table inputs (S1, S3)", {
+  # S1: duplicate keys in harvested_area absent from production/yield must abort.
+  lhs_dup <- tibble::tibble(
+    cell5m = c(999L, 999L),
+    technology = c("I", "I"),
+    spam_crop = c("whea", "whea"),
+    harvested_area_ha = c(10, 20)
+  )
+  rhs_other <- tibble::tibble(
+    cell5m = 1001L,
+    technology = "I",
+    spam_crop = "whea",
+    production_t = 50,
+    yield_kg_ha = 5000
+  )
+  testthat::expect_error(
+    whep:::.spam_combine_variables(list(
+      harvested_area = lhs_dup,
+      production = rhs_other,
+      yield = rhs_other
+    )),
+    "Duplicate"
+  )
+
+  # S3: data.table inputs match tibble output identically and strip selfref.
+  ha_tbl <- tibble::tibble(
+    cell5m = c(1L, 2L),
+    technology = c("I", "R"),
+    spam_crop = c("whea", "maiz"),
+    harvested_area_ha = c(10, 20)
+  )
+  pr_tbl <- tibble::tibble(
+    cell5m = c(2L, 1L),
+    technology = c("R", "I"),
+    spam_crop = c("maiz", "whea"),
+    production_t = c(60, 40)
+  )
+  yl_tbl <- tibble::tibble(
+    cell5m = c(1L, 2L),
+    technology = c("I", "R"),
+    spam_crop = c("whea", "maiz"),
+    yield_kg_ha = c(4000, 3000)
+  )
+  ref <- whep:::.spam_combine_variables(list(
+    harvested_area = ha_tbl,
+    production = pr_tbl,
+    yield = yl_tbl
+  ))
+  got_dt <- whep:::.spam_combine_variables(list(
+    harvested_area = data.table::as.data.table(ha_tbl),
+    production = data.table::as.data.table(pr_tbl),
+    yield = data.table::as.data.table(yl_tbl)
+  ))
+  testthat::expect_identical(got_dt, ref)
+  testthat::expect_null(attr(got_dt, ".internal.selfref"))
+})
+
+testthat::test_that("read_spam_yields types 0-row CSVs and rejects case-duplicate crop columns (S2)", {
+  # Trigger A: header-only (0-row) CSVs return typed columns, never logical(0).
+  empty_base <- withr::local_tempdir()
+  empty_ext <- file.path(empty_base, "2010", "extracted")
+  dir.create(empty_ext, recursive = TRUE)
+  hdr_base <- paste(
+    c(
+      "iso3",
+      "alloc_key",
+      "cell5m",
+      "x",
+      "y",
+      "name_cntr",
+      "name_adm1",
+      "name_adm2"
+    ),
+    collapse = ","
+  )
+  for (v in c("harvested_area", "production", "yield")) {
+    writeLines(
+      paste0(hdr_base, ",whea_i,maiz_i"),
+      file.path(empty_ext, sprintf("spam_2010_%s_i.csv", v))
+    )
+    writeLines(
+      paste0(hdr_base, ",whea_r,maiz_r"),
+      file.path(empty_ext, sprintf("spam_2010_%s_r.csv", v))
+    )
+  }
+  out0 <- whep::read_spam_yields("2010", dir = empty_base)
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_type(out0$cell5m, "integer")
+  testthat::expect_type(out0$lon, "double")
+  testthat::expect_type(out0$lat, "double")
+  testthat::expect_type(out0$iso3, "character")
+  testthat::expect_type(out0$name_cntr, "character")
+  testthat::expect_type(out0$name_adm1, "character")
+  testthat::expect_type(out0$name_adm2, "character")
+  testthat::expect_type(out0$alloc_key, "character")
+  testthat::expect_type(out0$spam_crop, "character")
+  testthat::expect_type(out0$technology, "character")
+  testthat::expect_type(out0$harvested_area_ha, "double")
+  testthat::expect_type(out0$production_t, "double")
+  testthat::expect_type(out0$yield_kg_ha, "double")
+
+  mem0 <- whep:::.spam_read_member(
+    file.path(empty_ext, "spam_2010_harvested_area_i.csv"),
+    "I",
+    "harvested_area_ha",
+    whep:::.spam_full_id_cols()
+  )
+  testthat::expect_type(mem0$cell5m, "integer")
+  testthat::expect_type(mem0$x, "double")
+  testthat::expect_type(mem0$iso3, "character")
+  testthat::expect_type(mem0$alloc_key, "character")
+
+  # Trigger B: case-colliding crop columns (whea_i + whea_I) abort cleanly.
+  dup_base <- withr::local_tempdir()
+  dup_ext <- file.path(dup_base, "2010", "extracted")
+  dir.create(dup_ext, recursive = TRUE)
+  for (v in c("harvested_area", "production", "yield")) {
+    writeLines(
+      c(
+        paste0(hdr_base, ",whea_i,whea_I"),
+        "ESP,AK001,1001,-3.5,40.5,Spain,Madrid,Madrid,10,20"
+      ),
+      file.path(dup_ext, sprintf("spam_2010_%s_i.csv", v))
+    )
+    writeLines(
+      c(
+        paste0(hdr_base, ",whea_r"),
+        "ESP,AK001,1001,-3.5,40.5,Spain,Madrid,Madrid,5"
+      ),
+      file.path(dup_ext, sprintf("spam_2010_%s_r.csv", v))
+    )
+  }
+  testthat::expect_error(
+    whep::read_spam_yields("2010", dir = dup_base),
+    "duplicate",
+    class = "rlang_error"
+  )
+})

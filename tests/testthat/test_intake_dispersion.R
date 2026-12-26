@@ -628,3 +628,80 @@ testthat::test_that(".fs_read_file and default build_intake_dispersion work offl
   testthat::expect_identical(nrow(out_mock), 2L)
   testthat::expect_identical(whep::whep_data_access(out_mock), "restricted")
 })
+
+testthat::test_that("intake dispersion guards duplicate/fractional years, negative cv, and character markers", {
+  cv_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~cv,
+    2001L, "AUS-1901-2025", 0.25,
+    2002L, "AUS-1901-2025", 0.24
+  )
+
+  # Bug 7: duplicate years do not emit duplicate hold_constant rows
+  out_dup_yr <- whep::build_intake_dispersion(
+    data = list(habitual_cv = cv_pol),
+    years = c(2000L, 2000L, 2001L, 2001L)
+  )
+  testthat::expect_identical(out_dup_yr$year, c(2000L, 2001L))
+  testthat::expect_identical(
+    out_dup_yr$method_cv_year,
+    c("hold_constant", "faostat_observed")
+  )
+
+  # Bug 8: negative cv aborts instead of being squared into positive sigma
+  cv_neg <- tibble::tribble(
+    ~year, ~polity_code,    ~cv,
+    2001L, "AUS-1901-2025", -0.25
+  )
+  testthat::expect_error(
+    whep::build_intake_dispersion(data = list(habitual_cv = cv_neg)),
+    class = "whep_intake_dispersion_invalid_cv"
+  )
+  cv_ninf <- tibble::tribble(
+    ~year, ~polity_code,    ~cv,
+    2001L, "AUS-1901-2025", -Inf
+  )
+  testthat::expect_error(
+    whep::build_intake_dispersion(data = list(habitual_cv = cv_ninf)),
+    class = "whep_intake_dispersion_invalid_cv"
+  )
+
+  # Bug 9: fractional, non-finite, out-of-range, or non-numeric years abort
+  for (bad_yr in list(
+    c(2000.5, 2001),
+    c(Inf, 2001),
+    c(-Inf, 2001),
+    NaN,
+    1e12,
+    "2001"
+  )) {
+    testthat::expect_no_warning(testthat::expect_error(
+      whep::build_intake_dispersion(
+        data = list(habitual_cv = cv_pol),
+        years = bad_yr
+      ),
+      class = "whep_intake_dispersion_invalid_years"
+    ))
+  }
+  raw_one <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Year, ~Value,
+    2L,           21058L,       2010L, 0.25
+  )
+  testthat::expect_error(
+    whep::read_habitual_cv(years = c(2009.5, 2010), data = raw_one),
+    class = "whep_intake_dispersion_invalid_years"
+  )
+
+  # Bug 10: FAOSTAT character markers like "<0.1" parse without coercion warning
+  raw_char <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Year,       ~Value,
+    2L,           "21058",      "2010",      "0.25",
+    4L,           "21058",      "2010",      "<0.1",
+    4L,           "21058",      "2010-2012", "0.30"
+  )
+  testthat::expect_no_warning(
+    out_char <- whep::read_habitual_cv(data = raw_char)
+  )
+  testthat::expect_identical(nrow(out_char), 2L)
+  testthat::expect_equal(out_char$cv, c(0.25, 0.30))
+  testthat::expect_identical(out_char$year, c(2010L, NA_integer_))
+})

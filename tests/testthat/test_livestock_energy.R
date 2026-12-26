@@ -344,8 +344,11 @@ testthat::test_that("Beef cattle gets default weight gain", {
 # .calc_energy_work / work_coef override -----------------------------------
 
 testthat::test_that("work_coef override activates NE_work for cattle (whep's own cw is 0)", {
-  no_override <- working_oxen_tier2_fixture(work_coef = NA_real_) |>
-    estimate_energy_demand()
+  testthat::expect_warning(
+    no_override <- working_oxen_tier2_fixture(work_coef = NA_real_) |>
+      estimate_energy_demand(),
+    "work_hours_day"
+  )
   with_override <- working_oxen_tier2_fixture(work_coef = 0.10) |>
     estimate_energy_demand()
 
@@ -355,15 +358,18 @@ testthat::test_that("work_coef override activates NE_work for cattle (whep's own
 })
 
 testthat::test_that("work_coef is NA-safe and does not affect rows without it", {
-  no_col <- tibble::tibble(
-    species = "Beef Cattle",
-    cohort = "Adult Male",
-    weight = 420,
-    work_hours_day = 6,
-    diet_quality = "Medium",
-    heads = 10
-  ) |>
-    estimate_energy_demand()
+  testthat::expect_warning(
+    no_col <- tibble::tibble(
+      species = "Beef Cattle",
+      cohort = "Adult Male",
+      weight = 420,
+      work_hours_day = 6,
+      diet_quality = "Medium",
+      heads = 10
+    ) |>
+      estimate_energy_demand(),
+    "work_hours_day"
+  )
   testthat::expect_equal(no_col$ne_work, 0)
 })
 
@@ -1210,4 +1216,526 @@ testthat::test_that("estimate_energy_demand() and .join_weights() handle 0-row i
   )
   testthat::expect_equal(nrow(jw_empty), 0L)
   testthat::expect_type(jw_empty$weight, "double")
+})
+
+# Mathematical and structural invariants ---------------------------------------
+
+.inv_energy_fixture <- function() {
+  tibble::tribble(
+    ~species,            ~cohort,              ~weight, ~milk_yield_kg_day, ~wool_production_kg_yr, ~diet_quality, ~temperature_c, ~grazing_distance_km,
+    "Cattle, dairy",     "Adult Female",       600,     22,                 0,                      "High",        15,             1.0,
+    "Cattle, non-dairy", "Fattening",          350,     0,                  0,                      "Medium",      -5,             2.5,
+    "Buffalo, dairy",    "Adult Female",       520,     9,                  0,                      "Medium",      28,             0.5,
+    "Buffalo",           "Adult Male",         600,     0,                  0,                      "Low",         20,             1.5,
+    "Sheep",             "Adult Female",       60,      1.5,                4.0,                    "Medium",      10,             3.0,
+    "Goats",             "Adult Female",       45,      1.8,                2.0,                    "Low",         30,             2.0
+  ) |>
+    dplyr::mutate(heads = 50)
+}
+
+testthat::test_that("IPCC Eq 10.16 algebraic conservation holds across species", {
+  for (lm in c("milk_composition", "ipcc2019")) {
+    out <- whep::estimate_energy_demand(
+      .inv_energy_fixture(),
+      lactation_method = lm
+    )
+
+    testthat::expect_equal(
+      out$ne_total_maintenance,
+      out$ne_maintenance +
+        out$ne_activity +
+        out$ne_lactation +
+        out$ne_work +
+        out$ne_pregnancy,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      out$ne_total_growth,
+      out$ne_growth + out$ne_wool,
+      tolerance = 1e-12
+    )
+    expected_ge <- (out$ne_total_maintenance /
+      out$rem +
+      out$ne_total_growth / out$reg) /
+      (out$de_percent / 100)
+    testthat::expect_equal(out$gross_energy, expected_ge, tolerance = 1e-12)
+    testthat::expect_true(all(is.finite(out$gross_energy)))
+    testthat::expect_true(all(out$gross_energy > 0))
+    testthat::expect_true(all(out$ne_maintenance >= 0))
+    testthat::expect_true(all(out$ne_activity >= 0))
+    testthat::expect_true(all(out$ne_lactation >= 0))
+    testthat::expect_true(all(out$ne_work >= 0))
+    testthat::expect_true(all(out$ne_pregnancy >= 0))
+    testthat::expect_true(all(out$ne_growth >= 0))
+    testthat::expect_true(all(out$ne_wool >= 0))
+  }
+})
+
+testthat::test_that("estimate_energy_demand is permutation and duplication invariant", {
+  base_df <- .inv_energy_fixture()
+  ref <- whep::estimate_energy_demand(base_df)
+
+  perm <- c(6L, 2L, 5L, 1L, 4L, 3L)
+  shuffled <- whep::estimate_energy_demand(base_df[perm, ])
+  testthat::expect_equal(shuffled, ref[perm, ], tolerance = 1e-14)
+
+  dup_idx <- c(1L, 1L, 5L, 5L, 5L)
+  duped <- whep::estimate_energy_demand(base_df[dup_idx, ])
+  testthat::expect_equal(nrow(duped), length(dup_idx))
+  testthat::expect_equal(duped, ref[dup_idx, ], tolerance = 1e-14)
+})
+
+testthat::test_that("monotonicity and REM/REG bounds hold across valid domains", {
+  de_seq <- seq(10, 100, by = 2.5)
+  rem_v <- whep:::.calc_rem(de_seq)
+  reg_v <- whep:::.calc_reg(de_seq)
+  testthat::expect_true(all(is.finite(rem_v) & rem_v >= 0.3 & rem_v <= 0.8))
+  testthat::expect_true(all(is.finite(reg_v) & reg_v >= 0.2 & reg_v <= 0.6))
+
+  de_grid <- tibble::tibble(
+    species = "Dairy Cattle",
+    cohort = "Adult Female",
+    heads = 10,
+    weight = 600,
+    milk_yield_kg_day = 20,
+    diet_quality = "Medium",
+    temperature_c = 15,
+    de_percent = c(45, 55, 65, 75, 85)
+  ) |>
+    whep::estimate_energy_demand()
+  testthat::expect_true(all(diff(de_grid$gross_energy) < 0))
+
+  walk_grid <- tibble::tibble(
+    species = "Sheep",
+    cohort = "Adult Female",
+    heads = 10,
+    weight = 50,
+    diet_quality = "Medium",
+    temperature_c = 15,
+    grazing_distance_km = c(0, 2, 5)
+  ) |>
+    whep::estimate_energy_demand()
+  testthat::expect_true(all(diff(walk_grid$ne_activity) > 0))
+  testthat::expect_equal(
+    diff(walk_grid$ne_activity) / diff(walk_grid$grazing_distance_km),
+    rep(0.0019 * 50, 2L),
+    tolerance = 1e-12
+  )
+
+  sys_grid <- tibble::tibble(
+    species = "Beef Cattle",
+    cohort = "Fattening",
+    heads = 10,
+    weight = 400,
+    diet_quality = "Medium",
+    temperature_c = 15,
+    system = c("Feedlot", "Pasture")
+  ) |>
+    whep::estimate_energy_demand()
+  testthat::expect_lt(sys_grid$ne_activity[1L], sys_grid$ne_activity[2L])
+  testthat::expect_equal(sys_grid$ne_activity[1L], 0)
+})
+
+testthat::test_that("valid boundary, integer, factor, and keyed DT inputs match reference", {
+  ref <- tibble::tibble(
+    species = "Dairy Cattle",
+    cohort = "Adult Female",
+    heads = 100,
+    weight = 600,
+    milk_yield_kg_day = 20,
+    diet_quality = "High",
+    temperature_c = 15,
+    grazing_distance_km = 2,
+    de_percent = 75
+  ) |>
+    whep::estimate_energy_demand()
+
+  int_in <- tibble::tibble(
+    species = "Dairy Cattle",
+    cohort = "Adult Female",
+    heads = 100L,
+    weight = 600L,
+    milk_yield_kg_day = 20L,
+    diet_quality = "High",
+    temperature_c = 15L,
+    grazing_distance_km = 2L,
+    de_percent = 75L
+  ) |>
+    whep::estimate_energy_demand()
+  testthat::expect_equal(
+    int_in$gross_energy,
+    ref$gross_energy,
+    tolerance = 1e-14
+  )
+
+  fac_in <- tibble::tibble(
+    species = factor("Dairy Cattle"),
+    cohort = factor("Adult Female"),
+    heads = 100,
+    weight = 600,
+    milk_yield_kg_day = 20,
+    diet_quality = factor("High"),
+    temperature_c = 15,
+    grazing_distance_km = 2,
+    de_percent = 75
+  ) |>
+    whep::estimate_energy_demand()
+  testthat::expect_equal(
+    fac_in$gross_energy,
+    ref$gross_energy,
+    tolerance = 1e-14
+  )
+
+  zero_wt <- tibble::tibble(
+    species = "Beef Cattle",
+    cohort = "Adult Male",
+    heads = 10,
+    weight = 0,
+    diet_quality = "Medium",
+    temperature_c = 15
+  ) |>
+    whep::estimate_energy_demand()
+  testthat::expect_equal(zero_wt$ne_maintenance, 0)
+  testthat::expect_equal(zero_wt$ne_activity, 0)
+  testthat::expect_equal(zero_wt$gross_energy, 0)
+
+  dt_keyed <- data.table::as.data.table(dairy_tier2_fixture())
+  dt_keyed[, `extra col` := 7]
+  data.table::setkey(dt_keyed, species)
+  dt_snap <- data.table::copy(dt_keyed)
+  dt_out <- whep::estimate_energy_demand(dt_keyed)
+  testthat::expect_identical(dt_keyed, dt_snap)
+  testthat::expect_true(tibble::is_tibble(dt_out))
+  testthat::expect_false(data.table::is.data.table(dt_out))
+  testthat::expect_null(attr(dt_out, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(dt_out, "sorted", exact = TRUE))
+  testthat::expect_true("extra col" %in% names(dt_out))
+})
+
+# Red-before-fix regressions: input validation (Bug 1) -------------------------
+
+testthat::test_that("estimate_energy_demand rejects unknown method and non-data.frame", {
+  testthat::expect_error(
+    whep::estimate_energy_demand(dairy_tier2_fixture(), method = "bogus"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::estimate_energy_demand(NULL),
+    class = "whep_invalid_input"
+  )
+  testthat::expect_error(
+    whep::estimate_energy_demand(
+      list(species = "Dairy Cattle", heads = 10, diet_quality = "High")
+    ),
+    class = "whep_invalid_input"
+  )
+})
+
+testthat::test_that("estimate_energy_demand validates required species column and type", {
+  testthat::expect_error(
+    whep::estimate_energy_demand(
+      tibble::tibble(
+        heads = c(10, 20),
+        weight = c(500, 600),
+        diet_quality = "High"
+      )
+    ),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep::estimate_energy_demand(
+      tibble::tibble(heads = numeric(), diet_quality = character())
+    ),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep::estimate_energy_demand(
+      tibble::tibble(
+        species = 1L,
+        heads = 10,
+        weight = 500,
+        diet_quality = "High"
+      )
+    ),
+    class = "whep_invalid_input"
+  )
+  testthat::expect_error(
+    whep::estimate_energy_demand(
+      tibble::tibble(
+        species = TRUE,
+        heads = 10,
+        weight = 500,
+        diet_quality = "High"
+      )
+    ),
+    class = "whep_invalid_input"
+  )
+})
+
+# Red-before-fix regressions: provenance, grouped_df, DT helpers (Bug 2) -------
+
+testthat::test_that("estimate_energy_demand preserves whep_restricted_tbl across input types", {
+  restricted_src <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  base_in <- dairy_tier2_fixture()
+
+  cases <- list(
+    dt = whep::whep_carry_access(
+      data.table::as.data.table(base_in),
+      restricted_src
+    ),
+    df = whep::whep_carry_access(as.data.frame(base_in), restricted_src),
+    tbl_selfref = {
+      tmp <- whep::whep_carry_access(base_in, restricted_src)
+      attr(tmp, ".internal.selfref") <- attr(
+        data.table::data.table(a = 1),
+        ".internal.selfref"
+      )
+      tmp
+    },
+    dt_empty = whep::whep_carry_access(
+      data.table::as.data.table(base_in[0L, ]),
+      restricted_src
+    ),
+    col_only = dplyr::mutate(base_in, data_access = "restricted")
+  )
+
+  for (nm in names(cases)) {
+    out <- whep::estimate_energy_demand(cases[[nm]])
+    testthat::expect_s3_class(out, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(out),
+      class = "whep_restricted_publish"
+    )
+    testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+    agg <- dplyr::summarise(out, ge = sum(.data$gross_energy), .by = "species")
+    testthat::expect_identical(whep::whep_data_access(agg), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(agg),
+      class = "whep_restricted_publish"
+    )
+  }
+})
+
+testthat::test_that("estimate_energy_demand ungroups grouped_df and DT helper does not crash", {
+  g_in <- dplyr::group_by(.inv_energy_fixture(), .data$species)
+  g_out <- whep::estimate_energy_demand(g_in)
+  testthat::expect_false(dplyr::is_grouped_df(g_out))
+  testthat::expect_null(attr(g_out, "groups", exact = TRUE))
+
+  dt_in <- data.table::as.data.table(dairy_tier2_fixture())
+  dt_snap <- data.table::copy(dt_in)
+  ens <- whep:::.ensure_production_cols(dt_in)
+  testthat::expect_identical(dt_in, dt_snap)
+  testthat::expect_true(tibble::is_tibble(ens))
+  testthat::expect_false(data.table::is.data.table(ens))
+  testthat::expect_true("wool_production_kg_yr" %in% names(ens))
+})
+
+# Red-before-fix regressions: de_percent / REM / REG domain (Bug 3) ------------
+
+testthat::test_that("invalid de_percent aborts instead of producing Inf, negative GE, or NaN", {
+  base_in <- dairy_tier2_fixture()
+  for (bad_de in c(0, -10, 150, Inf, -Inf, NaN)) {
+    testthat::expect_error(
+      whep::estimate_energy_demand(dplyr::mutate(base_in, de_percent = bad_de)),
+      class = "whep_invalid_energy_input"
+    )
+    testthat::expect_error(
+      whep:::.calc_rem(bad_de),
+      class = "whep_invalid_energy_input"
+    )
+    testthat::expect_error(
+      whep:::.calc_reg(bad_de),
+      class = "whep_invalid_energy_input"
+    )
+  }
+  testthat::expect_identical(whep:::.calc_rem(NA_real_), NA_real_)
+  testthat::expect_identical(whep:::.calc_reg(NA_real_), NA_real_)
+  testthat::expect_identical(whep:::.calc_rem(numeric()), numeric())
+  testthat::expect_identical(whep:::.calc_reg(numeric()), numeric())
+})
+
+# Red-before-fix regressions: NaN, Inf, negatives, bounds, types (Bug 4) -------
+
+testthat::test_that("NaN and Inf numeric inputs abort instead of defaulting or leaking NaN", {
+  base_in <- dairy_tier2_fixture()
+  num_cols <- c(
+    "weight",
+    "cfi",
+    "milk_yield_kg_day",
+    "fat_percent",
+    "protein_percent",
+    "lactose_percent",
+    "weight_gain_kg_day",
+    "work_hours_day",
+    "work_coef",
+    "pregnant_fraction",
+    "wool_production_kg_yr",
+    "grazing_distance_km",
+    "temperature_c",
+    "de_percent"
+  )
+  for (col in num_cols) {
+    for (bad_val in c(NaN, Inf, -Inf)) {
+      bad_df <- base_in
+      if (identical(col, "wool_production_kg_yr")) {
+        bad_df$species <- "Sheep"
+      }
+      bad_df[[col]] <- bad_val
+      testthat::expect_error(
+        whep::estimate_energy_demand(bad_df),
+        class = "whep_invalid_energy_input"
+      )
+    }
+  }
+})
+
+testthat::test_that("negative and out-of-range physical inputs abort cleanly", {
+  base_in <- dairy_tier2_fixture()
+  non_neg <- c(
+    "weight",
+    "cfi",
+    "milk_yield_kg_day",
+    "fat_percent",
+    "protein_percent",
+    "lactose_percent",
+    "weight_gain_kg_day",
+    "work_hours_day",
+    "work_coef",
+    "pregnant_fraction",
+    "wool_production_kg_yr",
+    "grazing_distance_km",
+    "ndf_percent"
+  )
+  for (col in non_neg) {
+    bad_df <- base_in
+    if (identical(col, "wool_production_kg_yr")) {
+      bad_df$species <- "Sheep"
+    }
+    bad_df[[col]] <- -1
+    testthat::expect_error(
+      whep::estimate_energy_demand(bad_df),
+      class = "whep_invalid_energy_input"
+    )
+  }
+
+  upper_cases <- list(
+    list(col = "fat_percent", val = 101),
+    list(col = "protein_percent", val = 101),
+    list(col = "lactose_percent", val = 101),
+    list(col = "ndf_percent", val = 101),
+    list(col = "pregnant_fraction", val = 1.5),
+    list(col = "work_hours_day", val = 25)
+  )
+  for (uc in upper_cases) {
+    bad_df <- base_in
+    bad_df[[uc$col]] <- uc$val
+    testthat::expect_error(
+      whep::estimate_energy_demand(bad_df),
+      class = "whep_invalid_energy_input"
+    )
+  }
+
+  testthat::expect_error(
+    whep::estimate_energy_demand(dplyr::mutate(base_in, weight = "600")),
+    class = "whep_invalid_energy_input"
+  )
+  testthat::expect_error(
+    whep::estimate_energy_demand(dplyr::mutate(base_in, weight = TRUE)),
+    class = "whep_invalid_energy_input"
+  )
+
+  empty_lgl <- tibble::tibble(
+    species = character(),
+    heads = numeric(),
+    diet_quality = character(),
+    cfi = logical(),
+    de_percent = logical(),
+    work_coef = logical()
+  )
+  res_lgl <- testthat::expect_no_warning(whep::estimate_energy_demand(
+    empty_lgl
+  ))
+  testthat::expect_type(res_lgl$cfi, "double")
+  testthat::expect_type(res_lgl$de_percent, "double")
+  testthat::expect_type(res_lgl$work_coef, "double")
+})
+
+# Red-before-fix regressions: 0-row feed characteristics & ndf_percent (Bug 5) -
+
+testthat::test_that(".join_feed_characteristics handles 0-row data.frame and keeps ndf_percent", {
+  df0 <- data.frame(
+    species = character(),
+    method_energy = character(),
+    stringsAsFactors = FALSE
+  )
+  res0 <- testthat::expect_no_warning(whep:::.join_feed_characteristics(df0))
+  testthat::expect_equal(nrow(res0), 0L)
+  testthat::expect_type(res0$diet_quality, "character")
+  testthat::expect_type(res0$de_percent, "double")
+  testthat::expect_type(res0$ndf_percent, "double")
+
+  empty_no_dq <- tibble::tibble(species = character(), heads = numeric())
+  res_nodq <- testthat::expect_no_warning(
+    whep::estimate_energy_demand(empty_no_dq)
+  )
+  testthat::expect_equal(nrow(res_nodq), 0L)
+
+  ndf_in <- dplyr::bind_rows(dairy_tier2_fixture(), dairy_tier2_fixture()) |>
+    dplyr::mutate(ndf_percent = c(42, NA_real_))
+  ndf_out <- whep::estimate_energy_demand(ndf_in)
+  testthat::expect_equal(ndf_out$ndf_percent, c(42, 35))
+})
+
+# Red-before-fix regressions: non_dairy, Dairy Sheep/Goats, neg milk (Bug 6) ---
+
+testthat::test_that(".is_dairy excludes underscore non_dairy and Dairy Sheep/Goats resolve coefs", {
+  testthat::expect_identical(
+    whep:::.is_dairy(
+      c(
+        "Cattle, non_dairy",
+        "cattle_non_dairy",
+        "Cattle, non-dairy",
+        "Cattle, dairy"
+      )
+    ),
+    c(FALSE, FALSE, FALSE, TRUE)
+  )
+
+  testthat::expect_identical(
+    whep:::.get_subcategory(
+      c("Dairy Sheep", "Dairy Goats", "Dairy Cattle", "Dairy Buffalo")
+    ),
+    c("All", "All", "Dairy", "Dairy")
+  )
+
+  dsg <- tibble::tibble(
+    species = c("Dairy Sheep", "Dairy Goats"),
+    cohort = "Adult Female",
+    heads = c(10, 10),
+    weight = c(60, 50),
+    milk_yield_kg_day = c(2, 2),
+    diet_quality = "Medium",
+    temperature_c = 15
+  )
+  plain_sg <- dplyr::mutate(dsg, species = c("Sheep", "Goats"))
+  out_dsg <- whep::estimate_energy_demand(dsg)
+  out_plain <- whep::estimate_energy_demand(plain_sg)
+
+  testthat::expect_false(anyNA(out_dsg$gross_energy))
+  testthat::expect_equal(out_dsg$gross_energy, out_plain$gross_energy)
+
+  testthat::expect_identical(
+    whep:::.lactation_equation(
+      c(-2, 0, 5),
+      c(3, 3, 3),
+      c(4, 4, 4),
+      c("Cattle", "Cattle", "Cattle"),
+      "milk_composition"
+    ),
+    c("none", "none", "nrc2001_milk_composition")
+  )
 })

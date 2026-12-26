@@ -341,7 +341,15 @@ build_supply_use <- function(example = FALSE) {
     ),
     nrow = nrow(out)
   )
-  whep_carry_access(out, cbs, primary_prod, crop_residues)
+  whep_carry_access(
+    out,
+    cbs,
+    primary_prod,
+    crop_residues,
+    animal_draught_supply,
+    draft_items,
+    crop_prod_items
+  )
 }
 
 .build_supply_crop_production <- function(
@@ -362,7 +370,8 @@ build_supply_use <- function(example = FALSE) {
 
   supply_crop_residue <- .build_supply_crop_residue(cbs_items, crop_residues)
 
-  dplyr::bind_rows(supply_crop_product, supply_crop_residue)
+  dplyr::bind_rows(supply_crop_product, supply_crop_residue) |>
+    whep_carry_access(crop_prod_items, primary_prod, crop_residues)
 }
 
 .build_use_crop_production <- function(cbs_items, cbs) {
@@ -384,7 +393,10 @@ build_supply_use <- function(example = FALSE) {
   seed_vec <- cbs[["seed"]]
   pos_idx <- which(!is.na(seed_vec) & seed_vec > 0)
   if (length(pos_idx) == 0L || nrow(cbs_items) == 0L) {
-    return(.empty_use_crop_production(cbs, cbs_items, by, has_supply))
+    return(
+      .empty_use_crop_production(cbs, cbs_items, by, has_supply) |>
+        whep_carry_access(cbs_items, cbs)
+    )
   }
 
   cbs_cols <- c("year", "polity_code", "item_cbs_code", "seed")
@@ -404,7 +416,10 @@ build_supply_use <- function(example = FALSE) {
 
   use <- cbs_dt[ci_dt, on = by, nomatch = NULL, allow.cartesian = TRUE]
   if (nrow(use) == 0L) {
-    return(.empty_use_crop_production(cbs, cbs_items, by, has_supply))
+    return(
+      .empty_use_crop_production(cbs, cbs_items, by, has_supply) |>
+        whep_carry_access(cbs_items, cbs)
+    )
   }
 
   alloc_cols <- c("year", "polity_code", "item_cbs_code")
@@ -412,10 +427,9 @@ build_supply_use <- function(example = FALSE) {
 
   if (has_supply) {
     sv <- as.double(use[["supply_value"]])
-    sv[is.na(sv)] <- 0
+    sv[!is.finite(sv) | sv < 0] <- 0
     is_multi <- duplicated(use, by = alloc_cols) |
-      duplicated(use, by = alloc_cols, fromLast = TRUE) |
-      !is.finite(sv)
+      duplicated(use, by = alloc_cols, fromLast = TRUE)
     seed_share <- rep(1, nrow(use))
     if (any(is_multi)) {
       sub_idx <- which(is_multi)
@@ -428,7 +442,7 @@ build_supply_use <- function(example = FALSE) {
       matched <- agg[sub_dt, on = alloc_cols]
       tsv <- matched[[".tsv"]]
       seed_share[sub_idx] <- data.table::fifelse(
-        tsv > 0,
+        is.finite(tsv) & tsv > 0,
         matched[[".sv"]] / tsv,
         1 / matched[[".cnt"]]
       )
@@ -440,13 +454,17 @@ build_supply_use <- function(example = FALSE) {
 
   if (anyDuplicated(use, by = out_keys) == 0L && !anyNA(val)) {
     out_list <- c(as.list(use)[out_keys], list(value = val))
-    return(tibble::as_tibble(out_list[out_cols]))
+    return(
+      tibble::as_tibble(out_list[out_cols]) |>
+        whep_carry_access(cbs_items, cbs)
+    )
   }
 
   sum_dt <- data.table::setDT(c(as.list(use)[out_keys], list(value = val)))
   j_sum <- quote(list(value = sum(value, na.rm = TRUE)))
   res <- sum_dt[, eval(j_sum), by = out_keys]
-  tibble::as_tibble(as.list(res)[out_cols])
+  tibble::as_tibble(as.list(res)[out_cols]) |>
+    whep_carry_access(cbs_items, cbs)
 }
 
 .build_supply_crop_product <- function(crop_prod_items, primary_prod) {
@@ -476,7 +494,8 @@ build_supply_use <- function(example = FALSE) {
             .data$item_cbs_code
           )
         ) |>
-        .sum_by_dt(by_cols = by_cols, value_col = "value", out_col = "value")
+        .sum_by_dt(by_cols = by_cols, value_col = "value", out_col = "value") |>
+        whep_carry_access(primary_prod, crop_prod_items)
     )
   }
 
@@ -506,7 +525,8 @@ build_supply_use <- function(example = FALSE) {
     by_cols = by_cols,
     value_col = "value",
     out_col = "value"
-  )
+  ) |>
+    whep_carry_access(primary_prod, crop_prod_items)
 }
 
 .double_crop_process_map <- function(double_products = NULL) {
@@ -835,7 +855,12 @@ build_supply_use <- function(example = FALSE) {
     length(animal_draught_item_code) == 0L ||
       nrow(draft_items) == 0L
   ) {
-    return(.empty_supply_use_rows())
+    return(.empty_draught_rows(
+      primary_prod,
+      draft_items,
+      animal_draught_supply,
+      crop_prod_items
+    ))
   }
 
   raw_draught <- if (is.null(animal_draught_supply)) {
@@ -847,19 +872,31 @@ build_supply_use <- function(example = FALSE) {
   } else {
     animal_draught_supply
   }
+  valid_dr <- which(!is.na(raw_draught[["value"]]))
   draught_supply <- .sum_by_dt(
     raw_draught,
     by_cols = c("year", "polity_code"),
     value_col = "value",
-    out_col = "value"
+    out_col = "value",
+    rows = valid_dr
   )
   if (nrow(draught_supply) == 0L) {
-    return(.empty_supply_use_rows())
+    return(.empty_draught_rows(
+      primary_prod,
+      draft_items,
+      animal_draught_supply,
+      crop_prod_items
+    ))
   }
 
   crop_area <- .build_crop_area_processes(crop_prod_items, primary_prod)
   if (nrow(crop_area) == 0L) {
-    return(.empty_supply_use_rows())
+    return(.empty_draught_rows(
+      primary_prod,
+      draft_items,
+      animal_draught_supply,
+      crop_prod_items
+    ))
   }
 
   ca_dt <- data.table::setDT(as.list(crop_area)[c(
@@ -874,7 +911,12 @@ build_supply_use <- function(example = FALSE) {
   ]
   keep_tot <- which(!is.na(tot_dt$.tot_area) & tot_dt$.tot_area > 0)
   if (length(keep_tot) == 0L) {
-    return(.empty_supply_use_rows())
+    return(.empty_draught_rows(
+      primary_prod,
+      draft_items,
+      animal_draught_supply,
+      crop_prod_items
+    ))
   }
   tot_dt <- tot_dt[keep_tot]
 
@@ -891,11 +933,21 @@ build_supply_use <- function(example = FALSE) {
   }
   rate_dt <- ds_dt[tot_dt, on = c("year", "polity_code"), nomatch = NULL]
   if (nrow(rate_dt) == 0L) {
-    return(.empty_supply_use_rows())
+    return(.empty_draught_rows(
+      primary_prod,
+      draft_items,
+      animal_draught_supply,
+      crop_prod_items
+    ))
   }
   joined <- rate_dt[ca_dt, on = c("year", "polity_code"), nomatch = NULL]
   if (nrow(joined) == 0L) {
-    return(.empty_supply_use_rows())
+    return(.empty_draught_rows(
+      primary_prod,
+      draft_items,
+      animal_draught_supply,
+      crop_prod_items
+    ))
   }
 
   out <- tibble::new_tibble(
@@ -908,7 +960,28 @@ build_supply_use <- function(example = FALSE) {
     ),
     nrow = nrow(joined)
   )
-  whep_carry_access(out, primary_prod, draft_items)
+  whep_carry_access(
+    out,
+    primary_prod,
+    draft_items,
+    animal_draught_supply,
+    crop_prod_items
+  )
+}
+
+.empty_draught_rows <- function(
+  primary_prod,
+  draft_items,
+  animal_draught_supply,
+  crop_prod_items
+) {
+  whep_carry_access(
+    .empty_supply_use_rows(),
+    primary_prod,
+    draft_items,
+    animal_draught_supply,
+    crop_prod_items
+  )
 }
 
 .build_crop_area_processes <- function(crop_prod_items, primary_prod) {
@@ -964,7 +1037,8 @@ build_supply_use <- function(example = FALSE) {
           value_col = "crop_area",
           out_col = "crop_area"
         ) |>
-        dplyr::filter(.data$crop_area > 0)
+        dplyr::filter(.data$crop_area > 0) |>
+        whep_carry_access(primary_prod, crop_prod_items)
     )
   }
 
@@ -1007,7 +1081,12 @@ build_supply_use <- function(example = FALSE) {
     value_col = "crop_area",
     out_col = "crop_area"
   )
-  res[!is.na(res[["crop_area"]]) & res[["crop_area"]] > 0, , drop = FALSE]
+  out <- res[
+    !is.na(res[["crop_area"]]) & res[["crop_area"]] > 0,
+    ,
+    drop = FALSE
+  ]
+  whep_carry_access(out, primary_prod, crop_prod_items)
 }
 
 .build_husbandry <- function(
@@ -1024,7 +1103,13 @@ build_supply_use <- function(example = FALSE) {
       slaughter_product_items
     ),
   ) |>
-    dplyr::mutate(proc_group = "husbandry")
+    dplyr::mutate(proc_group = "husbandry") |>
+    whep_carry_access(
+      feed_intake,
+      primary_prod,
+      husbandry_items,
+      slaughter_product_items
+    )
 }
 
 .build_use_husbandry <- function(feed_intake) {
@@ -1066,7 +1151,7 @@ build_supply_use <- function(example = FALSE) {
     c(as.list(out), list(type = rep.int("supply", nrow(out)))),
     nrow = nrow(out)
   )
-  whep_carry_access(out, primary_prod, husbandry_items)
+  whep_carry_access(out, primary_prod, husbandry_items, slaughter_product_items)
 }
 
 # `cbs` used to be threaded through here and the two callers above purely to
@@ -1093,7 +1178,8 @@ build_supply_use <- function(example = FALSE) {
           "proc_cbs_code",
           "item_cbs_code",
           "value"
-        )
+        ) |>
+        whep_carry_access(primary_prod, husbandry_items)
     )
   }
   codes <- husbandry_items[["live_anim_code"]]
@@ -1127,14 +1213,18 @@ build_supply_use <- function(example = FALSE) {
     length(animal_draught_item_code) == 0L ||
       nrow(draft_items) == 0L
   ) {
-    return(.empty_supply_use_rows())
+    return(whep_carry_access(
+      .empty_supply_use_rows(),
+      primary_prod,
+      draft_items
+    ))
   }
 
   draft_items <- .add_animal_draught_work_hours(draft_items)
   if (anyDuplicated(draft_items[["live_anim_code"]]) > 0L) {
     return(
       primary_prod |>
-        dplyr::filter(unit == "LU") |>
+        dplyr::filter(.data$unit == "LU", !is.na(.data$value)) |>
         dplyr::inner_join(
           draft_items,
           dplyr::join_by(item_cbs_code == live_anim_code)
@@ -1154,7 +1244,8 @@ build_supply_use <- function(example = FALSE) {
           "proc_cbs_code",
           "item_cbs_code",
           "value"
-        )
+        ) |>
+        whep_carry_access(primary_prod, draft_items)
     )
   }
 
@@ -1165,7 +1256,7 @@ build_supply_use <- function(example = FALSE) {
   d_codes <- draft_items[["live_anim_code"]][pos_wh]
   d_hours <- draft_items[["work_hours_day"]][pos_wh]
   lu_idx <- if (length(pos_wh) > 0L) {
-    which(primary_prod[["unit"]] == "LU")
+    which(primary_prod[["unit"]] == "LU" & !is.na(primary_prod[["value"]]))
   } else {
     integer()
   }
@@ -1217,7 +1308,8 @@ build_supply_use <- function(example = FALSE) {
           proc_cbs_code = "live_anim_code",
           "item_cbs_code",
           "value"
-        )
+        ) |>
+        whep_carry_access(primary_prod, husbandry_items, exclude_product_items)
     )
   }
 
@@ -1241,7 +1333,7 @@ build_supply_use <- function(example = FALSE) {
     ),
     nrow = length(keep)
   )
-  whep_carry_access(out, primary_prod, husbandry_items)
+  whep_carry_access(out, primary_prod, husbandry_items, exclude_product_items)
 }
 
 .build_slaughtering <- function(
@@ -1262,7 +1354,22 @@ build_supply_use <- function(example = FALSE) {
       is.null(cbs) ||
       !all(required_cbs %in% names(cbs))
   ) {
-    return(.empty_supply_use_rows())
+    out <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      proc_cbs_code = integer(),
+      item_cbs_code = integer(),
+      value = numeric(),
+      type = character(),
+      proc_group = character()
+    )
+    return(whep_carry_access(
+      out,
+      cbs,
+      primary_prod,
+      slaughter_items,
+      slaughter_product_items
+    ))
   }
 
   sl_by <- c("year", "polity_code", "live_anim_code", "item_cbs_code")
@@ -1418,7 +1525,13 @@ build_supply_use <- function(example = FALSE) {
     c(as.list(out), list(proc_group = rep.int("slaughtering", nrow(out)))),
     nrow = nrow(out)
   )
-  whep_carry_access(out, cbs, primary_prod)
+  whep_carry_access(
+    out,
+    cbs,
+    primary_prod,
+    slaughter_items,
+    slaughter_product_items
+  )
 }
 
 .build_processing <- function(coeffs) {

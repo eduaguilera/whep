@@ -57,6 +57,7 @@ diagnose_reused_iso3_partitions <- function(
   # nolint end
   pol_tbl <- .ri3_check_polities(polities)
   max_depth <- .ri3_check_max_depth(max_depth)
+  .ri3_check_crosswalk(crosswalk)
   wpp_tot <- if (is.null(wpp_population)) {
     NULL
   } else {
@@ -67,7 +68,12 @@ diagnose_reused_iso3_partitions <- function(
   iso3 <- .ri3_iso3_lookup(pol_tbl)
   census <- .ri3_code_reuse_table(edges, iso3)
   if (nrow(census) == 0L) {
-    return(.ri3_empty_diag(with_wpp = !is.null(wpp_tot)))
+    return(whep_carry_access(
+      .ri3_empty_diag(with_wpp = !is.null(wpp_tot)),
+      wpp_population,
+      polities,
+      crosswalk
+    ))
   }
   reused_nodes <- census$polity_code
   cw_info <- .ri3_crosswalk_dependents(
@@ -147,7 +153,7 @@ diagnose_reused_iso3_partitions <- function(
       wpp_tot
     )
   }
-  out
+  whep_carry_access(out, wpp_population, polities, crosswalk)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -272,7 +278,31 @@ diagnose_reused_iso3_partitions <- function(
     ),
     "polities"
   )
+  codes <- as.character(pol_tbl$polity_code)
+  if (anyNA(codes) || any(!nzchar(trimws(codes)))) {
+    cli::cli_abort(
+      "{.field polity_code} in {.arg polities} must not contain missing or blank values.",
+      class = "whep_reused_iso3_polities"
+    )
+  }
+  if (anyDuplicated(codes) > 0L) {
+    dups <- unique(codes[duplicated(codes)])
+    cli::cli_abort(
+      "{.arg polities} contains duplicate {.field polity_code} value{?s}: {.val {dups}}.",
+      class = "whep_reused_iso3_polities"
+    )
+  }
   pol_tbl
+}
+
+.ri3_check_crosswalk <- function(crosswalk) {
+  if (!is.null(crosswalk) && !is.data.frame(crosswalk)) {
+    cli::cli_abort(
+      "{.arg crosswalk} must be a data frame or {.code NULL}.",
+      class = "whep_reused_iso3_crosswalk"
+    )
+  }
+  invisible(crosswalk)
 }
 
 .ri3_check_max_depth <- function(max_depth) {
@@ -331,14 +361,25 @@ diagnose_reused_iso3_partitions <- function(
         class = "whep_bad_iso3_vocabulary"
       )
     }
-    return(sort(unique(.ri3_normalize_iso3(iso3_codes[!is.na(iso3_codes)]))))
+    clean <- iso3_codes[!is.na(iso3_codes) & nzchar(trimws(iso3_codes))]
+    if (length(clean) == 0L) {
+      cli::cli_abort(
+        "{.arg iso3_codes} must contain at least one non-missing, non-blank ISO3 code.",
+        class = "whep_bad_iso3_vocabulary"
+      )
+    }
+    return(sort(unique(.ri3_normalize_iso3(trimws(clean)))))
   }
   if (!is.null(wpp_tot)) {
     return(sort(unique(wpp_tot$iso3c)))
   }
-  max_end <- max(as.integer(pol_tbl$end_year), na.rm = TRUE)
-  live <- !is.na(pol_tbl$end_year) &
-    as.integer(pol_tbl$end_year) >= max_end &
+  end_yrs <- as.integer(pol_tbl$end_year)
+  if (!any(!is.na(end_yrs))) {
+    return(character(0))
+  }
+  max_end <- max(end_yrs, na.rm = TRUE)
+  live <- !is.na(end_yrs) &
+    end_yrs >= max_end &
     !is.na(pol_tbl$iso3_code)
   sort(unique(as.character(pol_tbl$iso3_code[live])))
 }
@@ -374,6 +415,7 @@ diagnose_reused_iso3_partitions <- function(
   if (is.null(crosswalk)) {
     return(list(period_codes = character(0), dependents = empty_deps))
   }
+  .ri3_check_crosswalk(crosswalk)
   periods <- .reporting_periods(crosswalk)
   period_codes <- unique(as.character(periods$polity_code))
   if (length(period_codes) == 0L) {

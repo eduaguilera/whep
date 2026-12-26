@@ -842,3 +842,651 @@ testthat::test_that("diagnose_spatialize_expansion preserves restricted provenan
   testthat::expect_null(attr(res, ".internal.selfref"))
   testthat::expect_true(attr(res, "summary")$mass_conserved)
 })
+
+# Offline mathematical invariants and edge cases -----------------------------
+
+testthat::test_that("expansion recovery is monotone in spare headroom and proportional across recipients", {
+  # Monotonicity: 900 ha in a 500-ha pattern cell (400 ha overflow) as spare
+  # capacity rises 0 -> 100 -> 250 -> 400 -> 600.
+  caps <- c(0, 100, 250, 400, 600)
+  diags <- lapply(caps, function(cb) {
+    fix <- .spe_test_single_crop_fixture(cap_b = cb, native = TRUE)
+    suppressMessages(whep::diagnose_spatialize_expansion(
+      fix$country_areas,
+      fix$crop_patterns,
+      fix$gridded_cropland,
+      fix$country_grid,
+      expansion_threshold = 5L
+    ))
+  })
+  over_exp <- vapply(diags, \(d) d$overflow_expanded_ha, numeric(1L))
+  rec <- vapply(diags, \(d) d$area_recovered_ha, numeric(1L))
+  rec_frac <- vapply(
+    diags,
+    \(d) attr(d, "summary")$recovery_fraction,
+    numeric(1L)
+  )
+  statuses <- vapply(diags, \(d) d$status, character(1L))
+  targets <- vapply(diags, \(d) d$target_ha, numeric(1L))
+
+  testthat::expect_true(all(targets == 900))
+  testthat::expect_equal(over_exp, c(400, 300, 150, 0, 0), tolerance = 1e-6)
+  testthat::expect_equal(rec, c(0, 100, 250, 400, 400), tolerance = 1e-6)
+  testthat::expect_true(all(diff(over_exp) <= 1e-9))
+  testthat::expect_true(all(diff(rec) >= -1e-9))
+  testthat::expect_equal(rec_frac, c(0, 0.25, 0.625, 1, 1), tolerance = 1e-6)
+  testthat::expect_identical(
+    statuses,
+    c(
+      "unrecoverable",
+      "partially_recovered",
+      "partially_recovered",
+      "fully_recovered",
+      "fully_recovered"
+    )
+  )
+
+  # Proportional headroom allocation across 3 recipient cells (100, 300, 600 ha
+  # headroom = 1000 total; 400 ha overflow -> 40, 120, 240 ha).
+  ca_p <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha,
+    2000L, "AAA-1990-2025", 15L,             900
+  )
+  cp_p <- tibble::tribble(
+    ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25, 50.25, 15L,             1
+  )
+  gc_p <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~cropland_ha,
+    0.25, 50.25, 2000L, 500,
+    0.75, 50.25, 2000L, 100,
+    1.25, 50.25, 2000L, 300,
+    1.75, 50.25, 2000L, 600
+  )
+  cg_p <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25, 50.25, "AAA-1990-2025", 1,
+    0.75, 50.25, "AAA-1990-2025", 1,
+    1.25, 50.25, "AAA-1990-2025", 1,
+    1.75, 50.25, "AAA-1990-2025", 1
+  )
+  out_p <- suppressMessages(whep::build_gridded_landuse(
+    ca_p,
+    cp_p,
+    gc_p,
+    cg_p,
+    config = list(expansion_threshold = 5L),
+    expansion_mode = "expand_after_threshold"
+  ))
+  out_p <- dplyr::arrange(out_p, .data$lon)
+  testthat::expect_equal(
+    out_p$rainfed_ha,
+    c(500, 40, 120, 240),
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(sum(out_p$rainfed_ha), 900, tolerance = 1e-9)
+  testthat::expect_true(all(out_p$rainfed_ha >= 0))
+})
+
+testthat::test_that("diagnose_spatialize_expansion satisfies accounting identities on dual-regime multicrop", {
+  # Two crops share ONE spare cell (0.75) in BOTH regimes -> tests irrigated
+  # recovery columns and proves n_expanded_cells_distinct < total_cells_added.
+  ca <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+    2000L, "AAA-1990-2025", 15L,             700,                250,
+    2000L, "AAA-1990-2025", 27L,             450,                150
+  )
+  cp <- tibble::tribble(
+    ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25, 50.25, 15L,             1,
+    0.25, 50.25, 27L,             1
+  )
+  gc <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+    0.25, 50.25, 2000L, 600,          200,
+    0.75, 50.25, 2000L, 800,          300
+  )
+  cg <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25, 50.25, "AAA-1990-2025", 1,
+    0.75, 50.25, "AAA-1990-2025", 1
+  )
+  diag <- suppressMessages(whep::diagnose_spatialize_expansion(
+    ca,
+    cp,
+    gc,
+    cg,
+    expansion_threshold = 5L
+  ))
+  sm <- attr(diag, "summary")
+
+  # Row-level algebraic identities.
+  testthat::expect_equal(
+    diag$overflow_none_ha,
+    diag$overflow_none_rf_ha + diag$overflow_none_ir_ha,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    diag$overflow_expanded_ha,
+    diag$overflow_expanded_rf_ha + diag$overflow_expanded_ir_ha,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    diag$area_recovered_rf_ha,
+    diag$overflow_none_rf_ha - diag$overflow_expanded_rf_ha,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    diag$area_recovered_ir_ha,
+    diag$overflow_none_ir_ha - diag$overflow_expanded_ir_ha,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    diag$area_recovered_ha,
+    diag$area_recovered_rf_ha + diag$area_recovered_ir_ha,
+    tolerance = 1e-9
+  )
+  testthat::expect_true(all(diag$overflow_none_ir_ha > 0))
+  testthat::expect_true(all(diag$area_recovered_ir_ha > 0))
+  testthat::expect_true(all(
+    diag$overflow_expanded_ha <= diag$overflow_none_ha + 1e-6
+  ))
+  testthat::expect_true(all(
+    diag$area_expanded_cells_ha <= diag$area_relocated_ha + 1e-6
+  ))
+  testthat::expect_true(all(diag$area_relocated_ha <= diag$target_ha + 1e-6))
+
+  # Summary-level conservation and distinct expanded cell count.
+  testthat::expect_equal(sm$total_harvested_ha, sum(diag$target_ha))
+  testthat::expect_equal(sm$total_overflow_none_ha, sum(diag$overflow_none_ha))
+  testthat::expect_equal(
+    sm$total_overflow_none_ir_ha,
+    sum(diag$overflow_none_ir_ha)
+  )
+  testthat::expect_equal(
+    sm$total_area_recovered_ir_ha,
+    sum(diag$area_recovered_ir_ha)
+  )
+  testthat::expect_identical(sm$total_cells_added, 2L)
+  testthat::expect_identical(sm$n_expanded_cells_distinct, 1L)
+  testthat::expect_lt(sm$n_expanded_cells_distinct, sm$total_cells_added)
+  testthat::expect_equal(
+    sm$n_pairs_total,
+    sum(diag$status == "no_overflow") +
+      sm$n_pairs_fully_recovered +
+      sm$n_pairs_partially_recovered +
+      sm$n_pairs_unrecoverable
+  )
+  testthat::expect_true(sm$mass_conserved)
+})
+
+testthat::test_that(".spe_expand_country is idempotent, handles zero-cap evacuation, NA values, and existing recipient rows", {
+  # 1. Idempotency: full recovery and partial recovery both yield moved = FALSE
+  # on a second pass with zero area drift.
+  for (cap_b in c(500, 200)) {
+    work <- data.table::data.table(
+      polity_code = "AAA-1990-2025",
+      lon = 0.25,
+      lat = 50.25,
+      item_prod_code = 15L,
+      rainfed_ha = 900,
+      irrigated_ha = 0,
+      rf_capacity = 500,
+      ir_capacity = 0,
+      method_weight_rainfed = "pattern",
+      method_weight_irrigated = "no_land",
+      method_irrigation = "observed"
+    )
+    cap <- data.table::data.table(
+      polity_code = "AAA-1990-2025",
+      lon = c(0.25, 0.75),
+      lat = 50.25,
+      rf_capacity = c(500, cap_b),
+      ir_capacity = c(0, 0)
+    )
+    opts <- list(alloc_cols = c("polity_code", "item_prod_code"))
+    pass1 <- whep:::.spe_expand_country(data.table::copy(work), cap, opts)
+    testthat::expect_true(pass1$moved)
+    testthat::expect_equal(sum(pass1$work$rainfed_ha), 900, tolerance = 1e-9)
+    # No temporary .spe_* columns leak into returned work.
+    testthat::expect_false(any(grepl("^\\.spe_", names(pass1$work))))
+    # method_irrigation propagates onto newly added row.
+    testthat::expect_identical(
+      pass1$work$method_irrigation[pass1$work$lon == 0.75],
+      "observed"
+    )
+
+    pass2 <- whep:::.spe_expand_country(
+      data.table::copy(pass1$work),
+      cap,
+      opts
+    )
+    testthat::expect_false(pass2$moved)
+    testthat::expect_identical(pass2$work, pass1$work)
+  }
+
+  # 2. Zero-capacity source cell evacuates 100% into spare cell.
+  work_zero_cap <- data.table::data.table(
+    polity_code = "AAA-1990-2025",
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    rainfed_ha = 300,
+    irrigated_ha = 0,
+    rf_capacity = 0,
+    ir_capacity = 0
+  )
+  cap_evac <- tibble::tibble(
+    polity_code = "AAA-1990-2025",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    rf_capacity = c(0, 500),
+    ir_capacity = c(0, 0)
+  )
+  # Also exercises tibble -> data.table coercion for capacity_country.
+  res_evac <- whep:::.spe_expand_country(
+    data.table::copy(work_zero_cap),
+    cap_evac,
+    list(alloc_cols = c("polity_code", "item_prod_code"))
+  )
+  testthat::expect_true(res_evac$moved)
+  testthat::expect_equal(
+    res_evac$work$rainfed_ha[res_evac$work$lon == 0.25],
+    0,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    res_evac$work$rainfed_ha[res_evac$work$lon == 0.75],
+    300,
+    tolerance = 1e-9
+  )
+
+  # 3. capacity_country = NULL + existing recipient row (flips no_land ->
+  # capacity_expansion while keeping pattern unchanged) + NA area + NA cap cell.
+  work_mix <- data.table::data.table(
+    polity_code = "AAA-1990-2025",
+    lon = c(0.25, 0.75, 1.25),
+    lat = 50.25,
+    item_prod_code = c(15L, 15L, 27L),
+    rainfed_ha = c(700, 0, NA_real_),
+    irrigated_ha = c(0, 50, 0),
+    rf_capacity = c(500, 400, NA_real_),
+    ir_capacity = c(0, 100, NA_real_),
+    method_weight_rainfed = c("pattern", "no_land", "pattern"),
+    method_weight_irrigated = c("no_land", "pattern", "no_land")
+  )
+  res_null <- whep:::.spe_expand_country(
+    data.table::copy(work_mix),
+    capacity_country = NULL,
+    opts = list(alloc_cols = c("polity_code", "item_prod_code"))
+  )
+  testthat::expect_true(res_null$moved)
+  testthat::expect_equal(nrow(res_null$work), 3L)
+  testthat::expect_equal(
+    res_null$work$rainfed_ha[res_null$work$lon == 0.25],
+    500,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    res_null$work$rainfed_ha[res_null$work$lon == 0.75],
+    200,
+    tolerance = 1e-9
+  )
+  testthat::expect_identical(
+    res_null$work$method_weight_rainfed[res_null$work$lon == 0.75],
+    "capacity_expansion"
+  )
+  testthat::expect_identical(
+    res_null$work$method_weight_rainfed[res_null$work$lon == 0.25],
+    "pattern"
+  )
+
+  # 4. Missing-cell branch in .spe_build_cap_cells(): work row absent from cap.
+  cap_partial <- data.table::data.table(
+    polity_code = "AAA-1990-2025",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    rf_capacity = c(500, 400),
+    ir_capacity = c(0, 100)
+  )
+  res_part <- whep:::.spe_expand_country(
+    data.table::copy(work_mix),
+    capacity_country = cap_partial,
+    opts = list(alloc_cols = c("polity_code", "item_prod_code"))
+  )
+  testthat::expect_true(res_part$moved)
+  testthat::expect_equal(
+    sum(res_part$work$rainfed_ha, na.rm = TRUE),
+    700,
+    tolerance = 1e-9
+  )
+})
+
+testthat::test_that("expansion private helpers handle 0-row inputs, status boundaries, config guards, and provenance", {
+  # Mode and threshold default resolution.
+  testthat::expect_identical(whep:::.spe_resolve_mode(NULL), "none")
+  testthat::expect_identical(whep:::.spe_resolve_threshold(NULL), 100L)
+  testthat::expect_identical(whep:::.spe_default_threshold(), 100L)
+
+  # 0-row .spe_expand_country(), .spe_merge_expansion(), .spe_diag_breach_item().
+  empty_w <- data.table::data.table(
+    polity_code = character(),
+    lon = numeric(),
+    lat = numeric(),
+    item_prod_code = integer(),
+    rainfed_ha = numeric(),
+    irrigated_ha = numeric(),
+    rf_capacity = numeric(),
+    ir_capacity = numeric()
+  )
+  res0 <- whep:::.spe_expand_country(
+    data.table::copy(empty_w),
+    capacity_country = NULL,
+    opts = list(alloc_cols = c("polity_code", "item_prod_code"))
+  )
+  testthat::expect_false(res0$moved)
+  testthat::expect_identical(nrow(res0$work), 0L)
+
+  testthat::expect_null(
+    whep:::.spe_diag_breach_item(
+      NULL,
+      c("year", "polity_code", "item_prod_code"),
+      "none"
+    )
+  )
+  testthat::expect_null(
+    whep:::.spe_diag_breach_item(
+      tibble::tibble(year = 2000L, polity_code = "A", item_prod_code = 15L),
+      c("year", "polity_code", "item_prod_code"),
+      "none"
+    )
+  )
+  testthat::expect_null(
+    whep:::.spe_diag_breach_item(
+      tibble::tibble(
+        year = 2000L,
+        polity_code = "A",
+        item_prod_code = 15L,
+        rf_over = 10,
+        ir_over = 0,
+        in_force = FALSE
+      ),
+      c("year", "polity_code", "item_prod_code"),
+      "none"
+    )
+  )
+
+  # 0-row diagnostic cell stats, combine, and summary.
+  alloc0 <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    lon = numeric(),
+    lat = numeric(),
+    item_prod_code = integer(),
+    rainfed_ha = numeric(),
+    irrigated_ha = numeric()
+  )
+  grp <- c("year", "polity_code", "item_prod_code")
+  cs0 <- whep:::.spe_diag_cell_stats(
+    alloc0,
+    alloc0,
+    grp,
+    c("polity_code", "lon", "lat")
+  )
+  comb0 <- whep:::.spe_diag_combine(cs0$by_item, NULL, NULL, grp)
+  sm0 <- whep:::.spe_diag_summary(comb0, "polity_code", 10L, 0L, 0)
+  testthat::expect_identical(nrow(comb0), 0L)
+  testthat::expect_null(attr(comb0, ".internal.selfref"))
+  testthat::expect_identical(sm0$n_pairs_total, 0L)
+  testthat::expect_true(is.na(sm0$recovery_fraction))
+  testthat::expect_true(sm0$mass_conserved)
+
+  # .spe_diag_status() exact tolerance boundaries (tol = 1e-4).
+  st <- whep:::.spe_diag_status(
+    over_none = c(0, 1e-4, 2e-4, 10, 10),
+    over_exp = c(0, 1e-4, 1e-4, 5, 10),
+    recovered = c(0, 0, 1e-4, 5, 1e-4)
+  )
+  testthat::expect_identical(
+    st,
+    c(
+      "no_overflow",
+      "no_overflow",
+      "fully_recovered",
+      "partially_recovered",
+      "unrecoverable"
+    )
+  )
+
+  # Non-list, unnamed list, and config$expansion_threshold abort cleanly.
+  fix <- .spe_test_single_crop_fixture(cap_b = 500, native = TRUE)
+  for (bad_cfg in list("bad", 42L, list(5L), list(expansion_threshold = 5L))) {
+    testthat::expect_error(
+      whep::diagnose_spatialize_expansion(
+        fix$country_areas,
+        fix$crop_patterns,
+        fix$gridded_cropland,
+        fix$country_grid,
+        config = bad_cfg
+      ),
+      class = "whep_spe_invalid_config"
+    )
+  }
+
+  # Restricted provenance propagates from EVERY one of the 4 table arguments.
+  for (arg_nm in c(
+    "country_areas",
+    "crop_patterns",
+    "gridded_cropland",
+    "country_grid"
+  )) {
+    f_r <- fix
+    for (nm in names(f_r)) {
+      f_r[[nm]] <- whep::whep_carry_access(
+        dplyr::mutate(f_r[[nm]], data_access = "public")
+      )
+      f_r[[nm]]$data_access <- NULL
+    }
+    f_r[[arg_nm]] <- whep::whep_carry_access(
+      dplyr::mutate(f_r[[arg_nm]], data_access = "restricted")
+    )
+    f_r[[arg_nm]]$data_access <- NULL
+    d_r <- suppressMessages(whep::diagnose_spatialize_expansion(
+      f_r$country_areas,
+      f_r$crop_patterns,
+      f_r$gridded_cropland,
+      f_r$country_grid,
+      expansion_threshold = 5L
+    ))
+    testthat::expect_identical(whep::whep_data_access(d_r), "restricted")
+    testthat::expect_null(attr(d_r, ".internal.selfref"))
+  }
+})
+
+testthat::test_that(".spe_resolve_threshold rejects whole doubles exceeding integer max (E1)", {
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.spe_resolve_threshold(3e9),
+      class = "whep_spe_invalid_threshold"
+    )
+  )
+  testthat::expect_identical(
+    whep:::.spe_resolve_threshold(as.double(.Machine$integer.max)),
+    .Machine$integer.max
+  )
+})
+
+testthat::test_that("diagnose_spatialize_expansion rejects data.frame and partially unnamed config (E2)", {
+  fix <- .spe_test_single_crop_fixture(cap_b = 500, native = TRUE)
+  bad_cfgs <- list(
+    tibble::tibble(max_iterations = 5L),
+    data.frame(max_iterations = 5L),
+    list(max_iterations = 5L, 99L),
+    stats::setNames(list(5L, 10L), c("max_iterations", NA_character_))
+  )
+  for (bad_cfg in bad_cfgs) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_spatialize_expansion(
+          fix$country_areas,
+          fix$crop_patterns,
+          fix$gridded_cropland,
+          fix$country_grid,
+          config = bad_cfg
+        ),
+        class = "whep_spe_invalid_config"
+      )
+    )
+  }
+})
+
+testthat::test_that("diagnose_spatialize_expansion returns typed 0-row diagnostic on empty country_areas (E3)", {
+  fix_pol <- .spe_test_single_crop_fixture(cap_b = 500, native = TRUE)
+  ca0 <- fix_pol$country_areas[0L, ]
+  diag0 <- whep::diagnose_spatialize_expansion(
+    ca0,
+    fix_pol$crop_patterns,
+    fix_pol$gridded_cropland,
+    fix_pol$country_grid,
+    expansion_threshold = 5L
+  )
+  testthat::expect_s3_class(diag0, "tbl_df")
+  testthat::expect_identical(nrow(diag0), 0L)
+  testthat::expect_null(attr(diag0, ".internal.selfref"))
+  testthat::expect_true("polity_code" %in% names(diag0))
+  testthat::expect_type(diag0$year, "integer")
+  testthat::expect_type(diag0$polity_code, "character")
+  testthat::expect_type(diag0$item_prod_code, "integer")
+  testthat::expect_type(diag0$status, "character")
+  sm0 <- attr(diag0, "summary")
+  testthat::expect_identical(sm0$n_pairs_total, 0L)
+  testthat::expect_true(sm0$mass_conserved)
+  testthat::expect_true(is.na(sm0$recovery_fraction))
+
+  # Helper preserves area_code schema for legacy empty diagnostics.
+  diag0_a <- whep:::.spe_empty_diag("area_code")
+  testthat::expect_identical(nrow(diag0_a), 0L)
+  testthat::expect_true("area_code" %in% names(diag0_a))
+  testthat::expect_type(diag0_a$area_code, "integer")
+})
+
+testthat::test_that(".spe_expand_country keeps harvested areas non-negative under negative capacity (E4)", {
+  w_rf <- data.table::data.table(
+    polity_code = "A",
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    rainfed_ha = 100,
+    irrigated_ha = 0,
+    rf_capacity = -50,
+    ir_capacity = 0
+  )
+  cap_rf <- data.table::data.table(
+    polity_code = "A",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    rf_capacity = c(-50, 200),
+    ir_capacity = c(0, 0)
+  )
+  w_rf_orig <- data.table::copy(w_rf)
+  res_rf <- whep:::.spe_expand_country(
+    w_rf,
+    cap_rf,
+    list(alloc_cols = c("polity_code", "item_prod_code"))
+  )
+  testthat::expect_true(res_rf$moved)
+  testthat::expect_true(all(res_rf$work$rainfed_ha >= 0))
+  testthat::expect_equal(sum(res_rf$work$rainfed_ha), 100)
+  testthat::expect_equal(res_rf$work$rainfed_ha[res_rf$work$lon == 0.25], 0)
+  testthat::expect_equal(res_rf$work$rainfed_ha[res_rf$work$lon == 0.75], 100)
+  # Caller data.table is not mutated in-place.
+  testthat::expect_identical(w_rf, w_rf_orig)
+
+  # Same invariant on irrigated regime with negative ir_capacity.
+  w_ir <- data.table::data.table(
+    polity_code = "A",
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    rainfed_ha = 0,
+    irrigated_ha = 80,
+    rf_capacity = 0,
+    ir_capacity = -30
+  )
+  cap_ir <- data.table::data.table(
+    polity_code = "A",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    rf_capacity = c(0, 0),
+    ir_capacity = c(-30, 150)
+  )
+  res_ir <- whep:::.spe_expand_country(
+    w_ir,
+    cap_ir,
+    list(alloc_cols = c("polity_code", "item_prod_code"))
+  )
+  testthat::expect_true(all(res_ir$work$irrigated_ha >= 0))
+  testthat::expect_equal(sum(res_ir$work$irrigated_ha), 80)
+})
+
+testthat::test_that("diagnose_spatialize_expansion carries restricted provenance from config tables (E5)", {
+  fix <- .spe_test_single_crop_fixture(cap_b = 500, native = TRUE)
+  mc_r <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~mc_rainfed, ~mc_irrigated, ~data_access,
+    0.25,  50.25, 2000L, 1.0,         1.0,           "restricted",
+    0.75,  50.25, 2000L, 1.0,         1.0,           "restricted"
+  ) |>
+    whep::whep_carry_access()
+  mc_r$data_access <- NULL
+
+  d_cfg <- suppressMessages(whep::diagnose_spatialize_expansion(
+    fix$country_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(multicropping = mc_r),
+    expansion_threshold = 5L
+  ))
+  testthat::expect_identical(whep::whep_data_access(d_cfg), "restricted")
+
+  # Also carries restricted provenance from config on 0-row country_areas.
+  d_cfg0 <- whep::diagnose_spatialize_expansion(
+    fix$country_areas[0L, ],
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(multicropping = mc_r),
+    expansion_threshold = 5L
+  )
+  testthat::expect_identical(whep::whep_data_access(d_cfg0), "restricted")
+})
+
+testthat::test_that(".spe_merge_expansion keys method_irrigation on level_polity_code in unit-keyed expansion (E6)", {
+  w <- data.table::data.table(
+    polity_code = "JPN-1952-2025",
+    level_polity_code = c("U1", "U2"),
+    lon = c(0.25, 1.25),
+    lat = 35.25,
+    item_prod_code = c(15L, 15L),
+    rainfed_ha = c(100, 800),
+    irrigated_ha = c(0, 0),
+    rf_capacity = c(500, 500),
+    ir_capacity = c(0, 0),
+    method_irrigation = c("observed", "imputed")
+  )
+  cap <- data.table::data.table(
+    polity_code = "JPN-1952-2025",
+    level_polity_code = c("U1", "U2", "U2"),
+    lon = c(0.25, 1.25, 1.75),
+    lat = 35.25,
+    rf_capacity = c(500, 500, 400),
+    ir_capacity = c(0, 0, 0)
+  )
+  res <- whep:::.spe_expand_country(
+    w,
+    cap,
+    list(alloc_cols = c("polity_code", "level_polity_code", "item_prod_code"))
+  )$work
+  testthat::expect_identical(res$method_irrigation[res$lon == 1.75], "imputed")
+  testthat::expect_identical(res$method_irrigation[res$lon == 0.25], "observed")
+})

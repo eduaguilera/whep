@@ -45,10 +45,12 @@
 # quoted ("To many inputs"), so the chunks are symlinked into a work directory
 # before use -- the WHEP archive path has spaces in it.
 
-suppressPackageStartupMessages({
-  devtools::load_all(".", quiet = TRUE)
-  library(dplyr)
-})
+if (sys.nframe() == 0L) {
+  suppressPackageStartupMessages({
+    devtools::load_all(".", quiet = TRUE)
+    library(dplyr)
+  })
+}
 
 WIND_PIN <- "lpjml-wind-isimip-1901-2019" # nolint: object_name_linter.
 
@@ -191,7 +193,7 @@ audit_chunk <- function(chunk, pin_local, work) {
 
   expected <- 12L * (chunk$last_year - chunk$first_year + 1L)
   got <- c(nc_steps(monthly), nc_steps(slice))
-  if (!all(got == expected)) {
+  if (!isTRUE(all(got == expected))) {
     return(dplyr::mutate(
       base,
       steps = got[[1L]],
@@ -289,8 +291,13 @@ discover_3a_chunks <- function(dir) {
     dplyr::mutate(
       preference = dplyr::if_else(.data$kind == "monthly", 1L, 2L)
     ) |>
-    dplyr::slice_min(.data$preference, n = 1L, by = "first_year") |>
-    dplyr::arrange(.data$first_year) |>
+    dplyr::slice_min(
+      .data$preference,
+      n = 1L,
+      by = c("first_year", "last_year"),
+      with_ties = FALSE
+    ) |>
+    dplyr::arrange(.data$first_year, .data$last_year) |>
     dplyr::select(-"preference")
 }
 
@@ -391,7 +398,11 @@ report_release_difference <- function(table, dir) {
     return(invisible(NULL))
   }
   worst <- measured[which.max(measured$max_abs_diff), ]
-  ratio <- worst$max_abs_diff / worst$annual_max_abs
+  ratio <- if (is.finite(worst$annual_max_abs) && worst$annual_max_abs > 0) {
+    worst$max_abs_diff / worst$annual_max_abs
+  } else {
+    NA_real_
+  }
   cli::cli_alert_info(
     "{worst$chunk}: the worst single cell-month moves
      {round(worst$max_abs_diff, 3)}, the worst cell ANNUAL mean
@@ -424,18 +435,38 @@ run_cdo <- function(args) {
   invisible(TRUE)
 }
 
+.parse_cdo_num <- function(out, cmd_label) {
+  status <- attr(out, "status")
+  if (!is.null(status) && !identical(as.integer(status), 0L)) {
+    cli::cli_abort("cdo command failed ({cmd_label}), status {status}.")
+  }
+  lines <- trimws(out)
+  lines <- lines[nzchar(lines)]
+  if (length(lines) == 0L) {
+    cli::cli_abort("cdo produced empty output ({cmd_label}).")
+  }
+  val <- suppressWarnings(as.numeric(lines[[length(lines)]]))
+  if (!is.finite(val)) {
+    cli::cli_abort(
+      "cdo produced non-numeric output ({cmd_label}): {.val {lines[[length(lines)]]}}."
+    )
+  }
+  val
+}
+
 cdo_scalar <- function(args) {
-  out <- system2("cdo", args, stdout = TRUE, stderr = FALSE)
-  as.numeric(trimws(out[[length(out)]]))
+  out <- suppressWarnings(system2("cdo", args, stdout = TRUE, stderr = FALSE))
+  .parse_cdo_num(out, paste("cdo", paste(args, collapse = " ")))
 }
 
 nc_steps <- function(path) {
-  as.integer(trimws(system2(
+  out <- suppressWarnings(system2(
     "cdo",
     c("-s", "ntime", path),
     stdout = TRUE,
     stderr = FALSE
-  )[[1L]]))
+  ))
+  as.integer(.parse_cdo_num(out, paste("cdo -s ntime", path)))
 }
 
 # A symlink, not a copy: these are 1.5-2.7 GB each.
@@ -481,4 +512,6 @@ report <- function(table, dir) {
   invisible(NULL)
 }
 
-main()
+if (sys.nframe() == 0L) {
+  main()
+}

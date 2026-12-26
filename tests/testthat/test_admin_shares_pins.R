@@ -2096,3 +2096,463 @@ test_that("admin pin validation preserves restricted provenance and canonical id
     class = "whep_error_admin_pin_measure"
   )
 })
+
+# --- Deep invariant audit & mechanical regression guards ---------------------
+
+test_that("example argument rejects non-boolean inputs cleanly", {
+  bad_vals <- list(NA, NULL, logical(0), c(TRUE, FALSE), "yes", 1)
+
+  purrr::walk(bad_vals, function(bad) {
+    expect_error(
+      whep::read_admin_family(example = bad),
+      class = "rlang_error",
+      regexp = "example"
+    )
+    expect_error(
+      whep::read_admin_shares(example = bad),
+      class = "rlang_error",
+      regexp = "example"
+    )
+  })
+})
+
+test_that("non-data.frame inputs and malformed manifests abort cleanly", {
+  local_admin_board(
+    pins = list("admin-stats-japan" = "not_a_df"),
+    registered = "admin-stats-japan"
+  )
+  expect_error(
+    whep::read_admin_family("admin-stats-japan"),
+    class = "rlang_error",
+    regexp = "data frame"
+  )
+
+  local_admin_shares_board(rows = "not_a_df")
+  expect_error(
+    whep::read_admin_shares(),
+    class = "rlang_error",
+    regexp = "data frame"
+  )
+
+  expect_error(
+    whep:::.admin_family_check(list(a = 1), "admin-stats-japan"),
+    class = "rlang_error",
+    regexp = "data frame"
+  )
+  expect_error(
+    whep:::.admin_shares_check_pin(list(a = 1)),
+    class = "rlang_error",
+    regexp = "data frame"
+  )
+  expect_error(
+    whep:::.admin_shares_excluded(NULL),
+    class = "rlang_error",
+    regexp = "data frame"
+  )
+  expect_error(
+    whep:::.admin_shares_consented("bad"),
+    class = "rlang_error",
+    regexp = "manifest"
+  )
+  expect_no_warning(
+    expect_error(
+      whep:::.admin_shares_consented(tibble::tibble(x = 1)),
+      class = "rlang_error",
+      regexp = "alias"
+    )
+  )
+})
+
+test_that("data.table inputs strip internal attributes without mutating caller", {
+  dt_fam <- data.table::as.data.table(admin_value_pin("admin-stats-japan"))
+  data.table::setkey(dt_fam, source_native_unit_id)
+  data.table::setindex(dt_fam, year)
+  fam_cols_before <- names(dt_fam)
+  fam_key_before <- data.table::key(dt_fam)
+
+  local_admin_board(
+    pins = list("admin-stats-japan" = dt_fam),
+    registered = "admin-stats-japan"
+  )
+  out_fam <- whep::read_admin_family("admin-stats-japan")[["admin-stats-japan"]]
+  expect_s3_class(out_fam, "tbl_df")
+  expect_false(data.table::is.data.table(out_fam))
+  expect_null(attr(out_fam, ".internal.selfref", exact = TRUE))
+  expect_null(attr(out_fam, "sorted", exact = TRUE))
+  expect_null(attr(out_fam, "index", exact = TRUE))
+  expect_identical(names(dt_fam), fam_cols_before)
+  expect_identical(data.table::key(dt_fam), fam_key_before)
+
+  chk_fam <- whep:::.admin_family_check(dt_fam, "admin-stats-japan")
+  expect_s3_class(chk_fam, "tbl_df")
+  expect_false(data.table::is.data.table(chk_fam))
+  expect_null(attr(chk_fam, ".internal.selfref", exact = TRUE))
+  expect_null(attr(chk_fam, "sorted", exact = TRUE))
+  expect_null(attr(chk_fam, "index", exact = TRUE))
+
+  dt_sh <- data.table::as.data.table(admin_shares_pin_rows())
+  data.table::setkey(dt_sh, source_native_id)
+  data.table::setindex(dt_sh, year)
+  sh_cols_before <- names(dt_sh)
+  sh_key_before <- data.table::key(dt_sh)
+
+  local_admin_shares_board(rows = dt_sh)
+  out_sh <- whep::read_admin_shares()$shares
+  expect_s3_class(out_sh, "tbl_df")
+  expect_false(data.table::is.data.table(out_sh))
+  expect_null(attr(out_sh, ".internal.selfref", exact = TRUE))
+  expect_null(attr(out_sh, "sorted", exact = TRUE))
+  expect_null(attr(out_sh, "index", exact = TRUE))
+  expect_identical(names(dt_sh), sh_cols_before)
+  expect_identical(data.table::key(dt_sh), sh_key_before)
+
+  chk_sh <- whep:::.admin_shares_check_pin(dt_sh)
+  expect_s3_class(chk_sh, "tbl_df")
+  expect_false(data.table::is.data.table(chk_sh))
+  expect_null(attr(chk_sh, ".internal.selfref", exact = TRUE))
+  expect_null(attr(chk_sh, "sorted", exact = TRUE))
+  expect_null(attr(chk_sh, "index", exact = TRUE))
+  expect_identical(names(dt_sh), sh_cols_before)
+
+  res_dt <- whep:::.mark_restricted_derived(data.table::copy(dt_sh))
+  chk_res_dt <- whep:::.admin_shares_check_pin(res_dt)
+  expect_s3_class(chk_res_dt, "tbl_df")
+  expect_false(data.table::is.data.table(chk_res_dt))
+  expect_null(attr(chk_res_dt, ".internal.selfref", exact = TRUE))
+  expect_null(attr(chk_res_dt, "sorted", exact = TRUE))
+  expect_identical(whep::whep_data_access(chk_res_dt), "restricted")
+})
+
+test_that("restricted provenance survives 0-row shares and excluded reports", {
+  empty_res <- whep:::.mark_restricted_derived(whep::admin_shares_prototype())
+  local_admin_shares_board(rows = empty_res)
+  out_empty <- whep::read_admin_shares()
+
+  expect_equal(nrow(out_empty$shares), 0L)
+  expect_equal(out_empty$not_shipped, "admin-shares")
+  expect_identical(whep::whep_data_access(out_empty$shares), "restricted")
+  expect_identical(whep::whep_data_access(out_empty$excluded), "restricted")
+  expect_identical(whep::whep_data_access(out_empty), "restricted")
+
+  res_rows <- whep:::.mark_restricted_derived(admin_shares_pin_rows())
+  local_admin_shares_board(rows = res_rows)
+  out_full <- whep::read_admin_shares()
+
+  expect_identical(whep::whep_data_access(out_full$shares), "restricted")
+  expect_identical(whep::whep_data_access(out_full$excluded), "restricted")
+
+  res_manifest <- whep:::.mark_restricted_derived(
+    whep:::.admin_shares_manifest()
+  )
+  excl_from_man <- whep:::.admin_shares_excluded(
+    admin_shares_pin_rows(),
+    manifest = res_manifest
+  )
+  expect_identical(whep::whep_data_access(excl_from_man), "restricted")
+
+  pub_excl <- whep:::.admin_shares_excluded(admin_shares_pin_rows())
+  expect_identical(whep::whep_data_access(pub_excl), "unknown")
+})
+
+test_that("identity check catches one-sided NA, missing cols, and factors", {
+  rows <- admin_shares_pin_rows()
+
+  na_sid <- rows
+  na_sid$source_id[1L] <- NA_character_
+  expect_error(
+    whep:::.admin_shares_check_identity(na_sid),
+    class = "whep_error_admin_pin_identity"
+  )
+
+  na_src <- rows
+  na_src$source[1L] <- NA_character_
+  expect_error(
+    whep:::.admin_shares_check_identity(na_src),
+    class = "whep_error_admin_pin_identity"
+  )
+
+  no_src <- rows
+  no_src$source <- NULL
+  expect_no_warning(
+    expect_error(
+      whep:::.admin_shares_check_identity(no_src),
+      class = "whep_error_admin_pin_identity"
+    )
+  )
+
+  no_sid <- rows
+  no_sid$source_id <- NULL
+  expect_no_warning(
+    expect_error(
+      whep:::.admin_shares_check_identity(no_sid),
+      class = "whep_error_admin_pin_identity"
+    )
+  )
+
+  both_na <- rows
+  both_na$source[1L] <- NA_character_
+  both_na$source_id[1L] <- NA_character_
+  expect_no_error(whep:::.admin_shares_check_identity(both_na))
+
+  fac_same <- rows[1:2, ]
+  fac_same$source <- factor(
+    fac_same$source,
+    levels = c("admin-stats-japan", "other_a")
+  )
+  fac_same$source_id <- factor(
+    fac_same$source_id,
+    levels = c("other_b", "admin-stats-japan")
+  )
+  expect_no_error(whep:::.admin_shares_check_identity(fac_same))
+
+  fac_diff <- rows[1:2, ]
+  fac_diff$source <- factor(fac_diff$source, levels = "admin-stats-japan")
+  fac_diff$source_id <- factor(
+    rep("admin-stats-latam", 2L),
+    levels = "admin-stats-latam"
+  )
+  expect_error(
+    whep:::.admin_shares_check_identity(fac_diff),
+    class = "whep_error_admin_pin_identity"
+  )
+})
+
+test_that("family checks canonicalize alias and reject invalid scalar alias", {
+  latam <- admin_share_pin()
+  latam_val <- latam
+  latam_val$value <- c(10, 20, 30, 40, 50, 60)
+
+  expect_error(
+    whep:::.admin_family_check_consent(latam_val, "ADMIN-STATS-LATAM"),
+    class = "whep_error_admin_pin_consent_value"
+  )
+  expect_error(
+    whep:::.admin_family_check_consent(latam_val, " admin-stats-latam "),
+    class = "whep_error_admin_pin_consent_value"
+  )
+  expect_no_error(
+    whep:::.admin_family_check_source(latam, "ADMIN-STATS-LATAM")
+  )
+  expect_no_error(
+    whep:::.admin_family_check_source(latam, " admin-stats-latam ")
+  )
+
+  bad_aliases <- list(
+    character(0),
+    NA_character_,
+    c("admin-stats-japan", "admin-stats-latam"),
+    1L
+  )
+  purrr::walk(bad_aliases, function(bad) {
+    expect_error(
+      whep:::.admin_family_shape(bad),
+      class = "whep_error_admin_unknown_source"
+    )
+    expect_error(
+      whep:::.admin_family_check_source(latam, bad),
+      class = "whep_error_admin_unknown_source"
+    )
+    expect_error(
+      whep:::.admin_family_check(latam, bad),
+      class = "whep_error_admin_unknown_source"
+    )
+  })
+
+  list_src <- latam[1:2, ]
+  list_src$source <- list("admin-stats-latam", "admin-stats-latam")
+  expect_error(
+    whep:::.admin_family_check_source(list_src, "admin-stats-latam"),
+    class = "whep_error_admin_family_source"
+  )
+})
+
+test_that("family checks refuse duplicate column names smuggling extra data", {
+  latam_dup <- admin_share_pin()
+  latam_dup$extra_tmp <- c(79000, 9100, 8900, 1800, 900, 500)
+  names(latam_dup)[ncol(latam_dup)] <- "share"
+
+  expect_error(
+    whep:::.admin_family_check(latam_dup, "admin-stats-latam"),
+    class = "whep_error_admin_pin_columns"
+  )
+  local_admin_board(
+    pins = list("admin-stats-latam" = latam_dup),
+    registered = "admin-stats-latam"
+  )
+  expect_error(
+    whep::read_admin_family("admin-stats-latam"),
+    class = "whep_error_admin_pin_columns"
+  )
+
+  jpn_dup_src <- admin_value_pin("admin-stats-japan")
+  jpn_dup_src$extra_tmp <- "admin-stats-latam"
+  names(jpn_dup_src)[ncol(jpn_dup_src)] <- "source"
+  expect_error(
+    whep:::.admin_family_check(jpn_dup_src, "admin-stats-japan"),
+    class = "whep_error_admin_pin_columns"
+  )
+
+  latam_both <- latam_dup
+  latam_both$value <- c(1, 2, 3, 4, 5, 6)
+  expect_error(
+    whep:::.admin_family_check(latam_both, "admin-stats-latam"),
+    class = "whep_error_admin_pin_consent_value"
+  )
+})
+
+test_that("family bounds reject 0-row non-numeric, missing, and matrix measures", {
+  latam_0_chr <- admin_share_pin()[0L, ]
+  latam_0_chr$share <- character(0)
+  expect_error(
+    whep:::.admin_family_check(latam_0_chr, "admin-stats-latam"),
+    class = "whep_error_admin_pin_measure_bounds"
+  )
+
+  jpn_0_lgl <- admin_value_pin("admin-stats-japan")[0L, ]
+  jpn_0_lgl$value <- logical(0)
+  expect_error(
+    whep:::.admin_family_check(jpn_0_lgl, "admin-stats-japan"),
+    class = "whep_error_admin_pin_measure_bounds"
+  )
+
+  latam_0_ok <- admin_share_pin()[0L, ]
+  expect_equal(
+    nrow(whep:::.admin_family_check(latam_0_ok, "admin-stats-latam")),
+    0L
+  )
+
+  latam_noshare <- admin_share_pin()
+  latam_noshare$share <- NULL
+  expect_error(
+    whep:::.admin_family_check_bounds(latam_noshare, "admin-stats-latam"),
+    class = "whep_error_admin_pin_measure_bounds"
+  )
+
+  latam_mat <- admin_share_pin()[1:2, ]
+  latam_mat$share <- matrix(c(0.5, 0.5, 0.2, 0.8), nrow = 2L)
+  expect_error(
+    whep:::.admin_family_check_bounds(latam_mat, "admin-stats-latam"),
+    class = "whep_error_admin_pin_measure_bounds"
+  )
+})
+
+test_that("direct-call shares gates handle source_id, missing cols, NaN, and factors", {
+  manifest <- whep:::.admin_shares_manifest()
+  short <- manifest[manifest$alias != "admin-stats-japan", ]
+  rows <- admin_shares_pin_rows()
+
+  split_consent <- rows[1:2, ]
+  split_consent$source <- "USDA_NASS"
+  split_consent$tier <- 1L
+  split_consent$source_id <- "admin-stats-japan"
+  expect_error(
+    whep:::.admin_shares_check_consent(split_consent, manifest = short),
+    class = "whep_error_admin_pin_consent"
+  )
+
+  noval <- rows[1:2, ]
+  noval$value <- NULL
+  expect_no_warning(
+    expect_error(
+      whep:::.admin_shares_check_measure(noval),
+      class = "whep_error_admin_pin_measure"
+    )
+  )
+
+  nan_latam <- rows[3:4, ]
+  nan_latam$value[1L] <- NaN
+  expect_error(
+    whep:::.admin_shares_check_measure(nan_latam),
+    class = "whep_error_admin_pin_consent_value"
+  )
+
+  fac_decl <- rows[1:2, ]
+  fac_decl$source <- factor(fac_decl$source)
+  expect_no_error(whep:::.admin_shares_check_declared(fac_decl))
+
+  fac_latam <- rows[3:4, ]
+  fac_latam$source <- factor(fac_latam$source)
+  expect_identical(
+    whep:::.admin_offending_labels(fac_latam, c(TRUE, FALSE)),
+    "admin-stats-latam"
+  )
+
+  nopol <- rows
+  nopol$level_polity_code <- NULL
+  expect_no_warning(whep:::.admin_shares_check_unresolved(nopol))
+})
+
+test_that("assembled pin refuses canonical-duplicate keys across source spellings", {
+  rows <- admin_shares_pin_rows()
+  dup_case <- rows[c(1L, 1L), ]
+  dup_case$source[2L] <- "ADMIN-STATS-JAPAN"
+  dup_case$source_id[2L] <- "ADMIN-STATS-JAPAN"
+  dup_case$value[2L] <- 999999
+
+  err <- expect_error(
+    whep:::.admin_shares_check_pin(dup_case),
+    class = "whep_error_schema_violation"
+  )
+  expect_match(conditionMessage(err), "duplicate_key")
+
+  distinct_case <- rows[1:2, ]
+  distinct_case$source[2L] <- "ADMIN-STATS-JAPAN"
+  distinct_case$source_id[2L] <- "ADMIN-STATS-JAPAN"
+  checked <- whep:::.admin_shares_check_pin(distinct_case)
+  expect_equal(nrow(checked), 2L)
+  expect_identical(checked$value, distinct_case$value)
+})
+
+test_that("offline invariants hold for boundaries, partitions, and canonicalization", {
+  # Exact boundary values on family bounds: 0, -0, 1, large finite double.
+  latam_edge <- admin_share_pin()[1:3, ]
+  latam_edge$share <- c(-0.0, 0.0, 1.0)
+  expect_equal(
+    nrow(whep:::.admin_family_check(latam_edge, "admin-stats-latam")),
+    3L
+  )
+
+  jpn_edge <- admin_value_pin("admin-stats-japan")
+  jpn_edge$value <- c(0.0, -0.0, 1e12)
+  expect_equal(
+    nrow(whep:::.admin_family_check(jpn_edge, "admin-stats-japan")),
+    3L
+  )
+
+  # Partition invariant on read_admin_family(): requested == loaded U not_shipped.
+  all_fams <- whep:::.admin_family_aliases()
+  pins <- admin_all_pins()
+  pins[["admin-stats-australia"]] <- pins[["admin-stats-australia"]][0L, ]
+  local_admin_board(
+    pins = pins,
+    registered = setdiff(all_fams, "admin-stats-spain-provinces")
+  )
+  fam_out <- whep::read_admin_family()
+  loaded_fams <- setdiff(names(fam_out), "not_shipped")
+  expect_setequal(c(loaded_fams, fam_out$not_shipped), all_fams)
+  expect_length(intersect(loaded_fams, fam_out$not_shipped), 0L)
+
+  # Partition invariant on read_admin_shares(): present U excluded == all families.
+  local_admin_shares_board()
+  sh_out <- whep::read_admin_shares()
+  present_fams <- intersect(
+    all_fams,
+    whep:::.admin_source_of(unique(sh_out$shares$source))
+  )
+  expect_setequal(c(present_fams, sh_out$excluded$source), all_fams)
+  expect_length(intersect(present_fams, sh_out$excluded$source), 0L)
+
+  # Canonicalization idempotence and empty/NA preservation.
+  raw_labels <- c(
+    "admin-stats-latam",
+    " ADMIN-STATS-LATAM ",
+    "\tIBGE_PAM\n",
+    NA_character_,
+    ""
+  )
+  canon1 <- whep:::.admin_label_canonical(raw_labels)
+  canon2 <- whep:::.admin_label_canonical(canon1)
+  expect_identical(canon1, canon2)
+  expect_true(is.na(canon1[[4L]]))
+  expect_identical(whep:::.admin_label_canonical(character(0)), character(0))
+})

@@ -877,3 +877,119 @@ testthat::test_that("create_typologies_of_josette runs offline with mocks", {
   )
   testthat::expect_equal(nrow(res_map$typologies_df), 2L)
 })
+
+# Regression tests for TJ-1 and TJ-2 ------------------------------------------
+
+testthat::test_that("TJ-1: .create_bar_plots_inputs handles 0-row inputs cleanly", {
+  testthat::skip_if_not_installed("ggplot2")
+  grDevices::pdf(NULL)
+  on.exit(grDevices::dev.off(), add = TRUE)
+
+  typ0 <- tibble::tibble(
+    Year = numeric(0),
+    Province_name = character(0),
+    Typology = character(0)
+  )
+  nin0 <- tibble::tibble(
+    Year = numeric(0),
+    Province_name = character(0),
+    MgN_dep = numeric(0),
+    MgN_fix = numeric(0),
+    MgN_syn = numeric(0)
+  )
+  imp0 <- tibble::tibble(
+    Year = numeric(0),
+    Province_name = character(0),
+    Net_feed_import = numeric(0)
+  )
+
+  p0 <- testthat::expect_no_error(
+    whep:::.create_bar_plots_inputs(typ0, nin0, imp0)
+  )
+  testthat::expect_s3_class(p0, "ggplot")
+  testthat::expect_no_error(print(p0))
+})
+
+testthat::test_that("TJ-2: zero denominators return NA_real_ in Josette helpers", {
+  # .calculate_natural_feed_share: Total_feed_MgN == 0 (0/0 and cancelling)
+  nf <- whep:::.calculate_natural_feed_share(
+    tibble::tribble(
+      ~Year, ~Province_name, ~Box,                          ~Destiny, ~MgN,
+      1980,  "ZeroZero",     "Semi_natural_agroecosystems", "Feed",   0,
+      1980,  "Cancel",       "Semi_natural_agroecosystems", "Feed",   10,
+      1980,  "Cancel",       "Cropland",                    "Feed",   -10,
+      1980,  "Valid",        "Semi_natural_agroecosystems", "Feed",   15,
+      1980,  "Valid",        "Cropland",                    "Feed",   35
+    )
+  )
+  nf_map <- stats::setNames(nf$SemiNatural_feed_share, nf$Province_name)
+  testthat::expect_true(is.na(nf_map[["ZeroZero"]]))
+  testthat::expect_false(is.nan(nf_map[["ZeroZero"]]))
+  testthat::expect_true(is.na(nf_map[["Cancel"]]))
+  testthat::expect_false(is.nan(nf_map[["Cancel"]]))
+  testthat::expect_equal(nf_map[["Valid"]], 15 / 50)
+
+  # Domestic feed share returns NA_real_ on zero LU or zero denominator
+  codes_df <- tibble::tibble(item = "Wheat", Name_biomass = "Cereal")
+  bio_df <- tibble::tibble(
+    Name_biomass = "Cereal",
+    Product_kgDM_kgFM = 0.5,
+    Product_kgN_kgDM = 0.2
+  )
+  feed_df <- tibble::tribble(
+    ~Year, ~Item,   ~Element,     ~Destiny, ~Value_destiny,
+    1980,  "Wheat", "Production", "Feed",   100,
+    1981,  "Wheat", "Production", "Feed",   100,
+    1981,  "Wheat", "Export",     "Feed",   100,
+    1982,  "Wheat", "Export",     "Feed",   50,
+    1982,  "Wheat", "Import",     "Feed",   50,
+    1983,  "Wheat", "Production", "Feed",   100,
+    1983,  "Wheat", "Import",     "Feed",   100
+  )
+  lu_df <- tibble::tribble(
+    ~Year, ~Province_name, ~LU_total,
+    1980,  "ZeroLU",       0,
+    1981,  "ZeroDom",      10,
+    1982,  "CancelDom",    10,
+    1983,  "Valid",        10
+  )
+  fd <- whep:::.calculate_feed_domestic_share(
+    feed_df,
+    lu_df,
+    codes_df,
+    bio_df
+  )
+  r80 <- fd[fd$Year == 1980, ]
+  testthat::expect_true(is.na(r80$LU_share))
+  testthat::expect_false(is.nan(r80$LU_share))
+  testthat::expect_true(is.na(r80$local_feed_share))
+  testthat::expect_false(is.nan(r80$local_feed_share))
+
+  r81 <- fd[fd$Year == 1981, ]
+  testthat::expect_true(is.na(r81$local_feed_share))
+  testthat::expect_false(is.nan(r81$local_feed_share))
+
+  r82 <- fd[fd$Year == 1982, ]
+  testthat::expect_true(is.na(r82$local_feed_share))
+  testthat::expect_false(is.nan(r82$local_feed_share))
+
+  r83 <- fd[fd$Year == 1983, ]
+  testthat::expect_equal(r83$LU_share, 1)
+  testthat::expect_equal(r83$local_feed_share, 0.5)
+
+  # .calculate_manure_share: MgN_total == 0 (0/0 and cancelling)
+  ms <- whep:::.calculate_manure_share(
+    tibble::tribble(
+      ~Year, ~Province_name, ~Box,       ~MgN_dep, ~MgN_fix, ~MgN_syn, ~MgN_manure, ~MgN_urban,
+      1980,  "ZeroZero",     "Cropland", 0,        0,        0,        0,           0,
+      1980,  "Cancel",       "Cropland", 0,        0,        -5,       5,           0,
+      1980,  "Valid",        "Cropland", 1,        2,        3,        4,           10
+    )
+  )
+  ms_map <- stats::setNames(ms$Manure_share, ms$Province_name)
+  testthat::expect_true(is.na(ms_map[["ZeroZero"]]))
+  testthat::expect_false(is.nan(ms_map[["ZeroZero"]]))
+  testthat::expect_true(is.na(ms_map[["Cancel"]]))
+  testthat::expect_false(is.nan(ms_map[["Cancel"]]))
+  testthat::expect_equal(ms_map[["Valid"]], 4 / 20)
+})

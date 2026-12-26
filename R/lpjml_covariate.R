@@ -84,18 +84,18 @@ make_lpjml_covariate <- function(
 }
 
 .lpjml_read_total_cropland <- function(input_dir, years) {
-  cropland <- .lpjml_read_spatial_input(
+  raw <- .lpjml_read_spatial_input(
     input_dir,
     "gridded_cropland.parquet",
     .lpjml_spatial_input_aliases()[["gridded_cropland"]]
-  ) |>
-    dplyr::select("lon", "lat", "year", "cropland_ha")
+  )
+  cropland <- dplyr::select(raw, "lon", "lat", "year", "cropland_ha")
 
   if (!is.null(years)) {
     cropland <- dplyr::filter(cropland, .data$year %in% years)
   }
   .lpjml_abort_if_empty(cropland, "gridded_cropland", years)
-  cropland
+  whep_carry_access(cropland, raw)
 }
 
 .lpjml_crop_pattern_surface <- function(
@@ -110,8 +110,15 @@ make_lpjml_covariate <- function(
     )
   }
   item_prod_code <- as.integer(item_prod_code)
+  if (length(item_prod_code) != 1L || is.na(item_prod_code)) {
+    cli::cli_abort(
+      "{.arg item_prod_code} must be a single non-missing integer code."
+    )
+  }
 
-  item_map <- cft_mapping[cft_mapping$item_prod_code == item_prod_code, ]
+  keep_map <- !is.na(cft_mapping$item_prod_code) &
+    cft_mapping$item_prod_code == item_prod_code
+  item_map <- cft_mapping[keep_map, , drop = FALSE]
   if (nrow(item_map) != 1L) {
     cli::cli_abort(
       "Expected exactly one {.arg cft_mapping} row for {.arg item_prod_code} = {item_prod_code}; found {nrow(item_map)}."
@@ -124,11 +131,12 @@ make_lpjml_covariate <- function(
     )
   }
 
-  type_cropland <- .lpjml_read_spatial_input(
+  type_raw <- .lpjml_read_spatial_input(
     input_dir,
     "type_cropland.parquet",
     .lpjml_spatial_input_aliases()[["type_cropland"]]
-  ) |>
+  )
+  type_cropland <- type_raw |>
     dplyr::filter(.data$luh2_type == !!luh2_type) |>
     dplyr::select("lon", "lat", "year", "type_ha")
 
@@ -137,22 +145,43 @@ make_lpjml_covariate <- function(
   }
   .lpjml_abort_if_empty(type_cropland, "type_cropland", years)
 
-  crop_pattern <- .lpjml_read_spatial_input(
+  pat_raw <- .lpjml_read_spatial_input(
     input_dir,
     "crop_patterns.parquet",
     .lpjml_spatial_input_aliases()[["crop_patterns"]]
-  ) |>
+  )
+  crop_pattern <- pat_raw |>
     dplyr::filter(.data$item_prod_code == !!item_prod_code) |>
     dplyr::select("lon", "lat", "harvest_fraction")
   .lpjml_abort_if_empty(crop_pattern, "crop_patterns", NULL)
 
-  dt <- data.table::as.data.table(type_cropland)
-  pattern <- data.table::as.data.table(crop_pattern)
+  dt <- data.table::copy(data.table::as.data.table(type_cropland))
+  pattern <- data.table::copy(data.table::as.data.table(crop_pattern))
+  if (anyDuplicated(pattern, by = c("lon", "lat")) > 0L) {
+    cli::cli_abort(
+      c(
+        "Duplicate ({.field lon}, {.field lat}) rows in {.val crop_patterns}
+         for {.arg item_prod_code} = {item_prod_code}.",
+        i = "Each cell must carry at most one {.field harvest_fraction} per
+             crop."
+      ),
+      class = "whep_lpjml_covariate_dups"
+    )
+  }
   dt[pattern, harvest_fraction := i.harvest_fraction, on = .(lon, lat)]
   dt[is.na(harvest_fraction), harvest_fraction := 0]
   dt[, crop_pattern_ha := type_ha * harvest_fraction]
 
-  out <- tibble::as_tibble(dt[, .(lon, lat, year, crop_pattern_ha)])
+  out <- tibble::new_tibble(
+    list(
+      lon = dt[["lon"]],
+      lat = dt[["lat"]],
+      year = dt[["year"]],
+      crop_pattern_ha = dt[["crop_pattern_ha"]]
+    ),
+    nrow = nrow(dt)
+  ) |>
+    whep_carry_access(type_raw, pat_raw, cft_mapping)
   item_name <- if ("item_prod_name" %in% names(item_map)) {
     item_map$item_prod_name[[1]]
   } else {
@@ -180,9 +209,24 @@ make_lpjml_covariate <- function(
 .lpjml_surface_covariate <- function(surface, value_col, label = value_col) {
   rlang::check_installed("sf", "to evaluate LPJmL covariates.")
   .lpjml_check_surface(surface, value_col, label)
+  surface_in <- surface
+
+  val <- surface[[value_col]]
+  if (any(is.infinite(val) | is.nan(val))) {
+    cli::cli_abort(
+      "LPJmL covariate surface {.val {label}} contains non-finite values in
+       {.field {value_col}}.",
+      class = "whep_lpjml_covariate_input"
+    )
+  }
 
   surface <- tibble::as_tibble(surface)
-  surface <- surface[!is.na(surface[[value_col]]) & surface[[value_col]] > 0, ]
+  keep <- is.finite(surface$lon) &
+    is.finite(surface$lat) &
+    is.finite(surface$year) &
+    !is.na(surface[[value_col]]) &
+    surface[[value_col]] > 0
+  surface <- surface[keep, , drop = FALSE]
   .lpjml_abort_if_empty(surface, label, NULL)
 
   grid <- .lpjml_grid_spec(surface)
@@ -224,7 +268,7 @@ make_lpjml_covariate <- function(
     available_years = available_years
   )
   attr(covariate, "label") <- label
-  covariate
+  whep_carry_access(covariate, surface_in)
 }
 
 .lpjml_eval_covariate <- function(
@@ -235,6 +279,10 @@ make_lpjml_covariate <- function(
   available_years
 ) {
   rlang::check_installed("sf", "to evaluate LPJmL covariates.")
+  .lpjml_check_eval_year(year)
+  if (nrow(centroids_sf) == 0L) {
+    return(numeric(0L))
+  }
   coords <- sf::st_coordinates(sf::st_transform(centroids_sf, 4326))
   nearest_year <- available_years[which.min(abs(available_years - year))]
   query <- data.table::data.table(
@@ -301,11 +349,26 @@ make_lpjml_covariate <- function(
   )
 }
 
+.lpjml_check_eval_year <- function(year) {
+  if (!is.numeric(year) || length(year) != 1L || !is.finite(year)) {
+    cli::cli_abort(
+      "{.arg year} must be a single finite numeric year.",
+      class = "whep_lpjml_covariate_year"
+    )
+  }
+  invisible(NULL)
+}
+
 .lpjml_grid_index <- function(x, min_value, max_value, resolution) {
-  outside <- x < (min_value - resolution / 2) |
+  outside <- is.na(x) |
+    !is.finite(x) |
+    x < (min_value - resolution / 2) |
     x > (max_value + resolution / 2)
-  index <- as.integer(round((x - min_value) / resolution))
-  index[outside | is.na(index)] <- NA_integer_
+  index <- rep(NA_integer_, length(x))
+  inside <- !outside
+  if (any(inside)) {
+    index[inside] <- as.integer(round((x[inside] - min_value) / resolution))
+  }
   index
 }
 

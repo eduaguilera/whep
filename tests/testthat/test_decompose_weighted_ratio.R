@@ -919,3 +919,719 @@ test_that("decompose_weighted_ratio preserves restricted provenance, factor/Date
   other_rows <- res[res$method != "lmdi", ]
   expect_identical(unique(other_rows$zero_policy), "zero_numerator_allowed")
 })
+
+test_that("multi-group panel satisfies exact weighted-ratio invariants", {
+  n_grp <- 40L
+  idx <- seq_len(n_grp)
+  panel <- tibble::tibble(
+    year = rep(c(1990L, 2020L), each = n_grp),
+    grp = rep(sprintf("g_%02d", idx), 2L),
+    num = c(
+      10 + idx * 7 + (idx %% 5) * 13,
+      15 + idx * 6 + ((idx + 2L) %% 7) * 11
+    ),
+    den = c(
+      2 + (idx %% 9) * 3 + idx * 0.5,
+      3 + ((idx + 3L) %% 8) * 2.5 + idx * 0.4
+    )
+  )
+  perm <- c(seq(n_grp + 1L, 2L * n_grp), rev(seq_len(n_grp)))
+  res <- whep::decompose_weighted_ratio(
+    panel[perm, ],
+    year,
+    grp,
+    num / den,
+    method = "all"
+  )
+  expect_identical(
+    res,
+    whep::decompose_weighted_ratio(panel, year, grp, num / den, method = "all")
+  )
+
+  methods <- c("kitagawa", "lmdi", "weights_first", "ratios_first")
+  purrr::walk(methods, function(m) {
+    grp_rows <- ratio_group_rows(res, m)
+    sum_row <- ratio_summary_rows(res, m)
+
+    expect_equal(sum(grp_rows$weight_start), 1, tolerance = 1e-12)
+    expect_equal(sum(grp_rows$weight_end), 1, tolerance = 1e-12)
+    expect_equal(
+      sum_row$global_ratio_start,
+      sum(grp_rows$numerator_start) / sum(grp_rows$denominator_start),
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum_row$global_ratio_end,
+      sum(grp_rows$numerator_end) / sum(grp_rows$denominator_end),
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum(grp_rows$between_contribution),
+      sum_row$between_contribution,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum(grp_rows$within_contribution),
+      sum_row$within_contribution,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      grp_rows$between_contribution + grp_rows$within_contribution,
+      grp_rows$group_change,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum(grp_rows$group_change),
+      sum_row$total_change,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum_row$between_contribution + sum_row$within_contribution,
+      sum_row$total_change,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum_row$between_share_pct + sum_row$within_share_pct,
+      100,
+      tolerance = 1e-11
+    )
+    expect_gte(sum_row$cancellation_index, 0)
+    expect_lte(sum_row$cancellation_index, 1)
+  })
+
+  kit_g <- ratio_group_rows(res, "kitagawa")
+  wf_g <- ratio_group_rows(res, "weights_first")
+  rf_g <- ratio_group_rows(res, "ratios_first")
+  expect_equal(
+    kit_g$between_contribution,
+    (wf_g$between_contribution + rf_g$between_contribution) / 2,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    kit_g$within_contribution,
+    (wf_g$within_contribution + rf_g$within_contribution) / 2,
+    tolerance = 1e-12
+  )
+
+  rev_panel <- dplyr::mutate(
+    panel,
+    year = dplyr::if_else(.data$year == 1990L, 2020L, 1990L)
+  )
+  rev_res <- whep::decompose_weighted_ratio(
+    rev_panel,
+    year,
+    grp,
+    num / den,
+    method = "all"
+  )
+  purrr::walk(c("kitagawa", "lmdi"), function(m) {
+    expect_equal(
+      ratio_group_rows(rev_res, m)$between_contribution,
+      -ratio_group_rows(res, m)$between_contribution,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      ratio_group_rows(rev_res, m)$within_contribution,
+      -ratio_group_rows(res, m)$within_contribution,
+      tolerance = 1e-12
+    )
+  })
+  expect_equal(
+    ratio_group_rows(rev_res, "weights_first")$between_contribution,
+    -ratio_group_rows(res, "ratios_first")$between_contribution,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    ratio_group_rows(rev_res, "weights_first")$within_contribution,
+    -ratio_group_rows(res, "ratios_first")$within_contribution,
+    tolerance = 1e-12
+  )
+})
+
+test_that("joint period scaling and denominator inverse scaling hold", {
+  base <- ratio_decomp_fixture()
+  ref <- whep::decompose_weighted_ratio(
+    base,
+    year,
+    taxon,
+    numerator / denominator,
+    method = "all"
+  )
+
+  joint_scaled <- base |>
+    dplyr::mutate(
+      factor = dplyr::if_else(.data$year == 2000, 13, 0.07),
+      numerator = .data$numerator * .data$factor,
+      denominator = .data$denominator * .data$factor
+    ) |>
+    dplyr::select(-"factor")
+  joint_res <- whep::decompose_weighted_ratio(
+    joint_scaled,
+    year,
+    taxon,
+    numerator / denominator,
+    method = "all"
+  )
+  inv_cols <- c(
+    "between_contribution",
+    "within_contribution",
+    "total_change",
+    "global_ratio_start",
+    "global_ratio_end",
+    "between_share_pct",
+    "within_share_pct",
+    "cancellation_index"
+  )
+  expect_equal(
+    ratio_summary_rows(joint_res)[inv_cols],
+    ratio_summary_rows(ref)[inv_cols],
+    tolerance = 1e-12
+  )
+
+  den_scaled <- dplyr::mutate(base, denominator = .data$denominator * 5)
+  den_res <- whep::decompose_weighted_ratio(
+    den_scaled,
+    year,
+    taxon,
+    numerator / denominator,
+    method = "all"
+  )
+  rate_cols <- c(
+    "between_contribution",
+    "within_contribution",
+    "total_change",
+    "global_ratio_start",
+    "global_ratio_end"
+  )
+  expect_equal(
+    unname(as.matrix(ratio_summary_rows(den_res)[rate_cols])),
+    unname(as.matrix(ratio_summary_rows(ref)[rate_cols])) / 5,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    ratio_summary_rows(den_res)$between_share_pct,
+    ratio_summary_rows(ref)$between_share_pct,
+    tolerance = 1e-12
+  )
+})
+
+test_that("grouped, rowwise, restricted, integer, and zero-row contracts hold", {
+  base <- ratio_decomp_fixture()
+  ref <- whep::decompose_weighted_ratio(
+    base,
+    year,
+    taxon,
+    numerator / denominator,
+    method = "all"
+  )
+
+  expect_identical(
+    whep::decompose_weighted_ratio(
+      dplyr::group_by(base, .data$taxon),
+      year,
+      taxon,
+      numerator / denominator,
+      method = "all"
+    ),
+    ref
+  )
+  expect_identical(
+    whep::decompose_weighted_ratio(
+      dplyr::rowwise(base),
+      year,
+      taxon,
+      numerator / denominator,
+      method = "all"
+    ),
+    ref
+  )
+
+  dt <- data.table::as.data.table(base)
+  dt_copy <- data.table::copy(dt)
+  expect_error(
+    whep::decompose_weighted_ratio(
+      dt,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+  expect_identical(dt, dt_copy)
+
+  expect_error(
+    whep::decompose_weighted_ratio(
+      base[0L, ],
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+
+  big_int <- tibble::tibble(
+    year = c(2000L, 2000L, 2020L, 2020L),
+    taxon = c("a", "b", "a", "b"),
+    numerator = c(2000000000L, 2000000000L, 2100000000L, 1900000000L),
+    denominator = c(2000000000L, 2000000000L, 1500000000L, 2000000000L)
+  )
+  int_res <- whep::decompose_weighted_ratio(
+    big_int,
+    year,
+    taxon,
+    numerator / denominator,
+    method = "all"
+  )
+  expect_equal(
+    ratio_summary_rows(int_res)$global_ratio_start,
+    rep(1, 4),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    ratio_summary_rows(int_res)$global_ratio_end,
+    rep(40 / 35, 4),
+    tolerance = 1e-12
+  )
+
+  all_zero <- dplyr::mutate(base, numerator = 0)
+  purrr::walk(c("kitagawa", "weights_first", "ratios_first"), function(m) {
+    z_sum <- whep::decompose_weighted_ratio(
+      all_zero,
+      year,
+      taxon,
+      numerator / denominator,
+      method = m
+    ) |>
+      ratio_summary_rows()
+    expect_equal(z_sum$total_change, 0)
+    expect_equal(z_sum$between_contribution, 0)
+    expect_equal(z_sum$within_contribution, 0)
+    expect_true(z_sum$net_change_near_zero)
+    expect_equal(z_sum$cancellation_index, 0)
+    expect_false(z_sum$effect_opposition)
+  })
+
+  r_col <- dplyr::mutate(base, data_access = "restricted")
+  r_res <- whep::decompose_weighted_ratio(
+    r_col,
+    year,
+    taxon,
+    numerator / denominator
+  )
+  expect_identical(whep::whep_data_access(r_res), "restricted")
+  expect_null(attr(r_res, ".internal.selfref"))
+
+  r_grp <- r_col |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access") |>
+    dplyr::group_by(.data$taxon)
+  r_grp_res <- whep::decompose_weighted_ratio(
+    r_grp,
+    year,
+    taxon,
+    numerator / denominator
+  )
+  expect_identical(whep::whep_data_access(r_grp_res), "restricted")
+  expect_null(attr(r_grp_res, ".internal.selfref"))
+
+  grp_named <- dplyr::rename(base, group = "taxon")
+  grp_res <- whep::decompose_weighted_ratio(
+    grp_named,
+    year,
+    group,
+    numerator / denominator
+  )
+  expect_identical(anyDuplicated(names(grp_res)), 0L)
+  expect_identical(names(grp_res)[[3L]], "group")
+})
+
+test_that("reserved output column names in .by fail closed instead of duplicating", {
+  base <- ratio_decomp_fixture()
+  reserved <- c(
+    "method",
+    "component_type",
+    "period_start",
+    "total_change",
+    "status"
+  )
+  for (nm in reserved) {
+    d <- base
+    names(d)[[2L]] <- nm
+    expect_error(
+      rlang::inject(whep::decompose_weighted_ratio(
+        d,
+        year,
+        !!rlang::sym(nm),
+        numerator / denominator
+      )),
+      class = "whep_ratio_input"
+    )
+  }
+})
+
+test_that("fractional Date groups align bijectively without silent double-counting", {
+  fd1 <- structure(1000.1, class = "Date")
+  fd2 <- structure(1000.6, class = "Date")
+  dat <- ratio_decomp_fixture()
+  dat$taxon <- c(fd1, fd2, fd2, fd1)
+
+  res <- whep::decompose_weighted_ratio(
+    dat,
+    year,
+    taxon,
+    numerator / denominator,
+    method = "all"
+  )
+  kit_g <- ratio_group_rows(res, "kitagawa")
+  kit_s <- ratio_summary_rows(res, "kitagawa")
+
+  expect_equal(kit_g$numerator_start, c(400, 1200))
+  expect_equal(kit_g$numerator_end, c(900, 600))
+  expect_equal(kit_s$global_ratio_start, 16, tolerance = 1e-12)
+  expect_equal(kit_s$global_ratio_end, 15, tolerance = 1e-12)
+})
+
+test_that("near-stationary tiny-shift groups pass closure across all methods", {
+  tiny_shift <- tibble::tribble(
+    ~year, ~taxon, ~numerator, ~denominator,
+    2000, "a", 100, 3,
+    2000, "b", 200, 7,
+    2020, "a", 100 * (1 + 1e-15), 3 * (1 + 1e-15),
+    2020, "b", 200 * (1 - 1e-15), 7 * (1 + 1e-15)
+  )
+  res_tiny <- whep::decompose_weighted_ratio(
+    tiny_shift,
+    year,
+    taxon,
+    numerator / denominator,
+    method = "all"
+  )
+  expect_identical(unique(res_tiny$status), "ok")
+  expect_lt(
+    max(abs(ratio_summary_rows(res_tiny)$closure_residual)),
+    1e-12
+  )
+})
+
+test_that("small-weight and zero-change tiny shifts pass closure across all methods", {
+  small_weight_shift <- tibble::tribble(
+    ~year, ~taxon, ~numerator, ~denominator,
+    2000, "a", 1, 1e-10,
+    2000, "b", 1e10, 1,
+    2020, "a", 1, 1e-10 * (1 + 1e-12),
+    2020, "b", 1e10, 1
+  )
+  res_sw <- whep::decompose_weighted_ratio(
+    small_weight_shift,
+    year,
+    taxon,
+    numerator / denominator,
+    method = "all"
+  )
+  expect_identical(unique(res_sw$status), "ok")
+
+  zero_change_shift <- tibble::tribble(
+    ~year, ~taxon, ~numerator, ~denominator,
+    2000, "a", 300, 3,
+    2000, "b", 700, 7,
+    2020, "a", 300, 3 * (1 + 1e-15),
+    2020, "b", 700, 7 * (1 - 3 / 7 * 1e-15)
+  )
+  res_zc <- whep::decompose_weighted_ratio(
+    zero_change_shift,
+    year,
+    taxon,
+    numerator / denominator,
+    method = "all"
+  )
+  expect_identical(unique(res_zc$status), "ok")
+})
+
+test_that("Inf - Inf intermediate overflows fail closed with whep_ratio_numerical", {
+  k <- 5L
+  overflow_both <- tibble::tibble(
+    year = rep(c(2000, 2020), each = k),
+    taxon = rep(paste0("g", seq_len(k)), 2L),
+    numerator = rep(.Machine$double.xmax, 2L * k),
+    denominator = rep(1, 2L * k)
+  )
+  for (m in c("kitagawa", "lmdi", "weights_first", "ratios_first")) {
+    expect_error(
+      whep::decompose_weighted_ratio(
+        overflow_both,
+        year,
+        taxon,
+        numerator / denominator,
+        method = m
+      ),
+      class = "whep_ratio_numerical"
+    )
+  }
+})
+
+test_that(".ratio_decomp_summary handles NaN between/within without crashing", {
+  nan_summary <- whep:::.ratio_decomp_summary(
+    c(1, 1),
+    c(1, 1),
+    c(Inf, -Inf),
+    c(0, 0),
+    c(0, 0),
+    "kitagawa"
+  )
+  expect_true(is.na(nan_summary$cancellation_index))
+  expect_true(is.na(nan_summary$effect_opposition))
+})
+
+test_that("used NA factor levels in .by and ordered time fail closed", {
+  na_group_lvl <- ratio_decomp_fixture()
+  na_group_lvl$taxon <- factor(c("a", NA, "a", NA), exclude = NULL)
+  expect_error(
+    whep::decompose_weighted_ratio(
+      na_group_lvl,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+
+  na_time_used <- ratio_decomp_fixture()
+  na_time_used$year <- factor(
+    c("t1", "t1", NA, NA),
+    levels = c("t1", NA),
+    ordered = TRUE,
+    exclude = NULL
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      na_time_used,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+})
+
+test_that("ordered time with unused NA level decomposes cleanly", {
+  na_time_unused <- ratio_decomp_fixture()[c(3, 4, 1, 2), ]
+  na_time_unused$year <- factor(
+    dplyr::if_else(na_time_unused$year == 2000, "t1", "t2"),
+    levels = c("t1", "t2", NA),
+    ordered = TRUE,
+    exclude = NULL
+  )
+  res_unused <- whep::decompose_weighted_ratio(
+    na_time_unused,
+    year,
+    taxon,
+    numerator / denominator
+  )
+  expect_identical(as.character(res_unused$period_start), rep("t1", 3L))
+  expect_identical(as.character(res_unused$period_end), rep("t2", 3L))
+  expect_equal(ratio_summary_rows(res_unused)$total_change, -1)
+})
+
+test_that("non-finite Date, POSIXct, and POSIXlt periods fail closed", {
+  base <- ratio_decomp_fixture()
+
+  date_inf <- base
+  date_inf$year <- as.Date(
+    dplyr::if_else(base$year == 2000, 0, Inf),
+    origin = "1970-01-01"
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      date_inf,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_periods"
+  )
+
+  date_neginf <- base
+  date_neginf$year <- as.Date(
+    dplyr::if_else(base$year == 2000, -Inf, 0),
+    origin = "1970-01-01"
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      date_neginf,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_periods"
+  )
+
+  ct_inf <- base
+  ct_inf$year <- as.POSIXct(
+    dplyr::if_else(base$year == 2000, 0, Inf),
+    origin = "1970-01-01",
+    tz = "UTC"
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      ct_inf,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_periods"
+  )
+
+  lt_inf <- base
+  lt_inf$year <- as.POSIXlt(ct_inf$year)
+  expect_error(
+    whep::decompose_weighted_ratio(
+      lt_inf,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_periods"
+  )
+})
+
+test_that("raw .by columns and matrix columns fail closed", {
+  raw_grp <- ratio_decomp_fixture()
+  raw_grp$taxon <- as.raw(c(1L, 2L, 1L, 2L))
+  expect_error(
+    whep::decompose_weighted_ratio(
+      raw_grp,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+
+  mat_num <- ratio_decomp_fixture()
+  mat_num$numerator <- matrix(
+    c(400, 1200, 600, 900, 1, 2, 3, 4),
+    nrow = 4L,
+    ncol = 2L
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      mat_num,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+
+  mat_by <- ratio_decomp_fixture()
+  mat_by$taxon <- matrix(
+    c("a", "b", "a", "b", "x", "y", "x", "y"),
+    nrow = 4L,
+    ncol = 2L
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      mat_by,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+
+  mat_time <- ratio_decomp_fixture()
+  mat_time$year <- matrix(c(2000, 2000, 2020, 2020), nrow = 4L, ncol = 1L)
+  expect_error(
+    whep::decompose_weighted_ratio(
+      mat_time,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+})
+
+test_that("missing ratio, time, or .by arguments fail closed cleanly", {
+  base <- ratio_decomp_fixture()
+
+  expect_error(
+    whep::decompose_weighted_ratio(base, year, taxon),
+    class = "whep_ratio_input"
+  )
+
+  with_blank_col <- tibble::new_tibble(
+    stats::setNames(
+      list(
+        base$year,
+        base$taxon,
+        base$numerator,
+        base$denominator,
+        c(2000, 2000, 2020, 2020)
+      ),
+      c("year", "taxon", "numerator", "denominator", "")
+    ),
+    nrow = 4L
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      with_blank_col,
+      ,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      with_blank_col,
+      year,
+      ,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+})
+
+test_that("namespaced or named ratio calls and duplicate input columns fail closed", {
+  base <- ratio_decomp_fixture()
+
+  expect_error(
+    whep::decompose_weighted_ratio(
+      base,
+      year,
+      taxon,
+      foo::`/`(numerator, denominator)
+    ),
+    class = "whep_ratio_input"
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      base,
+      year,
+      taxon,
+      `/`(e2 = numerator, e1 = denominator)
+    ),
+    class = "whep_ratio_input"
+  )
+
+  dup_input <- tibble::new_tibble(
+    list(
+      year = base$year,
+      taxon = base$taxon,
+      numerator = base$numerator,
+      denominator = base$denominator,
+      numerator = c(-1, -1, -1, -1)
+    ),
+    nrow = 4L
+  )
+  expect_error(
+    whep::decompose_weighted_ratio(
+      dup_input,
+      year,
+      taxon,
+      numerator / denominator
+    ),
+    class = "whep_ratio_input"
+  )
+})

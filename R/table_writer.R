@@ -90,6 +90,7 @@ write_table_checked <- function(
   sidecars = character(),
   ...
 ) {
+  .check_table_path(path)
   format <- .resolve_table_format(path, rlang::arg_match(format))
   .check_table_to_write(data, format)
   sidecars <- rlang::arg_match(
@@ -105,6 +106,16 @@ write_table_checked <- function(
   .verify_table_written(data, tmp, format)
   .replace_table_atomically(tmp, path)
   .table_write_manifest(data, path, format, sidecars)
+}
+
+.check_table_path <- function(path) {
+  if (!rlang::is_string(path) || !nzchar(path)) {
+    cli::cli_abort(
+      "{.arg path} must be a single non-empty character string.",
+      class = "whep_table_write_input_error"
+    )
+  }
+  invisible(path)
 }
 
 .check_table_to_write <- function(data, format) {
@@ -235,9 +246,8 @@ write_table_checked <- function(
   found <- rlang::try_fetch(
     {
       schema <- nanoparquet::read_parquet_schema(path)
-      # The first schema element is the root group, not a column.
       list(
-        names = schema$name[-1],
+        names = .parquet_top_level_names(schema),
         n_rows = nanoparquet::read_parquet_info(path)$num_rows
       )
     },
@@ -252,12 +262,51 @@ write_table_checked <- function(
   .compare_written_shape(data, found, path)
 }
 
+.parquet_top_level_names <- function(schema) {
+  n <- nrow(schema)
+  if (n <= 1L) {
+    return(character(0))
+  }
+  nc <- schema$num_children
+  if (is.null(nc)) {
+    return(schema$name[-1L])
+  }
+  n_root <- nc[[1L]]
+  if (is.na(n_root) || n_root <= 0L) {
+    return(character(0))
+  }
+  rem <- as.integer(n_root)
+  out <- character(n_root)
+  pos <- 0L
+  for (i in seq.int(2L, n)) {
+    if (length(rem) == 0L) {
+      break
+    }
+    if (length(rem) == 1L) {
+      pos <- pos + 1L
+      out[[pos]] <- schema$name[[i]]
+    }
+    rem[[length(rem)]] <- rem[[length(rem)]] - 1L
+    k <- nc[[i]]
+    if (!is.na(k) && k > 0L) {
+      rem <- c(rem, as.integer(k))
+    } else {
+      while (length(rem) > 0L && rem[[length(rem)]] == 0L) {
+        rem <- rem[-length(rem)]
+      }
+    }
+  }
+  out[seq_len(pos)]
+}
+
 .verify_csv_written <- function(data, path) {
   # Read everything as text: this checks the shape, not the parser's
   # type guesses, and skips a second full type conversion.
   back <- readr::read_csv(
     path,
     col_types = readr::cols(.default = readr::col_character()),
+    skip_empty_rows = FALSE,
+    trim_ws = FALSE,
     progress = FALSE
   )
   .compare_written_shape(
@@ -302,10 +351,12 @@ write_table_checked <- function(
   # rename is tried on its own first.
   unlink(path, force = TRUE)
   if (!file.rename(tmp, path)) {
+    unlink(tmp, force = TRUE)
     cli::cli_abort(
       c(
         "Cannot move the verified table into place at {.path {path}}.",
-        "i" = "The verified copy is still at {.path {tmp}}."
+        "i" = "Check that {.path {path}} is writable and not a directory;
+               the temporary file was removed."
       ),
       class = "whep_table_write_replace_error"
     )

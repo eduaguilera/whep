@@ -660,9 +660,9 @@ testthat::test_that("data$net_c takes precedence over run and pin", {
   d$harvestc <- NULL
   d$stand_frac <- NULL
   d$net_c <- tibble::tribble(
-    ~lon, ~lat, ~year, ~land_use, ~npp_c_mgc_ha_yr, ~net_c_mgc_ha_yr,
-    0.25, 0.25, 2000L, "grassland", 2, 2,
-    0.25, 0.25, 2000L, "natural", 5, NA
+    ~lon, ~lat, ~year, ~land_use, ~npp_c_mgc_ha_yr, ~net_c_mgc_ha_yr, ~woody_share,
+    0.25, 0.25, 2000L, "grassland", 2, 2, NA_real_,
+    0.25, 0.25, 2000L, "natural", 5, NA, 0.7
   )
   out <- .gn_build_npp(data = d)
   testthat::expect_equal(
@@ -832,10 +832,10 @@ testthat::test_that("the woody PFT list is a strict subset of the natural one", 
     # figures measuring only what they are about -- which hectares the excreta
     # total is divided by -- rather than also picking up a grazing removal.
     net_c = tibble::tribble(
-      ~lon, ~lat, ~year, ~land_use, ~npp_c_mgc_ha_yr, ~net_c_mgc_ha_yr,
-      0.25, 0.25, 2000L, "grassland", 2, 2,
-      0.75, 0.25, 2000L, "grassland", 4, 4,
-      0.25, 0.25, 2000L, "natural", 5, NA
+      ~lon, ~lat, ~year, ~land_use, ~npp_c_mgc_ha_yr, ~net_c_mgc_ha_yr, ~woody_share,
+      0.25, 0.25, 2000L, "grassland", 2, 2, NA_real_,
+      0.75, 0.25, 2000L, "grassland", 4, 4, NA_real_,
+      0.25, 0.25, 2000L, "natural", 5, NA, 0.7
     ),
     livestock_intake = .gn_intake_fixture(grass_dm_t = 0),
     country_grid = tibble::tribble(
@@ -872,7 +872,10 @@ testthat::test_that("the woody PFT list is a strict subset of the natural one", 
   # so the difference measured below is the excreta and only the excreta.
   base <- .gn_build_npp(
     resolution = "grid",
-    data = utils::modifyList(data, list(excreta = NULL)),
+    data = utils::modifyList(
+      data,
+      list(excreta = NULL, livestock_intake = NULL)
+    ),
     excreta_area_basis = basis
   ) |>
     dplyr::filter(.data$land_use == "grassland") |>
@@ -956,7 +959,10 @@ testthat::test_that("luh2_all_grassland conserves it on every LUH2 cell", {
   # Nothing is added without excreta, so that path keeps the LPJmL cell set.
   no_ex <- .gn_build_npp(
     resolution = "grid",
-    data = utils::modifyList(d, list(excreta = NULL)),
+    data = utils::modifyList(
+      d,
+      list(excreta = NULL, livestock_intake = NULL)
+    ),
     excreta_area_basis = "luh2_all_grassland"
   )
   testthat::expect_equal(sum(no_ex$land_use == "grassland"), 2L)
@@ -2326,4 +2332,1081 @@ testthat::test_that(".gn_finalise handles zero-C, NA, zero-area, empty, invalid 
   )
   testthat::expect_identical(whep::whep_data_access(built_r), "restricted")
   testthat::expect_s3_class(built_r, "whep_restricted_tbl")
+})
+
+# ---- Deep invariant audit & mechanical bug regressions ----------------------
+
+.gn_audit_fixture <- function() {
+  list(
+    net_c = tibble::tribble(
+      ~lon, ~lat, ~year, ~land_use,   ~npp_c_mgc_ha_yr, ~net_c_mgc_ha_yr, ~litterfall_c_mgc_ha_yr, ~woody_share,
+      0.25, 0.25, 2000L, "grassland", 4.5,              2.25,             NA_real_,                NA_real_,
+      0.75, 0.25, 2000L, "grassland", 5.0,              4.50,             NA_real_,                NA_real_,
+      0.25, 0.25, 2000L, "natural",   8.0,              NA_real_,         6.4,                     0.625,
+      0.75, 0.25, 2000L, "natural",   9.0,              NA_real_,         7.2,                     1.0
+    ),
+    country_grid = tibble::tribble(
+      ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+      0.25, 0.25, "ESP-1800-2025", 1,
+      0.75, 0.25, "ESP-1800-2025", 1
+    ),
+    land_use = tibble::tribble(
+      ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~area_ha,
+      0.25, 0.25, "ESP-1800-2025", 2000L, "grassland", 100,
+      0.75, 0.25, "ESP-1800-2025", 2000L, "grassland", 300,
+      0.25, 0.25, "ESP-1800-2025", 2000L, "natural",   200,
+      0.75, 0.25, "ESP-1800-2025", 2000L, "natural",   400
+    ),
+    excreta = tibble::tribble(
+      ~year, ~polity_code,    ~land_use,   ~applied_c,
+      2000L, "ESP-1800-2025", "Grassland", 80
+    ),
+    livestock_intake = tibble::tribble(
+      ~year, ~polity_code,    ~feed_quality, ~intake_dm_t,
+      2000L, "ESP-1800-2025", "grass",       100
+    ),
+    residue_humification = whep::residue_humification
+  )
+}
+
+testthat::test_that("data.table inputs match tibbles, never mutate callers, and leak no DT attrs", {
+  d_tbl <- .gn_audit_fixture()
+  ref_grid <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    data = d_tbl
+  )
+  ref_pol <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    humified_weighting = "c_mass",
+    data = d_tbl
+  )
+
+  d_dt <- lapply(d_tbl, data.table::as.data.table)
+  data.table::setkeyv(d_dt$net_c, c("lon", "lat", "year"))
+  data.table::setkeyv(d_dt$country_grid, c("lon", "lat"))
+  data.table::setkeyv(d_dt$land_use, c("lon", "lat", "year"))
+  snaps <- lapply(d_dt, data.table::copy)
+
+  out_grid <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    data = d_dt
+  )
+  out_pol <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    humified_weighting = "c_mass",
+    data = d_dt
+  )
+
+  testthat::expect_identical(
+    dplyr::arrange(out_grid, .data$land_use, .data$lon, .data$lat),
+    dplyr::arrange(ref_grid, .data$land_use, .data$lon, .data$lat)
+  )
+  testthat::expect_identical(out_pol, ref_pol)
+  for (nm in names(d_dt)) {
+    testthat::expect_identical(d_dt[[nm]], snaps[[nm]])
+  }
+  for (tbl in list(out_grid, out_pol)) {
+    testthat::expect_false(".internal.selfref" %in% names(attributes(tbl)))
+    testthat::expect_false("sorted" %in% names(attributes(tbl)))
+    testthat::expect_false(data.table::is.data.table(tbl))
+  }
+
+  # Helper boundaries also strip DT attributes on keyed data.table inputs
+  chk <- whep:::.gn_check_net_c(d_dt$net_c, "dt")
+  testthat::expect_false(".internal.selfref" %in% names(attributes(chk)))
+  testthat::expect_false("sorted" %in% names(attributes(chk)))
+
+  g_dt <- data.table::as.data.table(ref_grid)
+  data.table::setkeyv(g_dt, c("lon", "lat"))
+  fin <- whep:::.gn_finalise(g_dt, "grid", d_dt$land_use)
+  testthat::expect_false(".internal.selfref" %in% names(attributes(fin)))
+  testthat::expect_false("sorted" %in% names(attributes(fin)))
+
+  # Per-PFT path with keyed data.tables matches tibble path
+  d_pft <- .gn_fixture_data(excreta = FALSE)
+  ref_pft <- .gn_build_npp(resolution = "grid", data = d_pft)
+  d_pft_dt <- lapply(d_pft, data.table::as.data.table)
+  data.table::setkeyv(d_pft_dt$npp, c("lon", "lat", "year"))
+  data.table::setkeyv(d_pft_dt$country_grid, c("lon", "lat"))
+  out_pft <- .gn_build_npp(resolution = "grid", data = d_pft_dt)
+  testthat::expect_identical(
+    dplyr::arrange(out_pft, .data$land_use, .data$lon, .data$lat),
+    dplyr::arrange(ref_pft, .data$land_use, .data$lon, .data$lat)
+  )
+})
+
+testthat::test_that("restricted provenance survives internal readers, helpers, and DT inputs", {
+  tag <- whep:::.mark_access(tibble::tibble(x = 1), "restricted")
+
+  # .gn_attach_litterfall carries restricted provenance from all three inputs
+  nat <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    land_use = "natural",
+    npp_c_mgc_ha_yr = 5
+  )
+  lit <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    litterfall_c_mgc_ha_yr = 2
+  )
+  cov <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    natural_stand_frac = 0.5
+  )
+  al_lit <- whep:::.gn_attach_litterfall(
+    nat,
+    list(
+      litterfall_nv = whep::whep_carry_access(lit, tag),
+      natural_cover = cov
+    ),
+    2000L,
+    NULL
+  )
+  al_cov <- whep:::.gn_attach_litterfall(
+    nat,
+    list(
+      litterfall_nv = lit,
+      natural_cover = whep::whep_carry_access(cov, tag)
+    ),
+    2000L,
+    NULL
+  )
+  al_nat <- whep:::.gn_attach_litterfall(
+    whep::whep_carry_access(nat, tag),
+    list(litterfall_nv = lit, natural_cover = cov),
+    2000L,
+    NULL
+  )
+  testthat::expect_identical(whep::whep_data_access(al_lit), "restricted")
+  testthat::expect_identical(whep::whep_data_access(al_cov), "restricted")
+  testthat::expect_identical(whep::whep_data_access(al_nat), "restricted")
+
+  # .gn_net_c_from_lpjml preserves restricted provenance from internal readers
+  npp <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npft, ~name_pft,                           ~value,
+    0.25, 0.25, 2000L, 1L,    "tropical broadleaved evergreen tree", 500,
+    0.25, 0.25, 2000L, 25L,   "rainfed grassland",                 400
+  )
+  harv <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npft, ~name_pft,          ~value,
+    0.25, 0.25, 2000L, 14L,   "rainfed grassland", 100
+  )
+  sf <- tibble::tribble(
+    ~lon, ~lat, ~year, ~name_pft,          ~stand_frac,
+    0.25, 0.25, 2000L, "rainfed grassland", 0.3
+  )
+  lit_r <- whep::whep_carry_access(lit, tag)
+  seam_r <- testthat::with_mocked_bindings(
+    whep:::.gn_net_c_from_lpjml(list(), years = 2000L, run_dir = tempdir()),
+    read_lpjml_npp = function(var, ...) if (var == "npp") npp else harv,
+    .gn_read_stand_frac = function(...) sf,
+    .gn_has_litterfall_outputs = function(...) TRUE,
+    read_lpjml_litterfall = function(...) lit_r,
+    read_lpjml_natural_cover = function(...) cov
+  )
+  testthat::expect_identical(whep::whep_data_access(seam_r), "restricted")
+  testthat::expect_s3_class(seam_r, "whep_restricted_tbl")
+
+  # .gn_attach_polity preserves restricted provenance from cells and country_grid
+  d <- .gn_audit_fixture()
+  ap_cg <- whep:::.gn_attach_polity(
+    d$net_c,
+    whep::whep_carry_access(d$country_grid, tag)
+  )
+  ap_c <- whep:::.gn_attach_polity(
+    whep::whep_carry_access(d$net_c, tag),
+    d$country_grid
+  )
+  testthat::expect_identical(whep::whep_data_access(ap_cg), "restricted")
+  testthat::expect_identical(whep::whep_data_access(ap_c), "restricted")
+
+  # Restricted data.table input (whep_restricted_dt) survives builder cleanly
+  d_rdt <- d
+  d_rdt$country_grid <- whep::whep_carry_access(
+    data.table::as.data.table(d$country_grid),
+    tag
+  )
+  out_rdt <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    data = d_rdt
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rdt), "restricted")
+  testthat::expect_false(data.table::is.data.table(out_rdt))
+})
+
+testthat::test_that("multi-year country_grid joins by year and unresolved epochs abort", {
+  d <- .gn_audit_fixture()
+  ref <- whep::build_grass_natural_carbon_inputs(resolution = "grid", data = d)
+
+  # Same polity across two years must neither double rows nor double grass area
+  d_my <- d
+  d_my$country_grid <- dplyr::bind_rows(
+    dplyr::mutate(d$country_grid, year = 2000L),
+    dplyr::mutate(d$country_grid, year = 2001L)
+  )
+  out_my <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    data = d_my
+  )
+  testthat::expect_identical(nrow(out_my), nrow(ref))
+  testthat::expect_identical(out_my, ref)
+
+  # Polity split across years matches strictly by year (no cross-year bleed)
+  cg_split <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~cell_area_frac,
+    0.25, 0.25, "SUD-1956-2011", 2010L, 1,
+    0.25, 0.25, "SDN-2011-2025", 2012L, 1
+  )
+  cells_split <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npp_c_mgc_ha_yr,
+    0.25, 0.25, 2010L, 5,
+    0.25, 0.25, 2012L, 6
+  )
+  attached <- whep:::.gn_attach_polity(cells_split, cg_split) |>
+    dplyr::arrange(.data$year)
+  testthat::expect_identical(nrow(attached), 2L)
+  testthat::expect_identical(
+    attached$polity_code,
+    c("SUD-1956-2011", "SDN-2011-2025")
+  )
+
+  # Unresolved multi-epoch support (duplicate lon/lat/polity without year) aborts
+  cg_epoch <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~cell_area_frac, ~start_year, ~end_year,
+    0.25, 0.25, "ESP-1800-2025", 1,               1800L,       1950L,
+    0.25, 0.25, "ESP-1800-2025", 1,               1950L,       2025L
+  )
+  testthat::expect_error(
+    whep:::.gn_attach_polity(
+      tibble::tibble(lon = 0.25, lat = 0.25, year = 2000L, npp_c_mgc_ha_yr = 5),
+      cg_epoch
+    ),
+    class = "whep_polity_grid_duplicate"
+  )
+})
+
+testthat::test_that("duplicate polity_code after territory resolution sums without doubling rows", {
+  d_ref <- .gn_audit_fixture()
+  ref <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    excreta_area_basis = "charged_grassland",
+    grazed_area_basis = "charged_grassland",
+    data = d_ref
+  )
+
+  d_dup <- d_ref
+  d_dup$livestock_intake <- tibble::tribble(
+    ~year, ~territory,      ~feed_quality, ~intake_dm_t,
+    2000L, "ESP-1800-2025", "grass",       60,
+    2000L, "203",           "grass",       40
+  )
+  d_dup$excreta <- tibble::tribble(
+    ~year, ~territory,      ~land_use,   ~applied_c,
+    2000L, "ESP-1800-2025", "Grassland", 50,
+    2000L, "203",           "Grassland", 30
+  )
+  out_dup <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    excreta_area_basis = "charged_grassland",
+    grazed_area_basis = "charged_grassland",
+    data = d_dup
+  )
+  testthat::expect_identical(nrow(out_dup), nrow(ref))
+  testthat::expect_equal(out_dup, ref)
+
+  # Also verify under default luh2_grassland (previously silently doubled rows)
+  ref_def <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    data = d_ref
+  )
+  out_def <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    data = d_dup
+  )
+  testthat::expect_identical(nrow(out_def), nrow(ref_def))
+  testthat::expect_equal(out_def, ref_def)
+})
+
+testthat::test_that("lpjml ignores luh2_all_grassland and whep restricts extension to country_grid", {
+  d <- .gn_audit_fixture()
+  d$country_grid <- dplyr::bind_rows(
+    d$country_grid,
+    tibble::tibble(
+      lon = 1.25,
+      lat = 0.25,
+      polity_code = "ESP-1800-2025",
+      cell_area_frac = 1
+    )
+  )
+  d$land_use <- dplyr::bind_rows(
+    d$land_use,
+    tibble::tibble(
+      lon = 1.25,
+      lat = 0.25,
+      polity_code = "ESP-1800-2025",
+      year = 2000L,
+      land_use = "grassland",
+      area_ha = 600
+    )
+  )
+  testthat::expect_warning(
+    out_lp <- whep::build_grass_natural_carbon_inputs(
+      resolution = "grid",
+      method_grazing = "lpjml",
+      excreta_area_basis = "luh2_all_grassland",
+      data = d
+    ),
+    "Ignoring"
+  )
+  d_clean <- utils::modifyList(
+    d,
+    list(excreta = NULL, livestock_intake = NULL)
+  )
+  ref_lp <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    method_grazing = "lpjml",
+    excreta_area_basis = "luh2_grassland",
+    data = d_clean
+  )
+  testthat::expect_identical(nrow(out_lp), nrow(ref_lp))
+  testthat::expect_false(anyNA(out_lp$c_input_mgc_ha_yr))
+  testthat::expect_identical(
+    dplyr::select(out_lp, -"method_excreta_area"),
+    dplyr::select(ref_lp, -"method_excreta_area")
+  )
+
+  # Natural-only net_c (0 grassland rows, no net_c_mgc_ha_yr) must not crash
+  d_nat <- d
+  d_nat$net_c <- dplyr::filter(d$net_c, .data$land_use == "natural") |>
+    dplyr::select(-"net_c_mgc_ha_yr")
+  out_nat <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    method_grazing = "lpjml",
+    excreta_area_basis = "luh2_all_grassland",
+    data = d_nat
+  )
+  testthat::expect_identical(sum(out_nat$land_use == "grassland"), 0L)
+
+  # Under whep + luh2_all_grassland, land_use cells outside country_grid do not leak
+  d_extra <- .gn_audit_fixture()
+  d_extra$land_use <- dplyr::bind_rows(
+    d_extra$land_use,
+    tibble::tibble(
+      lon = 9.25,
+      lat = 9.25,
+      polity_code = "FRA-1958-2025",
+      year = 2000L,
+      land_use = "grassland",
+      area_ha = 500
+    )
+  )
+  out_ex <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    method_grazing = "whep",
+    excreta_area_basis = "luh2_all_grassland",
+    data = d_extra
+  )
+  testthat::expect_false("FRA-1958-2025" %in% out_ex$polity_code)
+})
+
+testthat::test_that(".gn_report_excreta_area and .gn_report_grazed_area handle zero and NA mass cleanly", {
+  total_area <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000L,
+    grass_area_ha = 1000
+  )
+  charged_area <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000L,
+    grass_area_ha = 400
+  )
+  # Zero excreta on partial-cover polity must be silent (never warn 0 MgC (NaN%))
+  ex_zero <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000L,
+    excreta_c_mg = 0
+  )
+  testthat::expect_silent(
+    whep:::.gn_report_excreta_area(
+      ex_zero,
+      total_area,
+      charged_area,
+      "luh2_grassland"
+    )
+  )
+  # NA excreta / grazed mass must not crash or warn NA%
+  ex_na <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000L,
+    excreta_c_mg = NA_real_
+  )
+  gr_na <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000L,
+    grazed_c_mg = NA_real_
+  )
+  testthat::expect_silent(
+    whep:::.gn_report_excreta_area(
+      ex_na,
+      total_area,
+      charged_area,
+      "luh2_grassland"
+    )
+  )
+  testthat::expect_silent(
+    whep:::.gn_report_grazed_area(
+      gr_na,
+      total_area,
+      charged_area,
+      "luh2_grassland"
+    )
+  )
+})
+
+testthat::test_that("coordinate rounding is consistent in grass area, over-grazing report, and finalise", {
+  d <- .gn_audit_fixture()
+  ref_grid <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    data = d
+  )
+  ref_pol <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    data = d
+  )
+
+  d_jit <- d
+  d_jit$land_use$lon <- d_jit$land_use$lon + 1e-7
+  out_grid <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    data = d_jit
+  )
+  testthat::expect_equal(out_grid, ref_grid)
+
+  g_jit <- ref_grid
+  g_jit$lon <- g_jit$lon + 1e-7
+  out_pol <- whep:::.gn_finalise(g_jit, "polity", d$land_use)
+  testthat::expect_equal(out_pol, ref_pol)
+
+  rows <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ESP-1800-2025",
+    year = 2000L,
+    npp_c_mgc_ha_yr = 1,
+    grazed_c = 5
+  )
+  lu_jit <- tibble::tibble(
+    lon = 0.2500001,
+    lat = 0.25,
+    polity_code = "ESP-1800-2025",
+    year = 2000L,
+    land_use = "grassland",
+    area_ha = 1e6
+  )
+  w <- testthat::capture_warnings(
+    whep:::.gn_warn_grazing_over_prod(rows, lu_jit)
+  )
+  testthat::expect_true(any(grepl("4 Tg C unremoved", w, fixed = TRUE)))
+  testthat::expect_true(any(grepl("1 Mha", w, fixed = TRUE)))
+})
+
+testthat::test_that(".gn_warn_grazing_over_prod weights border cells per polity without double-counting", {
+  rows <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~npp_c_mgc_ha_yr, ~grazed_c,
+    0.25, 0.25, "ESP-1800-2025", 2000L, 1.0,              5.0,
+    0.25, 0.25, "FRA-1958-2025", 2000L, 5.0,              1.0
+  )
+  lu <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~area_ha,
+    0.25, 0.25, "ESP-1800-2025", 2000L, "grassland", 1e6,
+    0.25, 0.25, "FRA-1958-2025", 2000L, "grassland", 9e6
+  )
+  # ESP: 1 Mha short by 4 MgC/ha = 4 Tg C unremoved; total asked = 5 + 9 = 14 Tg C
+  # (28.57%); over-grazed area = 1 Mha out of 10 Mha total (10%).
+  w <- testthat::capture_warnings(whep:::.gn_warn_grazing_over_prod(rows, lu))
+  testthat::expect_true(any(grepl("4 Tg C unremoved", w, fixed = TRUE)))
+  testthat::expect_true(any(grepl("28.57%", w, fixed = TRUE)))
+  testthat::expect_true(any(grepl("1 Mha, 10%", w, fixed = TRUE)))
+})
+
+testthat::test_that("NA keys never match across joins and duplicate lookup keys abort", {
+  # .gn_attach_litterfall: NA lon must not match NA lon
+  nat_na <- tibble::tibble(
+    lon = c(0.25, NA_real_),
+    lat = c(0.25, 0.25),
+    year = c(2000L, 2000L),
+    land_use = "natural",
+    npp_c_mgc_ha_yr = c(5, 6)
+  )
+  lit_na <- tibble::tibble(
+    lon = c(0.25, NA_real_),
+    lat = c(0.25, 0.25),
+    year = c(2000L, 2000L),
+    litterfall_c_mgc_ha_yr = c(2, 99)
+  )
+  cov_na <- tibble::tibble(
+    lon = c(0.25, NA_real_),
+    lat = c(0.25, 0.25),
+    year = c(2000L, 2000L),
+    natural_stand_frac = c(0.5, 0.5)
+  )
+  al_out <- whep:::.gn_attach_litterfall(
+    nat_na,
+    list(litterfall_nv = lit_na, natural_cover = cov_na),
+    2000L,
+    NULL
+  )
+  testthat::expect_true(is.na(al_out$litterfall_c_mgc_ha_yr[is.na(al_out$lon)]))
+
+  # .gn_attach_polity: NA lon must not match NA lon
+  ap_out <- whep:::.gn_attach_polity(
+    tibble::tibble(
+      lon = c(0.25, NA_real_),
+      lat = c(0.25, 0.25),
+      year = 2000L,
+      npp_c_mgc_ha_yr = c(5, 6)
+    ),
+    tibble::tibble(
+      lon = c(0.25, NA_real_),
+      lat = c(0.25, 0.25),
+      polity_code = c("ESP-1800-2025", "FRA-1958-2025"),
+      cell_area_frac = c(1, 1)
+    )
+  )
+  testthat::expect_identical(nrow(ap_out), 1L)
+  testthat::expect_identical(ap_out$polity_code, "ESP-1800-2025")
+
+  # .gn_grassland_net: NA lon in npp must not match NA lon in harvestc/stand_frac
+  npp_na <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npft, ~name_pft,          ~value,
+    0.25, 0.25, 2000L, 25L,   "rainfed grassland", 400,
+    NA,   0.25, 2000L, 25L,   "rainfed grassland", 500
+  )
+  harv_na <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npft, ~name_pft,          ~value,
+    0.25, 0.25, 2000L, 14L,   "rainfed grassland", 100,
+    NA,   0.25, 2000L, 14L,   "rainfed grassland", 400
+  )
+  sf_na <- tibble::tribble(
+    ~lon, ~lat, ~year, ~name_pft,          ~stand_frac,
+    0.25, 0.25, 2000L, "rainfed grassland", 0.3,
+    NA,   0.25, 2000L, "rainfed grassland", 0.5
+  )
+  gn_out <- whep:::.gn_grassland_net(npp_na, harv_na, sf_na)
+  na_row <- gn_out[is.na(gn_out$lon), , drop = FALSE]
+  testthat::expect_equal(na_row$net_c_mgc_ha_yr, 5.0)
+
+  # .gn_finalise: NA lon in x must not match NA lon in land_use
+  x_na <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~c_input_mgc_ha_yr, ~humified_fraction, ~method_c_input, ~method_excreta_area, ~method_grazed_area,
+    0.25, 0.25, "ESP-1800-2025", 2000L, "grassland", 4.0,                0.20,               "m",             "luh2_grassland",     "luh2_grassland",
+    NA,   0.25, "ESP-1800-2025", 2000L, "grassland", 8.0,                0.30,               "m",             "luh2_grassland",     "luh2_grassland"
+  )
+  lu_na <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~area_ha,
+    0.25, 0.25, "ESP-1800-2025", 2000L, "grassland", 100,
+    NA,   0.25, "ESP-1800-2025", 2000L, "grassland", 900
+  )
+  fin_na <- whep:::.gn_finalise(x_na, "polity", lu_na)
+  testthat::expect_equal(fin_na$c_input_mgc_ha_yr, 4.0)
+
+  # Duplicate lookup keys abort loudly instead of silently duplicating rows/weights
+  nat1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    land_use = "natural",
+    npp_c_mgc_ha_yr = 5
+  )
+  lit1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    litterfall_c_mgc_ha_yr = 2
+  )
+  cov_dup <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = c(0.25, 0.25),
+    year = c(2000L, 2000L),
+    natural_stand_frac = c(0.5, 0.5)
+  )
+  testthat::expect_error(
+    whep:::.gn_attach_litterfall(
+      nat1,
+      list(litterfall_nv = lit1, natural_cover = cov_dup),
+      2000L,
+      NULL
+    ),
+    "duplicate"
+  )
+  testthat::expect_error(
+    whep:::.gn_attach_litterfall(
+      nat1,
+      list(
+        litterfall_nv = dplyr::bind_rows(lit1, lit1),
+        natural_cover = cov_dup[1L, ]
+      ),
+      2000L,
+      NULL
+    ),
+    "duplicate"
+  )
+
+  npp1 <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npft, ~name_pft,          ~value,
+    0.25, 0.25, 2000L, 25L,   "rainfed grassland", 400
+  )
+  harv1 <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npft, ~name_pft,          ~value,
+    0.25, 0.25, 2000L, 14L,   "rainfed grassland", 100
+  )
+  sf1 <- tibble::tribble(
+    ~lon, ~lat, ~year, ~name_pft,          ~stand_frac,
+    0.25, 0.25, 2000L, "rainfed grassland", 0.3
+  )
+  testthat::expect_error(
+    whep:::.gn_grassland_net(npp1, harv1, dplyr::bind_rows(sf1, sf1)),
+    "duplicate"
+  )
+  testthat::expect_error(
+    whep:::.gn_grassland_net(npp1, dplyr::bind_rows(harv1, harv1), sf1),
+    "duplicate"
+  )
+})
+
+testthat::test_that("NA, Inf, 0*Inf, and Inf/Inf edge cases avoid crashes and NaN corruption", {
+  # .gn_woody_share handles NA and Inf cleanly
+  testthat::expect_true(is.na(whep:::.gn_woody_share(c(3, NA), c(TRUE, FALSE))))
+  testthat::expect_identical(
+    whep:::.gn_woody_share(c(Inf, 1), c(TRUE, FALSE)),
+    1
+  )
+  testthat::expect_identical(
+    whep:::.gn_woody_share(c(1, Inf), c(TRUE, FALSE)),
+    0
+  )
+
+  # .scip_gn_natural_agg handles Inf woody NPP without NaN
+  npp_inf <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npft, ~name_pft,                            ~value,
+    0.25, 0.25, 2000L, 1L,    "tropical broadleaved evergreen tree", Inf,
+    0.25, 0.25, 2000L, 10L,   "Temperate C3 grass",                  100
+  )
+  agg_inf <- whep:::.scip_gn_natural_agg(npp_inf)
+  testthat::expect_false(is.nan(agg_inf$woody_share))
+  testthat::expect_identical(agg_inf$woody_share, 1)
+
+  # .gn_attach_litterfall rejects non-finite natural_stand_frac = Inf
+  al_inf <- whep:::.gn_attach_litterfall(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      year = 2000L,
+      land_use = "natural",
+      npp_c_mgc_ha_yr = 5
+    ),
+    list(
+      litterfall_nv = tibble::tibble(
+        lon = 0.25,
+        lat = 0.25,
+        year = 2000L,
+        litterfall_c_mgc_ha_yr = 2
+      ),
+      natural_cover = tibble::tibble(
+        lon = 0.25,
+        lat = 0.25,
+        year = 2000L,
+        natural_stand_frac = Inf
+      )
+    ),
+    2000L,
+    NULL
+  )
+  testthat::expect_true(is.na(al_inf$litterfall_c_mgc_ha_yr))
+
+  # .gn_grassland_net: 0 * Inf on zero-weight stand must not NaN active stand
+  gn_inf <- whep:::.gn_grassland_net(
+    tibble::tribble(
+      ~lon, ~lat, ~year, ~npft, ~name_pft,            ~value,
+      0.25, 0.25, 2000L, 25L,   "rainfed grassland",   400,
+      0.25, 0.25, 2000L, 41L,   "irrigated grassland", Inf
+    ),
+    tibble::tribble(
+      ~lon, ~lat, ~year, ~npft, ~name_pft,          ~value,
+      0.25, 0.25, 2000L, 14L,   "rainfed grassland", 100
+    ),
+    tibble::tribble(
+      ~lon, ~lat, ~year, ~name_pft,            ~stand_frac,
+      0.25, 0.25, 2000L, "rainfed grassland",   0.5,
+      0.25, 0.25, 2000L, "irrigated grassland", 0
+    )
+  )
+  testthat::expect_equal(gn_inf$npp_c_mgc_ha_yr, 4.0)
+  testthat::expect_equal(gn_inf$net_c_mgc_ha_yr, 3.0)
+
+  # .gn_finalise: 0-area Inf cell must not poison nonzero-area cell
+  x_0inf <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~c_input_mgc_ha_yr, ~humified_fraction, ~method_c_input, ~method_excreta_area, ~method_grazed_area,
+    0.25, 0.25, "ESP-1800-2025", 2000L, "grassland", 4.0,                0.20,               "m",             "luh2_grassland",     "luh2_grassland",
+    0.75, 0.25, "ESP-1800-2025", 2000L, "grassland", Inf,                0.30,               "m",             "luh2_grassland",     "luh2_grassland"
+  )
+  lu_0inf <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~area_ha,
+    0.25, 0.25, "ESP-1800-2025", 2000L, "grassland", 100,
+    0.75, 0.25, "ESP-1800-2025", 2000L, "grassland", 0
+  )
+  f_ar <- whep:::.gn_finalise(x_0inf, "polity", lu_0inf, "area")
+  f_cm <- whep:::.gn_finalise(x_0inf, "polity", lu_0inf, "c_mass")
+  testthat::expect_equal(f_ar$c_input_mgc_ha_yr, 4.0)
+  testthat::expect_equal(f_ar$humified_fraction, 0.20)
+  testthat::expect_equal(f_cm$c_input_mgc_ha_yr, 4.0)
+  testthat::expect_equal(f_cm$humified_fraction, 0.20)
+
+  # .gn_grassland_input and .gn_finalise_hf avoid Inf/Inf = NaN
+  d_inf <- .gn_audit_fixture()
+  d_inf$net_c <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    land_use = "grassland",
+    npp_c_mgc_ha_yr = Inf,
+    net_c_mgc_ha_yr = Inf
+  )
+  d_inf$excreta <- NULL
+  d_inf$livestock_intake <- NULL
+  gr_inf <- whep:::.gn_grassland_input(d_inf, method_grazing = "lpjml")
+  weed_hf <- whep::residue_humification$humified_fraction[
+    whep::residue_humification$input_type == "weed"
+  ]
+  testthat::expect_false(is.nan(gr_inf$humified_fraction))
+  testthat::expect_equal(gr_inf$humified_fraction, weed_hf)
+
+  f_cinf <- whep:::.gn_finalise(
+    x_0inf[2L, ],
+    "polity",
+    dplyr::mutate(lu_0inf[2L, ], area_ha = 100),
+    "c_mass"
+  )
+  testthat::expect_false(is.nan(f_cinf$humified_fraction))
+  testthat::expect_equal(f_cinf$humified_fraction, 0.30)
+
+  # Mass conservation assertions refuse NA / NaN densities
+  charged <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000L,
+    grass_area_ha = 400
+  )
+  testthat::expect_error(
+    whep:::.gn_check_grazed_mass(
+      tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        year = 2000L,
+        grazed_c_mgc_ha_yr = NA_real_
+      ),
+      tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        year = 2000L,
+        grazed_c_mg = 400
+      ),
+      charged,
+      "charged_grassland"
+    ),
+    "whole grazed carbon"
+  )
+  testthat::expect_error(
+    whep:::.gn_check_excreta_mass(
+      tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        year = 2000L,
+        excreta_c_mgc_ha_yr = NA_real_
+      ),
+      tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        year = 2000L,
+        excreta_c_mg = 400
+      ),
+      charged,
+      "charged_grassland"
+    ),
+    "whole grazing excreta carbon"
+  )
+})
+
+testthat::test_that("input validation, 0-row stand_frac schema, overflow, and warning polish hold", {
+  # Invalid data argument aborts immediately (never reaches default readers)
+  testthat::expect_error(
+    testthat::with_mocked_bindings(
+      whep::build_grass_natural_carbon_inputs(data = NULL),
+      .sci_read_country_grid = function(...) stop("unexpected_reader_call")
+    ),
+    "list"
+  )
+  testthat::expect_error(
+    testthat::with_mocked_bindings(
+      whep::build_grass_natural_carbon_inputs(data = tibble::tibble(x = 1)),
+      .sci_read_country_grid = function(...) stop("unexpected_reader_call")
+    ),
+    "list"
+  )
+
+  # .gn_natural_bands_present handles NA name_pft and missing npft without crash
+  npp_na_nm <- tibble::tibble(
+    npft = c(1L, 2L),
+    name_pft = c("tropical broadleaved evergreen tree", NA_character_)
+  )
+  testthat::expect_no_error(whep:::.gn_natural_bands_present(npp_na_nm))
+  npp_no_npft <- tibble::tibble(
+    name_pft = c("temperate liana", "rainfed grassland")
+  )
+  testthat::expect_identical(
+    whep:::.gn_natural_bands_present(npp_no_npft),
+    "temperate liana"
+  )
+
+  # .gn_humified handles NA in input_type and validates required columns cleanly
+  rh_na <- dplyr::bind_rows(
+    whep::residue_humification,
+    tibble::tibble(input_type = NA_character_, humified_fraction = 0.5)
+  )
+  testthat::expect_equal(
+    whep:::.gn_humified(rh_na, "woody_residue"),
+    whep::residue_humification$humified_fraction[
+      whep::residue_humification$input_type == "woody_residue"
+    ]
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.gn_humified(tibble::tibble(x = 1), "woody_residue"),
+      "input_type"
+    )
+  )
+
+  # .gn_check_whep_grazing validates data$excreta required columns
+  d_bad_ex <- .gn_audit_fixture()
+  d_bad_ex$excreta <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    land_use = "Grassland"
+  )
+  testthat::expect_error(
+    whep::build_grass_natural_carbon_inputs(data = d_bad_ex),
+    "data\\$excreta.*applied_c"
+  )
+
+  # Missing litterfall_c_mgc_ha_yr aborts without spurious woody_share warning
+  d_no_lit <- .gn_audit_fixture()
+  d_no_lit$net_c <- dplyr::select(
+    d_no_lit$net_c,
+    -"litterfall_c_mgc_ha_yr",
+    -"woody_share"
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::build_grass_natural_carbon_inputs(
+        data = d_no_lit,
+        method_natural_c = "litterfall"
+      ),
+      "litterfall_c_mgc_ha_yr"
+    )
+  )
+
+  # .gn_finalise rejects invalid resolution via rlang::arg_match
+  d_ok <- .gn_audit_fixture()
+  g_ok <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    data = d_ok
+  )
+  testthat::expect_error(
+    whep:::.gn_finalise(g_ok, "bogus", d_ok$land_use),
+    class = "rlang_error"
+  )
+
+  # Integer area_ha exceeding 2^31-1 sums in double precision with 0 warnings
+  d_big <- .gn_audit_fixture()
+  d_big$land_use$area_ha <- rep(1500000000L, nrow(d_big$land_use))
+  testthat::expect_silent(
+    out_big <- whep::build_grass_natural_carbon_inputs(
+      resolution = "polity",
+      data = d_big
+    )
+  )
+  testthat::expect_true(all(is.finite(out_big$c_input_mgc_ha_yr)))
+
+  # .gn_warn_unused_whep_grazing prefixes both names with data$
+  w_unused <- testthat::capture_warnings(
+    whep:::.gn_warn_unused_whep_grazing(d_ok)
+  )
+  testthat::expect_true(any(grepl("data\\$excreta", w_unused)))
+  testthat::expect_true(any(grepl("data\\$livestock_intake", w_unused)))
+})
+
+testthat::test_that(".gn_read_stand_frac returns typed 5-col 0-row schema and zero DT attr leaks", {
+  testthat::skip_if_not_installed("ncdf4")
+  tmp <- tempfile("lpjml_sf_")
+  dir.create(tmp)
+  file.create(file.path(tmp, "cftfrac.nc"))
+  withr::defer(unlink(tmp, recursive = TRUE))
+
+  expected_cols <- c("lon", "lat", "year", "name_pft", "stand_frac")
+
+  # 0 matching years
+  empty_yr <- testthat::with_mocked_bindings(
+    testthat::with_mocked_bindings(
+      whep:::.gn_read_stand_frac(run_dir = tmp, years = 1800L),
+      nc_open = function(...) list(fake = TRUE),
+      nc_close = function(...) NULL,
+      .package = "ncdf4"
+    ),
+    .lpjml_resolve_first_year = function(...) 1901L,
+    .lpjml_npp_keep_years = function(...) integer(0L),
+    .package = "whep"
+  )
+  testthat::expect_identical(nrow(empty_yr), 0L)
+  testthat::expect_identical(names(empty_yr), expected_cols)
+  testthat::expect_false(".internal.selfref" %in% names(attributes(empty_yr)))
+
+  # 0 grassland bands
+  empty_band <- testthat::with_mocked_bindings(
+    testthat::with_mocked_bindings(
+      whep:::.gn_read_stand_frac(run_dir = tmp, years = 1901L),
+      nc_open = function(...) list(fake = TRUE),
+      nc_close = function(...) NULL,
+      ncvar_get = function(nc, varid, ...) {
+        if (varid == "lon") {
+          return(c(0.25, 0.75))
+        }
+        if (varid == "lat") {
+          return(0.25)
+        }
+        if (varid == "NamePFT") {
+          return("rainfed wheat")
+        }
+        array(c(0.3, 0.4), dim = c(2, 1))
+      },
+      .package = "ncdf4"
+    ),
+    .lpjml_resolve_first_year = function(...) 1901L,
+    .lpjml_npp_keep_years = function(...) 1L,
+    .package = "whep"
+  )
+  testthat::expect_identical(nrow(empty_band), 0L)
+  testthat::expect_identical(names(empty_band), expected_cols)
+  testthat::expect_false(".internal.selfref" %in% names(attributes(empty_band)))
+
+  # Non-empty slice leaks no .internal.selfref
+  non_empty <- testthat::with_mocked_bindings(
+    testthat::with_mocked_bindings(
+      whep:::.gn_read_stand_frac(run_dir = tmp, years = 1901L),
+      nc_open = function(...) list(fake = TRUE),
+      nc_close = function(...) NULL,
+      ncvar_get = function(nc, varid, ...) {
+        if (varid == "lon") {
+          return(c(0.25, 0.75))
+        }
+        if (varid == "lat") {
+          return(0.25)
+        }
+        if (varid == "NamePFT") {
+          return("rainfed grassland")
+        }
+        array(c(0.3, 0.4), dim = c(2, 1))
+      },
+      .package = "ncdf4"
+    ),
+    .lpjml_resolve_first_year = function(...) 1901L,
+    .lpjml_npp_keep_years = function(...) 1L,
+    .package = "whep"
+  )
+  testthat::expect_identical(nrow(non_empty), 2L)
+  testthat::expect_identical(names(non_empty), expected_cols)
+  testthat::expect_false(".internal.selfref" %in% names(attributes(non_empty)))
+})
+
+testthat::test_that("offline invariants: 0-row schemas, mass conservation, bounds, and int/dbl year parity", {
+  d <- .gn_audit_fixture()
+
+  # 0-row net_c and 0-row country_grid return typed 0-row tibbles
+  d0_net <- d
+  d0_net$net_c <- d$net_c[0L, ]
+  for (res in c("grid", "polity")) {
+    out0 <- whep::build_grass_natural_carbon_inputs(
+      resolution = res,
+      data = d0_net
+    )
+    testthat::expect_s3_class(out0, "tbl_df")
+    testthat::expect_identical(nrow(out0), 0L)
+    testthat::expect_true(all(
+      c(
+        "polity_code",
+        "year",
+        "land_use",
+        "c_input_mgc_ha_yr",
+        "humified_fraction",
+        "method_c_input",
+        "method_excreta_area",
+        "method_grazed_area",
+        "method_humified_weighting"
+      ) %in%
+        names(out0)
+    ))
+  }
+
+  # Grid -> polity mass conservation and bounds invariants
+  grid_out <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    humified_weighting = "c_mass",
+    data = d
+  )
+  pol_out <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    humified_weighting = "c_mass",
+    data = d
+  )
+  hf_min <- min(whep::residue_humification$humified_fraction)
+  hf_max <- max(whep::residue_humification$humified_fraction)
+  testthat::expect_true(all(grid_out$c_input_mgc_ha_yr >= 0))
+  testthat::expect_true(all(
+    grid_out$humified_fraction >= hf_min - 1e-12 &
+      grid_out$humified_fraction <= hf_max + 1e-12
+  ))
+  grid_mass <- grid_out |>
+    dplyr::inner_join(
+      d$land_use,
+      by = c("lon", "lat", "polity_code", "year", "land_use")
+    ) |>
+    dplyr::summarise(
+      area = sum(.data$area_ha),
+      c_mass = sum(.data$c_input_mgc_ha_yr * .data$area_ha),
+      hc_mass = sum(
+        .data$c_input_mgc_ha_yr * .data$humified_fraction * .data$area_ha
+      ),
+      .by = c("polity_code", "year", "land_use")
+    )
+  pol_mass <- pol_out |>
+    dplyr::inner_join(grid_mass, by = c("polity_code", "year", "land_use"))
+  testthat::expect_equal(
+    pol_mass$c_input_mgc_ha_yr * pol_mass$area,
+    pol_mass$c_mass,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    pol_mass$c_input_mgc_ha_yr * pol_mass$humified_fraction * pol_mass$area,
+    pol_mass$hc_mass,
+    tolerance = 1e-12
+  )
+
+  # Double vs integer year parity
+  d_dbl <- d
+  d_dbl$land_use$year <- as.numeric(d_dbl$land_use$year)
+  pol_dbl <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    humified_weighting = "c_mass",
+    data = d_dbl
+  )
+  testthat::expect_identical(pol_dbl, pol_out)
 })

@@ -352,14 +352,16 @@ build_fbs_protein_density <- function(
       "data$fbs_supply"
     )
     .ensure_polity_key(data$fbs_supply) |>
-      dplyr::select(dplyr::all_of(.food_supply_cols()))
+      dplyr::select(dplyr::all_of(.food_supply_cols())) |>
+      whep_carry_access(data$fbs_supply)
   }
   dplyr::mutate(
     out,
     food_item_count = NA_integer_,
     food_balance_source = "fbs_anchored",
     fbs_protein_density_share = NA_real_
-  )
+  ) |>
+    whep_carry_access(out)
 }
 
 .food_supply_cols <- function() {
@@ -467,6 +469,17 @@ build_fbs_protein_density <- function(
 .fbs_supply_parse <- function(raw, label, rank) {
   needed <- c("Area Code", "Item Code", "Element Code", "Year", "Value")
   .check_columns(raw, needed, "the FAOSTAT FBS table")
+  if (nrow(raw) == 0L) {
+    empty <- tibble::tibble(
+      year = integer(0L),
+      polity_code = character(0L),
+      protein_g_cap_day = numeric(0L),
+      energy_kcal_cap_day = numeric(0L),
+      population = numeric(0L),
+      source_rank = integer(0L)
+    )
+    return(whep_carry_access(empty, raw))
+  }
   ic <- as.integer(raw[["Item Code"]])
   ec <- as.integer(raw[["Element Code"]])
   is_prot <- !is.na(ic) & !is.na(ec) & ic == 2901L & ec == 674L
@@ -552,7 +565,8 @@ build_fbs_protein_density <- function(
     !is.na(resolved$polity_code) &
     is.finite(resolved$population) &
     resolved$population > 0 &
-    !is.na(resolved$protein_g_cap_day)
+    is.finite(resolved$protein_g_cap_day) &
+    resolved$protein_g_cap_day >= 0
   if (!any(keep)) {
     empty <- tibble::tibble(
       year = integer(0L),
@@ -1064,7 +1078,7 @@ build_fbs_protein_density <- function(
       class = "whep_food_invalid_fbs_density"
     )
   }
-  clean
+  whep_carry_access(clean, fbs_density)
 }
 
 .food_resolve_fbs_density <- function(data, years) {
@@ -1251,7 +1265,9 @@ build_fbs_protein_density <- function(
   # to it today (asserted in test_biomass_coefs_hygiene.R), so dropping it
   # changes nothing now and stops it going live if a future items_full does.
   coefs <- dplyr::filter(coefs, .data$Name_biomass != "ANIMAL PRODUCTS")
-  bridge <- dplyr::distinct(items, .data$item_cbs_code, .data$Name_biomass)
+  bridge <- items |>
+    dplyr::filter(!is.na(.data$item_cbs_code)) |>
+    dplyr::distinct(.data$item_cbs_code, .data$Name_biomass)
   nutrition <- dplyr::transmute(
     coefs,
     Name_biomass = .data$Name_biomass,
@@ -1369,9 +1385,19 @@ build_fbs_protein_density <- function(
 
 .food_attach_lookup <- function(cbs_food, nutrition) {
   if (anyDuplicated(nutrition$item_cbs_code) > 0L) {
-    return(dplyr::left_join(cbs_food, nutrition, by = "item_cbs_code"))
+    out <- dplyr::left_join(
+      cbs_food,
+      nutrition,
+      by = "item_cbs_code",
+      na_matches = "never"
+    )
+    return(whep_carry_access(out, cbs_food, nutrition))
   }
-  idx <- match(cbs_food$item_cbs_code, nutrition$item_cbs_code)
+  idx <- match(
+    cbs_food$item_cbs_code,
+    nutrition$item_cbs_code,
+    incomparables = NA
+  )
   out <- tibble::as_tibble(cbs_food)
   add_cols <- setdiff(names(nutrition), "item_cbs_code")
   for (col in add_cols) {
@@ -1509,7 +1535,33 @@ build_fbs_protein_density <- function(
 # named, because the inner join makes their food vanish from the output rather
 # than appear wrong in it (#543).
 .food_per_capita <- function(agg, population) {
-  pop_keyed <- dplyr::select(population, "year", "polity_code", "population")
+  pop_keyed <- dplyr::select(population, "year", "polity_code", "population") |>
+    dplyr::filter(!is.na(.data$year), !is.na(.data$polity_code))
+  if (!is.numeric(pop_keyed$population)) {
+    cli::cli_abort(
+      "{.field data$population$population} must be numeric.",
+      class = "whep_food_invalid_population"
+    )
+  }
+  bad_pop <- !is.finite(pop_keyed$population) | pop_keyed$population <= 0
+  if (any(bad_pop)) {
+    cli::cli_abort(
+      "{.field data$population} must contain finite, strictly positive
+       denominators.",
+      class = "whep_food_invalid_population"
+    )
+  }
+  dup_dt <- data.table::data.table(
+    year = pop_keyed$year,
+    polity_code = pop_keyed$polity_code
+  )
+  if (anyDuplicated(dup_dt) > 0L) {
+    cli::cli_abort(
+      "{.field data$population} must carry at most one row per
+       ({.field year}, {.field polity_code}).",
+      class = "whep_food_invalid_population"
+    )
+  }
   .warn_missing_population(
     agg,
     pop_keyed,
@@ -1517,7 +1569,12 @@ build_fbs_protein_density <- function(
     "food protein"
   )
   agg |>
-    dplyr::inner_join(pop_keyed, by = c("year", "polity_code")) |>
+    dplyr::inner_join(
+      pop_keyed,
+      by = c("year", "polity_code"),
+      relationship = "one-to-one",
+      na_matches = "never"
+    ) |>
     dplyr::mutate(
       protein_g_cap_day = .data$protein_t * 1e6 / .data$population / 365,
       energy_kcal_cap_day = .data$energy_mj /

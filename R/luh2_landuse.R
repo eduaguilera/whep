@@ -138,6 +138,9 @@ read_luh2_landuse <- function(
   resolution <- rlang::arg_match(resolution)
   states_source <- rlang::arg_match(states_source)
   area_basis <- rlang::arg_match(area_basis)
+  if (!is.null(data) && (!is.list(data) || is.data.frame(data))) {
+    cli::cli_abort("{.arg data} must be {.code NULL} or a named list.")
+  }
   data <- data %||% list()
   if (!is.null(data$states)) {
     states <- .luh2_resolve_states_years(data$states, years, beyond_horizon)
@@ -182,6 +185,13 @@ read_luh2_landuse <- function(
 # Aggregate the 12 LUH2 states into the four lowercase carbon-balance classes,
 # summing member-state fractions per (cell, year, class).
 .luh2_map_classes <- function(states) {
+  .luh2_check_df(
+    states,
+    c("lon", "lat", "year", "land_use", "fraction"),
+    "states"
+  )
+  .luh2_check_coords(states, "states")
+  .luh2_validate_years(states[["year"]], arg = "states$year")
   classes <- .luh2_class_lookup()
   lu <- states[["land_use"]]
   unknown <- setdiff(unique(lu), classes$state)
@@ -205,23 +215,34 @@ read_luh2_landuse <- function(
       states
     ))
   }
-  if (all(keep)) {
-    dt <- data.table::setDT(list(
-      lon = states[["lon"]],
-      lat = states[["lat"]],
-      year = states[["year"]],
-      land_use = classes$class[cls_idx],
-      fraction = states[["fraction"]]
-    ))
-  } else {
-    dt <- data.table::setDT(list(
-      lon = states[["lon"]][keep],
-      lat = states[["lat"]][keep],
-      year = states[["year"]][keep],
-      land_use = classes$class[cls_idx[keep]],
-      fraction = states[["fraction"]][keep]
-    ))
+  lon_k <- if (all(keep)) states[["lon"]] else states[["lon"]][keep]
+  lat_k <- if (all(keep)) states[["lat"]] else states[["lat"]][keep]
+  year_k <- if (all(keep)) states[["year"]] else states[["year"]][keep]
+  lu_k <- if (all(keep)) lu else lu[keep]
+  frac_k <- if (all(keep)) states[["fraction"]] else states[["fraction"]][keep]
+  .luh2_check_nonneg_finite(frac_k, "fraction", "states")
+  key_tbl <- tibble::new_tibble(
+    list(
+      lon = as.double(lon_k),
+      lat = as.double(lat_k),
+      year = as.integer(year_k),
+      land_use = as.character(lu_k)
+    ),
+    nrow = length(lon_k)
+  )
+  if (vctrs::vec_duplicate_any(key_tbl)) {
+    cli::cli_abort(
+      "{.arg states} must hold at most one row per (lon, lat, year, land_use).",
+      class = "whep_luh2_duplicate_states"
+    )
   }
+  dt <- data.table::setDT(list(
+    lon = lon_k,
+    lat = lat_k,
+    year = year_k,
+    land_use = classes$class[if (all(keep)) cls_idx else cls_idx[keep]],
+    fraction = frac_k
+  ))
   agg <- dt[,
     list(fraction = sum(fraction, na.rm = TRUE)),
     by = c("lon", "lat", "year", "land_use")
@@ -258,6 +279,13 @@ read_luh2_landuse <- function(
   area_basis,
   held_years = integer(0L)
 ) {
+  if (!is.data.frame(country_grid)) {
+    cli::cli_abort("{.arg country_grid} must be a data frame.")
+  }
+  cg_in <- country_grid
+  if (data.table::is.data.table(country_grid)) {
+    country_grid <- .app_dt_to_tibble(country_grid)
+  }
   if (
     !rlang::has_name(country_grid, "polity_code") &&
       rlang::has_name(country_grid, "reporting_polity_code")
@@ -270,9 +298,17 @@ read_luh2_landuse <- function(
   }
   .check_columns(country_grid, "polity_code", "country_grid")
   cg <- .normalize_carbon_support(country_grid)
+  .luh2_check_coords(cg, "country_grid")
+  .luh2_check_coords(grid, "grid")
+  if (vctrs::vec_duplicate_any(cg[c("lon", "lat", "polity_code")])) {
+    cli::cli_abort(
+      "{.arg country_grid} must hold one row per cell and {.field polity_code}.",
+      class = "whep_polity_grid_duplicate"
+    )
+  }
   joined <- .luh2_class_areas(grid, cg, area_basis)
 
-  if (resolution == "grid") {
+  out <- if (resolution == "grid") {
     n_out <- nrow(joined)
     m_luh2 <- if (length(held_years) == 0L) {
       rep.int("luh2", n_out)
@@ -316,6 +352,7 @@ read_luh2_landuse <- function(
       nrow = n_out
     )
   }
+  whep_carry_access(out, grid, cg_in)
 }
 
 # Dispatch the class area onto the chosen land definition. The two bases split
@@ -339,7 +376,19 @@ read_luh2_landuse <- function(
 # invented composition, and the magnitude is reported.
 .luh2_areas_polycell_land <- function(grid, cg) {
   .check_columns(cg, "land_area_ha", "country_grid")
-  dt <- data.table::setDT(as.list(grid))
+  .luh2_check_nonneg_finite(
+    cg[["land_area_ha"]],
+    "land_area_ha",
+    "country_grid"
+  )
+  dt <- data.table::setDT(list(
+    lon = as.double(grid[["lon"]]),
+    lat = as.double(grid[["lat"]]),
+    year = grid[["year"]],
+    land_use = grid[["land_use"]],
+    fraction = grid[["fraction"]],
+    area_ha = grid[["area_ha"]]
+  ))
   tot <- dt[,
     list(luh2_land_ha = sum(area_ha, na.rm = TRUE)),
     by = c("lon", "lat", "year")
@@ -353,8 +402,8 @@ read_luh2_landuse <- function(
   )
   data.table::set(shares, j = "class_share", value = class_share)
   cg_sub <- data.table::setDT(list(
-    lon = cg[["lon"]],
-    lat = cg[["lat"]],
+    lon = as.double(cg[["lon"]]),
+    lat = as.double(cg[["lat"]]),
     polity_code = cg[["polity_code"]],
     land_area_ha = cg[["land_area_ha"]]
   ))
@@ -378,10 +427,17 @@ read_luh2_landuse <- function(
 # exactly on a support whose `cell_area_frac` is the crosswalk's, so the two
 # bases isolate the area change from the crosswalk change.
 .luh2_areas_luh2_fraction <- function(grid, cg) {
-  dt <- data.table::setDT(as.list(grid))
+  dt <- data.table::setDT(list(
+    lon = as.double(grid[["lon"]]),
+    lat = as.double(grid[["lat"]]),
+    year = grid[["year"]],
+    land_use = grid[["land_use"]],
+    fraction = grid[["fraction"]],
+    area_ha = grid[["area_ha"]]
+  ))
   cg_sub <- data.table::setDT(list(
-    lon = cg[["lon"]],
-    lat = cg[["lat"]],
+    lon = as.double(cg[["lon"]]),
+    lat = as.double(cg[["lat"]]),
     polity_code = cg[["polity_code"]],
     cell_area_frac = cg[["cell_area_frac"]]
   ))
@@ -403,7 +459,7 @@ read_luh2_landuse <- function(
 # renormalised away: it is land the carbon balance cannot model, not land that
 # does not exist.
 .luh2_warn_composition_gap <- function(out) {
-  bad <- which(out[["luh2_land_ha"]] <= 0)
+  bad <- which(out[["luh2_land_ha"]] <= 0 & out[["land_area_ha"]] > 0)
   if (length(bad) == 0L) {
     return(invisible(NULL))
   }
@@ -434,9 +490,10 @@ read_luh2_landuse <- function(
 # a reproducible run; "local" insists on the local tree and aborts without one.
 .luh2_read_states_source <- function(
   years = NULL,
-  states_source = "auto",
+  states_source = c("auto", "local", "zenodo"),
   beyond_horizon = c("error", "hold_last")
 ) {
+  states_source <- rlang::arg_match(states_source)
   beyond_horizon <- rlang::arg_match(beyond_horizon)
   local_nc <- if (states_source == "zenodo") NULL else .luh2_local_states_nc()
   if (!is.null(local_nc)) {
@@ -470,7 +527,7 @@ read_luh2_landuse <- function(
     return(NULL)
   }
   nc_path <- file.path(states_dir, "states.nc")
-  if (file.exists(nc_path)) nc_path else NULL
+  if (file.exists(nc_path) && !dir.exists(nc_path)) nc_path else NULL
 }
 
 .luh2_states_dir <- function() {
@@ -500,7 +557,7 @@ read_luh2_landuse <- function(
   )
   cli::cli_alert_info("LUH2 v2h states ({origin}): {.val {vintage}}, {span}.")
   .luh2_warn_off_vintage(provenance)
-  avail_years <- seq(
+  avail_years <- seq.int(
     provenance$input_first_year,
     provenance$input_last_year
   )
@@ -515,10 +572,10 @@ read_luh2_landuse <- function(
     )
     layers <- purrr::map2(plan$req_years, plan$src_years, \(req_yr, src_yr) {
       layer <- cache[[as.character(src_yr)]]
-      layer$year <- as.integer(req_yr)
+      layer$year <- rep.int(as.integer(req_yr), nrow(layer))
       layer
     })
-    out <- data.table::rbindlist(layers) |> tibble::as_tibble()
+    out <- .app_dt_to_tibble(data.table::rbindlist(layers))
   }
   provenance$beyond_horizon <- beyond_horizon
   provenance$held_years <- list(plan$held_years)
@@ -584,7 +641,10 @@ read_luh2_landuse <- function(
   named <- ncdf4::ncatt_get(nc, 0)[
     c("source_id", "dataset_version_number", "source")
   ]
-  found <- purrr::detect(named, \(x) is.character(x) && nzchar(x))
+  found <- purrr::detect(
+    named,
+    \(x) is.character(x) && length(x) == 1L && !is.na(x) && nzchar(x)
+  )
   found %||% NA_character_
 }
 
@@ -593,7 +653,8 @@ read_luh2_landuse <- function(
 # v2h release, 2022 for the pinned GCB2022 vintage). Derived from time_len, not
 # a hardcoded end year, so every vintage reads correctly.
 .luh2_nc_years <- function(nc_path) {
-  seq(850L, 850L + .luh2_time_len_nc(nc_path) - 1L)
+  n <- .luh2_validate_time_len(.luh2_time_len_nc(nc_path))
+  850L + seq_len(n) - 1L
 }
 
 # Read one year's 12 states from states.nc and aggregate to 0.5 degrees.
@@ -607,6 +668,20 @@ read_luh2_landuse <- function(
   vars <- .luh2_class_lookup()$state
   nc <- ncdf4::nc_open(nc_path)
   on.exit(ncdf4::nc_close(nc))
+  missing_dims <- setdiff(c("lon", "lat", "time"), names(nc$dim))
+  if (length(missing_dims) > 0L) {
+    cli::cli_abort(
+      "Missing LUH2 NetCDF {cli::qty(missing_dims)}dimension{?s} in
+       {.file {nc_path}}: {.val {missing_dims}}."
+    )
+  }
+  missing_vars <- setdiff(vars, names(nc$var))
+  if (length(missing_vars) > 0L) {
+    cli::cli_abort(
+      "Missing LUH2 state {cli::qty(missing_vars)}variable{?s} in
+       {.file {nc_path}}: {.val {missing_vars}}."
+    )
+  }
   lat <- ncdf4::ncvar_get(nc, "lat")
   time_idx <- .luh2_clamped_time_idx(
     nc_path,
@@ -637,8 +712,28 @@ read_luh2_landuse <- function(
 # is corrected by dividing by the FULL 0.5-degree cell area downstream (not by
 # the summed weights of the present sub-cells only).
 .luh2_slice_to_cells <- function(vals, lon, lat, state) {
+  if (
+    !is.character(state) ||
+      length(state) != 1L ||
+      is.na(state) ||
+      !nzchar(state)
+  ) {
+    cli::cli_abort("{.arg state} must be a single non-empty character string.")
+  }
+  if (!is.numeric(lon) || any(!is.finite(lon))) {
+    cli::cli_abort("{.arg lon} must be finite numeric.")
+  }
+  if (!is.numeric(lat) || any(!is.finite(lat)) || any(lat < -90 | lat > 90)) {
+    cli::cli_abort("{.arg lat} must be finite numeric in [-90, 90].")
+  }
   # vals is the [lon, lat] slice from ncvar_get: as.vector() runs lon fastest.
   v <- as.vector(vals)
+  expected_len <- as.double(length(lon)) * as.double(length(lat))
+  if (length(v) != expected_len) {
+    cli::cli_abort(
+      "Slice dimension mismatch: {.arg vals} has length {length(v)}, expected {expected_len}."
+    )
+  }
   keep <- which(!is.na(v))
   n_keep <- length(keep)
   if (n_keep == 0L) {
@@ -652,6 +747,8 @@ read_luh2_landuse <- function(
       nrow = 0L
     ))
   }
+  vals_keep <- v[keep]
+  .luh2_check_nonneg_finite(vals_keep, "fraction", "vals")
   n_lon <- length(lon)
   lon_i <- ((keep - 1L) %% n_lon) + 1L
   lat_i <- ((keep - 1L) %/% n_lon) + 1L
@@ -659,7 +756,7 @@ read_luh2_landuse <- function(
     list(
       lat = lat[lat_i],
       lon = lon[lon_i],
-      fraction = v[keep],
+      fraction = vals_keep,
       land_use = rep.int(state, n_keep)
     ),
     nrow = n_keep
@@ -672,9 +769,13 @@ read_luh2_landuse <- function(
 # the FULL 0.5-degree cell area, so ocean (dropped-NA) sub-cells contribute 0.
 # This conserves the native land area exactly.
 .luh2_aggregate_half_degree <- function(long, year) {
+  .luh2_check_df(long, c("lon", "lat", "land_use", "fraction"), "long")
+  year <- .luh2_validate_years(year, arg = "year", scalar = TRUE)
   if (nrow(long) == 0L) {
-    return(.luh2_empty_states())
+    return(whep_carry_access(.luh2_empty_states(), long))
   }
+  .luh2_check_coords(long, "long")
+  .luh2_check_nonneg_finite(long[["fraction"]], "fraction", "long")
   lon_v <- long[["lon"]]
   lat_v <- long[["lat"]]
   native_area <- .app_cell_area_ha_lat(lat_v, step_deg = 0.25)
@@ -690,23 +791,27 @@ read_luh2_landuse <- function(
   ]
   n_out <- nrow(agg)
   agg_lat <- agg[["lat"]]
-  tibble::new_tibble(
+  out <- tibble::new_tibble(
     list(
       lon = agg[["lon"]],
       lat = agg_lat,
-      year = rep.int(as.integer(year), n_out),
+      year = rep.int(year, n_out),
       land_use = agg[["land_use"]],
       fraction = agg[["area_ha"]] / .app_cell_area_ha_lat(agg_lat)
     ),
     nrow = n_out
   )
+  whep_carry_access(out, long)
 }
 
 .luh2_time_len_nc <- function(nc_path) {
   rlang::check_installed("ncdf4", "to inspect LUH2 NetCDF time length.")
   nc <- ncdf4::nc_open(nc_path)
   on.exit(ncdf4::nc_close(nc))
-  nc$dim$time$len
+  if (is.null(nc$dim$time)) {
+    cli::cli_abort("Missing {.field time} dimension in {.file {nc_path}}.")
+  }
+  .luh2_validate_time_len(nc$dim$time$len)
 }
 
 # Resolve a calendar year to a 1-based LUH2 v2h time index under the unified
@@ -724,9 +829,9 @@ read_luh2_landuse <- function(
   warn = TRUE
 ) {
   beyond_horizon <- rlang::arg_match(beyond_horizon)
-  year <- as.integer(year)
+  year <- .luh2_validate_years(year, arg = "year", scalar = TRUE)
   first_year <- 850L
-  time_len <- as.integer(time_len)
+  time_len <- .luh2_validate_time_len(time_len)
   last_year <- first_year + time_len - 1L
   time_idx <- year - first_year + 1L
   if (time_idx < 1L) {
@@ -776,20 +881,26 @@ read_luh2_landuse <- function(
 
 # Shared LUH2 year-horizon planner used by .luh2_read_states_nc(),
 # read_luh2_landuse(), and build_ag_land_support() (whep#1822).
-.luh2_plan_years <- function(years, available_years, beyond_horizon) {
-  first_year <- min(available_years)
-  last_year <- max(available_years)
+.luh2_plan_years <- function(
+  years,
+  available_years,
+  beyond_horizon = c("error", "hold_last")
+) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
+  if (length(available_years) == 0L) {
+    cli::cli_abort("{.arg available_years} must not be empty.")
+  }
+  avail <- .luh2_validate_years(available_years, arg = "available_years")
+  first_year <- min(avail)
+  last_year <- max(avail)
   if (is.null(years)) {
     return(list(
-      req_years = as.integer(available_years),
-      src_years = as.integer(available_years),
+      req_years = avail,
+      src_years = avail,
       held_years = integer(0L)
     ))
   }
-  if (!is.numeric(years) || anyNA(years)) {
-    cli::cli_abort("{.arg years} must be a numeric vector with no {.val NA}.")
-  }
-  req_years <- sort(unique(as.integer(years)))
+  req_years <- sort(unique(.luh2_validate_years(years, arg = "years")))
   if (length(req_years) == 0L) {
     return(list(
       req_years = integer(0L),
@@ -842,7 +953,7 @@ read_luh2_landuse <- function(
       last_year = last_year
     )
   }
-  src_years <- ifelse(req_years > last_year, last_year, req_years)
+  src_years <- dplyr::if_else(req_years > last_year, last_year, req_years)
   list(
     req_years = as.integer(req_years),
     src_years = as.integer(src_years),
@@ -858,17 +969,33 @@ read_luh2_landuse <- function(
   beyond_horizon = c("error", "hold_last")
 ) {
   beyond_horizon <- rlang::arg_match(beyond_horizon)
-  prov <- get_provenance(states)
-  prior_held <- attr(states, "held_years") %||% integer(0L)
-  states <- tibble::as_tibble(states)
-  if (is.null(years) || nrow(states) == 0L) {
-    attr(states, "held_years") <- as.integer(prior_held)
-    return(attach_provenance(states, prov))
+  .luh2_check_df(
+    states,
+    c("lon", "lat", "year", "land_use", "fraction"),
+    "states"
+  )
+  states_in <- states
+  prov <- get_provenance(states_in)
+  prior_held <- as.integer(attr(states_in, "held_years") %||% integer(0L))
+  states <- .app_dt_to_tibble(states_in)
+  .luh2_validate_years(states[["year"]], arg = "states$year")
+  if (!is.null(years)) {
+    .luh2_validate_years(years, arg = "years")
   }
-  avail_years <- sort(unique(as.integer(states$year)))
+  if (is.null(years) || nrow(states) == 0L) {
+    held_out <- if (nrow(states) == 0L && !is.null(years)) {
+      integer(0L)
+    } else {
+      prior_held
+    }
+    out <- whep_carry_access(states, states_in)
+    attr(out, "held_years") <- held_out
+    return(attach_provenance(out, prov))
+  }
+  avail_years <- sort(unique(as.integer(states[["year"]])))
   plan <- .luh2_plan_years(years, avail_years, beyond_horizon)
   if (length(plan$req_years) == 0L) {
-    out <- states[0L, , drop = FALSE]
+    out <- whep_carry_access(states[0L, , drop = FALSE], states_in)
     attr(out, "held_years") <- integer(0L)
     return(attach_provenance(out, prov))
   }
@@ -877,12 +1004,13 @@ read_luh2_landuse <- function(
   yr_vec <- states[["year"]]
   idx_in <- which(yr_vec %in% in_range)
   n_held <- length(plan$held_years)
+  state_cols <- .subset(states, seq_along(states))
   if (n_held > 0L) {
     idx_last <- which(yr_vec == last_year)
     n_in <- length(idx_in)
     n_last <- length(idx_last)
     all_idx <- c(idx_in, rep.int(idx_last, n_held))
-    cols <- lapply(as.list(states), `[`, all_idx)
+    cols <- lapply(state_cols, `[`, all_idx)
     if (n_last > 0L) {
       cols[["year"]][seq.int(n_in + 1L, length(all_idx))] <- rep(
         plan$held_years,
@@ -894,20 +1022,82 @@ read_luh2_landuse <- function(
     out <- states
   } else {
     out <- tibble::new_tibble(
-      lapply(as.list(states), `[`, idx_in),
+      lapply(state_cols, `[`, idx_in),
       nrow = length(idx_in)
     )
   }
-  out <- whep_carry_access(out, states)
+  out <- whep_carry_access(out, states_in)
+  kept_prior <- intersect(prior_held, plan$req_years)
   attr(out, "held_years") <- sort(unique(as.integer(c(
-    prior_held,
+    kept_prior,
     plan$held_years
   ))))
   attach_provenance(out, prov)
 }
 
 .app_dt_to_tibble <- function(dt) {
-  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  tibble::new_tibble(.subset(dt, seq_along(dt)), nrow = nrow(dt)) |>
+    whep_carry_access(dt)
+}
+
+.luh2_check_df <- function(x, cols, arg) {
+  if (!is.data.frame(x)) {
+    cli::cli_abort("{.arg {arg}} must be a data frame.")
+  }
+  .check_columns(x, cols, arg)
+}
+
+.luh2_check_coords <- function(df, arg) {
+  lon <- df[["lon"]]
+  lat <- df[["lat"]]
+  if (!is.numeric(lon) || any(!is.finite(lon))) {
+    cli::cli_abort("{.arg {arg}} column {.field lon} must be finite numeric.")
+  }
+  if (!is.numeric(lat) || any(!is.finite(lat)) || any(lat < -90 | lat > 90)) {
+    cli::cli_abort(
+      "{.arg {arg}} column {.field lat} must be finite numeric in [-90, 90]."
+    )
+  }
+  invisible(NULL)
+}
+
+.luh2_check_nonneg_finite <- function(vals, field, arg) {
+  if (!is.numeric(vals) || any(!is.finite(vals)) || any(vals < 0)) {
+    cli::cli_abort(
+      "{.arg {arg}} column {.field {field}} must be finite and non-negative."
+    )
+  }
+  invisible(NULL)
+}
+
+.luh2_validate_years <- function(years, arg = "years", scalar = FALSE) {
+  if (!is.numeric(years) || any(!is.finite(years))) {
+    cli::cli_abort("{.arg {arg}} must be finite numeric with no {.val NA}.")
+  }
+  if (scalar && length(years) != 1L) {
+    cli::cli_abort("{.arg {arg}} must be a single whole calendar year.")
+  }
+  int_max <- .Machine$integer.max
+  if (any(years != trunc(years) | abs(years) > int_max)) {
+    cli::cli_abort(
+      "{.arg {arg}} must contain whole calendar years in integer range."
+    )
+  }
+  as.integer(years)
+}
+
+.luh2_validate_time_len <- function(time_len) {
+  if (
+    !is.numeric(time_len) ||
+      length(time_len) != 1L ||
+      !is.finite(time_len) ||
+      time_len != trunc(time_len) ||
+      time_len < 1 ||
+      time_len > .Machine$integer.max
+  ) {
+    cli::cli_abort("{.arg time_len} must be a positive whole integer.")
+  }
+  as.integer(time_len)
 }
 
 .app_cell_area_ha_lat <- function(lat, step_deg = 0.5) {
@@ -973,7 +1163,17 @@ read_luh2_landuse <- function(
 # ~20 s on every read. The size catches the realistic failure (a truncated
 # download); the full MD5 runs once, when the download completes.
 .luh2_cached_size_ok <- function(path) {
-  file.exists(path) && file.size(path) == .luh2_states_bytes()
+  if (
+    !is.character(path) ||
+      length(path) != 1L ||
+      is.na(path) ||
+      !nzchar(path)
+  ) {
+    return(FALSE)
+  }
+  file.exists(path) &&
+    !dir.exists(path) &&
+    isTRUE(file.size(path) == .luh2_states_bytes())
 }
 
 # Fetch states.nc into the cache and verify it against the published MD5. A
@@ -1012,20 +1212,40 @@ read_luh2_landuse <- function(
 # Verify the fetched payload, removing it when it does not match so the next call
 # re-downloads instead of reading a corrupt grid.
 .luh2_verify_download <- function(path, download_result) {
-  failed <- inherits(download_result, "error")
-  digest <- if (failed) NA_character_ else unname(tools::md5sum(path))
-  if (failed || !identical(digest, .luh2_states_md5())) {
+  is_err <- inherits(download_result, "error")
+  bad_status <- !is_err &&
+    is.numeric(download_result) &&
+    !isTRUE(download_result == 0)
+  missing_file <- !is_err &&
+    !bad_status &&
+    (!file.exists(path) || dir.exists(path))
+  digest <- if (is_err || bad_status || missing_file) {
+    NA_character_
+  } else {
+    unname(tools::md5sum(path))
+  }
+  if (
+    is_err ||
+      bad_status ||
+      missing_file ||
+      !identical(digest, .luh2_states_md5())
+  ) {
     unlink(path)
     # cli >= 3.4 reads a leading dot in {} as a style, so the URL has to reach
     # the message through a local binding rather than a dotted call.
     url <- .luh2_states_url()
+    detail <- if (is_err) {
+      conditionMessage(download_result)
+    } else if (bad_status) {
+      paste0("Download returned non-zero status ", download_result, ".")
+    } else if (missing_file) {
+      "The downloaded file is missing."
+    } else {
+      "The downloaded file does not match the published MD5."
+    }
     cli::cli_abort(c(
       "Could not download the LUH2-GCB2022 states grid.",
-      x = if (failed) {
-        conditionMessage(download_result)
-      } else {
-        "The downloaded file does not match the published MD5."
-      },
+      x = detail,
       i = "Download {.url {url}} by hand and point {.envvar WHEP_LUH2_DIR} at
            the directory holding it, or run
            {.file inst/scripts/download/download_luh2.R}."

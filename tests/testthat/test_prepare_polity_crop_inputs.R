@@ -1013,3 +1013,162 @@ testthat::test_that("validation aborts, metadata conflicts, faostat filtering, d
     )
   }
 })
+
+# Regression guards: RHS-join restricted provenance and data.table inputs ------
+
+testthat::test_that("prepare_polity_crop_inputs propagates restricted provenance from all RHS-joined inputs", {
+  base <- .polity_preparation_data()
+  r_tag <- tibble::tibble(data_access = "restricted")
+
+  # Under method = "luh2", all contributing inputs mark country_areas restricted
+  for (nm in c("production", "mapping", "type_mapping", "support", "luh2")) {
+    d <- base
+    d[[nm]] <- whep::whep_carry_access(d[[nm]], r_tag)
+    out <- whep::prepare_polity_crop_inputs(d, method = "luh2")
+    testthat::expect_s3_class(out$country_areas, "whep_restricted_tbl")
+    testthat::expect_identical(
+      whep::whep_data_access(out$country_areas),
+      "restricted"
+    )
+  }
+
+  # Under method = "mirca", all contributing inputs mark country_areas restricted
+  for (nm in c(
+    "production",
+    "mapping",
+    "type_mapping",
+    "support",
+    "luh2",
+    "mirca"
+  )) {
+    d <- base
+    d[[nm]] <- whep::whep_carry_access(d[[nm]], r_tag)
+    out <- whep::prepare_polity_crop_inputs(d, method = "mirca")
+    testthat::expect_s3_class(out$country_areas, "whep_restricted_tbl")
+    testthat::expect_identical(
+      whep::whep_data_access(out$country_areas),
+      "restricted"
+    )
+  }
+
+  # Direct helper checks: RHS-only restricted inputs propagate provenance
+  st <- whep:::.polity_source_targets(
+    base$production,
+    whep::whep_carry_access(base$mapping, r_tag)
+  )
+  testthat::expect_identical(whep::whep_data_access(st), "restricted")
+
+  ct <- whep:::.attach_polity_crop_type(
+    whep:::.polity_source_targets(base$production, base$mapping),
+    whep::whep_carry_access(base$type_mapping, r_tag)
+  )
+  testthat::expect_identical(whep::whep_data_access(ct), "restricted")
+
+  grid_r <- whep:::.polity_grid_year_aware(
+    whep::whep_carry_access(base$support, r_tag)
+  )
+  wt <- whep:::.polity_weight_cells(base$luh2, grid_r, 1900L)
+  testthat::expect_identical(whep::whep_data_access(wt), "restricted")
+
+  tot_r <- whep:::.polity_luh2_totals(
+    base$luh2,
+    whep::whep_carry_access(base$support, r_tag),
+    unique(base$type_mapping$luh2_type)
+  )
+  testthat::expect_identical(whep::whep_data_access(tot_r), "restricted")
+
+  targets_pub <- whep:::.polity_source_targets(base$production, base$mapping) |>
+    whep:::.attach_polity_crop_type(base$type_mapping)
+  alloc <- whep:::.allocate_polity_irrigation(targets_pub, tot_r)
+  testthat::expect_identical(whep::whep_data_access(alloc), "restricted")
+})
+
+testthat::test_that("prepare_polity_crop_inputs handles data.table inputs across all tables with exact parity", {
+  base <- .polity_preparation_data()
+  r_tag <- tibble::tibble(data_access = "restricted")
+  ref_l <- whep::prepare_polity_crop_inputs(base, method = "luh2")
+  ref_m <- whep::prepare_polity_crop_inputs(base, method = "mirca")
+
+  # Each table individually as data.table
+  for (nm in c(
+    "crop_patterns",
+    "production",
+    "mapping",
+    "type_mapping",
+    "support",
+    "luh2",
+    "mirca"
+  )) {
+    d <- base
+    d[[nm]] <- data.table::as.data.table(base[[nm]])
+    snap <- serialize(d[[nm]], NULL)
+    got_l <- whep::prepare_polity_crop_inputs(d, method = "luh2")
+    got_m <- whep::prepare_polity_crop_inputs(d, method = "mirca")
+    testthat::expect_identical(serialize(d[[nm]], NULL), snap)
+    for (tbl_nm in c(
+      "country_areas",
+      "country_grid",
+      "crop_patterns",
+      "gridded_cropland",
+      "type_cropland"
+    )) {
+      testthat::expect_s3_class(got_l[[tbl_nm]], "tbl_df")
+      testthat::expect_null(attr(got_l[[tbl_nm]], ".internal.selfref"))
+      testthat::expect_equal(got_l[[tbl_nm]], ref_l[[tbl_nm]])
+      testthat::expect_s3_class(got_m[[tbl_nm]], "tbl_df")
+      testthat::expect_null(attr(got_m[[tbl_nm]], ".internal.selfref"))
+      testthat::expect_equal(got_m[[tbl_nm]], ref_m[[tbl_nm]])
+    }
+  }
+
+  # All tables simultaneously as data.table, with restricted provenance preserved
+  d_all <- base
+  for (nm in c(
+    "production",
+    "mapping",
+    "support",
+    "luh2",
+    "type_mapping",
+    "crop_patterns",
+    "mirca"
+  )) {
+    d_all[[nm]] <- data.table::as.data.table(base[[nm]])
+  }
+  d_all$type_mapping <- whep::whep_carry_access(d_all$type_mapping, r_tag)
+  d_all$crop_patterns <- whep::whep_carry_access(d_all$crop_patterns, r_tag)
+
+  got_all <- whep::prepare_polity_crop_inputs(d_all, method = "luh2")
+  testthat::expect_identical(
+    whep::whep_data_access(got_all$country_areas),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(got_all$crop_patterns),
+    "restricted"
+  )
+  testthat::expect_null(attr(got_all$country_areas, ".internal.selfref"))
+  testthat::expect_null(attr(got_all$crop_patterns, ".internal.selfref"))
+  testthat::expect_equal(
+    got_all$country_areas,
+    whep::whep_carry_access(ref_l$country_areas, r_tag)
+  )
+  testthat::expect_equal(
+    got_all$crop_patterns,
+    whep::whep_carry_access(ref_l$crop_patterns, r_tag)
+  )
+
+  # Direct helper checks on data.table
+  testthat::expect_no_error(
+    whep:::.check_polity_cells(
+      data.table::as.data.table(base$crop_patterns),
+      c("lon", "lat", "item_prod_code"),
+      "harvest_fraction"
+    )
+  )
+  testthat::expect_no_error(
+    whep:::.check_source_target_strings(
+      data.table::as.data.table(base$mapping),
+      c("source", "source_area_code", "polity_code")
+    )
+  )
+})

@@ -1120,3 +1120,101 @@ testthat::test_that("HSOC clamping, recurrence identity, RothC operators, and Ce
     stats::setNames(numeric(0L), character(0L))
   )
 })
+
+testthat::test_that("calculate_soc_century handles years = 0 and default clay_pct = NA cleanly", {
+  testthat::skip_if_not_installed("deSolve")
+
+  # years = 0 returns 1-row year-0 tibble matching all 5 sibling models
+  yr0 <- testthat::expect_no_warning(
+    whep::calculate_soc_century(37.5, 2, years = 0, clay_pct = 20)
+  )
+  testthat::expect_identical(nrow(yr0), 1L)
+  testthat::expect_named(
+    yr0,
+    c("year", "str", "met", "act", "slw", "pas", "soc_total")
+  )
+  testthat::expect_equal(yr0$year, 0)
+  testthat::expect_equal(yr0$soc_total, 37.5, tolerance = 1e-10)
+  testthat::expect_equal(
+    yr0$str + yr0$met + yr0$act + yr0$slw + yr0$pas,
+    37.5,
+    tolerance = 1e-10
+  )
+
+  # years = 0 with default clay_pct = NA still returns clean year-0 row
+  yr0_na <- testthat::expect_no_warning(
+    whep::calculate_soc_century(37.5, 2, years = 0, clay_pct = NA)
+  )
+  testthat::expect_identical(nrow(yr0_na), 1L)
+  testthat::expect_equal(yr0_na$soc_total, 37.5, tolerance = 1e-10)
+
+  # Default clay_pct = NA returns clean (years + 1)-row NA trajectory matching RothC
+  na_cent <- testthat::expect_no_warning(
+    whep::calculate_soc_century(50, 2, years = 5)
+  )
+  testthat::expect_identical(nrow(na_cent), 6L)
+  testthat::expect_equal(na_cent$year, seq.int(0L, 5L))
+  testthat::expect_equal(na_cent$soc_total[1L], 50, tolerance = 1e-10)
+  testthat::expect_true(all(is.na(na_cent$soc_total[-1L])))
+  testthat::expect_true(all(is.na(na_cent$str[-1L])))
+  testthat::expect_true(all(is.na(na_cent$met[-1L])))
+  testthat::expect_true(all(is.na(na_cent$act[-1L])))
+  testthat::expect_true(all(is.na(na_cent$slw[-1L])))
+  testthat::expect_true(all(is.na(na_cent$pas[-1L])))
+})
+
+testthat::test_that("all six SOC models reject invalid years, invalid climate_modifier, and malformed AMG c_input_type", {
+  testthat::skip_if_not_installed("deSolve")
+  models <- list(
+    hsoc = whep::calculate_soc_hsoc,
+    rothc = whep::calculate_soc_rothc,
+    icbm = whep::calculate_soc_icbm,
+    amg = whep::calculate_soc_amg,
+    century = whep::calculate_soc_century,
+    lpjml = whep::calculate_soc_lpjml
+  )
+
+  bad_years <- list(-1, -5L, NA_real_, Inf, 1.5, c(1, 2), numeric(0L), "5")
+  bad_cm <- list(NA, NA_real_, NaN, Inf, -0.1, c(1, 2), numeric(0L), "1")
+
+  for (nm in names(models)) {
+    fn <- models[[nm]]
+    for (y in bad_years) {
+      testthat::expect_error(
+        fn(50, 2, years = y, clay_pct = 20),
+        class = "whep_soc_invalid_input",
+        label = paste(nm, "bad years")
+      )
+    }
+    for (cm in bad_cm) {
+      testthat::expect_error(
+        fn(50, 2, years = 3, clay_pct = 20, climate_modifier = cm),
+        class = "whep_soc_invalid_input",
+        label = paste(nm, "bad climate_modifier")
+      )
+    }
+  }
+
+  # .amg_h rejects length-0, length > 1, and non-character c_input_type
+  testthat::expect_error(
+    whep:::.amg_h(character(0L)),
+    class = "whep_soc_invalid_input"
+  )
+  testthat::expect_error(
+    whep:::.amg_h(c("manure", "straw")),
+    class = "whep_soc_invalid_input"
+  )
+  testthat::expect_error(
+    whep:::.amg_h(123),
+    class = "whep_soc_invalid_input"
+  )
+  testthat::expect_error(
+    whep::calculate_soc_amg(
+      50,
+      2,
+      years = 3,
+      c_input_type = c("manure", "straw")
+    ),
+    class = "whep_soc_invalid_input"
+  )
+})

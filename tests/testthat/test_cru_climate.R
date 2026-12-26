@@ -211,3 +211,235 @@ test_that(".cru_file matches any CRU version and prefers the newest", {
   # ... that says how to get the file
   testthat::expect_error(.cru_file("pet", dir), "download_climate\\.R")
 })
+
+# ---- mechanical invariant & edge-case regressions ---------------------------
+
+test_that("read_cru_climate overwrites any pre-existing var column in data", {
+  injected <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~month, ~value, ~var,
+    -0.25, 51.75, 2000L, 1L,     4.2,    "pre",
+    -0.25, 51.75, 2000L, 7L,     17.8,   "pre"
+  )
+  out <- whep::read_cru_climate(var = "tmp", data = injected)
+  testthat::expect_identical(out$var, c("tmp", "tmp"))
+})
+
+test_that("read_cru_climate never leaks .internal.selfref and ungroups", {
+  injected <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~month, ~value,
+    -0.25, 51.75, 2000L, 1L,     4.2,
+    -0.25, 51.75, 2001L, 7L,     17.8
+  )
+  out_dt <- whep::read_cru_climate(
+    var = "tmp",
+    data = data.table::as.data.table(injected)
+  )
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  out_grp <- whep::read_cru_climate(
+    var = "tmp",
+    data = dplyr::group_by(injected, year)
+  )
+  testthat::expect_false(dplyr::is_grouped_df(out_grp))
+  testthat::expect_null(attr(out_grp, ".internal.selfref"))
+
+  cube <- .cru_fixture_cube()
+  out_nc <- whep::read_cru_climate(var = "tmp", cru_dir = cube$dir)
+  testthat::expect_null(attr(out_nc, ".internal.selfref"))
+})
+
+test_that("read_cru_climate preserves restricted provenance across inputs", {
+  injected <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~month, ~value,
+    -0.25, 51.75, 2000L, 1L,     4.2,
+    -0.25, 51.75, 2001L, 7L,     17.8
+  )
+  r_tbl <- whep::whep_carry_access(
+    dplyr::mutate(injected, data_access = "restricted")
+  ) |>
+    dplyr::select(-data_access)
+  r_dt <- data.table::as.data.table(r_tbl)
+  r_grp <- dplyr::group_by(r_tbl, year)
+
+  for (inp in list(r_tbl, r_dt, r_grp)) {
+    out_all <- whep::read_cru_climate(var = "tmp", data = inp)
+    testthat::expect_identical(whep::whep_data_access(out_all), "restricted")
+    testthat::expect_s3_class(out_all, "whep_restricted_tbl")
+    testthat::expect_null(attr(out_all, ".internal.selfref"))
+    testthat::expect_false(dplyr::is_grouped_df(out_all))
+
+    out_empty <- whep::read_cru_climate(
+      var = "tmp",
+      years = 1990L,
+      data = inp
+    )
+    testthat::expect_identical(nrow(out_empty), 0L)
+    testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
+    testthat::expect_s3_class(out_empty, "whep_restricted_tbl")
+  }
+})
+
+test_that("read_cru_climate validates example, data, years, and cru_dir", {
+  injected <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~month, ~value,
+    -0.25, 51.75, 2000L, 1L,     4.2
+  )
+  testthat::expect_error(whep::read_cru_climate(example = NA), "example")
+  testthat::expect_error(
+    whep::read_cru_climate(example = c(TRUE, FALSE)),
+    "example"
+  )
+  testthat::expect_error(whep::read_cru_climate(example = "yes"), "example")
+
+  testthat::expect_error(whep::read_cru_climate(data = 1:3), "data")
+  testthat::expect_error(
+    whep::read_cru_climate(data = tibble::tibble(lon = 0, lat = 0)),
+    "year"
+  )
+
+  testthat::expect_error(
+    whep::read_cru_climate(years = 2000.5, data = injected),
+    "years"
+  )
+  testthat::expect_error(
+    whep::read_cru_climate(years = c(2000, NA), data = injected),
+    "years"
+  )
+  testthat::expect_error(
+    whep::read_cru_climate(years = Inf, data = injected),
+    "years"
+  )
+  testthat::expect_error(
+    whep::read_cru_climate(years = "2000", data = injected),
+    "years"
+  )
+  testthat::expect_error(
+    whep::read_cru_climate(years = TRUE, data = injected),
+    "years"
+  )
+  out_zero <- whep::read_cru_climate(years = integer(0), data = injected)
+  testthat::expect_identical(nrow(out_zero), 0L)
+  testthat::expect_identical(
+    names(out_zero),
+    c("lon", "lat", "year", "month", "value", "var")
+  )
+
+  testthat::expect_error(
+    whep::read_cru_climate(cru_dir = c("a", "b")),
+    "cru_dir"
+  )
+  testthat::expect_error(
+    whep::read_cru_climate(cru_dir = 123),
+    "cru_dir"
+  )
+})
+
+test_that(".cru_file ignores directories, escapes regex, and rejects files", {
+  dir <- withr::local_tempdir()
+  dir.create(file.path(dir, "cru_ts4.09.1901.2024.tmp.dat.nc"))
+  testthat::expect_error(whep:::.cru_file("tmp", dir), "No CRU file")
+
+  older <- file.path(dir, "cru_ts4.07.1901.2022.tmp.dat.nc")
+  file.create(older)
+  testthat::expect_identical(
+    basename(whep:::.cru_file("tmp", dir)),
+    "cru_ts4.07.1901.2022.tmp.dat.nc"
+  )
+
+  # Regex metacharacters in var must not act as wildcards.
+  file.create(file.path(dir, "cru_ts4.09.1901.2024.axb.dat.nc"))
+  testthat::expect_error(whep:::.cru_file("a.b", dir), "No CRU file")
+  testthat::expect_error(whep:::.cru_file("", dir), "var")
+  testthat::expect_error(whep:::.cru_file(c("tmp", "pre"), dir), "var")
+
+  # A regular file passed as cru_dir aborts as not a directory.
+  testthat::expect_error(whep:::.cru_file("tmp", older), "directory")
+})
+
+test_that("CRU NetCDF reader handles 1x1 grid, all-ocean, units, and errors", {
+  testthat::skip_if_not_installed("ncdf4")
+
+  # 1x1 grid with non-1900 days-since origin.
+  dir1 <- withr::local_tempdir()
+  d_lon <- ncdf4::ncdim_def("lon", "degrees_east", -0.25)
+  d_lat <- ncdf4::ncdim_def("lat", "degrees_north", 51.25)
+  d_day <- as.integer(as.Date("1905-03-16") - as.Date("1850-01-01"))
+  d_tim <- ncdf4::ncdim_def("time", "days since 1850-01-01", d_day)
+  v_tmp <- ncdf4::ncvar_def(
+    "tmp",
+    "degrees Celsius",
+    list(d_lon, d_lat, d_tim),
+    missval = 9.96921e36
+  )
+  nc1 <- ncdf4::nc_create(
+    file.path(dir1, "cru_ts4.09.1901.2024.tmp.dat.nc"),
+    list(v_tmp)
+  )
+  ncdf4::ncvar_put(nc1, v_tmp, array(12.5, dim = c(1L, 1L, 1L)))
+  ncdf4::nc_close(nc1)
+
+  out1 <- whep::read_cru_climate(var = "tmp", cru_dir = dir1)
+  testthat::expect_identical(nrow(out1), 1L)
+  testthat::expect_identical(out1$year, 1905L)
+  testthat::expect_identical(out1$month, 3L)
+  testthat::expect_null(dim(out1$lon))
+  testthat::expect_null(dim(out1$lat))
+  testthat::expect_null(attr(out1, ".internal.selfref"))
+
+  # Non-days time units abort loudly instead of misdecoding.
+  dir_badu <- withr::local_tempdir()
+  d_tim_bad <- ncdf4::ncdim_def("time", "months since 1900-01-01", 1L)
+  v_bad <- ncdf4::ncvar_def(
+    "tmp",
+    "degrees Celsius",
+    list(d_lon, d_lat, d_tim_bad),
+    missval = 9.96921e36
+  )
+  nc_bad <- ncdf4::nc_create(
+    file.path(dir_badu, "cru_ts4.09.1901.2024.tmp.dat.nc"),
+    list(v_bad)
+  )
+  ncdf4::ncvar_put(nc_bad, v_bad, array(10, dim = c(1L, 1L, 1L)))
+  ncdf4::nc_close(nc_bad)
+  testthat::expect_error(
+    whep::read_cru_climate(var = "tmp", cru_dir = dir_badu),
+    "days since"
+  )
+
+  # All-ocean slice returns typed 0-row tibble without .internal.selfref.
+  dir_oc <- withr::local_tempdir()
+  nc_oc <- ncdf4::nc_create(
+    file.path(dir_oc, "cru_ts4.09.1901.2024.tmp.dat.nc"),
+    list(v_tmp)
+  )
+  ncdf4::ncvar_put(nc_oc, v_tmp, array(9.96921e36, dim = c(1L, 1L, 1L)))
+  ncdf4::nc_close(nc_oc)
+  out_oc <- whep::read_cru_climate(var = "tmp", cru_dir = dir_oc)
+  testthat::expect_identical(nrow(out_oc), 0L)
+  testthat::expect_identical(
+    names(out_oc),
+    c("lon", "lat", "year", "month", "value", "var")
+  )
+  testthat::expect_null(attr(out_oc, ".internal.selfref"))
+
+  # Transposed (lat, lon, time) variable aborts instead of transposing coords.
+  dir_tr <- withr::local_tempdir()
+  v_tr <- ncdf4::ncvar_def(
+    "tmp",
+    "degrees Celsius",
+    list(d_lat, d_lon, d_tim),
+    missval = 9.96921e36
+  )
+  nc_tr <- ncdf4::nc_create(
+    file.path(dir_tr, "cru_ts4.09.1901.2024.tmp.dat.nc"),
+    list(v_tr)
+  )
+  ncdf4::ncvar_put(nc_tr, v_tr, array(10, dim = c(1L, 1L, 1L)))
+  ncdf4::nc_close(nc_tr)
+  testthat::expect_error(
+    whep::read_cru_climate(var = "tmp", cru_dir = dir_tr),
+    "dimension"
+  )
+})

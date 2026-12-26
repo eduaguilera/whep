@@ -44,10 +44,12 @@
 # a count, and a sampled count cannot distinguish 1.8e6 from 1.8e6 + 1. The
 # ISIMIP pins are 1428 steps of 720x360, the ERA5 pins 84 of 1440x721.
 
-suppressPackageStartupMessages({
-  devtools::load_all(".", quiet = TRUE)
-  library(dplyr)
-})
+if (sys.nframe() == 0L) {
+  suppressPackageStartupMessages({
+    devtools::load_all(".", quiet = TRUE)
+    library(dplyr)
+  })
+}
 
 BASELINE_PATH <- "validation/gt_lpjml_forcing_pins.json" # nolint: object_name_linter.
 
@@ -199,8 +201,8 @@ sweep_time_steps <- function(nc, variable, dims, time_axis, limit) {
     above = above,
     bad_steps = bad_steps,
     n_missing = n_missing,
-    minimum = minimum,
-    maximum = maximum
+    minimum = if (is.finite(minimum)) minimum else NA_real_,
+    maximum = if (is.finite(maximum)) maximum else NA_real_
   )
 }
 
@@ -348,8 +350,23 @@ dims_problem <- function(observed, expected) {
 # Bidirectional by design: see the header. A drop is as much a signal as a rise,
 # so this compares for equality rather than for an exceedance.
 count_problem <- function(observed, expected, field) {
-  seen <- as.numeric(observed[[field]])
-  want <- as.numeric(expected[[field]])
+  seen <- suppressWarnings(as.numeric(observed[[field]]))
+  want <- suppressWarnings(as.numeric(expected[[field]]))
+  if (
+    length(seen) != 1L ||
+      !is.finite(seen) ||
+      length(want) != 1L ||
+      !is.finite(want)
+  ) {
+    seen_txt <- if (length(seen) == 1L) format(seen) else "missing"
+    want_txt <- if (length(want) == 1L) format(want) else "missing"
+    return(sprintf(
+      "%s invalid/missing (observed %s vs recorded %s)",
+      field,
+      seen_txt,
+      want_txt
+    ))
+  }
   if (identical(seen, want)) {
     return(character())
   }

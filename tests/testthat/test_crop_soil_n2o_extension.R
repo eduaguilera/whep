@@ -1124,3 +1124,319 @@ testthat::test_that("soil N2O handles 0-row/zero-impact streams, validation abor
   )
   testthat::expect_true(is.na(res_col$method_synthetic))
 })
+
+# Regression guards: provenance, validation, dedup, non-finite/negative --------
+
+testthat::test_that("build_crop_soil_n2o_extension propagates restricted provenance across all inputs and 0-row outputs", {
+  r_tag <- tibble::tibble(data_access = "restricted")
+  base_data <- list(
+    primary_prod = tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+      2015L, "AUS-1901-2025", 2511L,          "ha",  600,
+      2015L, "AUS-1901-2025", 2514L,          "ha",  400
+    ),
+    fertilizer = tibble::tibble(
+      year = 2015L,
+      polity_code = "AUS-1901-2025",
+      synthetic_n_t = 100
+    ),
+    manure = tibble::tibble(
+      year = 2015L,
+      polity_code = "AUS-1901-2025",
+      manure_applied_n_t = 50
+    ),
+    primary_residues = tibble::tibble(
+      year = 2015L,
+      polity_code = "AUS-1901-2025",
+      item_cbs_code_crop = 2511L,
+      value_dm = 200
+    ),
+    coello_rates = tibble::tibble(
+      year = 2015L,
+      polity_code = "AUS-1901-2025",
+      item_cbs_code = 2511L,
+      kg_n_ha = 80
+    )
+  )
+
+  for (nm in c(
+    "primary_prod",
+    "fertilizer",
+    "manure",
+    "primary_residues",
+    "coello_rates"
+  )) {
+    d <- base_data
+    d[[nm]] <- whep::whep_carry_access(d[[nm]], r_tag)
+    out <- whep::build_crop_soil_n2o_extension(data = d)
+    testthat::expect_s3_class(out, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+
+    # 0-row output also preserves restricted provenance
+    d0 <- list(
+      primary_prod = base_data$primary_prod[0L, , drop = FALSE],
+      fertilizer = base_data$fertilizer[0L, , drop = FALSE],
+      manure = base_data$manure[0L, , drop = FALSE],
+      primary_residues = base_data$primary_residues[0L, , drop = FALSE],
+      coello_rates = base_data$coello_rates[0L, , drop = FALSE]
+    )
+    d0[[nm]] <- whep::whep_carry_access(d0[[nm]], r_tag)
+    out0 <- whep::build_crop_soil_n2o_extension(data = d0)
+    testthat::expect_identical(nrow(out0), 0L)
+    testthat::expect_s3_class(out0, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(out0), "restricted")
+  }
+})
+
+testthat::test_that("invalid data$synthetic_method aborts instead of falling back to coello", {
+  f <- .soil_n2o_fixture()
+  for (bad_m in list("bogus_method", NA_character_, 123)) {
+    d <- f
+    d$synthetic_method <- bad_m
+    testthat::expect_error(
+      whep::build_crop_soil_n2o_extension(data = d),
+      class = "rlang_error"
+    )
+  }
+
+  ah <- whep:::.crop_area_ha_polity(f$primary_prod)
+  testthat::expect_error(
+    whep:::.cnwp_synth_shares_from_ha(ah, "bogus_method"),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("duplicate polity-keyed coello_rates aggregate by mean without distorting crop shares", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2015L, "AUS-1901-2025", 2511L,          "ha",  600,
+    2015L, "AUS-1901-2025", 2514L,          "ha",  400
+  )
+  ah <- whep:::.crop_area_ha_polity(prod)
+
+  co_uniq <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~kg_n_ha,
+    2015L, "AUS-1901-2025", 2511L,          70,
+    2015L, "AUS-1901-2025", 2514L,          45
+  )
+  co_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~kg_n_ha,
+    2015L, "AUS-1901-2025", 2511L,          70,
+    2015L, "AUS-1901-2025", 2511L,          70,
+    2015L, "AUS-1901-2025", 2514L,          45
+  )
+  ref_sh <- whep:::.cnwp_synth_shares_from_ha(ah, "coello", co_uniq)
+  got_sh <- whep:::.cnwp_synth_shares_from_ha(ah, "coello", co_dup)
+
+  testthat::expect_identical(nrow(got_sh), 2L)
+  testthat::expect_equal(sum(got_sh$area_share), 1, tolerance = 1e-12)
+  testthat::expect_equal(got_sh, ref_sh, tolerance = 1e-12)
+  testthat::expect_equal(
+    got_sh$area_share[got_sh$item_cbs_code == 2511L],
+    0.7,
+    tolerance = 1e-12
+  )
+
+  # Different duplicate rates average via mean (matching area_code branch)
+  co_avg <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~kg_n_ha,
+    2015L, "AUS-1901-2025", 2511L,          60,
+    2015L, "AUS-1901-2025", 2511L,          80,
+    2015L, "AUS-1901-2025", 2514L,          45
+  )
+  avg_sh <- whep:::.cnwp_synth_shares_from_ha(ah, "coello", co_avg)
+  testthat::expect_equal(avg_sh, ref_sh, tolerance = 1e-12)
+})
+
+testthat::test_that("polity-keyed .manure_applied_n_polity aborts on duplicate (year, polity_code) rows", {
+  # Two FAO TIER 1 rows for the same polity-year must abort
+  m_dup_tier1 <- tibble::tribble(
+    ~Year, ~polity_code,    ~Source,      ~Item,         ~Element,                              ~Value,
+    2015L, "AUS-1901-2025", "FAO TIER 1", "All Animals", "Manure applied to soils (N content)", 1000000,
+    2015L, "AUS-1901-2025", "FAO TIER 1", "All Animals", "Manure applied to soils (N content)", 1000000
+  )
+  testthat::expect_error(
+    whep:::.manure_applied_n_polity(m_dup_tier1),
+    "more than once"
+  )
+
+  # Duplicate without Source column also aborts
+  m_dup_nosrc <- dplyr::select(m_dup_tier1, -"Source")
+  testthat::expect_error(
+    whep:::.manure_applied_n_polity(m_dup_nosrc),
+    "more than once"
+  )
+
+  # Duplicate pre-converted manure_applied_n_t also aborts
+  m_dup_t <- tibble::tribble(
+    ~year, ~polity_code,    ~manure_applied_n_t,
+    2015L, "AUS-1901-2025", 1000,
+    2015L, "AUS-1901-2025", 1000
+  )
+  testthat::expect_error(
+    whep:::.manure_applied_n_polity(m_dup_t),
+    "more than once"
+  )
+
+  # Distinct FAO TIER 1 + UNFCCC still selects FAO TIER 1 cleanly
+  m_two_src <- tibble::tribble(
+    ~Year, ~polity_code,    ~Source,      ~Item,         ~Element,                              ~Value,
+    2015L, "AUS-1901-2025", "FAO TIER 1", "All Animals", "Manure applied to soils (N content)", 1000000,
+    2015L, "AUS-1901-2025", "UNFCCC",     "All Animals", "Manure applied to soils (N content)",  900000
+  )
+  ok_m <- whep:::.manure_applied_n_polity(m_two_src)
+  testthat::expect_equal(ok_m$manure_applied_n_t, 1000)
+})
+
+testthat::test_that("soil N2O filters negative value_dm and non-finite Inf values across all streams", {
+  # Negative / Inf / -Inf / NaN value_dm in .residue_n_inputs never subtracts
+  res_bad <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~value_dm,
+    2015L, "AUS-1901-2025", 2511L,               -500,
+    2015L, "AUS-1901-2025", 2511L,               Inf,
+    2015L, "AUS-1901-2025", 2511L,               -Inf,
+    2015L, "AUS-1901-2025", 2511L,               NaN
+  )
+  res_n <- whep:::.residue_n_inputs(res_bad, removed_frac = 0.45)
+  testthat::expect_identical(nrow(res_n), 0L)
+
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2015L, "AUS-1901-2025", 2511L,          "ha",  600,
+    2015L, "AUS-1901-2025", 2514L,          "ha",  400
+  )
+  fert <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    synthetic_n_t = 100
+  )
+  empty_m <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    manure_applied_n_t = numeric()
+  )
+  empty_r <- res_bad[0L, , drop = FALSE]
+
+  ref_no_res <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = prod,
+      fertilizer = fert,
+      manure = empty_m,
+      primary_residues = empty_r
+    )
+  )
+  with_neg_res <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = prod,
+      fertilizer = fert,
+      manure = empty_m,
+      primary_residues = res_bad
+    )
+  )
+  testthat::expect_equal(with_neg_res, ref_no_res, tolerance = 1e-12)
+
+  # Inf in primary_prod$value is filtered instead of dropping the polity
+  prod_inf <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2015L, "AUS-1901-2025", 2511L,          "ha",  600,
+    2015L, "AUS-1901-2025", 2514L,          "ha",  Inf
+  )
+  out_inf_p <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = prod_inf,
+      fertilizer = fert,
+      manure = empty_m,
+      primary_residues = empty_r
+    )
+  )
+  testthat::expect_identical(out_inf_p$item_cbs_code, 2511L)
+  testthat::expect_equal(
+    out_inf_p$impact_u,
+    sum(ref_no_res$impact_u),
+    tolerance = 1e-12
+  )
+
+  # Inf in fertilizer and manure (polity, Area Code, and country paths) filtered
+  fert_pol_inf <- tibble::tribble(
+    ~year, ~polity_code,    ~synthetic_n_t,
+    2015L, "AUS-1901-2025", 100,
+    2015L, "AUS-1901-2025", Inf
+  )
+  testthat::expect_equal(
+    whep:::.synthetic_n_polity(fert_pol_inf)$synthetic_n_t,
+    100
+  )
+
+  fert_ac_inf <- tibble::tribble(
+    ~Element,           ~Item,                         ~Year, ~`Area Code`, ~Value,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 10L,          100,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 10L,          Inf
+  )
+  testthat::expect_equal(
+    whep:::.synthetic_n_polity(fert_ac_inf)$synthetic_n_t,
+    100
+  )
+  testthat::expect_equal(
+    whep:::.synthetic_n_country(fert_ac_inf)$synthetic_n_t,
+    100
+  )
+
+  man_ac_inf <- tibble::tribble(
+    ~Item,         ~Element,                              ~Year, ~`Area Code`, ~Value,
+    "All Animals", "Manure applied to soils (N content)", 2015L, 10L,          Inf
+  )
+  testthat::expect_identical(
+    nrow(whep:::.manure_applied_n_polity(man_ac_inf)),
+    0L
+  )
+  man_pol_inf <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    manure_applied_n_t = Inf
+  )
+  testthat::expect_identical(
+    nrow(whep:::.manure_applied_n_polity(man_pol_inf)),
+    0L
+  )
+})
+
+testthat::test_that("polity-keyed .synthetic_n_polity and .manure_applied_n_polity abort when value or year column is absent", {
+  bad_synth_val <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    n_applied = 100
+  )
+  testthat::expect_error(
+    whep:::.synthetic_n_polity(bad_synth_val),
+    class = "whep_missing_column"
+  )
+  bad_synth_yr <- tibble::tibble(
+    polity_code = "AUS-1901-2025",
+    synthetic_n_t = 100
+  )
+  testthat::expect_error(
+    whep:::.synthetic_n_polity(bad_synth_yr),
+    class = "whep_missing_column"
+  )
+
+  bad_man_val <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    n_applied = 100
+  )
+  testthat::expect_error(
+    whep:::.manure_applied_n_polity(bad_man_val),
+    class = "whep_missing_column"
+  )
+  bad_man_yr <- tibble::tibble(
+    polity_code = "AUS-1901-2025",
+    manure_applied_n_t = 100
+  )
+  testthat::expect_error(
+    whep:::.manure_applied_n_polity(bad_man_yr),
+    class = "whep_missing_column"
+  )
+})

@@ -142,3 +142,186 @@ testthat::test_that("classify_sjos_n runs natively on polity_code with exact par
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that("classify_sjos_n carries restricted provenance from both inputs", {
+  exc <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~exceedance_n_t, ~within_boundary_n_t, ~actual_n_t,
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8
+  )
+  nour <- tibble::tribble(
+    ~year, ~polity_code, ~nourish,
+    2010L, "AUS-1901-2025", "Over"
+  )
+  nour_r <- whep::whep_carry_access(
+    dplyr::mutate(nour, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  exc_r <- whep::whep_carry_access(
+    dplyr::mutate(exc, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  out_rhs <- whep::classify_sjos_n(exc, nour_r)
+  testthat::expect_identical(whep::whep_data_access(out_rhs), "restricted")
+
+  out_lhs <- whep::classify_sjos_n(exc_r, nour)
+  testthat::expect_identical(whep::whep_data_access(out_lhs), "restricted")
+
+  out_zero <- whep::classify_sjos_n(exc[0, ], nour_r)
+  testthat::expect_identical(nrow(out_zero), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_zero), "restricted")
+})
+
+testthat::test_that("classify_sjos_n coerces data.table without selfref leaks", {
+  exc <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~exceedance_n_t, ~within_boundary_n_t, ~actual_n_t,
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8,
+    2010L, "AUS-1901-2025", 2513L, 0, 4, 4
+  )
+  nour <- tibble::tribble(
+    ~year, ~polity_code, ~nourish,
+    2010L, "AUS-1901-2025", "Over"
+  )
+  expected <- whep::classify_sjos_n(exc, nour)
+
+  exc_dt <- data.table::as.data.table(exc)
+  nour_dt <- data.table::as.data.table(nour)
+  out <- whep::classify_sjos_n(exc_dt, nour_dt)
+
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out))
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(out, expected)
+
+  # Restricted data.table retains access after coercion
+  nour_dt_r <- whep::whep_carry_access(
+    data.table::copy(nour_dt)[, data_access := "restricted"]
+  )
+  nour_dt_r <- nour_dt_r[, data_access := NULL]
+  out_r <- whep::classify_sjos_n(exc_dt, nour_dt_r)
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+  testthat::expect_null(attr(out_r, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("classify_sjos_n ungroups grouped_df inputs cleanly", {
+  exc <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~exceedance_n_t, ~within_boundary_n_t, ~actual_n_t,
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8,
+    2010L, "AUS-1901-2025", 2513L, 0, 4, 4
+  )
+  nour <- tibble::tribble(
+    ~year, ~polity_code, ~nourish,
+    2010L, "AUS-1901-2025", "Over"
+  )
+  expected <- whep::classify_sjos_n(exc, nour)
+
+  exc_grp <- dplyr::group_by(dplyr::mutate(exc, extra = c("a", "b")), extra)
+  nour_grp <- dplyr::group_by(
+    tibble::tribble(
+      ~year, ~polity_code, ~nourish, ~extra,
+      2010L, "AUS-1901-2025", "Over", "x",
+      2010L, "AUS-1901-2025", "Over", "y"
+    ),
+    extra
+  )
+  out <- whep::classify_sjos_n(exc_grp, nour_grp)
+  testthat::expect_false(dplyr::is_grouped_df(out))
+  testthat::expect_identical(out, expected)
+})
+
+testthat::test_that("classify_sjos_n aborts on conflicting nourishment keys", {
+  exc <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~exceedance_n_t, ~within_boundary_n_t, ~actual_n_t,
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8
+  )
+  nour_conflict <- tibble::tribble(
+    ~year, ~polity_code, ~nourish,
+    2010L, "AUS-1901-2025", "Over",
+    2010L, "AUS-1901-2025", "Under"
+  )
+  testthat::expect_error(
+    whep::classify_sjos_n(exc, nour_conflict),
+    class = "whep_sjos_duplicate_nourishment"
+  )
+})
+
+testthat::test_that("classify_sjos_n never joins NA polity keys together", {
+  exc <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~exceedance_n_t, ~within_boundary_n_t, ~actual_n_t,
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8,
+    2010L, NA_character_, 2511L, 5, 3, 8
+  )
+  nour <- tibble::tribble(
+    ~year, ~polity_code, ~nourish,
+    2010L, "AUS-1901-2025", "Under",
+    2010L, NA_character_, "Over"
+  )
+  out <- whep::classify_sjos_n(exc, nour)
+  testthat::expect_identical(out$nourish, c("Under", NA_character_))
+  testthat::expect_true(is.na(out$sjos_class[2L]))
+})
+
+testthat::test_that("classify_sjos_n handles pre-existing nourish column", {
+  exc <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~exceedance_n_t, ~within_boundary_n_t, ~actual_n_t, ~nourish,
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8, "Under"
+  )
+  nour <- tibble::tribble(
+    ~year, ~polity_code, ~nourish,
+    2010L, "AUS-1901-2025", "Over"
+  )
+  out <- whep::classify_sjos_n(exc, nour)
+  testthat::expect_identical(out$nourish, "Over")
+  testthat::expect_identical(as.character(out$sjos_class), "Exceedance Over")
+})
+
+testthat::test_that("classify_sjos_n treats Inf/-Inf/NaN boundary mass as NA", {
+  exc <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~exceedance_n_t, ~within_boundary_n_t, ~actual_n_t,
+    2010L, "AUS-1901-2025", 2511L, Inf, 3, 8,
+    2010L, "AUS-1901-2025", 2513L, -Inf, 4, 4,
+    2010L, "AUS-1901-2025", 2514L, 0, Inf, 4,
+    2010L, "AUS-1901-2025", 2515L, 0, 4, NaN
+  )
+  nour <- tibble::tribble(
+    ~year, ~polity_code, ~nourish,
+    2010L, "AUS-1901-2025", "Over"
+  )
+  out <- whep::classify_sjos_n(exc, nour)
+  testthat::expect_true(all(is.na(out$boundary_side)))
+  testthat::expect_true(all(is.na(out$sjos_class)))
+})
+
+testthat::test_that("classify_sjos_n rejects invalid inputs and colliding level_col", {
+  exc <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~exceedance_n_t, ~within_boundary_n_t, ~actual_n_t,
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8
+  )
+  nour <- tibble::tribble(
+    ~year, ~polity_code, ~nourish,
+    2010L, "AUS-1901-2025", "Over"
+  )
+  testthat::expect_error(
+    whep::classify_sjos_n(as.list(exc), nour),
+    class = "whep_sjos_class_input_error"
+  )
+  testthat::expect_error(
+    whep::classify_sjos_n(exc, as.list(nour)),
+    class = "whep_sjos_class_input_error"
+  )
+  testthat::expect_error(
+    whep::classify_sjos_n(
+      dplyr::mutate(exc, exceedance_n_t = "5"),
+      nour
+    ),
+    class = "whep_sjos_class_input_error"
+  )
+  testthat::expect_error(
+    whep::classify_sjos_n(exc, nour, level_col = boundary_side),
+    class = "whep_sjos_class_input_error"
+  )
+  testthat::expect_error(
+    whep::classify_sjos_n(exc, nour, level_col = polity_code),
+    class = "whep_sjos_class_input_error"
+  )
+})

@@ -758,3 +758,138 @@ test_that("calculate_system_nue reconciles inputs, outputs, edge cases, and acce
   )
   expect_identical(whep::whep_data_access(out_empty), "restricted")
 })
+
+test_that(".calculate_n_soil_inputs validates columns and rejects conflicting Name_biomass mappings", {
+  nb_ok <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~LandUse, ~Irrig_cat,
+    ~Deposition, ~BNF, ~Synthetic, ~Excreta, ~Solid, ~Liquid, ~Urban,
+    2000L, "A", "Wheat", "Cropland", "Irrig", 10, 0, 0, 0, 0, 0, 0
+  )
+  cb_ok <- tibble::tribble(~Name_biomass, ~Item, "Wheat", "Wheat")
+
+  expect_error(
+    whep:::.calculate_n_soil_inputs(dplyr::select(nb_ok, -"Urban"), cb_ok),
+    class = "whep_missing_columns"
+  )
+  expect_error(
+    whep:::.calculate_n_soil_inputs(
+      nb_ok[0L, ] |> dplyr::select(-"BNF"),
+      cb_ok
+    ),
+    class = "whep_missing_columns"
+  )
+  expect_error(
+    whep:::.calculate_n_soil_inputs(nb_ok, dplyr::select(cb_ok, -"Item")),
+    class = "whep_missing_columns"
+  )
+
+  # Conflicting Name_biomass -> Item mapping must abort rather than double N inputs
+  cb_conflict <- tibble::tribble(
+    ~Name_biomass, ~Item,
+    "Wheat",       "Wheat_A",
+    "Wheat",       "Wheat_B"
+  )
+  expect_error(
+    whep:::.calculate_n_soil_inputs(nb_ok, cb_conflict),
+    class = "whep_n_soil_inputs_duplicate_map"
+  )
+
+  # Multiple NA Name_biomass rows (e.g. animal products in codes_coefs) and
+  # identical duplicate pairs do not fail or double N
+  cb_na_and_dup <- tibble::tribble(
+    ~Name_biomass, ~Item,
+    "Wheat",       "Wheat",
+    "Wheat",       "Wheat",
+    NA_character_, "Milk",
+    NA_character_, "Eggs"
+  )
+  out_clean <- whep:::.calculate_n_soil_inputs(nb_ok, cb_na_and_dup)
+  expect_identical(nrow(out_clean), 1L)
+  expect_equal(out_clean$deposition, 10)
+})
+
+test_that(".combine_nue_livestock aggregates duplicate excretion_n and guards zero feed_n", {
+  intake_n <- tibble::tribble(
+    ~year, ~province_name, ~livestock_cat, ~feed_n,
+    2000L, "A",            "Pigs",         100
+  )
+  prod_n <- tibble::tribble(
+    ~year, ~province_name, ~livestock_cat, ~item,    ~prod_n,
+    2000L, "A",            "Pigs",         "Meat",   30,
+    2000L, "A",            "Pigs",         "Offals", 10
+  )
+  excr_dup <- tibble::tribble(
+    ~year, ~province_name, ~livestock_cat, ~excretion_n,
+    2000L, "A",            "Pigs",         30,
+    2000L, "A",            "Pigs",         25
+  )
+  out <- whep:::.combine_nue_livestock(intake_n, prod_n, excr_dup)
+  expect_identical(nrow(out), 2L)
+  expect_equal(unique(out$excretion_n), 55)
+  expect_equal(unique(out$mass_balance), (30 + 10 + 55) / 100)
+  expect_equal(sum(out$nue), (30 + 10) / 100 * 100)
+
+  # Duplicate all-NA excretion_n stays NA_real_ rather than becoming 0
+  excr_na <- tibble::tribble(
+    ~year, ~province_name, ~livestock_cat, ~excretion_n,
+    2000L, "A",            "Pigs",         NA_real_,
+    2000L, "A",            "Pigs",         NA_real_
+  )
+  out_na <- whep:::.combine_nue_livestock(intake_n, prod_n, excr_na)
+  expect_identical(nrow(out_na), 2L)
+  expect_true(all(is.na(out_na$excretion_n)))
+  expect_true(all(is.na(out_na$mass_balance)))
+
+  # Zero feed_n produces NA_real_ instead of Inf or NaN
+  in_zero <- tibble::tribble(
+    ~year, ~province_name, ~livestock_cat, ~feed_n,
+    2000L, "A",            "Pigs",         0,
+    2000L, "A",            "Sheep",        0
+  )
+  pr_zero <- tibble::tribble(
+    ~year, ~province_name, ~livestock_cat, ~item,  ~prod_n,
+    2000L, "A",            "Pigs",         "Meat", 10,
+    2000L, "A",            "Sheep",        "Wool", 0
+  )
+  ex_zero <- tibble::tribble(
+    ~year, ~province_name, ~livestock_cat, ~excretion_n,
+    2000L, "A",            "Pigs",         5,
+    2000L, "A",            "Sheep",        0
+  )
+  out_zero <- whep:::.combine_nue_livestock(in_zero, pr_zero, ex_zero)
+  expect_true(all(is.na(out_zero$nue)))
+  expect_false(any(is.nan(out_zero$nue)))
+  expect_false(any(is.infinite(out_zero$nue)))
+  expect_true(all(is.na(out_zero$mass_balance)))
+  expect_false(any(is.nan(out_zero$mass_balance)))
+  expect_false(any(is.infinite(out_zero$mass_balance)))
+})
+
+test_that("calculate_system_nue guards zero soil inputs to NA_real_ instead of Inf or NaN", {
+  soil_zero <- tibble::tribble(
+    ~year, ~province_name, ~deposition, ~fixation, ~synthetic, ~manure, ~urban,
+    2000L, "A",            0,           0,         0,          0,       0,
+    2000L, "B",            0,           0,         0,          0,       0
+  )
+  nb_raw <- tibble::tribble(
+    ~Year, ~Province_name, ~Prod_MgN,
+    2000L, "A",            12,
+    2000L, "B",            0
+  )
+  sp_raw <- tibble::tibble(
+    Year = integer(),
+    Province_name = character(),
+    Prod_MgN = double()
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      if (alias == "n_balance_ygpit_all") nb_raw else sp_raw
+    },
+    .package = "whep"
+  )
+  out <- whep::calculate_system_nue(n_soil_inputs = soil_zero)
+  expect_equal(out$inputs, c(0, 0))
+  expect_true(all(is.na(out$nue_system)))
+  expect_false(any(is.nan(out$nue_system)))
+  expect_false(any(is.infinite(out$nue_system)))
+})

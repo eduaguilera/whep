@@ -787,7 +787,7 @@ testthat::test_that("pin residue helpers preserve caller data.table immutability
     year = c(2010L, 2011L),
     item_prod = c("Peas, dry", "Peas, dry"),
     item_cbs = c("Straw", "Straw"),
-    value = c(10, 20)
+    prod_ygpit_mg = c(10, 20)
   )
   attr(dt_pol, "whep_access") <- "restricted"
   orig_pol <- data.table::copy(dt_pol)
@@ -809,4 +809,610 @@ testthat::test_that("pin residue helpers preserve caller data.table immutability
 
   res_gross <- whep:::.residue_gross_from_recovered(res_pol)
   testthat::expect_identical(attr(res_gross, "whep_access"), "restricted")
+  testthat::expect_equal(
+    res_gross$prod_ygpit_mg,
+    c(10, 20) / pin_recovery_rate("Pulses", "West Europe")
+  )
+})
+
+# Regression & invariant suite for mechanical bugs in R/production.R -----------
+
+testthat::test_that("get_primary_production filters exact non-contiguous years", {
+  rec <- new.env(parent = emptyenv())
+  rec$asked <- NULL
+  testthat::local_mocked_bindings(
+    .cached_primary_prod = function(years) {
+      rec$asked <- years
+      tibble::tibble(
+        year = 2000:2002,
+        polity_code = "ESP-1800-2025",
+        value = c(10, 20, 30)
+      )
+    },
+    .package = "whep"
+  )
+
+  out <- whep::get_primary_production(years = c(2000L, 2002L))
+  testthat::expect_identical(rec$asked, 2000:2002)
+  testthat::expect_identical(out$year, c(2000L, 2002L))
+  testthat::expect_equal(out$value, c(10, 30))
+
+  out_dup <- whep::get_primary_production(years = c(2002L, 2000L, 2000L))
+  testthat::expect_identical(out_dup$year, c(2000L, 2002L))
+})
+
+testthat::test_that("get_primary_production validates example and years", {
+  testthat::expect_error(
+    whep::get_primary_production(example = NA),
+    class = "whep_production_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::get_primary_production(example = c(TRUE, FALSE)),
+    class = "whep_production_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::get_primary_production(example = "yes"),
+    class = "whep_production_invalid_arg"
+  )
+
+  bad_years <- list(
+    integer(0),
+    numeric(0),
+    NA_integer_,
+    c(2000L, NA_integer_),
+    c(2000, Inf),
+    c(2000, NaN),
+    2000.5,
+    "2000"
+  )
+  for (yr in bad_years) {
+    testthat::expect_error(
+      whep::get_primary_production(years = yr),
+      class = "whep_production_invalid_years"
+    )
+  }
+})
+
+testthat::test_that("get_primary_production returns clean tibble from cached data.table", {
+  dt_cached <- data.table::data.table(
+    year = 2000:2001,
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    value = c(1, 2)
+  )
+  attr(dt_cached, ".cb_extracts") <- list(a = 1L)
+  dt_cached <- whep::whep_carry_access(
+    dt_cached,
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::local_mocked_bindings(
+    .cached_primary_prod = function(years) dt_cached,
+    .package = "whep"
+  )
+
+  out <- whep::get_primary_production(years = 2000L)
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out))
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_null(attr(out, ".cb_extracts"))
+  testthat::expect_s3_class(out, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_identical(attr(dt_cached, ".cb_extracts"), list(a = 1L))
+})
+
+testthat::test_that("get_primary_residues validates example and years and avoids overflow", {
+  testthat::expect_error(
+    whep::get_primary_residues(example = NA),
+    class = "whep_production_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::get_primary_residues(example = c(TRUE, FALSE)),
+    class = "whep_production_invalid_arg"
+  )
+
+  pin_3yr <- tibble::tibble(
+    Area = "Spain",
+    Year = c(2000L, 2001L, 2002L),
+    Product_residue = "Residue",
+    Item_prod = "Peas, dry",
+    Item_cbs = "Straw",
+    Item_cbs_crop = "Peas",
+    Name_biomass = "Pea",
+    Prod_ygpit_Mg = c(100, 200, 300)
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) pin_3yr,
+    .package = "whep"
+  )
+
+  bad_years <- list(
+    integer(0),
+    c(2000L, 2002L, NA_integer_),
+    c(2000, Inf),
+    2000.5,
+    "2000"
+  )
+  for (yr in bad_years) {
+    testthat::expect_error(
+      whep::get_primary_residues(
+        source = "pin",
+        non_cereal_residue = "pin",
+        years = yr
+      ),
+      class = "whep_production_invalid_years"
+    )
+  }
+
+  # Wide span must not overflow 32-bit integer arithmetic in year filtering.
+  testthat::expect_no_warning(
+    wide_out <- whep::get_primary_residues(
+      source = "pin",
+      non_cereal_residue = "pin",
+      years = c(-2000000000L, 2000000000L)
+    )
+  )
+  testthat::expect_equal(nrow(wide_out), 0L)
+})
+
+testthat::test_that("get_primary_residues(source = 'pin') preserves restricted sugar_cane_data", {
+  pin_cane <- tibble::tribble(
+    ~Year, ~Area,    ~Item_prod,   ~Item_cbs,             ~Item_cbs_crop, ~Name_biomass, ~Product_residue, ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2010L, "Brazil", "Sugar cane", "Sugar cane",          "Sugar cane",   "Sugarcane",   "Product",        10000,          120,
+    2010L, "Brazil", "Sugar cane", "Other crop residues", "Sugar cane",   "Sugarcane",   "Residue",        2000,           NA_real_
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) pin_cane,
+    .package = "whep"
+  )
+  cane_sup <- tibble::tibble(
+    reporting_polity_code = "BRA-1909-2025",
+    year = 2010L,
+    residue_dm_t = 1500,
+    source = "local_restricted_study"
+  )
+  cane_sup <- whep::whep_carry_access(
+    cane_sup,
+    tibble::tibble(data_access = "restricted")
+  )
+
+  out <- whep::get_primary_residues(
+    source = "pin",
+    non_cereal_residue = "pin",
+    sugar_cane_residue = "supplied",
+    sugar_cane_data = cane_sup
+  )
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_s3_class(out, "whep_restricted_tbl")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out),
+    class = "whep_restricted_publish"
+  )
+})
+
+testthat::test_that("get_primary_residues(source = 'pin') conserves DM on mixed-sign groups and rejects Inf", {
+  pin_mixed <- tibble::tibble(
+    Area = c("Spain", "Spain"),
+    Year = c(2000L, 2000L),
+    Product_residue = c("Residue", "Residue"),
+    Item_prod = c("Peas, dry", "Peas, dry"),
+    Item_cbs = c("Straw", "Straw"),
+    Item_cbs_crop = c("Peas", "Peas"),
+    Name_biomass = c("Pea", "Pea"),
+    Prod_ygpit_Mg = c(100, -50)
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) pin_mixed,
+    .package = "whep"
+  )
+  out_mix <- whep::get_primary_residues(
+    source = "pin",
+    non_cereal_residue = "pin"
+  )
+  pea_dm <- whep::biomass_coefs$Residue_kgDM_kgFM[
+    whep::biomass_coefs$Name_biomass == "Pea"
+  ]
+  testthat::expect_equal(out_mix$residue_kgdm_kgfm, pea_dm)
+  testthat::expect_equal(out_mix$value_dm, out_mix$value * pea_dm)
+
+  pin_neg_miss <- dplyr::mutate(pin_mixed, Name_biomass = c("Pea", "Mushrooms"))
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) pin_neg_miss,
+    .package = "whep"
+  )
+  out_neg_miss <- whep::get_primary_residues(
+    source = "pin",
+    non_cereal_residue = "pin"
+  )
+  testthat::expect_true(is.na(out_neg_miss$value_dm))
+
+  pin_inf <- dplyr::mutate(pin_mixed[1L, ], Prod_ygpit_Mg = Inf)
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) pin_inf,
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep::get_primary_residues(source = "pin", non_cereal_residue = "pin"),
+    class = "whep_residue_pin_nonfinite"
+  )
+})
+
+testthat::test_that(".resolve_pin_polity handles pre-existing area_code without collision", {
+  dt_ac <- tibble::tibble(
+    area = c("Spain", "France", "Tanzania"),
+    area_code = c(203L, NA_integer_, NA_integer_),
+    year = c(2000L, 2000L, 2000L)
+  )
+  out_ac <- suppressMessages(whep:::.resolve_pin_polity(dt_ac))
+  testthat::expect_false("area_code" %in% names(out_ac))
+  testthat::expect_identical(
+    out_ac$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025", "TZA-1964-2025")
+  )
+
+  dt_both <- tibble::tibble(
+    area = c("Spain", "Tanzania"),
+    area_code = c(203L, NA_integer_),
+    polity_code = c("ESP-1800-2025", NA_character_),
+    year = c(2000L, 2000L)
+  )
+  out_both <- suppressMessages(whep:::.resolve_pin_polity(dt_both))
+  testthat::expect_false("area_code" %in% names(out_both))
+  testthat::expect_identical(
+    out_both$polity_code,
+    c("ESP-1800-2025", "TZA-1964-2025")
+  )
+})
+
+testthat::test_that(".residue_polity_from_label handles factor polity_code, non-finite years, and access", {
+  dt_fac <- tibble::tibble(
+    area = c("Spain", "Tanzania"),
+    year = c(2000L, 2000L),
+    polity_code = factor(c("ESP-1800-2025", NA))
+  )
+  testthat::expect_no_warning(
+    out_fac <- suppressMessages(whep:::.residue_polity_from_label(dt_fac))
+  )
+  testthat::expect_identical(
+    out_fac$polity_code,
+    c("ESP-1800-2025", "TZA-1964-2025")
+  )
+
+  dt_yr <- tibble::tibble(
+    area = c("Tanzania", "Tanzania", "Tanzania"),
+    year = c(2000.0, Inf, 1e12),
+    polity_code = c(NA_character_, NA_character_, NA_character_)
+  )
+  testthat::expect_no_warning(
+    out_yr <- suppressMessages(whep:::.residue_polity_from_label(dt_yr))
+  )
+  testthat::expect_identical(
+    out_yr$polity_code,
+    c("TZA-1964-2025", NA_character_, NA_character_)
+  )
+
+  dt_res <- data.table::data.table(
+    area = "Tanzania",
+    year = 2000L,
+    polity_code = NA_character_
+  )
+  attr(dt_res, "whep_access") <- "restricted"
+  orig_res <- data.table::copy(dt_res)
+  out_res <- suppressMessages(whep:::.residue_polity_from_label(dt_res))
+  testthat::expect_identical(dt_res, orig_res)
+  testthat::expect_s3_class(out_res, "tbl_df")
+  testthat::expect_s3_class(out_res, "whep_restricted_tbl")
+  testthat::expect_null(attr(out_res, ".internal.selfref"))
+})
+
+testthat::test_that(".warn_residues_no_area handles all-NA years and NA area labels cleanly", {
+  dt_na <- tibble::tibble(
+    area = c(NA_character_, "Spain"),
+    year = c(NA_integer_, 2000L),
+    polity_code = c(NA_character_, "ESP-1800-2025")
+  )
+  rec <- new.env(parent = emptyenv())
+  rec$warns <- character(0)
+  out <- withCallingHandlers(
+    whep:::.warn_residues_no_area(dt_na),
+    warning = function(w) {
+      rec$warns <- c(rec$warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_identical(out, dt_na)
+  testthat::expect_length(rec$warns, 1L)
+  testthat::expect_false(grepl("Inf", rec$warns[[1L]], fixed = TRUE))
+  testthat::expect_match(rec$warns[[1L]], "1 unresolved labels")
+  testthat::expect_match(rec$warns[[1L]], "NA")
+})
+
+testthat::test_that(".residue_gross_from_recovered validates schema, finite mass, and NA crop messages", {
+  dt_no_pol <- tibble::tibble(
+    year = 2000L,
+    item_prod = "Peas, dry",
+    prod_ygpit_mg = 100
+  )
+  testthat::expect_error(
+    whep:::.residue_gross_from_recovered(dt_no_pol),
+    class = "whep_residue_pin_recovery"
+  )
+
+  dt_no_mg <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_prod = "Potatoes",
+    value = 10
+  )
+  testthat::expect_error(
+    whep:::.residue_gross_from_recovered(dt_no_mg),
+    class = "whep_residue_pin_recovery"
+  )
+
+  dt_chr_mg <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_prod = "Peas, dry",
+    prod_ygpit_mg = "100"
+  )
+  testthat::expect_error(
+    whep:::.residue_gross_from_recovered(dt_chr_mg),
+    class = "whep_residue_pin_recovery"
+  )
+
+  dt_inf <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_prod = "Peas, dry",
+    prod_ygpit_mg = Inf
+  )
+  testthat::expect_error(
+    whep:::.residue_gross_from_recovered(dt_inf),
+    class = "whep_residue_pin_nonfinite"
+  )
+
+  dt_neg_zero <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_prod = "Potatoes",
+    prod_ygpit_mg = -10
+  )
+  testthat::expect_error(
+    whep:::.residue_gross_from_recovered(dt_neg_zero),
+    class = "whep_residue_pin_recovery"
+  )
+
+  dt_na_crop <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_prod = NA_character_,
+    prod_ygpit_mg = 100
+  )
+  testthat::expect_error(
+    whep:::.residue_gross_from_recovered(dt_na_crop),
+    regexp = "NA",
+    class = "whep_residue_pin_recovery"
+  )
+
+  dt_int0 <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_prod = "Potatoes",
+    prod_ygpit_mg = 0L
+  )
+  out_int0 <- whep:::.residue_gross_from_recovered(dt_int0)
+  testthat::expect_true(is.double(out_int0$prod_ygpit_mg))
+})
+
+testthat::test_that(".residue_pin_recovery_polity never matches NA keys against lookup tables", {
+  rr_with_na <- dplyr::bind_rows(
+    whep:::.residue_recovery_rates("legacy"),
+    tibble::tibble(
+      cat_krausmann = NA_character_,
+      region_krausmann = "West Europe",
+      recovery_rates = 0.99
+    ),
+    tibble::tibble(
+      cat_krausmann = "Pulses",
+      region_krausmann = NA_character_,
+      recovery_rates = 0.99
+    )
+  )
+  testthat::local_mocked_bindings(
+    .residue_recovery_rates = function(recovery) rr_with_na,
+    .package = "whep"
+  )
+
+  dt_na <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", NA_character_, "ESP-1800-2025"),
+    item_prod = c(NA_character_, "Peas, dry", "Peas, dry")
+  )
+  rates <- whep:::.residue_pin_recovery_polity(dt_na)
+  testthat::expect_true(is.na(rates[[1L]]))
+  testthat::expect_true(is.na(rates[[2L]]))
+  testthat::expect_equal(
+    rates[[3L]],
+    pin_recovery_rate("Pulses", "West Europe")
+  )
+})
+
+testthat::test_that(".add_residue_dm_content enforces na_matches = 'never', idempotence, and schema", {
+  dt_na <- tibble::tibble(
+    name_biomass = c("Wheat", NA_character_),
+    prod_ygpit_mg = c(100, 50)
+  )
+  bio_na <- tibble::tibble(
+    Name_biomass = c("Wheat", NA_character_, NA_character_),
+    Residue_kgDM_kgFM = c(0.86, 0.50, 0.60)
+  )
+  testthat::expect_warning(
+    out_na <- whep:::.add_residue_dm_content(dt_na, biomass_coefs = bio_na),
+    regexp = "NA"
+  )
+  testthat::expect_equal(out_na$residue_kgdm_kgfm, c(0.86, NA_real_))
+
+  # Idempotent when residue_kgdm_kgfm already exists (no .x/.y or column warning).
+  dt_exist <- data.table::data.table(
+    name_biomass = c("Wheat", "Unknown"),
+    prod_ygpit_mg = c(100, 50),
+    residue_kgdm_kgfm = c(0.1, 0.2)
+  )
+  attr(dt_exist, "whep_access") <- "restricted"
+  orig_exist <- data.table::copy(dt_exist)
+  bio_one <- tibble::tibble(Name_biomass = "Wheat", Residue_kgDM_kgFM = 0.86)
+  testthat::expect_warning(
+    out_exist <- whep:::.add_residue_dm_content(
+      dt_exist,
+      biomass_coefs = bio_one
+    ),
+    regexp = "no residue dry-matter content"
+  )
+  testthat::expect_identical(dt_exist, orig_exist)
+  testthat::expect_false(any(
+    c("residue_kgdm_kgfm.x", "residue_kgdm_kgfm.y") %in% names(out_exist)
+  ))
+  testthat::expect_equal(out_exist$residue_kgdm_kgfm, c(0.86, NA_real_))
+  testthat::expect_s3_class(out_exist, "whep_restricted_tbl")
+  testthat::expect_null(attr(out_exist, ".internal.selfref"))
+
+  testthat::expect_error(
+    whep:::.add_residue_dm_content(
+      dt_na[1L, ],
+      biomass_coefs = tibble::tibble(x = 1)
+    ),
+    class = "whep_missing_column"
+  )
+})
+
+testthat::test_that(".pin_attach_legacy_code and .pin_add_cbs_code_fast validate and return clean tibbles", {
+  testthat::expect_error(
+    whep:::.pin_attach_legacy_code(tibble::tibble(year = 2000L)),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep:::.pin_attach_legacy_code(data.table::data.table(year = 2000L)),
+    class = "whep_missing_column"
+  )
+
+  dt_leg <- data.table::data.table(
+    polity_code = c("ESP-1800-2025", NA_character_)
+  )
+  attr(dt_leg, "whep_access") <- "restricted"
+  orig_leg <- data.table::copy(dt_leg)
+  out_leg <- whep:::.pin_attach_legacy_code(dt_leg)
+  testthat::expect_identical(dt_leg, orig_leg)
+  testthat::expect_s3_class(out_leg, "tbl_df")
+  testthat::expect_s3_class(out_leg, "whep_restricted_tbl")
+  testthat::expect_null(attr(out_leg, ".internal.selfref"))
+  testthat::expect_identical(out_leg$area_code, c(203L, NA_integer_))
+
+  dt_cbs0 <- data.table::data.table(item_cbs = character(0))
+  attr(dt_cbs0, "whep_access") <- "restricted"
+  orig_cbs0 <- data.table::copy(dt_cbs0)
+  out_cbs0 <- whep:::.pin_add_cbs_code_fast(
+    dt_cbs0,
+    "item_cbs",
+    "item_cbs_code"
+  )
+  testthat::expect_identical(dt_cbs0, orig_cbs0)
+  testthat::expect_s3_class(out_cbs0, "tbl_df")
+  testthat::expect_s3_class(out_cbs0, "whep_restricted_tbl")
+  testthat::expect_null(attr(out_cbs0, ".internal.selfref"))
+
+  dt_cbs1 <- data.table::data.table(item_cbs = c("Straw", NA_character_))
+  attr(dt_cbs1, "whep_access") <- "restricted"
+  orig_cbs1 <- data.table::copy(dt_cbs1)
+  out_cbs1 <- whep:::.pin_add_cbs_code_fast(
+    dt_cbs1,
+    "item_cbs",
+    "item_cbs_code"
+  )
+  testthat::expect_identical(dt_cbs1, orig_cbs1)
+  testthat::expect_s3_class(out_cbs1, "tbl_df")
+  testthat::expect_s3_class(out_cbs1, "whep_restricted_tbl")
+  testthat::expect_null(attr(out_cbs1, ".internal.selfref"))
+  testthat::expect_equal(out_cbs1$item_cbs_code, c(2105, NA_real_))
+})
+
+testthat::test_that("pin residue pipeline satisfies conservation and schema invariants across modes", {
+  testthat::skip_if_not_installed("pointblank")
+
+  pin_inv <- tibble::tribble(
+    ~Year, ~Area,         ~Item_prod,            ~Item_cbs,             ~Item_cbs_crop,          ~Name_biomass, ~Product_residue, ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2010L, "Spain",       "Wheat",               "Wheat and products",  "Wheat and products",    "Wheat",       "Product",        1000,           400,
+    2010L, "Spain",       "Wheat",               "Straw",               "Wheat and products",    "Wheat",       "Residue",        500,            NA_real_,
+    2010L, "Spain",       "Peas, dry",           "Peas",                "Peas",                  "Pea",         "Product",        200,            100,
+    2010L, "Spain",       "Peas, dry",           "Straw",               "Peas",                  "Pea",         "Residue",        100,            NA_real_,
+    2010L, "Spain",       "Tomatoes",            "Other crop residues", "Tomatoes and products", "Tomato",      "Residue",        200,            NA_real_,
+    2010L, "Spain",       "Lettuce and chicory", "Other crop residues", "Tomatoes and products", "Lettuce",     "Residue",        50,             NA_real_,
+    2010L, "Malaysia",    "Oil palm fruit",      "Oil, palm fruit",     "Oil, palm fruit",       "Oil palm",    "Product",        83090935,       4850000,
+    2010L, "Malaysia",    "Oil palm fruit",      "Firewood",            "Oil, palm fruit",       "Oil palm",    "Residue",        30000000,       NA_real_,
+    2010L, "Brazil",      "Sugar cane",          "Sugar cane",          "Sugar cane",            "Sugarcane",   "Product",        10000,          120,
+    2010L, "Brazil",      "Sugar cane",          "Other crop residues", "Sugar cane",            "Sugarcane",   "Residue",        2000,           NA_real_
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) pin_inv,
+    .package = "whep"
+  )
+
+  out_def <- whep::get_primary_residues(source = "pin")
+  out_alt <- whep::get_primary_residues(
+    source = "pin",
+    cereal_residue = "wirsenius",
+    non_cereal_residue = "pin",
+    oil_palm_residue = "per_hectare",
+    sugar_cane_residue = "pin"
+  )
+
+  req_cols <- c(
+    "year",
+    "polity_code",
+    "reporting_polity_code",
+    "reporting_polity_name",
+    "reporting_polity_has_geometry",
+    "item_cbs_code_crop",
+    "item_cbs_code_residue",
+    "value",
+    "value_dm",
+    "residue_kgdm_kgfm",
+    "method_residue",
+    "area_code"
+  )
+  for (tbl in list(out_def, out_alt)) {
+    testthat::expect_s3_class(tbl, "tbl_df")
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+    pointblank::expect_col_exists(tbl, columns = dplyr::all_of(req_cols))
+    pointblank::expect_col_vals_gt(tbl, columns = "value", value = 0)
+    pointblank::expect_col_vals_gt(tbl, columns = "value_dm", value = 0)
+    pointblank::expect_col_vals_between(
+      tbl,
+      columns = "residue_kgdm_kgfm",
+      left = 0,
+      right = 1
+    )
+    pointblank::expect_col_vals_not_null(tbl, columns = "method_residue")
+    testthat::expect_equal(tbl$value_dm, tbl$value * tbl$residue_kgdm_kgfm)
+    # Key uniqueness invariant
+    key_df <- tbl[, c(
+      "year",
+      "polity_code",
+      "item_cbs_code_crop",
+      "item_cbs_code_residue",
+      "method_residue"
+    )]
+    testthat::expect_equal(anyDuplicated(key_df), 0L)
+  }
+
+  # 0-row pin matches full schema and types identically
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) pin_inv[0L, ],
+    .package = "whep"
+  )
+  out_zero <- whep::get_primary_residues(
+    source = "pin",
+    non_cereal_residue = "pin"
+  )
+  testthat::expect_equal(nrow(out_zero), 0L)
+  testthat::expect_identical(
+    vapply(out_zero, typeof, character(1L)),
+    vapply(out_def, typeof, character(1L))
+  )
 })

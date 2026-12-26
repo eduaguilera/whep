@@ -368,3 +368,488 @@ testthat::test_that("build_protein_quality handles empty, NA, data.table, and re
   )
   testthat::expect_identical(whep::whep_data_access(out_restr), "restricted")
 })
+
+# ---- Offline mathematical invariants & edge cases ----------------------------
+
+testthat::test_that("build_protein_quality obeys scale invariance, linearity, bracket ordering, and additivity", {
+  supply <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2731L,          40,
+    2010L, "AUS-1901-2025", 2511L,          50,
+    2010L, "AUS-1901-2025", 2546L,          20,
+    2010L, "AUS-1901-2025", 2605L,          10,
+    2010L, "BRA-1909-2025", 2731L,          15,
+    2010L, "BRA-1909-2025", 2514L,          65,
+    2010L, "BRA-1909-2025", 2807L,          20,
+    2011L, "AUS-1901-2025", 2848L,          80,
+    2011L, "AUS-1901-2025", 2511L,          20
+  )
+
+  # Scale invariance (degree-0 homogeneity in protein_t) across all methods.
+  scaled <- dplyr::mutate(supply, protein_t = .data$protein_t * 17.5)
+  for (m in c("trs935_item", "digestibility_share", "none")) {
+    base_res <- whep::build_protein_quality(
+      data = list(protein_supply = supply),
+      method = m
+    ) |>
+      dplyr::arrange(.data$year, .data$polity_code)
+    scal_res <- whep::build_protein_quality(
+      data = list(protein_supply = scaled),
+      method = m
+    ) |>
+      dplyr::arrange(.data$year, .data$polity_code)
+    testthat::expect_equal(scal_res, base_res, tolerance = 1e-12)
+  }
+
+  # Exact affine linearity under digestibility_share: quality equals
+  # 0.80 plus 0.15 times the animal protein share.
+  out_share <- whep::build_protein_quality(
+    data = list(protein_supply = supply),
+    method = "digestibility_share"
+  )
+  testthat::expect_equal(
+    out_share$quality,
+    0.80 + 0.15 * out_share$animal_protein_share,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(
+    out_share$quality >= 0.80 & out_share$quality <= 0.95
+  ))
+  testthat::expect_true(all(
+    out_share$animal_protein_share >= 0 & out_share$animal_protein_share <= 1
+  ))
+  testthat::expect_true(all(out_share$protein_measured_share == 0))
+
+  # Variant bracket ordering on trs935_item: low <= default <= high everywhere.
+  q_low <- whep::build_protein_quality(
+    data = list(protein_supply = supply),
+    method = "trs935_item",
+    variant = "low"
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  q_def <- whep::build_protein_quality(
+    data = list(protein_supply = supply),
+    method = "trs935_item",
+    variant = "default"
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  q_hi <- whep::build_protein_quality(
+    data = list(protein_supply = supply),
+    method = "trs935_item",
+    variant = "high"
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  testthat::expect_true(all(q_low$quality <= q_def$quality + 1e-12))
+  testthat::expect_true(all(q_def$quality <= q_hi$quality + 1e-12))
+
+  # Variant is ignored by digestibility_share and none.
+  for (m in c("digestibility_share", "none")) {
+    v_def <- whep::build_protein_quality(
+      data = list(protein_supply = supply),
+      method = m,
+      variant = "default"
+    )
+    v_hi <- whep::build_protein_quality(
+      data = list(protein_supply = supply),
+      method = m,
+      variant = "high"
+    )
+    testthat::expect_identical(v_hi, v_def)
+  }
+
+  # Duplicate item rows sum additively and match pre-aggregated supply.
+  split_supply <- dplyr::bind_rows(
+    dplyr::mutate(supply, protein_t = .data$protein_t * 0.3),
+    dplyr::mutate(supply, protein_t = .data$protein_t * 0.7)
+  )
+  out_split <- whep::build_protein_quality(
+    data = list(protein_supply = split_supply)
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  testthat::expect_equal(out_split, q_def, tolerance = 1e-12)
+
+  # Permutation invariance and multi-group independence.
+  out_rev <- whep::build_protein_quality(
+    data = list(protein_supply = supply[rev(seq_len(nrow(supply))), ])
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  testthat::expect_equal(out_rev, q_def, tolerance = 1e-12)
+
+  single_bra <- whep::build_protein_quality(
+    data = list(
+      protein_supply = dplyr::filter(
+        supply,
+        .data$polity_code == "BRA-1909-2025"
+      )
+    )
+  )
+  testthat::expect_equal(
+    single_bra,
+    dplyr::filter(q_def, .data$polity_code == "BRA-1909-2025"),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("build_protein_quality handles zero protein, unclassified items, NaN, integer, and empty tables", {
+  # All-zero protein_t yields NA_real_ (never NaN) for quality & shares,
+  # except method = "none" which stays 1.
+  zero_sup <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2731L,          0,
+    2010L, "AUS-1901-2025", 2511L,          0
+  )
+  for (m in c("trs935_item", "digestibility_share")) {
+    res0 <- whep::build_protein_quality(
+      data = list(protein_supply = zero_sup),
+      method = m
+    )
+    testthat::expect_true(is.na(res0$quality) && !is.nan(res0$quality))
+    testthat::expect_true(is.na(res0$animal_protein_share))
+    testthat::expect_true(is.na(res0$protein_classified_share))
+    testthat::expect_true(is.na(res0$protein_measured_share))
+  }
+  res0_none <- whep::build_protein_quality(
+    data = list(protein_supply = zero_sup),
+    method = "none"
+  )
+  testthat::expect_equal(res0_none$quality, 1)
+
+  # All-unclassified positive protein_t gives classified_share = 0, quality = NA.
+  uncls_sup <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 99998L,         25,
+    2010L, "AUS-1901-2025", 99999L,         75
+  )
+  res_uncls <- whep::build_protein_quality(
+    data = list(protein_supply = uncls_sup),
+    method = "trs935_item"
+  )
+  testthat::expect_equal(res_uncls$protein_classified_share, 0)
+  testthat::expect_equal(res_uncls$protein_measured_share, 0)
+  testthat::expect_true(is.na(res_uncls$animal_protein_share))
+  testthat::expect_true(is.na(res_uncls$quality))
+
+  # NaN protein_t is skipped like NA without poisoning finite items; integer
+  # protein_t gives exact parity with double.
+  sup_nan <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2731L,          NaN,
+    2010L, "AUS-1901-2025", 2511L,          50
+  )
+  res_nan <- whep::build_protein_quality(
+    data = list(protein_supply = sup_nan),
+    method = "digestibility_share"
+  )
+  testthat::expect_equal(res_nan$quality, 0.80)
+  testthat::expect_equal(res_nan$protein_classified_share, 1)
+
+  sup_int <- tibble::tibble(
+    year = c(2010L, 2010L),
+    polity_code = c("AUS-1901-2025", "AUS-1901-2025"),
+    item_cbs_code = c(2731L, 2511L),
+    protein_t = c(40L, 60L)
+  )
+  res_int <- whep::build_protein_quality(
+    data = list(protein_supply = sup_int),
+    method = "digestibility_share"
+  )
+  testthat::expect_equal(res_int$quality, 0.95 * 0.4 + 0.80 * 0.6)
+
+  # Empty measured items table under trs935_item falls back 100% to class rates.
+  empty_items <- whep::whep_coef_table("protein_digestibility_items")[0L, ]
+  res_fb <- whep::build_protein_quality(
+    data = list(
+      protein_supply = sup_int,
+      protein_digestibility_items = empty_items
+    ),
+    method = "trs935_item"
+  )
+  testthat::expect_equal(res_fb$quality, res_int$quality)
+  testthat::expect_equal(res_fb$protein_measured_share, 0)
+
+  # Empty legacy area_code supply returns 0-row tibble with expected schema.
+  empty_leg <- tibble::tibble(
+    year = integer(),
+    area_code = integer(),
+    item_cbs_code = integer(),
+    protein_t = numeric()
+  )
+  res_el <- whep::build_protein_quality(data = list(protein_supply = empty_leg))
+  testthat::expect_identical(nrow(res_el), 0L)
+  testthat::expect_true("area_code" %in% names(res_el))
+  testthat::expect_null(attr(res_el, ".internal.selfref"))
+
+  # Unmapped legacy area_code resolves through fallback without crashing.
+  sup_unmap <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~protein_t,
+    2010L, 999999L,    2731L,          100
+  )
+  res_unmap <- whep::build_protein_quality(
+    data = list(protein_supply = sup_unmap),
+    method = "digestibility_share"
+  )
+  testthat::expect_identical(res_unmap$area_code, 999999L)
+  testthat::expect_true(is.na(res_unmap$reporting_polity_code))
+  testthat::expect_equal(res_unmap$quality, 0.95)
+})
+
+testthat::test_that("build_protein_quality validates overrides, data.table coefs, and restricted provenance", {
+  sup <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2731L,          40,
+    2010L, "AUS-1901-2025", 2511L,          60
+  )
+
+  # Invalid variant and missing columns on override tables abort cleanly.
+  testthat::expect_error(
+    whep::build_protein_quality(
+      data = list(protein_supply = sup),
+      variant = "median"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_protein_quality(
+      data = list(
+        protein_supply = sup,
+        protein_digestibility = tibble::tibble(item_cbs_code = 2731L)
+      )
+    ),
+    "protein_class"
+  )
+  testthat::expect_error(
+    whep::build_protein_quality(
+      data = list(
+        protein_supply = sup,
+        protein_digestibility_items = tibble::tibble(item_cbs_code = 2511L)
+      )
+    ),
+    "source_default"
+  )
+  testthat::expect_error(
+    whep::build_protein_quality(
+      data = list(
+        protein_supply = sup,
+        protein_digestibility_trs935 = tibble::tibble(source_name = "Wheat")
+      )
+    ),
+    "true_digestibility"
+  )
+
+  # Unknown protein_class label is ignored (treated as unclassified).
+  cls_dt <- data.table::data.table(
+    item_cbs_code = c(2731L, 2511L),
+    protein_class = c("animal", "fungal")
+  )
+  cls_snap <- data.table::copy(cls_dt)
+  out_cls <- whep::build_protein_quality(
+    data = list(protein_supply = sup, protein_digestibility = cls_dt),
+    method = "digestibility_share"
+  )
+  testthat::expect_identical(cls_dt, cls_snap)
+  testthat::expect_equal(out_cls$quality, 0.95)
+  testthat::expect_equal(out_cls$protein_classified_share, 0.4)
+
+  # Restricted provenance propagates from each override table and 0-row supply.
+  tag <- tibble::tibble(data_access = "restricted")
+  r_cls <- whep::whep_carry_access(
+    whep::whep_coef_table("protein_digestibility"),
+    tag
+  )
+  r_itm <- whep::whep_carry_access(
+    whep::whep_coef_table("protein_digestibility_items"),
+    tag
+  )
+  r_trs <- whep::whep_carry_access(
+    whep::whep_coef_table("protein_digestibility_trs935"),
+    tag
+  )
+  for (d_in in list(
+    list(protein_supply = sup, protein_digestibility = r_cls),
+    list(protein_supply = sup, protein_digestibility_items = r_itm),
+    list(protein_supply = sup, protein_digestibility_trs935 = r_trs),
+    list(protein_supply = whep::whep_carry_access(sup[0L, ], tag))
+  )) {
+    out_r <- whep::build_protein_quality(data = d_in)
+    testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+    testthat::expect_null(attr(out_r, ".internal.selfref"))
+  }
+
+  # Item present in Table 5 measured override without a class row still uses
+  # its measured rate cleanly.
+  out_meas_only <- whep::build_protein_quality(
+    data = list(
+      protein_supply = tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+        2010L, "AUS-1901-2025", 88888L,         100
+      ),
+      protein_digestibility_items = tibble::tibble(
+        item_cbs_code = 88888L,
+        source_default = "Custom food"
+      ),
+      protein_digestibility_trs935 = tibble::tibble(
+        source_name = "Custom food",
+        true_digestibility = 0.91
+      )
+    )
+  )
+  testthat::expect_equal(out_meas_only$quality, 0.91)
+  testthat::expect_equal(out_meas_only$protein_measured_share, 1)
+  testthat::expect_equal(out_meas_only$protein_classified_share, 1)
+
+  # Packaged Table 5 bracket invariant across every mapped CBS item:
+  # low <= default <= high and all values strictly inside (0, 1].
+  items_pkg <- whep::whep_coef_table("protein_digestibility_items")
+  sup_all_items <- tibble::tibble(
+    year = seq_len(nrow(items_pkg)) + 2000L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = items_pkg$item_cbs_code,
+    protein_t = 100
+  )
+  q_all_low <- whep::build_protein_quality(
+    data = list(protein_supply = sup_all_items),
+    variant = "low"
+  ) |>
+    dplyr::arrange(.data$year)
+  q_all_def <- whep::build_protein_quality(
+    data = list(protein_supply = sup_all_items),
+    variant = "default"
+  ) |>
+    dplyr::arrange(.data$year)
+  q_all_hi <- whep::build_protein_quality(
+    data = list(protein_supply = sup_all_items),
+    variant = "high"
+  ) |>
+    dplyr::arrange(.data$year)
+  testthat::expect_true(all(q_all_low$quality > 0 & q_all_hi$quality <= 1))
+  testthat::expect_true(all(q_all_low$quality <= q_all_def$quality + 1e-12))
+  testthat::expect_true(all(q_all_def$quality <= q_all_hi$quality + 1e-12))
+  testthat::expect_true(all(q_all_def$protein_measured_share == 1))
+
+  # data.table overrides for items and measured tables stay unmodified.
+  itm_dt <- data.table::as.data.table(items_pkg)
+  trs_dt <- data.table::as.data.table(
+    whep::whep_coef_table("protein_digestibility_trs935")
+  )
+  itm_snap <- data.table::copy(itm_dt)
+  trs_snap <- data.table::copy(trs_dt)
+  out_dt_all <- whep::build_protein_quality(
+    data = list(
+      protein_supply = sup,
+      protein_digestibility_items = itm_dt,
+      protein_digestibility_trs935 = trs_dt
+    )
+  )
+  testthat::expect_identical(itm_dt, itm_snap)
+  testthat::expect_identical(trs_dt, trs_snap)
+  testthat::expect_null(attr(out_dt_all, ".internal.selfref"))
+  testthat::expect_equal(
+    out_dt_all,
+    whep::build_protein_quality(data = list(protein_supply = sup))
+  )
+
+  # Legacy restricted area_code input propagates provenance cleanly.
+  sup_leg_r <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~protein_t,
+    2010L, 10L,        2731L,          40,
+    2010L, 10L,        2511L,          60
+  ) |>
+    whep::whep_carry_access(tag)
+  out_leg_r <- whep::build_protein_quality(
+    data = list(protein_supply = sup_leg_r)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_leg_r), "restricted")
+})
+
+# Regression tests for bugs 14-15 cataloged in #2158 --------------------------
+
+testthat::test_that("build_protein_quality aborts on duplicate lookup keys instead of double counting", {
+  supply <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2731L,          40,
+    2010L, "AUS-1901-2025", 2511L,          60
+  )
+
+  cls_dup <- tibble::tribble(
+    ~item_cbs_code, ~protein_class,
+    2731L,          "animal",
+    2731L,          "animal",
+    2511L,          "plant"
+  )
+  for (m in c("digestibility_share", "trs935_item")) {
+    testthat::expect_error(
+      whep::build_protein_quality(
+        data = list(
+          protein_supply = supply,
+          protein_digestibility = cls_dup
+        ),
+        method = m
+      ),
+      class = "whep_pq_duplicate_key"
+    )
+  }
+
+  items_dup <- tibble::tribble(
+    ~item_cbs_code, ~source_default,
+    2511L,          "Wheat, whole",
+    2511L,          "Wheat, whole"
+  )
+  testthat::expect_error(
+    whep::build_protein_quality(
+      data = list(
+        protein_supply = supply,
+        protein_digestibility_items = items_dup
+      ),
+      method = "trs935_item"
+    ),
+    class = "whep_pq_duplicate_key"
+  )
+
+  trs_dup <- tibble::tribble(
+    ~source_name,   ~true_digestibility,
+    "Wheat, whole", 0.86,
+    "Wheat, whole", 0.90
+  )
+  testthat::expect_error(
+    whep::build_protein_quality(
+      data = list(
+        protein_supply = supply,
+        protein_digestibility_trs935 = trs_dup
+      ),
+      method = "trs935_item"
+    ),
+    class = "whep_pq_duplicate_key"
+  )
+})
+
+testthat::test_that("build_protein_quality rejects negative and infinite protein_t values", {
+  sup_neg <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2731L,          100,
+    2010L, "AUS-1901-2025", 2511L,          -50
+  )
+  for (m in c("trs935_item", "digestibility_share", "none")) {
+    testthat::expect_error(
+      whep::build_protein_quality(
+        data = list(protein_supply = sup_neg),
+        method = m
+      ),
+      class = "whep_pq_invalid_supply"
+    )
+  }
+
+  for (bad_v in c(Inf, -Inf)) {
+    sup_inf <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+      2010L, "AUS-1901-2025", 2731L,          bad_v,
+      2010L, "AUS-1901-2025", 2511L,          50
+    )
+    testthat::expect_error(
+      whep::build_protein_quality(
+        data = list(protein_supply = sup_inf),
+        method = "digestibility_share"
+      ),
+      class = "whep_pq_invalid_supply"
+    )
+  }
+})

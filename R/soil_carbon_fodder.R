@@ -211,35 +211,64 @@
 }
 
 .sci_fodder_polity_weights <- function(country_grid, fodder_patterns) {
-  grid <- .normalize_carbon_support(country_grid) |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
-  group_cols <- c("polity_code", "item_prod_code")
-  fodder_patterns |>
-    dplyr::mutate(
-      lon = round(.data$lon, 2),
-      lat = round(.data$lat, 2),
-      item_prod_code = as.character(.data$item_prod_code)
-    ) |>
-    dplyr::inner_join(
-      grid,
-      by = c("lon", "lat"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      polity_code = .data$polity_code,
-      item_prod_code = .data$item_prod_code,
-      crop_area_ha = .data$crop_area_ha * .data$cell_area_frac
-    ) |>
-    dplyr::filter(
-      is.finite(.data$crop_area_ha),
-      .data$crop_area_ha > 0
-    ) |>
-    dplyr::mutate(
-      area_weight = .data$crop_area_ha / sum(.data$crop_area_ha),
-      .by = dplyr::all_of(group_cols)
+  grid <- .normalize_carbon_support(country_grid)
+  g_dt <- data.table::setDT(list(
+    lon = round(grid$lon, 2),
+    lat = round(grid$lat, 2),
+    polity_code = as.character(grid$polity_code),
+    cell_area_frac = grid$cell_area_frac
+  ))
+  f_dt <- data.table::setDT(list(
+    lon = round(fodder_patterns$lon, 2),
+    lat = round(fodder_patterns$lat, 2),
+    item_prod_code = as.character(fodder_patterns$item_prod_code),
+    crop_area_ha = as.numeric(fodder_patterns$crop_area_ha)
+  ))
+  f_dt <- f_dt[is.finite(crop_area_ha) & crop_area_ha > 0]
+  if (nrow(f_dt) > 1L) {
+    f_dt <- f_dt[,
+      lapply(.SD, sum),
+      by = c("lon", "lat", "item_prod_code"),
+      .SDcols = "crop_area_ha"
+    ]
+  }
+  joined <- g_dt[
+    f_dt,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  data.table::set(
+    joined,
+    j = "crop_area_ha",
+    value = joined$crop_area_ha * joined$cell_area_frac
+  )
+  joined <- joined[is.finite(crop_area_ha) & crop_area_ha > 0]
+  if (nrow(joined) == 0L) {
+    out <- tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      item_prod_code = character(0L),
+      crop_area_ha = numeric(0L),
+      area_weight = numeric(0L)
     )
+    return(whep_carry_access(out, country_grid, fodder_patterns))
+  }
+  group_cols <- c("polity_code", "item_prod_code")
+  joined[, area_weight := crop_area_ha / sum(crop_area_ha), by = group_cols]
+  keep_cols <- c(
+    "lon",
+    "lat",
+    "polity_code",
+    "item_prod_code",
+    "crop_area_ha",
+    "area_weight"
+  )
+  lst <- as.list(joined[, keep_cols, with = FALSE])
+  attr(lst, ".internal.selfref") <- NULL
+  out <- tibble::new_tibble(lst, nrow = nrow(joined))
+  whep_carry_access(out, country_grid, fodder_patterns)
 }
 
 # Add the fodder layer's cell weights for the polity-crops the crop-pattern
@@ -257,6 +286,13 @@
 ) {
   fodder_base <- fodder_grid %||%
     .sci_fodder_grid_weights(country_grid, fodder_patterns)
+  if (data.table::is.data.table(fodder_base)) {
+    fodder_base <- tibble::new_tibble(
+      .subset(fodder_base, seq_along(fodder_base)),
+      nrow = nrow(fodder_base)
+    ) |>
+      whep_carry_access(fodder_base)
+  }
   geo_col <- if (
     rlang::has_name(weights, "area_code") &&
       !rlang::has_name(weights, "polity_code") &&
@@ -286,8 +322,14 @@
     use.names = TRUE,
     fill = TRUE
   )
-  data.table::setDF(out)
-  list(weights = tibble::as_tibble(out), added = added)
+  lst <- as.list(out)
+  attr(lst, ".internal.selfref") <- NULL
+  out_tbl <- whep_carry_access(
+    tibble::new_tibble(lst, nrow = nrow(out)),
+    weights,
+    fodder_base
+  )
+  list(weights = out_tbl, added = whep_carry_access(added, fodder_base))
 }
 
 # One year's components that the fodder layer placed. Taken per year, because

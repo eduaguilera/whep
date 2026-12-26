@@ -128,6 +128,11 @@ build_io_model <- function(
       "{.arg years} must be numeric or NULL."
     )
   }
+  if (!is.null(years) && any(!is.finite(years))) {
+    cli::cli_abort(
+      "{.arg years} must contain finite numeric values or be NULL."
+    )
+  }
   if (.io_should_build_sparse_years(years, supply_use, cbs)) {
     return(.build_io_sparse_years(
       supply_use = supply_use,
@@ -142,7 +147,29 @@ build_io_model <- function(
       gap_reconciliation = gap_reconciliation
     ))
   }
-  build_years <- .build_years(years)
+  if (
+    !is.null(years) &&
+      length(years) == 0L &&
+      (is.null(cbs) || is.null(supply_use) || is.null(bilateral_trade))
+  ) {
+    if (method == "value") {
+      .validate_io_prices(prices)
+    }
+    return(.io_empty_result(
+      years = years,
+      stock_coverage = stock_coverage,
+      gap_reconciliation = gap_reconciliation,
+      supply_use = supply_use,
+      bilateral_trade = bilateral_trade,
+      cbs = cbs,
+      prices = prices
+    ))
+  }
+  build_years <- if (is.null(years) || length(years) == 0L) {
+    NULL
+  } else {
+    .build_years(years)
+  }
   cbs_method <- .cbs_cache_method(trade_recovery)
 
   # Build shared pipeline once when using defaults. The chain and its cache keys
@@ -217,14 +244,8 @@ build_io_model <- function(
   area_map <- prep$area_map
   .validate_io_inputs(supply_use, bilateral_trade, cbs)
   .validate_io_gap_inputs(cbs, gap_reconciliation)
-  if (method == "value" && is.null(prices)) {
-    prices <- .cache_get(
-      .cache_key("cbs_prices", build_years, cbs_method),
-      {
-        cli::cli_h1("Building CBS prices for value allocation")
-        build_cbs_prices(cbs = cbs)
-      }
-    )
+  if (method == "value") {
+    .validate_io_prices(prices)
   }
   common_years <- .get_common_years(
     supply_use,
@@ -235,6 +256,16 @@ build_io_model <- function(
     years <- common_years
   } else {
     .validate_years(years, common_years)
+  }
+  if (method == "value" && is.null(prices) && length(years) > 0L) {
+    prices <- .cache_get(
+      .cache_key("cbs_prices", build_years, cbs_method),
+      {
+        cli::cli_h1("Building CBS prices for value allocation")
+        build_cbs_prices(cbs = cbs)
+      }
+    )
+    .validate_io_prices(prices)
   }
   stock_missing <- .io_stock_coverage(cbs, stock_coverage)
   endogenize_losses <- .check_losses_column(cbs, endogenize_losses)
@@ -249,7 +280,7 @@ build_io_model <- function(
       if (n_years == 1L) "" else "s",
       "."
     ),
-    " " = "Year range: {min(years)}-{max(years)}.",
+    if (n_years > 0L) c(" " = "Year range: {min(years)}-{max(years)}."),
     " " = "Final demand columns: {.field {fd_cols}}.",
     if (gap_reconciliation != "none") {
       c(" " = "Gap reconciliation: {.val {gap_reconciliation}}.")
@@ -267,7 +298,7 @@ build_io_model <- function(
   cbs_by_yr <- if (n_years > 1L) {
     split(seq_len(nrow(cbs)), as.integer(cbs$year))
   }
-  prices_exp <- if (!is.null(prices)) {
+  prices_exp <- if (method == "value" && !is.null(prices)) {
     exp_mask <- !is.na(prices$element) & prices$element == "export"
     prices[exp_mask, , drop = FALSE]
   }
@@ -378,6 +409,17 @@ build_io_model <- function(
   gap_reconciliation = "none"
 ) {
   years <- .io_requested_years(years)
+  if (length(years) == 0L) {
+    return(.io_empty_result(
+      years = years,
+      stock_coverage = stock_coverage,
+      gap_reconciliation = gap_reconciliation,
+      supply_use = supply_use,
+      bilateral_trade = bilateral_trade,
+      cbs = cbs,
+      prices = prices
+    ))
+  }
   cli::cli_inform(c(
     "i" = paste0(
       "Building ",
@@ -386,7 +428,7 @@ build_io_model <- function(
     )
   ))
 
-  purrr::map(
+  parts <- purrr::map(
     years,
     function(yr) {
       build_io_model(
@@ -402,8 +444,55 @@ build_io_model <- function(
         gap_reconciliation = gap_reconciliation
       )
     }
-  ) |>
-    dplyr::bind_rows()
+  )
+  out <- dplyr::bind_rows(parts) |>
+    .io_carry_access_list(
+      c(list(supply_use, bilateral_trade, cbs, prices), parts)
+    )
+  unknown_parts <- purrr::compact(purrr::map(
+    parts,
+    attr,
+    "unknown_stock_accounts"
+  ))
+  unknown_tbl <- if (length(unknown_parts) > 0L) {
+    dplyr::bind_rows(unknown_parts) |>
+      .io_carry_access_list(unknown_parts)
+  } else {
+    tibble::tibble(
+      year = integer(0L),
+      polity_code = character(0L),
+      item_cbs_code = integer(0L)
+    )
+  }
+  attr(out, "unknown_stock_accounts") <- unknown_tbl
+  out
+}
+
+.io_empty_result <- function(
+  years = integer(0L),
+  stock_coverage = "known_flows",
+  gap_reconciliation = "none",
+  supply_use = NULL,
+  bilateral_trade = NULL,
+  cbs = NULL,
+  prices = NULL
+) {
+  out <- .io_results_to_tibble(list(), years) |>
+    dplyr::mutate(
+      method_stock_coverage = stock_coverage,
+      method_gap_reconciliation = gap_reconciliation
+    ) |>
+    whep_carry_access(supply_use, bilateral_trade, cbs, prices)
+  attr(out, "unknown_stock_accounts") <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = integer(0L)
+  )
+  out
+}
+
+.io_carry_access_list <- function(data, sources) {
+  do.call(whep_carry_access, c(list(data), sources))
 }
 
 .io_filter_optional_years <- function(x, years) {
@@ -499,7 +588,7 @@ build_io_model <- function(
   cli::cli_inform("  Fixing negative outputs...")
   fixed <- .fix_negative_output(z_mat, y_mat)
   x_vec <- .build_output_vector(cbs_yr, dims, fixed$X)
-  n_neg <- sum(x_vec < 0)
+  n_neg <- sum(x_vec < 0, na.rm = TRUE)
   if (n_neg > 0) {
     cli::cli_warn(
       "  {n_neg} sector{?s} still have negative output."
@@ -769,6 +858,25 @@ build_io_model <- function(
     assert_table_schema(.seam_schema(cbs, required_cbs, keys), "cbs")
   .ensure_polity_key(su)
   .ensure_polity_key(cbs)
+  invisible(NULL)
+}
+
+.validate_io_prices <- function(prices) {
+  if (is.null(prices)) {
+    return(invisible(NULL))
+  }
+  if (!is.data.frame(prices)) {
+    cli::cli_abort(
+      "{.arg prices} must be a data frame or tibble.",
+      class = "whep_error_schema_violation"
+    )
+  }
+  required_prices <- c("year", "element", "item_cbs_code", "price")
+  prices |>
+    assert_table_schema(
+      .seam_schema(prices, required_prices),
+      "prices"
+    )
   invisible(NULL)
 }
 
@@ -1374,9 +1482,10 @@ build_io_model <- function(
   if (!any(ok)) {
     return(own_mat)
   }
-  sw <- cbs_yr$stock_withdrawal[ok]
-  sw[is.na(sw)] <- 0
-  own <- pmax(cbs_yr$production[ok] + sw - cbs_yr$export[ok], 0)
+  prod <- dplyr::coalesce(as.numeric(cbs_yr$production[ok]), 0)
+  exp_v <- dplyr::coalesce(as.numeric(cbs_yr$export[ok]), 0)
+  sw <- dplyr::coalesce(as.numeric(cbs_yr$stock_withdrawal[ok]), 0)
+  own <- pmax(prod + sw - exp_v, 0)
   own_mat[cbind(ca[ok], ci[ok])] <- own
   own_mat
 }
@@ -1392,19 +1501,7 @@ build_io_model <- function(
   m <- .extract_trade_matrix_fast(raw, areas_chr)
   diag(m) <- own_k
   if (anyNA(m)) {
-    m_norm <- .col_normalize(m)
-    vals <- as.numeric(m_norm)
-    nz <- which(is.na(vals) | vals != 0)
-    if (length(nz) == 0L) {
-      return(NULL)
-    }
-    a_src <- ((nz - 1L) %% n_areas) + 1L
-    a_dst <- ((nz - 1L) %/% n_areas) + 1L
-    return(list(
-      i = (a_src - 1L) * n_items + k,
-      j = a_dst,
-      x = vals[nz]
-    ))
+    m[is.na(m)] <- 0
   }
   nz <- which(m != 0)
   if (length(nz) == 0L) {
@@ -1474,6 +1571,9 @@ build_io_model <- function(
     as.character(areas)
   )
   diag(trade_mat) <- .domestic_own_use(cbs_yr, item, areas)
+  if (anyNA(trade_mat)) {
+    trade_mat[is.na(trade_mat)] <- 0
+  }
   .col_normalize(trade_mat)
 }
 
@@ -1496,9 +1596,10 @@ build_io_model <- function(
   if (!any(valid)) {
     return(result)
   }
-  sw <- cbs_yr$stock_withdrawal[keep][valid]
-  sw[is.na(sw)] <- 0
-  own <- cbs_yr$production[keep][valid] + sw - cbs_yr$export[keep][valid]
+  prod <- dplyr::coalesce(as.numeric(cbs_yr$production[keep][valid]), 0)
+  exp_v <- dplyr::coalesce(as.numeric(cbs_yr$export[keep][valid]), 0)
+  sw <- dplyr::coalesce(as.numeric(cbs_yr$stock_withdrawal[keep][valid]), 0)
+  own <- prod + sw - exp_v
   result[idx[valid]] <- pmax(own, 0)
   result
 }
@@ -1654,6 +1755,10 @@ build_io_model <- function(
 
 # --- Stock and leftover adjustments ---
 
+.add_leftover_food <- function(food, excess) {
+  dplyr::if_else(excess > 0, dplyr::coalesce(food, 0) + excess, food)
+}
+
 .adjust_food_for_leftovers <- function(cbs_yr, su) {
   has_processing <- rlang::has_name(cbs_yr, "processing")
   has_seed <- rlang::has_name(cbs_yr, "seed")
@@ -1663,12 +1768,14 @@ build_io_model <- function(
   out <- cbs_yr
   use_mask <- !is.na(su$type) & su$type == "use"
   if (!any(use_mask)) {
-    food <- out$food
+    food <- as.numeric(out$food)
     if (has_processing) {
-      food <- food + pmax(out$processing, 0)
+      proc_v <- dplyr::coalesce(as.numeric(out$processing), 0)
+      food <- .add_leftover_food(food, pmax(proc_v, 0))
     }
     if (has_seed) {
-      food <- food + pmax(out$seed, 0)
+      seed_v <- dplyr::coalesce(as.numeric(out$seed), 0)
+      food <- .add_leftover_food(food, pmax(seed_v, 0))
     }
     out$food <- food
     return(whep_carry_access(out, cbs_yr, su))
@@ -1680,18 +1787,20 @@ build_io_model <- function(
   is_seed <- has_seed & !is.na(pg) & pg == "crop_production"
   keep <- is_proc | is_seed
   if (!any(keep)) {
-    food <- out$food
+    food <- as.numeric(out$food)
     if (has_processing) {
-      food <- food + pmax(out$processing, 0)
+      proc_v <- dplyr::coalesce(as.numeric(out$processing), 0)
+      food <- .add_leftover_food(food, pmax(proc_v, 0))
     }
     if (has_seed) {
-      food <- food + pmax(out$seed, 0)
+      seed_v <- dplyr::coalesce(as.numeric(out$seed), 0)
+      food <- .add_leftover_food(food, pmax(seed_v, 0))
     }
     out$food <- food
     return(whep_carry_access(out, cbs_yr, su))
   }
   u_idx <- which(use_mask)[keep]
-  u_val <- as.numeric(su$value[u_idx])
+  u_val <- dplyr::coalesce(as.numeric(su$value[u_idx]), 0)
   cols <- list(
     year = as.integer(su$year[u_idx]),
     polity_code = as.character(su$polity_code[u_idx]),
@@ -1699,11 +1808,11 @@ build_io_model <- function(
   )
   sd_cols <- character()
   if (has_processing) {
-    cols$processing_used <- ifelse(is_proc[keep], u_val, 0)
+    cols$processing_used <- dplyr::if_else(is_proc[keep], u_val, 0)
     sd_cols <- c(sd_cols, "processing_used")
   }
   if (has_seed) {
-    cols$seed_used <- ifelse(is_seed[keep], u_val, 0)
+    cols$seed_used <- dplyr::if_else(is_seed[keep], u_val, 0)
     sd_cols <- c(sd_cols, "seed_used")
   }
   agg <- data.table::setDT(cols)[,
@@ -1721,16 +1830,18 @@ build_io_model <- function(
     on = c("year", "polity_code", "item_cbs_code"),
     which = TRUE
   ]
-  food <- out$food
+  food <- as.numeric(out$food)
   if (has_processing) {
     pu <- agg[["processing_used"]][hit]
     pu[is.na(pu)] <- 0
-    food <- food + pmax(out$processing - pu, 0)
+    proc_v <- dplyr::coalesce(as.numeric(out$processing), 0)
+    food <- .add_leftover_food(food, pmax(proc_v - pu, 0))
   }
   if (has_seed) {
     su_s <- agg[["seed_used"]][hit]
     su_s[is.na(su_s)] <- 0
-    food <- food + pmax(out$seed - su_s, 0)
+    seed_v <- dplyr::coalesce(as.numeric(out$seed), 0)
+    food <- .add_leftover_food(food, pmax(seed_v - su_s, 0))
   }
   out$food <- food
   whep_carry_access(out, cbs_yr, su)

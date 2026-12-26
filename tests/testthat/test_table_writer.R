@@ -599,3 +599,77 @@ test_that("manifest and sidecars enforce determinism, schema vocabulary, and per
     )
   }
 })
+
+test_that("parquet verification supports list columns", {
+  root <- withr::local_tempdir()
+
+  # T1: Parquet with list columns has nested schema nodes (list, element).
+  nested <- tibble::tibble(
+    id = 1:2,
+    nums = list(c(1L, 2L), c(3L, 4L, 5L)),
+    tags = list(c("a", "b"), "c")
+  )
+  pq_path <- file.path(root, "list_cols.parquet")
+  man_pq <- whep::write_table_checked(nested, pq_path)
+  expect_identical(man_pq$n_rows, 2L)
+  expect_identical(man_pq$n_cols, 3L)
+  back_pq <- tibble::as_tibble(nanoparquet::read_parquet(pq_path))
+  expect_identical(names(back_pq), names(nested))
+  expect_identical(nrow(back_pq), 2L)
+})
+
+test_that("csv verification preserves 1-column empty and whitespace rows", {
+  root <- withr::local_tempdir()
+
+  # T2: 1-column CSV with empty and whitespace-only strings must keep all rows.
+  one_ws <- tibble::tibble(s = c("", "   ", "a", NA_character_))
+  csv_path <- file.path(root, "empty_ws.csv")
+  man_csv <- whep::write_table_checked(one_ws, csv_path)
+  expect_identical(man_csv$n_rows, 4L)
+  expect_identical(man_csv$n_cols, 1L)
+
+  only_empty <- tibble::tibble(s = c("", "   "))
+  csv_empty <- file.path(root, "only_empty.csv")
+  man_empty <- whep::write_table_checked(only_empty, csv_empty)
+  expect_identical(man_empty$n_rows, 2L)
+})
+
+test_that("write_table_checked validates scalar non-empty string path", {
+  root <- withr::local_tempdir()
+
+  # T3: Invalid path inputs abort with whep_table_write_input_error.
+  bad_paths <- list(
+    c(file.path(root, "a.parquet"), file.path(root, "b.parquet")),
+    character(0),
+    "",
+    NA_character_,
+    NULL,
+    123
+  )
+  for (bp in bad_paths) {
+    expect_error(
+      whep::write_table_checked(sample_table(), bp),
+      class = "whep_table_write_input_error"
+    )
+    expect_error(
+      whep::write_table_checked(sample_table(), bp, format = "parquet"),
+      class = "whep_table_write_input_error"
+    )
+  }
+})
+
+test_that("failed atomic replace removes temp file and reports truthfully", {
+  root <- withr::local_tempdir()
+
+  # T4: Failed replace must not falsely claim the deleted temp file still exists.
+  dir_target <- file.path(root, "dir_target.parquet")
+  dir.create(dir_target)
+  cnd <- expect_error(
+    suppressWarnings(
+      whep::write_table_checked(sample_table(), dir_target, overwrite = TRUE)
+    ),
+    class = "whep_table_write_replace_error"
+  )
+  expect_length(grep("whep-tmp", list.files(root), value = TRUE), 0L)
+  expect_false(grepl("still at", conditionMessage(cnd), fixed = TRUE))
+})

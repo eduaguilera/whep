@@ -354,6 +354,29 @@ read_spam_yields <- function(
   sub(paste0(suffix, "$"), "", cols, ignore.case = TRUE)
 }
 
+.spam_col_classes <- function(id_cols, value_cols) {
+  cc <- list(
+    integer = intersect("cell5m", id_cols),
+    numeric = c(intersect(c("x", "y"), id_cols), value_cols),
+    character = intersect(
+      c("iso3", "name_cntr", "name_adm1", "name_adm2"),
+      id_cols
+    )
+  )
+  cc[lengths(cc) > 0L]
+}
+
+.spam_fix_empty_alloc_key <- function(dt) {
+  if (
+    nrow(dt) == 0L &&
+      rlang::has_name(dt, "alloc_key") &&
+      is.logical(dt$alloc_key)
+  ) {
+    data.table::set(dt, j = "alloc_key", value = character(0L))
+  }
+  dt
+}
+
 .spam_member_crop_cols <- function(path, tech) {
   header <- names(data.table::fread(path, nrows = 0))
   crop_cols <- .spam_check_member_columns(header, path)
@@ -367,6 +390,13 @@ read_spam_yields <- function(
     cli::cli_abort(
       "{.file {basename(path)}} has no crop column ending in {.val {suffix}}
        for technology {.val {tech}}."
+    )
+  }
+  stripped <- .spam_strip_suffix(tech_crop_cols, suffix)
+  if (anyDuplicated(stripped) > 0L) {
+    cli::cli_abort(
+      "{.file {basename(path)}} has duplicate crop column{?s} after stripping
+       {.val {suffix}}: {.field {unique(stripped[duplicated(stripped)])}}."
     )
   }
   tech_crop_cols
@@ -440,7 +470,7 @@ read_spam_yields <- function(
   p_dt <- .spam_fread_quiet(
     p_path,
     select = c("cell5m", keep_p),
-    colClasses = list(numeric = keep_p)
+    colClasses = .spam_col_classes("cell5m", keep_p)
   )
   .spam_check_unique_cells(p_dt$cell5m, p_path)
   if (!identical(p_dt$cell5m, ha_cell5m)) {
@@ -470,7 +500,7 @@ read_spam_yields <- function(
   h_dt <- .spam_fread_quiet(
     h_path,
     select = c("cell5m", "iso3", h_cols),
-    colClasses = list(character = "iso3", numeric = h_cols)
+    colClasses = .spam_col_classes(c("cell5m", "iso3"), h_cols)
   )
   .spam_check_unique_cells(h_dt$cell5m, h_path)
   ha_cell5m <- h_dt$cell5m
@@ -513,7 +543,7 @@ read_spam_yields <- function(
   dt <- .spam_fread_quiet(
     path,
     select = c("cell5m", v_cols),
-    colClasses = list(numeric = v_cols)
+    colClasses = .spam_col_classes("cell5m", v_cols)
   )
   .spam_check_unique_cells(dt$cell5m, path)
   v_crops <- .spam_strip_suffix(v_cols, suffix)
@@ -561,8 +591,9 @@ read_spam_yields <- function(
   h_dt <- .spam_fread_quiet(
     h_path,
     select = c(id_cols, h_cols),
-    colClasses = list(numeric = h_cols)
-  )
+    colClasses = .spam_col_classes(id_cols, h_cols)
+  ) |>
+    .spam_fix_empty_alloc_key()
   .spam_check_unique_cells(h_dt$cell5m, h_path)
   ha_cell5m <- h_dt$cell5m
 
@@ -606,8 +637,9 @@ read_spam_yields <- function(
   dt <- .spam_fread_quiet(
     path,
     select = c(id_cols, tech_crop_cols),
-    colClasses = list(numeric = tech_crop_cols)
-  )
+    colClasses = .spam_col_classes(id_cols, tech_crop_cols)
+  ) |>
+    .spam_fix_empty_alloc_key()
   stripped <- .spam_strip_suffix(tech_crop_cols, suffix)
   can_rename <- !any(stripped %in% id_cols) && !anyDuplicated(stripped)
   if (can_rename) {
@@ -679,7 +711,7 @@ read_spam_yields <- function(
 }
 
 .spam_match_one_to_one <- function(lhs, rhs, join_keys, value_col) {
-  lhs_k <- lhs[join_keys]
+  lhs_k <- tibble::new_tibble(unclass(lhs)[join_keys], nrow = nrow(lhs))
   if (
     nrow(lhs) == nrow(rhs) &&
       identical(lhs$cell5m, rhs$cell5m) &&
@@ -693,18 +725,18 @@ read_spam_yields <- function(
     }
     return(rhs[[value_col]])
   }
-  rhs_k <- rhs[join_keys]
+  rhs_k <- tibble::new_tibble(unclass(rhs)[join_keys], nrow = nrow(rhs))
   if (nrow(rhs_k) > 0L && vctrs::vec_duplicate_any(rhs_k)) {
     cli::cli_abort(
       "Duplicate (cell5m, technology, spam_crop) keys in SPAM {.field {value_col}} table."
     )
   }
-  pos <- vctrs::vec_match(lhs_k, rhs_k)
-  if (vctrs::vec_duplicate_any(pos[!is.na(pos)])) {
+  if (nrow(lhs_k) > 0L && vctrs::vec_duplicate_any(lhs_k)) {
     cli::cli_abort(
       "Duplicate (cell5m, technology, spam_crop) keys in SPAM harvested area table."
     )
   }
+  pos <- vctrs::vec_match(lhs_k, rhs_k)
   rhs[[value_col]][pos]
 }
 
@@ -712,6 +744,7 @@ read_spam_yields <- function(
   join_keys <- c("cell5m", "technology", "spam_crop")
   ha <- tables$harvested_area
   out <- tibble::as_tibble(ha)
+  attr(out, ".internal.selfref") <- NULL
   out$production_t <- .spam_match_one_to_one(
     ha,
     tables$production,

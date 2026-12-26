@@ -823,3 +823,122 @@ testthat::test_that(".fetch_sidra aborts with status and body on HTTP error and 
   parsed <- whep:::.fetch_sidra("https://example.invalid/sidra")
   testthat::expect_identical(parsed, list(list(V = "Valor")))
 })
+
+testthat::test_that("SIDRA rejects non-finite, out-of-range, or fractional years and block sizes", {
+  payload_94 <- sidra_payload("sidra_94_milked_cows.json")
+  stub <- sidra_stub(list(sidra_header_only(payload_94)))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub$fetch,
+    .package = "whep"
+  )
+
+  # S1: non-finite, out-of-int32-range, or fractional years must abort cleanly.
+  for (bad_yr in list(Inf, -Inf, 1e20, c(2020, Inf), 2020.5)) {
+    testthat::expect_error(
+      whep::read_admin_stats_sidra("94", years = bad_yr),
+      class = "rlang_error"
+    )
+  }
+
+  # S2: NA, NaN, Inf, out-of-int32-range, or fractional block sizes must abort.
+  for (bad_blk in list(NA_real_, NaN, Inf, -Inf, 1e20, 2.5)) {
+    testthat::expect_error(
+      whep:::.sidra_year_blocks(2020L:2022L, bad_blk),
+      class = "rlang_error"
+    )
+    testthat::expect_error(
+      whep::read_admin_stats_sidra(
+        "94",
+        years = 2020L:2022L,
+        years_per_request = bad_blk
+      ),
+      class = "rlang_error"
+    )
+  }
+})
+
+testthat::test_that("SIDRA preserves empty schema types, validates items/example/years, and checks table variables", {
+  hdr <- list(
+    V = "Valor",
+    D1C = "UF",
+    D1N = "UFN",
+    D2C = "Var",
+    D2N = "VarN",
+    D3C = "Ano",
+    MC = "MC",
+    MN = "MN"
+  )
+
+  # S3: 0-row response preserves character type on treatment_value.
+  stub_empty <- sidra_stub(list(list(hdr)))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub_empty$fetch,
+    .package = "whep"
+  )
+  out_empty <- whep::read_admin_stats_sidra("94", years = 2100L)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(typeof(out_empty$treatment_value), "character")
+  testthat::expect_identical(out_empty$treatment_value, character(0L))
+
+  # S4: items rejects NA and blank strings instead of interpolating "NA".
+  for (bad_items in list(c("40122", NA_character_), NA_character_, "", "   ")) {
+    testthat::expect_error(
+      whep::read_admin_stats_sidra("5457", years = 2020L, items = bad_items),
+      class = "rlang_error"
+    )
+    testthat::expect_error(
+      whep:::.sidra_values_url("5457", 2020L, items = bad_items),
+      class = "rlang_error"
+    )
+  }
+
+  # S5: variable codes belonging to another SIDRA table must be rejected.
+  row_5457_var <- list(
+    V = "100",
+    D1C = "35",
+    D1N = "Sao Paulo",
+    D2C = "216",
+    D2N = "Area colhida",
+    D3C = "2020",
+    MC = "1006",
+    MN = "Hectares"
+  )
+  stub_cross <- sidra_stub(list(list(hdr, row_5457_var)))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub_cross$fetch,
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep::read_admin_stats_sidra("94", years = 2020L),
+    class = "rlang_error"
+  )
+
+  # S6: non-boolean example and non-integer D3C year tokens abort cleanly.
+  for (bad_ex in list(NA, c(TRUE, FALSE), "TRUE", 1, NULL)) {
+    testthat::expect_error(
+      whep::read_admin_stats_sidra(example = bad_ex),
+      class = "rlang_error"
+    )
+  }
+  for (bad_d3c in list("2020Q1", "", NA_character_, "2020.5", "999999999999")) {
+    row_bad_yr <- list(
+      V = "100",
+      D1C = "35",
+      D1N = "Sao Paulo",
+      D2C = "107",
+      D2N = "Vacas ordenhadas",
+      D3C = bad_d3c,
+      MC = "24",
+      MN = "Cabecas"
+    )
+    stub_yr <- sidra_stub(list(list(hdr, row_bad_yr)))
+    testthat::local_mocked_bindings(
+      .fetch_sidra = stub_yr$fetch,
+      .package = "whep"
+    )
+    testthat::expect_error(
+      whep::read_admin_stats_sidra("94", years = 2020L),
+      class = "rlang_error"
+    )
+  }
+})

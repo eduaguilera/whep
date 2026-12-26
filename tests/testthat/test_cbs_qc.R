@@ -402,3 +402,98 @@ test_that(".abort_if_units_mixed enforces unit consistency globally and per key"
   )
   expect_identical(na_dt, na_snap)
 })
+
+test_that(".qc_cbs handles duplicate anchor years and Inf anchors", {
+  # Q1a: Duplicate anchor years must not overwrite the carry-forward tail with NA.
+  dup_yr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2010L, "ESP-1800-2025", 2511L,          "production", 1000,
+    2010L, "ESP-1800-2025", 2511L,          "production", 1200,
+    2011L, "ESP-1800-2025", 2511L,          "production", 1500,
+    2012L, "ESP-1800-2025", 2511L,          "production", 1500,
+    2013L, "ESP-1800-2025", 2511L,          "production", 1500
+  )
+  out_dup <- suppressMessages(whep:::.qc_cbs(dup_yr, smooth = TRUE)) |>
+    tibble::as_tibble()
+  expect_false(anyNA(out_dup$value))
+  expect_equal(out_dup$value[out_dup$year >= 2011L], rep(1100, 3L))
+
+  # Q1b: Inf anchor value must not crash stats::lm().
+  inf_anc <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2009L, "ESP-1800-2025", 2511L,          "production", Inf,
+    2010L, "ESP-1800-2025", 2511L,          "production", 1000,
+    2011L, "ESP-1800-2025", 2511L,          "production", 1100,
+    2012L, "ESP-1800-2025", 2511L,          "production", 1200,
+    2013L, "ESP-1800-2025", 2511L,          "production", 1200,
+    2014L, "ESP-1800-2025", 2511L,          "production", 1200
+  )
+  out_inf <- suppressMessages(whep:::.qc_cbs(inf_anc, smooth = TRUE)) |>
+    tibble::as_tibble() |>
+    dplyr::arrange(.data$year)
+  expect_equal(out_inf$value[out_inf$year >= 2012L], c(1200, 1300, 1400))
+})
+
+test_that("0-row .qc_cbs() logs 0 (0%), never 0 (NaN%)", {
+  # Q4: 0-row .qc_cbs() logs 0 (0%), never 0 (NaN%).
+  empty_cbs <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    value = double()
+  )
+  msgs <- testthat::capture_messages(whep:::.qc_cbs(empty_cbs))
+  expect_true(any(grepl("Flagged:\\s+0 \\(0%\\)", msgs)))
+  expect_false(any(grepl("NaN%", msgs, fixed = TRUE)))
+})
+
+test_that(".report_negative_cbs_values guards NA years and .abort_if_units_mixed validates key_cols", {
+  # Q2a: Mixed valid and NA years must report finite range, not NA-NA.
+  neg_mixed <- tibble::tribble(
+    ~year,       ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L,       "ESP-1800-2025", 2511L,          "food",   -100,
+    NA_integer_, "ESP-1800-2025", 2511L,          "food",   -50,
+    2015L,       "ESP-1800-2025", 2511L,          "food",   -25
+  )
+  expect_warning(
+    whep:::.report_negative_cbs_values(neg_mixed, negative_supply = "report"),
+    regexp = "in 2010-2015",
+    class = "whep_negative_cbs_value"
+  )
+
+  # Q2b: All-NA years must not print NA-NA or emit Inf--Inf warnings.
+  neg_all_na <- tibble::tribble(
+    ~year,       ~polity_code,    ~item_cbs_code, ~element, ~value,
+    NA_integer_, "ESP-1800-2025", 2511L,          "food",   -100
+  )
+  warns <- testthat::capture_warnings(
+    whep:::.report_negative_cbs_values(neg_all_na, negative_supply = "report")
+  )
+  expect_length(warns, 1L)
+  expect_false(grepl("NA-NA|Inf", warns[[1L]]))
+
+  # Q3: Missing key_cols aborts cleanly via cli instead of cryptic data.table error.
+  mixed_df <- tibble::tribble(
+    ~year, ~unit,    ~value,
+    2010L, "tonnes", 100,
+    2010L, "heads",  500
+  )
+  expect_error(
+    whep:::.abort_if_units_mixed(
+      mixed_df,
+      "test_src",
+      key_cols = c("year", "no_such_col")
+    ),
+    regexp = "missing.*no_such_col"
+  )
+  single_u <- mixed_df[1L, ]
+  expect_error(
+    whep:::.abort_if_units_mixed(
+      single_u,
+      "test_src",
+      key_cols = c("year", "no_such_col")
+    ),
+    regexp = "missing.*no_such_col"
+  )
+})

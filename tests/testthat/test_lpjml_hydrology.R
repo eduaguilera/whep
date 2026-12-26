@@ -1106,3 +1106,1057 @@ test_that("read_lpjml_hydrology annual aggregation carries restricted access wit
   expect_identical(whep::whep_data_access(out_empty), "restricted")
   expect_identical(nrow(out_empty), 0L)
 })
+
+# -- Offline invariants, multi-cube conservation, edge cases, and mocks -------
+
+.lh_write_nc <- function(
+  dir,
+  file,
+  var_name,
+  vals,
+  lon,
+  lat,
+  time_vals,
+  time_units = "days since 1901-1-1 0:0:0",
+  band_names = NULL,
+  missval = -9999
+) {
+  dim_lon <- ncdf4::ncdim_def("lon", "degrees_east", lon)
+  dim_lat <- ncdf4::ncdim_def("lat", "degrees_north", lat)
+  dim_time <- ncdf4::ncdim_def("time", time_units, time_vals)
+  is_4d <- length(dim(vals)) == 4L
+  if (is_4d) {
+    n_b <- dim(vals)[[3L]]
+    dim_b <- ncdf4::ncdim_def("pft", "", seq_len(n_b))
+    dims <- list(dim_lon, dim_lat, dim_b, dim_time)
+  } else {
+    dims <- list(dim_lon, dim_lat, dim_time)
+  }
+  v_def <- ncdf4::ncvar_def(var_name, "mm", dims, missval = missval)
+  vars <- list(v_def)
+  if (is_4d && !is.null(band_names)) {
+    dim_len <- ncdf4::ncdim_def("len", "", seq_len(max(nchar(band_names))))
+    nm_def <- ncdf4::ncvar_def(
+      "NamePFT",
+      "",
+      list(dim_len, dim_b),
+      prec = "char"
+    )
+    vars <- list(v_def, nm_def)
+  }
+  path <- file.path(dir, file)
+  nc <- ncdf4::nc_create(path, vars)
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
+  ncdf4::ncvar_put(nc, v_def, vals)
+  if (is_4d && !is.null(band_names)) {
+    ncdf4::ncvar_put(nc, nm_def, band_names)
+  }
+  path
+}
+
+testthat::test_that("read_lpjml_hydrology example = TRUE returns valid fixture", {
+  ex <- whep::read_lpjml_hydrology(example = TRUE)
+  testthat::expect_s3_class(ex, "tbl_df")
+  testthat::expect_null(attr(ex, ".internal.selfref"))
+  testthat::expect_named(ex, c("lon", "lat", "year", "month", "value"))
+  testthat::expect_gt(nrow(ex), 0L)
+  testthat::expect_true(all(is.finite(ex$value) & ex$value >= 0))
+  testthat::expect_identical(whep::whep_data_access(ex), "unknown")
+})
+
+testthat::test_that("hydrology annual aggregation conserves water mass and linearity", {
+  monthly <- tidyr::expand_grid(
+    lon = c(-5.75, -5.25),
+    lat = c(38.25, 38.75),
+    year = c(2000L, 2001L),
+    month = 1L:12L
+  ) |>
+    dplyr::mutate(
+      value = (lon + 6) * 10 + (lat - 38) * 5 + (year - 1999) + month * 0.5
+    )
+
+  ann_sum <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = monthly,
+    monthly = FALSE,
+    agg = "sum"
+  )
+  ann_mean <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = monthly,
+    monthly = FALSE,
+    agg = "mean"
+  )
+
+  # Total water conservation and exact sum = 12 * mean identity per cell-year.
+  testthat::expect_equal(
+    sum(ann_sum$value),
+    sum(monthly$value),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(ann_sum$value, 12 * ann_mean$value, tolerance = 1e-12)
+  testthat::expect_true(all(ann_sum$value >= 0))
+  testthat::expect_true(all(ann_mean$value >= 0))
+
+  # Scaling linearity: scaling monthly fluxes by k scales sum and mean by k.
+  scale_k <- 2.75
+  scaled <- dplyr::mutate(monthly, value = value * scale_k)
+  ann_sum_s <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = scaled,
+    monthly = FALSE,
+    agg = "sum"
+  )
+  ann_mean_s <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = scaled,
+    monthly = FALSE,
+    agg = "mean"
+  )
+  testthat::expect_equal(
+    ann_sum_s$value,
+    scale_k * ann_sum$value,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    ann_mean_s$value,
+    scale_k * ann_mean$value,
+    tolerance = 1e-12
+  )
+
+  # Zero-flux preservation.
+  zeroed <- dplyr::mutate(monthly, value = 0)
+  ann_zero <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = zeroed,
+    monthly = FALSE,
+    agg = "sum"
+  )
+  testthat::expect_true(all(ann_zero$value == 0))
+
+  # Row-order invariance (determinism).
+  perm <- c(seq(2L, nrow(monthly), by = 2L), seq(1L, nrow(monthly), by = 2L))
+  ann_perm <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = monthly[perm, ],
+    monthly = FALSE,
+    agg = "sum"
+  )
+  testthat::expect_equal(
+    dplyr::arrange(ann_perm, lon, lat, year),
+    dplyr::arrange(ann_sum, lon, lat, year),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("AET satisfies cell-month and annual additivity across varying cubes", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  lon <- c(-3.75, -3.25)
+  lat <- c(40.25, 40.75)
+  n_time <- 24L
+  t_vals <- seq(15, by = 30, length.out = n_time)
+  base_idx <- seq_len(length(lon) * length(lat) * n_time)
+  tr_arr <- array(base_idx * 0.25, dim = c(2L, 2L, n_time))
+  ev_arr <- array(base_idx * 0.15 + 1, dim = c(2L, 2L, n_time))
+  in_arr <- array(base_idx * 0.05 + 0.5, dim = c(2L, 2L, n_time))
+
+  .lh_write_nc(dir, "mtransp.nc", "transp", tr_arr, lon, lat, t_vals)
+  .lh_write_nc(dir, "mevap.nc", "evap", ev_arr, lon, lat, t_vals)
+  .lh_write_nc(dir, "minterc.nc", "interc", in_arr, lon, lat, t_vals)
+
+  aet_m <- whep::read_lpjml_hydrology("aet", run_dir = dir, monthly = TRUE) |>
+    dplyr::arrange(lon, lat, year, month)
+  tr_m <- whep::read_lpjml_hydrology("transp", run_dir = dir, monthly = TRUE) |>
+    dplyr::arrange(lon, lat, year, month)
+  ev_m <- whep::read_lpjml_hydrology("evap", run_dir = dir, monthly = TRUE) |>
+    dplyr::arrange(lon, lat, year, month)
+  in_m <- whep::read_lpjml_hydrology("interc", run_dir = dir, monthly = TRUE) |>
+    dplyr::arrange(lon, lat, year, month)
+
+  testthat::expect_equal(
+    aet_m$value,
+    tr_m$value + ev_m$value + in_m$value,
+    tolerance = 1e-5
+  )
+  testthat::expect_true(all(aet_m$value >= 0))
+  testthat::expect_null(attr(aet_m, ".internal.selfref"))
+
+  # Annual AET sum equals sum of annual component sums.
+  aet_y <- whep::read_lpjml_hydrology("aet", run_dir = dir, monthly = FALSE) |>
+    dplyr::arrange(lon, lat, year)
+  tr_y <- whep::read_lpjml_hydrology(
+    "transp",
+    run_dir = dir,
+    monthly = FALSE
+  ) |>
+    dplyr::arrange(lon, lat, year)
+  ev_y <- whep::read_lpjml_hydrology("evap", run_dir = dir, monthly = FALSE) |>
+    dplyr::arrange(lon, lat, year)
+  in_y <- whep::read_lpjml_hydrology(
+    "interc",
+    run_dir = dir,
+    monthly = FALSE
+  ) |>
+    dplyr::arrange(lon, lat, year)
+
+  testthat::expect_equal(
+    aet_y$value,
+    tr_y$value + ev_y$value + in_y$value,
+    tolerance = 1e-4
+  )
+  testthat::expect_equal(sum(aet_y$value), sum(aet_m$value), tolerance = 1e-4)
+})
+
+testthat::test_that("stand-weighted cft_airrig_month closes against whole-cell irrig", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  lon <- c(-3.75, -3.25)
+  lat <- c(40.25, 40.75)
+  bands <- c("rainfed rice", "irrigated maize", "irrigated wheat")
+  t_m <- seq(15, by = 30, length.out = 12L)
+  t_y <- 182
+
+  # Stand fractions per cell-band summing to <= 1.
+  frac_arr <- array(0, dim = c(2L, 2L, 3L, 1L))
+  frac_arr[,, 1L, 1L] <- 0.2
+  frac_arr[,, 2L, 1L] <- 0.3
+  frac_arr[,, 3L, 1L] <- 0.5
+
+  # Per-stand monthly applied irrigation (mm/month on own stand).
+  cft_arr <- array(0, dim = c(2L, 2L, 3L, 12L))
+  for (m in 1L:12L) {
+    cft_arr[,, 1L, m] <- 5 + m
+    cft_arr[,, 2L, m] <- 10 + 2 * m
+    cft_arr[,, 3L, m] <- 2 + 0.5 * m
+  }
+
+  # Whole-cell applied irrigation = stand-weighted sum over bands.
+  cell_arr <- array(0, dim = c(2L, 2L, 12L))
+  for (m in 1L:12L) {
+    cell_arr[,, m] <- frac_arr[,, 1L, 1L] *
+      cft_arr[,, 1L, m] +
+      frac_arr[,, 2L, 1L] * cft_arr[,, 2L, m] +
+      frac_arr[,, 3L, 1L] * cft_arr[,, 3L, m]
+  }
+
+  .lh_write_nc(
+    dir,
+    "cftfrac.nc",
+    "CFTfrac",
+    frac_arr,
+    lon,
+    lat,
+    t_y,
+    band_names = bands
+  )
+  .lh_write_nc(
+    dir,
+    "cft_airrig_month.nc",
+    "irrig",
+    cft_arr,
+    lon,
+    lat,
+    t_m,
+    band_names = bands
+  )
+  .lh_write_nc(dir, "mirrig.nc", "irrig", cell_arr, lon, lat, t_m)
+
+  sf_tbl <- whep::read_lpjml_hydrology("stand_frac", run_dir = dir)
+  cft_tbl <- whep::read_lpjml_hydrology(
+    "cft_airrig_month",
+    run_dir = dir,
+    monthly = TRUE
+  )
+  irr_tbl <- whep::read_lpjml_hydrology("irrig", run_dir = dir, monthly = TRUE)
+
+  testthat::expect_false("month" %in% names(sf_tbl))
+  testthat::expect_true(all(
+    c("month", "band", "band_name") %in% names(cft_tbl)
+  ))
+  testthat::expect_setequal(cft_tbl$band_name, bands)
+
+  weighted <- cft_tbl |>
+    dplyr::inner_join(
+      dplyr::rename(sf_tbl, stand_frac = "value"),
+      by = c("lon", "lat", "year", "band", "band_name")
+    ) |>
+    dplyr::summarise(
+      value = sum(.data$value * .data$stand_frac),
+      .by = c("lon", "lat", "year", "month")
+    ) |>
+    dplyr::arrange(lon, lat, year, month)
+  irr_ord <- dplyr::arrange(irr_tbl, lon, lat, year, month)
+  testthat::expect_equal(weighted$value, irr_ord$value, tolerance = 1e-5)
+
+  # Annual aggregation of cft_airrig_month preserves band and band_name.
+  cft_ann <- whep::read_lpjml_hydrology(
+    "cft_airrig_month",
+    run_dir = dir,
+    monthly = FALSE
+  )
+  testthat::expect_false("month" %in% names(cft_ann))
+  testthat::expect_true(all(c("band", "band_name") %in% names(cft_ann)))
+  testthat::expect_equal(nrow(cft_ann), length(lon) * length(lat) * 3L)
+})
+
+testthat::test_that("6.x variable aliases and mapped soil/runoff variables read cleanly", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  lon <- c(0.25, 0.75)
+  lat <- c(40.25, 40.75)
+  t_m <- seq(15, by = 30, length.out = 12L)
+  t_y <- c(182, 547)
+  bands <- c("rainfed wheat", "irrigated rice")
+
+  arr_m <- array(seq_len(2L * 2L * 12L) * 0.5, dim = c(2L, 2L, 12L))
+  arr_temp <- array(seq(-5, 18.5, length.out = 48L), dim = c(2L, 2L, 12L))
+  arr_cft <- array(seq_len(2L * 2L * 2L * 2L), dim = c(2L, 2L, 2L, 2L))
+
+  .lh_write_nc(dir, "mrunoff_surf.nc", "runoff_surf", arr_m, lon, lat, t_m)
+  .lh_write_nc(dir, "mrunoff_lat.nc", "runoff_lat", arr_m, lon, lat, t_m)
+  .lh_write_nc(dir, "pet.nc", "PET", arr_m, lon, lat, t_m)
+  .lh_write_nc(dir, "soiltemp1.nc", "soiltemp1", arr_temp, lon, lat, t_m)
+  .lh_write_nc(dir, "soiltemp2.nc", "soiltemp2", arr_temp, lon, lat, t_m)
+  .lh_write_nc(
+    dir,
+    "cft_nir.nc",
+    "cft_nir",
+    arr_cft,
+    lon,
+    lat,
+    t_y,
+    band_names = bands
+  )
+  .lh_write_nc(
+    dir,
+    "cft_consump_water_b.nc",
+    "cft_consump_water_b",
+    arr_cft,
+    lon,
+    lat,
+    t_y,
+    band_names = bands
+  )
+  .lh_write_nc(
+    dir,
+    "cft_consump_water_g.nc",
+    "cft_consump_water_g",
+    arr_cft,
+    lon,
+    lat,
+    t_y,
+    band_names = bands
+  )
+
+  for (v in c("runoff_surf", "runoff_lat", "pet", "soiltemp1", "soiltemp2")) {
+    out <- whep::read_lpjml_hydrology(v, run_dir = dir, monthly = TRUE)
+    testthat::expect_equal(nrow(out), 48L)
+    testthat::expect_setequal(out$year, 1901L)
+  }
+  st1_ann <- whep::read_lpjml_hydrology(
+    "soiltemp1",
+    run_dir = dir,
+    monthly = FALSE,
+    agg = "mean"
+  )
+  testthat::expect_true(all(is.finite(st1_ann$value)))
+
+  for (v in c("cft_nir", "cft_consump_water_b", "cft_consump_water_g")) {
+    out <- whep::read_lpjml_hydrology(v, run_dir = dir, monthly = FALSE)
+    testthat::expect_false("month" %in% names(out))
+    testthat::expect_setequal(out$year, c(1901L, 1902L))
+    testthat::expect_setequal(out$band_name, bands)
+    testthat::expect_equal(nrow(out), 16L)
+  }
+})
+
+testthat::test_that("swc defaults to annual mean and respects explicit agg = sum", {
+  swc <- tidyr::expand_grid(
+    lon = -3.75,
+    lat = 40.25,
+    year = 2010L,
+    layer = 1L:2L,
+    month = 1L:12L
+  ) |>
+    dplyr::mutate(value = dplyr::if_else(layer == 1L, 0.25, 0.5 + month * 0.02))
+
+  ann_default <- whep::read_lpjml_hydrology("swc", data = swc, monthly = FALSE)
+  ann_mean <- whep::read_lpjml_hydrology(
+    "swc",
+    data = swc,
+    monthly = FALSE,
+    agg = "mean"
+  )
+  ann_sum <- whep::read_lpjml_hydrology(
+    "swc",
+    data = swc,
+    monthly = FALSE,
+    agg = "sum"
+  )
+
+  testthat::expect_identical(ann_default, ann_mean)
+  testthat::expect_equal(ann_default$value, c(0.25, 0.63), tolerance = 1e-12)
+  testthat::expect_equal(
+    ann_sum$value,
+    12 * ann_default$value,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(ann_default$value >= 0 & ann_default$value <= 1))
+
+  # Partial layer triggers partial_year policy per (lon, lat, year, layer).
+  swc_partial <- swc[!(swc$layer == 2L & swc$month == 12L), ]
+  testthat::expect_error(
+    whep::read_lpjml_hydrology("swc", data = swc_partial, monthly = FALSE),
+    class = "whep_incomplete_lattice"
+  )
+  testthat::expect_warning(
+    warned <- whep::read_lpjml_hydrology(
+      "swc",
+      data = swc_partial,
+      monthly = FALSE,
+      partial_year = "warn"
+    ),
+    class = "whep_incomplete_lattice"
+  )
+  testthat::expect_equal(nrow(warned), 2L)
+  dropped <- suppressMessages(whep::read_lpjml_hydrology(
+    "swc",
+    data = swc_partial,
+    monthly = FALSE,
+    partial_year = "drop"
+  ))
+  testthat::expect_identical(dropped$layer, 1L)
+  testthat::expect_equal(dropped$value, 0.25)
+})
+
+testthat::test_that("per-CFT partial_year and band-spread edge cases behave strictly", {
+  # Partial month on one band only aborts or drops solely that band-year.
+  cft_m <- dplyr::bind_rows(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      year = 2010L,
+      month = 1L:12L,
+      band = 1L,
+      band_name = "rainfed rice",
+      value = 2
+    ),
+    tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      year = 2010L,
+      month = 1L:11L,
+      band = 2L,
+      band_name = "irrigated maize",
+      value = 5
+    )
+  )
+  testthat::expect_error(
+    whep::read_lpjml_hydrology(
+      "cft_airrig_month",
+      data = cft_m,
+      monthly = FALSE
+    ),
+    class = "whep_incomplete_lattice"
+  )
+  dropped <- suppressMessages(whep::read_lpjml_hydrology(
+    "cft_airrig_month",
+    data = cft_m,
+    monthly = FALSE,
+    partial_year = "drop"
+  ))
+  testthat::expect_identical(dropped$band, 1L)
+  testthat::expect_equal(dropped$value, 24)
+
+  # Single-band guard edge cases: all-zero, all-NA, single-band pass;
+  # multi-band with only one positive band (even without band_name or via layer)
+  # aborts.
+  all_zero <- tibble::tribble(
+    ~lon, ~lat, ~year, ~band, ~value,
+    0.25, 0.25, 2010L, 1L, 0,
+    0.25, 0.25, 2010L, 2L, 0
+  )
+  testthat::expect_no_error(
+    whep::read_lpjml_hydrology("cft_nir", data = all_zero, monthly = TRUE)
+  )
+  all_na <- dplyr::mutate(all_zero, value = NA_real_)
+  testthat::expect_no_error(
+    whep::read_lpjml_hydrology("cft_nir", data = all_na, monthly = TRUE)
+  )
+  single_band <- all_zero[1L, ] |> dplyr::mutate(value = 15)
+  testthat::expect_no_error(
+    whep::read_lpjml_hydrology("cft_nir", data = single_band, monthly = TRUE)
+  )
+  one_live_layer <- tibble::tribble(
+    ~lon, ~lat, ~year, ~layer, ~value,
+    0.25, 0.25, 2010L, 1L, 15,
+    0.25, 0.25, 2010L, 2L, 0
+  )
+  testthat::expect_error(
+    whep::read_lpjml_hydrology(
+      "cft_nir",
+      data = one_live_layer,
+      monthly = TRUE
+    ),
+    "single band"
+  )
+})
+
+testthat::test_that("edge cases: all-ocean, 1x1 NetCDF, 0-row, NA/Inf/negative values", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  t_m <- seq(15, by = 30, length.out = 12L)
+
+  # All-ocean NetCDF returns typed 0-row tibble in both monthly & annual modes.
+  ocean <- array(-9999, dim = c(2L, 2L, 12L))
+  .lh_write_nc(
+    dir,
+    "mseepage.nc",
+    "seepage",
+    ocean,
+    c(0.25, 0.75),
+    c(0.25, 0.75),
+    t_m
+  )
+  oc_m <- whep::read_lpjml_hydrology("drainage", run_dir = dir, monthly = TRUE)
+  oc_a <- whep::read_lpjml_hydrology("drainage", run_dir = dir, monthly = FALSE)
+  testthat::expect_identical(nrow(oc_m), 0L)
+  testthat::expect_named(oc_m, c("lon", "lat", "year", "month", "value"))
+  testthat::expect_identical(nrow(oc_a), 0L)
+  testthat::expect_named(oc_a, c("lon", "lat", "year", "value"))
+  testthat::expect_null(attr(oc_m, ".internal.selfref"))
+  testthat::expect_null(attr(oc_a, ".internal.selfref"))
+
+  # Single-cell (1x1) 3-D monthly and 4-D single-year annual NetCDF cubes.
+  dir1 <- withr::local_tempdir()
+  arr1_m <- array(seq_len(12L) * 1.5, dim = c(1L, 1L, 12L))
+  .lh_write_nc(dir1, "mprec.nc", "pr", arr1_m, 0.25, 40.25, t_m)
+  out1_m <- whep::read_lpjml_hydrology("prec", run_dir = dir1, monthly = TRUE)
+  testthat::expect_identical(nrow(out1_m), 12L)
+  testthat::expect_equal(out1_m$value, seq_len(12L) * 1.5)
+
+  arr1_cft <- array(c(10, 20), dim = c(1L, 1L, 2L, 1L))
+  .lh_write_nc(
+    dir1,
+    "cft_consump_water_b.nc",
+    "consump_water_b",
+    arr1_cft,
+    0.25,
+    40.25,
+    182,
+    band_names = c("rainfed maize", "irrigated maize")
+  )
+  out1_cft <- whep::read_lpjml_hydrology(
+    "cft_consump_water_b",
+    run_dir = dir1,
+    years = 1901L
+  )
+  testthat::expect_identical(nrow(out1_cft), 2L)
+  testthat::expect_equal(out1_cft$value, c(10, 20))
+
+  # 0-row injected data for monthly and annual variables across all policies.
+  empty_m <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer(),
+    month = integer(),
+    value = numeric()
+  )
+  for (pol in c("abort", "warn", "drop")) {
+    res0 <- whep::read_lpjml_hydrology(
+      "drainage",
+      data = empty_m,
+      monthly = FALSE,
+      partial_year = pol
+    )
+    testthat::expect_identical(nrow(res0), 0L)
+    testthat::expect_named(res0, c("lon", "lat", "year", "value"))
+  }
+  empty_cft <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer(),
+    band = integer(),
+    value = numeric()
+  )
+  res0_cft <- whep::read_lpjml_hydrology(
+    "cft_consump_water_g",
+    data = empty_cft,
+    monthly = FALSE
+  )
+  testthat::expect_identical(nrow(res0_cft), 0L)
+  testthat::expect_named(res0_cft, c("lon", "lat", "year", "band", "value"))
+
+  # NA, NaN, Inf, and negative values propagate accurately in complete years.
+  spec_tbl <- dplyr::bind_rows(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      year = 2000L,
+      month = 1L:12L,
+      value = c(NA_real_, rep(2, 11L))
+    ),
+    tibble::tibble(
+      lon = 0.75,
+      lat = 40.25,
+      year = 2000L,
+      month = 1L:12L,
+      value = c(Inf, rep(2, 11L))
+    ),
+    tibble::tibble(
+      lon = 1.25,
+      lat = 40.25,
+      year = 2000L,
+      month = 1L:12L,
+      value = c(NaN, rep(2, 11L))
+    ),
+    tibble::tibble(
+      lon = 1.75,
+      lat = 40.25,
+      year = 2000L,
+      month = 1L:12L,
+      value = seq(-6, 5, by = 1)
+    )
+  )
+  spec_sum <- whep::read_lpjml_hydrology(
+    "soiltemp1",
+    data = spec_tbl,
+    monthly = FALSE,
+    agg = "sum"
+  ) |>
+    dplyr::arrange(lon)
+  spec_mean <- whep::read_lpjml_hydrology(
+    "soiltemp1",
+    data = spec_tbl,
+    monthly = FALSE,
+    agg = "mean"
+  ) |>
+    dplyr::arrange(lon)
+  testthat::expect_true(is.na(spec_sum$value[[1L]]))
+  testthat::expect_true(is.infinite(spec_sum$value[[2L]]))
+  testthat::expect_true(is.nan(spec_sum$value[[3L]]))
+  testthat::expect_equal(spec_sum$value[[4L]], -6)
+  testthat::expect_equal(spec_mean$value[[4L]], -0.5)
+})
+
+testthat::test_that("validation aborts, time-axis offsets, and mocked restricted pin work", {
+  testthat::skip_if_not_installed("ncdf4")
+  # Invalid var and agg abort with rlang_error.
+  testthat::expect_error(
+    whep::read_lpjml_hydrology("not_a_var", data = tibble::tibble()),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_hydrology(
+      "drainage",
+      data = tibble::tibble(),
+      agg = "median"
+    ),
+    class = "rlang_error"
+  )
+
+  # Missing NetCDF file in run_dir aborts naming the file.
+  empty_dir <- withr::local_tempdir()
+  testthat::expect_error(
+    whep::read_lpjml_hydrology(
+      "drainage",
+      run_dir = empty_dir,
+      first_year = 1901L
+    ),
+    "not found"
+  )
+
+  # Time axis with non-zero first offset and 3-digit year reference.
+  mk <- function(units, vals) {
+    list(dim = list(time = list(units = units, vals = vals)))
+  }
+  testthat::expect_identical(
+    whep:::.lpjml_first_year(mk("days since 1750-1-1 0:0:0", c(365, 730))),
+    1751L
+  )
+  testthat::expect_identical(
+    whep:::.lpjml_first_year(mk("days since 850-1-1 0:0:0", 15)),
+    850L
+  )
+  testthat::expect_null(
+    whep:::.lpjml_first_year(mk("days since 1901-1-1 0:0:0", NA_real_))
+  )
+
+  # Mocked seepage pin via local env: restricted provenance, missing vintage col,
+  # years = NULL, years subset, and NA year abort.
+  pin_base <- tibble::tribble(
+    ~lon, ~lat, ~year, ~seepage_mm, ~lpjml_version, ~lpjml_git_hash, ~lpjml_run,
+    0.25, 0.25, 2009L, 80, "6.1.1", "e6e6c42b", "run",
+    0.25, 0.25, 2010L, 120, "6.1.1", "e6e6c42b", "run"
+  )
+  pin_res <- pin_base |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access")
+  call_log <- new.env(parent = emptyenv())
+  call_log$n <- 0L
+
+  withr::local_envvar(WHEP_LPJML_RUN_DIR = "")
+  testthat::local_mocked_bindings(
+    .read_lpjml_pin = function(alias, years = NULL) {
+      call_log$n <- call_log$n + 1L
+      call_log$alias <- alias
+      call_log$years <- years
+      pin_res
+    },
+    .package = "whep"
+  )
+
+  all_yrs <- whep::read_lpjml_hydrology(
+    "drainage",
+    years = NULL,
+    monthly = FALSE
+  )
+  testthat::expect_identical(call_log$alias, "lpjml-seepage")
+  testthat::expect_null(call_log$years)
+  testthat::expect_equal(nrow(all_yrs), 2L)
+  testthat::expect_identical(whep::whep_data_access(all_yrs), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(all_yrs),
+    class = "whep_restricted_publish"
+  )
+  testthat::expect_null(attr(all_yrs, ".internal.selfref"))
+
+  one_yr <- whep::read_lpjml_hydrology(
+    "drainage",
+    years = 2010L,
+    monthly = FALSE
+  )
+  testthat::expect_identical(one_yr$year, 2010L)
+  testthat::expect_equal(one_yr$value, 120)
+  testthat::expect_identical(whep::whep_data_access(one_yr), "restricted")
+
+  testthat::expect_error(
+    whep::read_lpjml_hydrology(
+      "drainage",
+      years = NA_integer_,
+      monthly = FALSE
+    ),
+    class = "whep_lpjml_seepage_pin_coverage"
+  )
+
+  # Pin missing required vintage column aborts cleanly.
+  pin_bad <- dplyr::select(pin_base, -"lpjml_git_hash")
+  testthat::local_mocked_bindings(
+    .read_lpjml_pin = function(alias, years = NULL) pin_bad,
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_hydrology("drainage", years = 2010L, monthly = FALSE),
+    "lpjml_git_hash"
+  )
+})
+
+testthat::test_that("restricted provenance survives monthly filtering and all-dropped partial years", {
+  tbl <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    year = c(rep(2010L, 11L), rep(2011L, 11L)),
+    month = c(1L:11L, 1L:11L),
+    value = seq_len(22L) * 0.5,
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access")
+
+  m_sub <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = tbl,
+    years = 2010L,
+    monthly = TRUE
+  )
+  testthat::expect_identical(nrow(m_sub), 11L)
+  testthat::expect_identical(whep::whep_data_access(m_sub), "restricted")
+
+  m_none <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = tbl,
+    years = 2099L,
+    monthly = TRUE
+  )
+  testthat::expect_identical(nrow(m_none), 0L)
+  testthat::expect_identical(whep::whep_data_access(m_none), "restricted")
+
+  # All cell-years incomplete + partial_year = "drop" -> 0 rows, restricted kept.
+  all_drop <- suppressMessages(whep::read_lpjml_hydrology(
+    "drainage",
+    data = tbl,
+    monthly = FALSE,
+    partial_year = "drop"
+  ))
+  testthat::expect_identical(nrow(all_drop), 0L)
+  testthat::expect_named(all_drop, c("lon", "lat", "year", "value"))
+  testthat::expect_identical(whep::whep_data_access(all_drop), "restricted")
+  testthat::expect_null(attr(all_drop, ".internal.selfref"))
+})
+
+testthat::test_that("data.table injected data strips selfref and aggregates (#2162)", {
+  tbl <- tibble::tibble(
+    lon = rep(c(-3.75, -3.25), each = 12L),
+    lat = rep(c(40.25, 40.75), each = 12L),
+    year = 2010L,
+    month = rep(1L:12L, 2L),
+    value = seq_len(24L) * 0.5
+  )
+  dt <- data.table::as.data.table(tbl)
+  dt_snap <- data.table::copy(dt)
+
+  out_m <- whep::read_lpjml_hydrology("drainage", data = dt, monthly = TRUE)
+  out_a <- whep::read_lpjml_hydrology("drainage", data = dt, monthly = FALSE)
+  out_mean <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = dt,
+    monthly = FALSE,
+    agg = "mean"
+  )
+  out_0 <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = dt[0L, ],
+    monthly = FALSE
+  )
+
+  testthat::expect_identical(dt, dt_snap)
+  for (obj in list(out_m, out_a, out_mean, out_0)) {
+    testthat::expect_s3_class(obj, "tbl_df")
+    testthat::expect_false(inherits(obj, "data.table"))
+    testthat::expect_null(attr(obj, ".internal.selfref"))
+  }
+  testthat::expect_identical(
+    out_m,
+    whep::read_lpjml_hydrology("drainage", data = tbl, monthly = TRUE)
+  )
+  testthat::expect_identical(
+    out_a,
+    whep::read_lpjml_hydrology("drainage", data = tbl, monthly = FALSE)
+  )
+  testthat::expect_identical(
+    out_mean,
+    whep::read_lpjml_hydrology(
+      "drainage",
+      data = tbl,
+      monthly = FALSE,
+      agg = "mean"
+    )
+  )
+})
+
+testthat::test_that("seepage pin data.table strips selfref (#2162)", {
+  pin_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2010L,
+    seepage_mm = 120,
+    lpjml_version = "6.1.1",
+    lpjml_git_hash = "e6e6c42b",
+    lpjml_run = "run"
+  )
+  withr::local_envvar(WHEP_LPJML_RUN_DIR = "")
+  testthat::local_mocked_bindings(
+    .read_lpjml_pin = function(...) pin_dt,
+    .package = "whep"
+  )
+  pin_out <- whep::read_lpjml_hydrology(
+    "drainage",
+    years = 2010L,
+    monthly = FALSE
+  )
+  testthat::expect_s3_class(pin_out, "tbl_df")
+  testthat::expect_false(inherits(pin_out, "data.table"))
+  testthat::expect_null(attr(pin_out, ".internal.selfref"))
+  testthat::expect_equal(pin_out$value, 120)
+})
+
+testthat::test_that("NetCDF reads handle years = integer(0) without warnings (#2162)", {
+  testthat::skip_if_not_installed("ncdf4")
+
+  cube <- .lpjml_hydro_multiyear_fixture(first_year = 1901L, n_years = 1L)
+  m0 <- testthat::expect_no_warning(whep::read_lpjml_hydrology(
+    "drainage",
+    run_dir = cube$dir,
+    years = integer(0),
+    first_year = 1901L,
+    monthly = TRUE
+  ))
+  a0 <- testthat::expect_no_warning(whep::read_lpjml_hydrology(
+    "drainage",
+    run_dir = cube$dir,
+    years = integer(0),
+    first_year = 1901L,
+    monthly = FALSE
+  ))
+  testthat::expect_identical(nrow(m0), 0L)
+  testthat::expect_named(m0, c("lon", "lat", "year", "month", "value"))
+  testthat::expect_identical(nrow(a0), 0L)
+  testthat::expect_named(a0, c("lon", "lat", "year", "value"))
+  testthat::expect_null(attr(m0, ".internal.selfref"))
+
+  swc_cube <- .lpjml_hydro_multiyear_fixture(
+    var_name = "SWC",
+    file = "mswc.nc",
+    first_year = 1901L,
+    n_years = 1L,
+    n_layer = 2L
+  )
+  s0 <- testthat::expect_no_warning(whep::read_lpjml_hydrology(
+    "swc",
+    run_dir = swc_cube$dir,
+    years = integer(0),
+    first_year = 1901L,
+    monthly = TRUE
+  ))
+  testthat::expect_identical(nrow(s0), 0L)
+  testthat::expect_named(
+    s0,
+    c("lon", "lat", "year", "month", "layer", "value")
+  )
+
+  cft_cube <- .lpjml_hydro_cft_fixture(first_year = 1901L, n_years = 1L)
+  c0 <- testthat::expect_no_warning(whep::read_lpjml_hydrology(
+    "cft_consump_water_g",
+    run_dir = cft_cube$dir,
+    years = integer(0),
+    first_year = 1901L,
+    monthly = FALSE
+  ))
+  testthat::expect_identical(nrow(c0), 0L)
+  testthat::expect_named(
+    c0,
+    c("lon", "lat", "year", "band", "band_name", "value")
+  )
+})
+
+testthat::test_that("sub-year NetCDF file reports coverage without Inf--Inf warnings (#2162)", {
+  testthat::skip_if_not_installed("ncdf4")
+
+  short_dir <- withr::local_tempdir()
+  dlon <- ncdf4::ncdim_def("lon", "degrees_east", c(0.25, 0.75))
+  dlat <- ncdf4::ncdim_def("lat", "degrees_north", c(0.25, 0.75))
+  dt <- ncdf4::ncdim_def(
+    "time",
+    "days since 1901-1-1 0:0:0",
+    seq(15, by = 30, length.out = 6L)
+  )
+  v <- ncdf4::ncvar_def("seepage", "mm", list(dlon, dlat, dt), missval = -9999)
+  nc <- ncdf4::nc_create(file.path(short_dir, "mseepage.nc"), list(v))
+  ncdf4::ncvar_put(nc, v, array(1, dim = c(2L, 2L, 6L)))
+  ncdf4::nc_close(nc)
+
+  err <- testthat::expect_no_warning(testthat::expect_error(
+    whep::read_lpjml_hydrology(
+      "drainage",
+      run_dir = short_dir,
+      years = 1901L,
+      monthly = TRUE
+    ),
+    "no complete years"
+  ))
+  testthat::expect_false(grepl("Inf--Inf", conditionMessage(err), fixed = TRUE))
+})
+
+testthat::test_that("annual aggregation rejects invalid and duplicate months (#2162)", {
+  bad_m <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    year = 2010L,
+    month = c(1L:12L, 13L),
+    value = c(rep(1, 12L), 100)
+  )
+  na_m <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    year = 2010L,
+    month = c(1L:12L, NA_integer_),
+    value = c(rep(1, 12L), 1000)
+  )
+  dup_m <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    year = 2010L,
+    month = c(1L:12L, 1L),
+    value = rep(1, 13L)
+  )
+  frac_m <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    year = 2010L,
+    month = c(1:11, 1.5),
+    value = rep(1, 12L)
+  )
+  chr_m <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    year = 2010L,
+    month = as.character(1L:12L),
+    value = rep(1, 12L)
+  )
+  for (pol in c("abort", "warn", "drop")) {
+    testthat::expect_error(
+      whep::read_lpjml_hydrology(
+        "drainage",
+        data = bad_m,
+        monthly = FALSE,
+        partial_year = pol
+      ),
+      class = "whep_lpjml_invalid_month"
+    )
+    testthat::expect_error(
+      whep::read_lpjml_hydrology(
+        "drainage",
+        data = na_m,
+        monthly = FALSE,
+        partial_year = pol
+      ),
+      class = "whep_lpjml_invalid_month"
+    )
+    testthat::expect_error(
+      whep::read_lpjml_hydrology(
+        "drainage",
+        data = dup_m,
+        monthly = FALSE,
+        partial_year = pol
+      ),
+      class = "whep_lpjml_duplicate_month"
+    )
+  }
+  testthat::expect_error(
+    whep::read_lpjml_hydrology("drainage", data = frac_m, monthly = FALSE),
+    class = "whep_lpjml_invalid_month"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_hydrology("drainage", data = chr_m, monthly = FALSE),
+    class = "whep_lpjml_invalid_month"
+  )
+})
+
+testthat::test_that("injected data validates data.frame and required columns (#2162)", {
+  testthat::expect_error(
+    whep::read_lpjml_hydrology(
+      "drainage",
+      data = list(lon = 1),
+      monthly = TRUE
+    ),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_hydrology(
+      "drainage",
+      data = tibble::tibble(x = 1),
+      monthly = TRUE
+    ),
+    "Missing columns"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_hydrology(
+      "drainage",
+      data = tibble::tibble(x = 1),
+      monthly = FALSE
+    ),
+    "Missing columns"
+  )
+})

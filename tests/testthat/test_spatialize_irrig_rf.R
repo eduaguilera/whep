@@ -502,3 +502,247 @@ testthat::test_that("run_spatialize.R parses, delegates, and runs its ratio bloc
   testthat::expect_identical(nrow(env_lpj$item_ratios), 159L)
   testthat::expect_identical(env_lpj$ratio_cov$n_dropped, 0L)
 })
+
+# ---- Mechanical invariant hardening -----------------------------------------
+
+testthat::test_that("irrig_rf functions propagate restricted provenance", {
+  cm_sub <- whep::cft_mapping[seq_len(5L), , drop = FALSE]
+  cm_rest <- whep::whep_carry_access(
+    dplyr::mutate(cm_sub, data_access = "restricted")
+  )
+  cm_rest_dt <- whep::whep_carry_access(
+    data.table::as.data.table(dplyr::mutate(cm_sub, data_access = "restricted"))
+  )
+  rat_rest <- whep::whep_carry_access(
+    dplyr::mutate(whep::default_irrig_rf_ratios(), data_access = "restricted")
+  )
+
+  for (m in c("legacy", "cft_lpjml")) {
+    out_cm <- whep::map_irrig_rf_ratios(cm_rest, method = m)
+    testthat::expect_identical(whep::whep_data_access(out_cm), "restricted")
+    testthat::expect_s3_class(out_cm, "whep_restricted_tbl")
+
+    out_dt <- whep::map_irrig_rf_ratios(cm_rest_dt, method = m)
+    testthat::expect_identical(whep::whep_data_access(out_dt), "restricted")
+    testthat::expect_s3_class(out_dt, "whep_restricted_tbl")
+    testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+
+    out_rat <- whep::map_irrig_rf_ratios(
+      cm_sub,
+      irrig_rf_ratios = rat_rest,
+      method = m
+    )
+    testthat::expect_identical(whep::whep_data_access(out_rat), "restricted")
+
+    out_0 <- whep::map_irrig_rf_ratios(cm_rest[0L, ], method = m)
+    testthat::expect_identical(nrow(out_0), 0L)
+    testthat::expect_identical(whep::whep_data_access(out_0), "restricted")
+
+    diag_cm <- whep::diagnose_irrig_rf_coverage(cm_rest, method = m)
+    testthat::expect_identical(whep::whep_data_access(diag_cm), "restricted")
+    testthat::expect_s3_class(diag_cm, "whep_restricted_tbl")
+    testthat::expect_identical(attr(diag_cm, "summary")$n_items, 5L)
+
+    diag_rat <- whep::diagnose_irrig_rf_coverage(
+      cm_sub,
+      irrig_rf_ratios = rat_rest,
+      method = m
+    )
+    testthat::expect_identical(whep::whep_data_access(diag_rat), "restricted")
+
+    diag_0 <- whep::diagnose_irrig_rf_coverage(cm_rest[0L, ], method = m)
+    testthat::expect_identical(whep::whep_data_access(diag_0), "restricted")
+  }
+})
+
+testthat::test_that("item_prod_code overflow, matrices, and duplicate cols abort", {
+  cm_ovf <- tibble::tibble(
+    item_prod_code = c(3e9, 4e9),
+    cft_name = c("rice", "rice")
+  )
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_ovf, method = "legacy"),
+    class = "whep_irrig_rf_schema"
+  )
+
+  cm_min <- tibble::tibble(item_prod_code = -2147483648, cft_name = "rice")
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_min, method = "legacy"),
+    class = "whep_irrig_rf_schema"
+  )
+
+  cm_mat <- data.frame(cft_name = "rice", stringsAsFactors = FALSE)
+  cm_mat$item_prod_code <- matrix(15L, 1L, 1L)
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_mat),
+    class = "whep_irrig_rf_schema"
+  )
+
+  rat_mat <- data.frame(cft_name = "rice", stringsAsFactors = FALSE)
+  rat_mat$yield_ratio <- matrix(1.6, 1L, 1L)
+  rat_mat$n_rate_ratio <- 1.4
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(irrig_rf_ratios = rat_mat),
+    class = "whep_irrig_rf_schema"
+  )
+
+  rat_chr_mat <- data.frame(yield_ratio = 1.6, n_rate_ratio = 1.4)
+  rat_chr_mat$cft_name <- matrix("rice", 1L, 1L)
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(irrig_rf_ratios = rat_chr_mat),
+    class = "whep_irrig_rf_schema"
+  )
+
+  cm_dup_col <- data.frame(
+    item_prod_code = 15L,
+    item_prod_code = 27L,
+    cft_name = "rice",
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  )
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_dup_col),
+    class = "whep_irrig_rf_schema"
+  )
+
+  rat_dup_col <- data.frame(
+    cft_name = "rice",
+    yield_ratio = 1.6,
+    yield_ratio = -1,
+    n_rate_ratio = 1.4,
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  )
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(irrig_rf_ratios = rat_dup_col),
+    class = "whep_irrig_rf_schema"
+  )
+})
+
+testthat::test_that("non-character cft cols and whitespace ratio keys abort", {
+  cm_num <- tibble::tibble(item_prod_code = 15L, cft_name = 123)
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_num),
+    class = "whep_irrig_rf_schema"
+  )
+
+  cm_list <- tibble::tibble(item_prod_code = 15L, cft_name = list("rice"))
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_list),
+    class = "whep_irrig_rf_schema"
+  )
+
+  cm_lgl <- tibble::tibble(
+    item_prod_code = 15L,
+    cft_name = "rice",
+    cft_lpjml = TRUE
+  )
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_lgl, method = "cft_lpjml"),
+    class = "whep_irrig_rf_schema"
+  )
+
+  cm_bad_luh2 <- tibble::tibble(
+    item_prod_code = 15L,
+    cft_name = "rice",
+    cft_lpjml = "rice",
+    luh2_type = 1L
+  )
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_bad_luh2, method = "cft_lpjml"),
+    class = "whep_irrig_rf_schema"
+  )
+
+  rat_blank <- tibble::tibble(
+    cft_name = "   ",
+    yield_ratio = 1.3,
+    n_rate_ratio = 1.3
+  )
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(irrig_rf_ratios = rat_blank),
+    class = "whep_irrig_rf_schema"
+  )
+
+  rat_pad <- tibble::tibble(
+    cft_name = " rice ",
+    yield_ratio = 1.6,
+    n_rate_ratio = 1.4
+  )
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(irrig_rf_ratios = rat_pad),
+    class = "whep_irrig_rf_schema"
+  )
+})
+
+testthat::test_that(".resolve_irrig_rf_map rejects non-scalar options and args", {
+  testthat::expect_error(
+    whep:::.resolve_irrig_rf_map(c("legacy", "cft_lpjml"))
+  )
+  withr::with_options(
+    list(whep.irrig_rf_map = c("legacy", "cft_lpjml")),
+    {
+      testthat::expect_error(whep:::.resolve_irrig_rf_map())
+    }
+  )
+  withr::with_options(
+    list(whep.irrig_rf_map = character(0L)),
+    {
+      testthat::expect_error(whep:::.resolve_irrig_rf_map())
+    }
+  )
+})
+
+testthat::test_that("data.table, grouped_df, NA luh2_type, and cli glue stay safe", {
+  cm_dt <- data.table::as.data.table(whep::cft_mapping)
+  cm_dt_snap <- data.table::copy(cm_dt)
+  rat_dt <- data.table::as.data.table(whep::default_irrig_rf_ratios())
+  rat_dt_snap <- data.table::copy(rat_dt)
+
+  for (m in c("legacy", "cft_lpjml")) {
+    ref <- whep::map_irrig_rf_ratios(method = m)
+    got_dt <- whep::map_irrig_rf_ratios(cm_dt, rat_dt, method = m)
+    testthat::expect_identical(got_dt, ref)
+    testthat::expect_null(attr(got_dt, ".internal.selfref", exact = TRUE))
+
+    cm_grp <- dplyr::group_by(whep::cft_mapping, .data$cft_name)
+    got_grp <- whep::map_irrig_rf_ratios(cm_grp, method = m)
+    testthat::expect_identical(got_grp, ref)
+    testthat::expect_false(dplyr::is_grouped_df(got_grp))
+  }
+  testthat::expect_identical(cm_dt, cm_dt_snap)
+  testthat::expect_identical(rat_dt, rat_dt_snap)
+
+  cm_na_luh2 <- tibble::tribble(
+    ~item_prod_code, ~cft_name, ~cft_lpjml, ~luh2_type,
+    260L,            "olives",  "others",   "c3per",
+    328L,            "cotton",  "others",   NA_character_
+  )
+  diag_na <- whep::diagnose_irrig_rf_coverage(cm_na_luh2, method = "cft_lpjml")
+  testthat::expect_identical(diag_na$matched, c(TRUE, FALSE))
+  testthat::expect_identical(
+    diag_na$unmapped_reason,
+    c(NA_character_, "unknown_luh2_type")
+  )
+  testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_na_luh2, method = "cft_lpjml"),
+    class = "whep_irrig_rf_unmapped_cft"
+  )
+
+  cm_brace <- tibble::tribble(
+    ~item_prod_code, ~item_prod_name, ~cft_name, ~cft_lpjml, ~luh2_type,
+    15L,             "{1+1}",         "{bad}",   "mystery",  "c3ann"
+  )
+  cnd_b <- testthat::expect_error(
+    whep::map_irrig_rf_ratios(cm_brace, method = "cft_lpjml"),
+    class = "whep_irrig_rf_unmapped_cft"
+  )
+  testthat::expect_match(conditionMessage(cnd_b), "\\{1\\+1\\}")
+  testthat::expect_match(conditionMessage(cnd_b), "\\{bad\\}")
+
+  empty_diag <- whep::diagnose_irrig_rf_coverage()[0L, ]
+  cnd_0 <- testthat::expect_error(
+    whep:::.abort_unmapped_irrig_rf(empty_diag),
+    class = "whep_irrig_rf_unmapped_cft"
+  )
+  testthat::expect_no_match(conditionMessage(cnd_0), "cft_name=, cft_lpjml=")
+})

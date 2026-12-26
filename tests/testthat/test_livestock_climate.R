@@ -748,3 +748,222 @@ testthat::test_that("partial-year PET fallback, all-ocean years, version selecti
   testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
   testthat::expect_null(attr(out_empty, ".internal.selfref"))
 })
+
+testthat::test_that("build_cell_climate_zone rejects Inf/-Inf temperatures and coordinates", {
+  mat <- .mat_fixture(1901:1905)
+
+  for (bad_v in c(Inf, -Inf)) {
+    mat_t <- mat
+    mat_t$mean_annual_temp_c[1L] <- bad_v
+    testthat::expect_error(
+      whep::build_cell_climate_zone(years = c(1890L, 1901L), data = mat_t),
+      "non-finite|missing"
+    )
+    mat_lon <- mat
+    mat_lon$lon[1L] <- bad_v
+    testthat::expect_error(
+      whep::build_cell_climate_zone(years = 1901L, data = mat_lon),
+      "finite"
+    )
+    mat_lat <- mat
+    mat_lat$lat[1L] <- bad_v
+    testthat::expect_error(
+      whep::build_cell_climate_zone(years = 1901L, data = mat_lat),
+      "finite"
+    )
+  }
+})
+
+testthat::test_that("build_cell_climate_zone handles 0-row data with zero warnings and provenance", {
+  mat0 <- .mat_fixture(1901:1905)[0L, ]
+
+  testthat::expect_no_warning(
+    out_null <- whep::build_cell_climate_zone(years = NULL, data = mat0)
+  )
+  testthat::expect_equal(nrow(out_null), 0L)
+  testthat::expect_named(
+    out_null,
+    c(
+      "lon",
+      "lat",
+      "year",
+      "mean_annual_temp_c",
+      "climate_zone",
+      "method_climate_zone"
+    )
+  )
+  testthat::expect_true(is.integer(out_null$year))
+
+  testthat::expect_no_warning(
+    out_req <- whep::build_cell_climate_zone(
+      years = c(1890L, 1950L),
+      data = mat0
+    )
+  )
+  testthat::expect_identical(out_req, out_null)
+
+  mat0_r <- whep::whep_carry_access(
+    dplyr::mutate(.mat_fixture(1901:1905), data_access = "restricted")
+  )[0L, ]
+  testthat::expect_no_warning(
+    out_r <- whep::build_cell_climate_zone(
+      years = c(1890L, 1950L),
+      data = mat0_r
+    )
+  )
+  testthat::expect_equal(nrow(out_r), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+  testthat::expect_s3_class(out_r, "whep_restricted_tbl")
+
+  testthat::expect_no_warning(
+    plan0 <- whep:::.climate_year_plan(c(1890L, 1950L), integer())
+  )
+  testthat::expect_identical(plan0$back, integer())
+  testthat::expect_identical(plan0$forward, integer())
+  testthat::expect_identical(plan0$measured, integer())
+  testthat::expect_identical(plan0$read_years, integer())
+
+  testthat::expect_no_warning(
+    exp0 <- whep:::.clim_expand_window(
+      mat0,
+      integer(),
+      c(1890L, 1950L),
+      "mean_annual_temp_c",
+      stamp_zone = TRUE
+    )
+  )
+  testthat::expect_equal(nrow(exp0), 0L)
+})
+
+testthat::test_that("build_cell_climate_zone rejects non-numeric columns and invalid years cleanly", {
+  mat <- .mat_fixture(1901:1905)
+
+  # CLM-3: non-numeric required columns in data abort cleanly.
+  testthat::expect_error(
+    whep::build_cell_climate_zone(
+      years = 1901L,
+      data = dplyr::mutate(mat, mean_annual_temp_c = "hot")
+    ),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep::build_cell_climate_zone(
+      years = 1901L,
+      data = dplyr::mutate(mat, lon = as.character(.data$lon))
+    ),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep::build_cell_climate_zone(
+      years = 1901L,
+      data = dplyr::mutate(mat, lat = as.character(.data$lat))
+    ),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep::build_cell_climate_zone(
+      years = 1901L,
+      data = dplyr::mutate(mat, year = as.character(.data$year))
+    ),
+    "numeric"
+  )
+
+  # CLM-4: invalid years abort without silent NA drop, truncation, or warnings.
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = c(1901L, NA_integer_), data = mat)
+  )
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = 1902.7, data = mat)
+  )
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = c(1901, Inf), data = mat)
+  )
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = NaN, data = mat)
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::build_cell_climate_zone(years = "abc", data = mat)
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::build_cell_climate_zone(years = 1e12, data = mat)
+    )
+  )
+})
+
+testthat::test_that("build_cell_climate_zone rejects duplicate keys and missing coordinates or years", {
+  mat <- .mat_fixture(1901:1905)
+
+  dup_mat <- dplyr::bind_rows(mat, mat[1L, ])
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = 1901L, data = dup_mat),
+    "duplicate"
+  )
+
+  na_yr <- mat
+  na_yr$year[1L] <- NA_integer_
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = 1901L, data = na_yr)
+  )
+
+  frac_yr <- dplyr::mutate(mat, year = as.double(.data$year))
+  frac_yr$year[1L] <- 1901.5
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = 1901L, data = frac_yr)
+  )
+
+  na_lon <- mat
+  na_lon$lon[1L] <- NA_real_
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = 1901L, data = na_lon)
+  )
+
+  na_lat <- mat
+  na_lat$lat[1L] <- NA_real_
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = 1901L, data = na_lat)
+  )
+})
+
+testthat::test_that(".assemble_cell_climate excludes character metadata like data_access and preserves provenance", {
+  annual <- .mat_fixture(1901:1905) |>
+    dplyr::rename(annual_precip_mm = "mean_annual_temp_c")
+  plan <- whep:::.climate_year_plan(c(1890L, 1902L, 1940L), 1901L:1905L)
+  ref_aligned <- whep:::.assemble_cell_climate(annual, plan)
+
+  annual_r <- dplyr::mutate(
+    annual,
+    data_access = "restricted",
+    meta_note = "cru_v4"
+  )
+  out_aligned <- whep:::.assemble_cell_climate(annual_r, plan)
+  testthat::expect_identical(whep::whep_data_access(out_aligned), "restricted")
+  testthat::expect_s3_class(out_aligned, "whep_restricted_tbl")
+  testthat::expect_false("data_access" %in% names(out_aligned))
+  testthat::expect_false("meta_note" %in% names(out_aligned))
+  testthat::expect_equal(
+    out_aligned$annual_precip_mm,
+    ref_aligned$annual_precip_mm
+  )
+  testthat::expect_identical(
+    out_aligned$climate_record,
+    ref_aligned$climate_record
+  )
+
+  # Irregular panel (GForce mean fallback) also succeeds without crashing.
+  irreg <- annual[
+    !(annual$year == 1901L & annual$lon == 34.25 & annual$lat == -0.25),
+  ]
+  ref_irreg <- whep:::.assemble_cell_climate(irreg, plan)
+  irreg_r <- dplyr::mutate(irreg, data_access = "restricted")
+  out_irreg <- whep:::.assemble_cell_climate(irreg_r, plan)
+  testthat::expect_identical(whep::whep_data_access(out_irreg), "restricted")
+  testthat::expect_s3_class(out_irreg, "whep_restricted_tbl")
+  testthat::expect_false("data_access" %in% names(out_irreg))
+  testthat::expect_equal(
+    out_irreg$annual_precip_mm,
+    ref_irreg$annual_precip_mm
+  )
+})

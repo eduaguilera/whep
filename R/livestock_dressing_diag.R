@@ -832,15 +832,17 @@ diagnose_dressing_percentages <- function(
           cat_tbl$item_prod_code
         )
         meat_t <- rep(0, nrow(cat_tbl))
+        m_val <- as.double(m_sub$value)
+        m_val[!is.finite(m_val)] <- NA_real_
         agg <- stats::aggregate(
-          m_sub$value,
+          m_val,
           by = list(idx = m_idx),
           FUN = sum,
           na.rm = TRUE
         )
         meat_t[agg$idx] <- agg$x
         tot_t <- sum(meat_t)
-        meat_sh <- if (tot_t > 0) {
+        meat_sh <- if (is.finite(tot_t) && tot_t > 0) {
           100 * meat_t / tot_t
         } else {
           rep(0, nrow(cat_tbl))
@@ -944,6 +946,7 @@ diagnose_dressing_percentages <- function(
   dp_gf <- gf_u[back_i]
   dp_peer <- peer_u[back_i]
   val <- as.double(sub$value)
+  val[!is.finite(val)] <- NA_real_
 
   lw_leg <- ifelse(!is.na(dp_leg), val / dp_leg, NA_real_)
   lw_gf <- ifelse(!is.na(dp_gf), val / dp_gf, NA_real_)
@@ -969,7 +972,11 @@ diagnose_dressing_percentages <- function(
       sum(lw_peer[idx], na.rm = TRUE)
     }
     delta <- l_gf - l_leg
-    pct_chg <- if (!is.na(l_leg) && l_leg > 0) 100 * delta / l_leg else NA_real_
+    pct_chg <- if (is.finite(l_leg) && l_leg > 0) {
+      100 * delta / l_leg
+    } else {
+      NA_real_
+    }
     tibble::tibble(
       species = sp,
       n_rows = length(idx),
@@ -979,9 +986,21 @@ diagnose_dressing_percentages <- function(
       lw_with_peer_tonnes = l_pr,
       lw_delta_tonnes = delta,
       lw_pct_change = pct_chg,
-      eff_dp_legacy = if (!is.na(l_leg) && l_leg > 0) c_t / l_leg else NA_real_,
-      eff_dp_gleam_fao = if (!is.na(l_gf) && l_gf > 0) c_t / l_gf else NA_real_,
-      eff_dp_with_peer = if (!is.na(l_pr) && l_pr > 0) c_t / l_pr else NA_real_
+      eff_dp_legacy = if (is.finite(l_leg) && l_leg > 0) {
+        c_t / l_leg
+      } else {
+        NA_real_
+      },
+      eff_dp_gleam_fao = if (is.finite(l_gf) && l_gf > 0) {
+        c_t / l_gf
+      } else {
+        NA_real_
+      },
+      eff_dp_with_peer = if (is.finite(l_pr) && l_pr > 0) {
+        c_t / l_pr
+      } else {
+        NA_real_
+      }
     )
   })
   out <- dplyr::bind_rows(rows)
@@ -1098,8 +1117,8 @@ diagnose_dressing_percentages <- function(
 
   u_sp <- unique(sp_lookup)
   rows <- lapply(u_sp, function(sp) {
-    idx <- which(sp_lookup == sp)
-    paired <- idx[!is.na(wg_l[idx]) & !is.na(wg_g[idx])]
+    idx <- if (is.na(sp)) which(is.na(sp_lookup)) else which(sp_lookup == sp)
+    paired <- idx[is.finite(wg_l[idx]) & is.finite(wg_g[idx])]
     # Only species with fattening parameters (the 5 legacy species: Cattle,
     # Buffalo, Sheep, Goats, Swine) can fall below birth_weight; poultry/minor
     # species lack fattening parameters so NA weight gain is not a BW failure.
@@ -1110,7 +1129,7 @@ diagnose_dressing_percentages <- function(
 
     if (length(paired) > 0L) {
       w_p <- h_wt[paired]
-      w_ok <- !is.na(w_p) & w_p > 0
+      w_ok <- is.finite(w_p) & w_p > 0
       w_use <- if (any(w_ok)) w_p[w_ok] else rep(1, length(paired))
       p_use <- if (any(w_ok)) paired[w_ok] else paired
       wg_l_m <- mean(wg_l[paired])
@@ -1223,15 +1242,24 @@ diagnose_dressing_percentages <- function(
     names(h_keys) <- key_cols
     m_keys <- lapply(key_cols, function(col) out_list[[col]])
     names(m_keys) <- key_cols
+    h_key_tbl <- tibble::new_tibble(h_keys, nrow = nrow(h_sub))
+    h_val <- as.double(h_sub$value)
+    h_val[!is.finite(h_val)] <- NA_real_
+    h_gid <- vctrs::vec_group_id(h_key_tbl)
+    h_u_loc <- vctrs::vec_unique_loc(h_key_tbl)
+    h_u_keys <- h_key_tbl[h_u_loc, , drop = FALSE]
+    h_u_gid <- h_gid[h_u_loc]
+    h_ok <- !is.na(h_val)
+    h_tot <- rep(NA_real_, length(h_u_loc))
+    if (any(h_ok)) {
+      rs <- rowsum(h_val[h_ok], h_gid[h_ok], reorder = FALSE)
+      h_tot[match(as.integer(rownames(rs)), h_u_gid)] <- as.numeric(rs)
+    }
     h_idx <- vctrs::vec_match(
       tibble::new_tibble(m_keys, nrow = nrow(mt)),
-      tibble::new_tibble(h_keys, nrow = nrow(h_sub))
+      h_u_keys
     )
-    out_list$heads <- ifelse(
-      !is.na(h_idx),
-      as.double(h_sub$value[h_idx]),
-      NA_real_
-    )
+    out_list$heads <- ifelse(!is.na(h_idx), h_tot[h_idx], NA_real_)
   }
 
   tibble::new_tibble(out_list, nrow = nrow(mt))
@@ -1461,7 +1489,7 @@ diagnose_dressing_percentages <- function(
       lw_shift$lw_gleam_fao_tonnes[!is.na(lw_shift$lw_legacy_tonnes)],
       na.rm = TRUE
     )
-    if (l0 > 0) 100 * (l1 - l0) / l0 else NA_real_
+    if (is.finite(l0) && l0 > 0) 100 * (l1 - l0) / l0 else NA_real_
   } else {
     NA_real_
   }

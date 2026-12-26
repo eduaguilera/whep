@@ -72,6 +72,7 @@ calculate_grazing_water <- function(
 ) {
   method <- rlang::arg_match(method)
   excess <- rlang::arg_match(excess)
+  orig <- data
   data <- .gwater_input(data) |>
     .gwater_numeric("grass_water_m3") |>
     .gwater_labels(c("component", "source_water"))
@@ -84,7 +85,8 @@ calculate_grazing_water <- function(
     occupation = .gwater_occupation(data),
     value_allocation = .gwater_value(data)
   )
-  dplyr::mutate(out, method_grazing_water = method)
+  dplyr::mutate(out, method_grazing_water = method) |>
+    whep_carry_access(orig)
 }
 
 .gwater_biomass <- function(data, excess) {
@@ -146,12 +148,12 @@ calculate_grazing_water <- function(
     .gwater_partition("biomass_attributed_et") |>
     dplyr::mutate(
       water_unallocated_m3 = dplyr::if_else(
-        over,
+        .data$excess_intake_dm_t > 0,
         NA_real_,
         .data$water_unallocated_m3
       ),
       quantity_basis = dplyr::if_else(
-        over,
+        .data$excess_intake_dm_t > 0,
         "extrapolated_grazing_requirement",
         .data$quantity_basis
       )
@@ -179,15 +181,30 @@ calculate_grazing_water <- function(
 }
 
 .gwater_partition <- function(data, basis) {
-  dplyr::mutate(
+  out <- dplyr::mutate(
     data,
     water_attributed_m3 = .data$grass_water_m3 * .data$allocation_fraction,
     water_unallocated_m3 = .data$grass_water_m3 - .data$water_attributed_m3,
     quantity_basis = basis
   )
+  if (
+    any(
+      !is.finite(out$allocation_fraction) | !is.finite(out$water_attributed_m3)
+    )
+  ) {
+    .gwater_abort("Attributed grazing water must remain finite.")
+  }
+  out
 }
 
 .gwater_input <- function(data) {
+  if (!is.data.frame(data)) {
+    .gwater_abort("Grazing-water input must be a data frame.")
+  }
+  nms <- names(data)
+  if (is.null(nms) || anyNA(nms) || anyDuplicated(nms) > 0L) {
+    .gwater_abort("Grazing-water input must have unique column names.")
+  }
   generated <- c(
     "allocation_fraction",
     "water_attributed_m3",
@@ -196,21 +213,30 @@ calculate_grazing_water <- function(
     "quantity_basis",
     "method_grazing_water"
   )
-  present <- intersect(names(data), generated)
+  present <- intersect(nms, generated)
   if (length(present)) {
     .gwater_abort(
       "Input already contains output field{?s}: {.field {present}}."
     )
   }
-  data
+  .gwater_as_tibble(data)
+}
+
+.gwater_as_tibble <- function(data) {
+  out <- tibble::new_tibble(
+    .subset(data, seq_along(data)),
+    nrow = nrow(data)
+  )
+  whep_carry_access(out, data)
 }
 
 .gwater_numeric <- function(data, columns) {
   .gwater_require(data, columns)
-  if (!all(vapply(data[columns], is.numeric, logical(1)))) {
+  cols <- .subset(data, columns)
+  if (!all(vapply(cols, .gwater_is_num_vec, logical(1)))) {
     .gwater_abort("Water and biomass quantities must be numeric.")
   }
-  values <- unlist(data[columns], use.names = FALSE)
+  values <- unlist(cols, use.names = FALSE)
   if (any(!is.finite(values) | values < 0)) {
     .gwater_abort("Water and biomass quantities must be known and nonnegative.")
   }
@@ -219,11 +245,23 @@ calculate_grazing_water <- function(
 
 .gwater_labels <- function(data, columns) {
   .gwater_require(data, columns)
-  values <- unlist(data[columns], use.names = FALSE)
+  cols <- .subset(data, columns)
+  if (!all(vapply(cols, .gwater_is_chr_vec, logical(1)))) {
+    .gwater_abort("Source, basis and assumption labels must be character.")
+  }
+  values <- unlist(cols, use.names = FALSE)
   if (any(is.na(values) | !nzchar(stringr::str_trim(values)))) {
     .gwater_abort("Source, basis and assumption labels must be nonempty.")
   }
   data
+}
+
+.gwater_is_num_vec <- function(x) {
+  is.numeric(x) && is.null(dim(x))
+}
+
+.gwater_is_chr_vec <- function(x) {
+  is.character(x) && is.null(dim(x))
 }
 
 .gwater_require <- function(data, columns) {

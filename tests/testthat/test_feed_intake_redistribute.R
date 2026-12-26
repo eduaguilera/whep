@@ -3275,3 +3275,1144 @@ test_that("fused .reshape_redistribute_intake and Bouwman shares preserve parity
   expect_s3_class(out_gc, "whep_restricted_tbl")
   expect_equal(out_gc$grass_avail_dm_t, 200, tolerance = 1e-12)
 })
+
+# Offline invariants and edge cases -------------------------------------------
+
+test_that("build_feed_intake_local example and argument guards work offline", {
+  ex_red <- whep::build_feed_intake_local(
+    example = TRUE,
+    format = "redistribute"
+  )
+  expect_s3_class(ex_red, "tbl_df")
+  expect_gt(nrow(ex_red), 0L)
+  expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "territory",
+      "sub_territory",
+      "livestock_category",
+      "demand_dm_t",
+      "intake_dm_t",
+      "hierarchy_level",
+      "method_grass_shortage"
+    ) %in%
+      names(ex_red)
+  ))
+  expect_true(all(ex_red$demand_dm_t >= 0))
+  expect_true(all(ex_red$intake_dm_t >= 0))
+
+  # Invalid enum selectors abort cleanly.
+  expect_error(
+    whep::build_feed_intake_local(demand_tier = "bogus"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_feed_intake_local(feed_mode = "bogus"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_feed_intake_local(feed_eligibility = "bogus"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_feed_intake_local(feed_loss = "bogus"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_feed_intake_local(grass_shortage = "bogus"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_feed_intake_local(format = "bogus"),
+    class = "rlang_error"
+  )
+
+  # build_feed_demand enum selectors abort cleanly.
+  expect_error(
+    whep::build_feed_demand(demand_tier = "bogus"),
+    class = "rlang_error"
+  )
+  expect_error(whep::build_feed_demand(by = "bogus"), class = "rlang_error")
+  expect_error(
+    whep::build_feed_demand(region_fallback = "bogus"),
+    class = "rlang_error"
+  )
+})
+
+test_that("build_feed_demand conserves DM across by modes, tiers, and provenance offline", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e5,
+    2000L, "DEU-1990-2025", 1096L,          NA_character_,   "1096",          "heads",  5e4,
+    2000L, "DEU-1990-2025", 2733L,          "1049",          "1035",          "tonnes", 4000,
+    2000L, "ROW-1850-2025", 960L,           NA_character_,   "960",           "heads",  2e4
+  )
+
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) mark_res(prod_pol)
+  )
+
+  d_cat <- whep::build_feed_demand(
+    demand_tier = "ipcc",
+    by = "category",
+    region_fallback = "member_mix"
+  )
+  d_ft <- whep::build_feed_demand(
+    demand_tier = "ipcc",
+    by = "feed_type",
+    region_fallback = "member_mix"
+  )
+  expect_identical(whep::whep_data_access(d_cat), "restricted")
+  expect_identical(whep::whep_data_access(d_ft), "restricted")
+  expect_null(attr(d_cat, ".internal.selfref"))
+  expect_null(attr(d_ft, ".internal.selfref"))
+  expect_true(all(d_cat$demand_dm_t > 0))
+  expect_true(all(d_ft$demand_dm_t > 0))
+
+  # Feed-type split conserves every (year, polity_code, livestock_category) total.
+  ft_sum <- d_ft |>
+    dplyr::summarise(
+      ft_dm = sum(.data$demand_dm_t),
+      .by = c("year", "territory", "livestock_category")
+    ) |>
+    dplyr::arrange(.data$year, .data$territory, .data$livestock_category)
+  cat_ord <- d_cat |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$livestock_category)
+  expect_equal(ft_sum$ft_dm, cat_ord$demand_dm_t, tolerance = 1e-6)
+
+  # region_fallback = "none" warns and drops ROW-1850-2025 while preserving DEU.
+  expect_warning(
+    d_none <- whep::build_feed_demand(
+      demand_tier = "ipcc",
+      by = "feed_type",
+      region_fallback = "none"
+    ),
+    "dropped from the mix"
+  )
+  expect_false("ROW-1850-2025" %in% d_none$territory)
+  expect_true("DEU-1990-2025" %in% d_none$territory)
+
+  # FCR tier tags pigs as bouwman_fcr and horses as krausmann_per_head.
+  d_fcr <- whep::build_feed_demand(demand_tier = "fcr", by = "category")
+  expect_true(all(
+    d_fcr$method_demand[d_fcr$livestock_category == "Horses"] ==
+      "krausmann_per_head"
+  ))
+  expect_true(all(
+    d_fcr$method_demand[d_fcr$livestock_category == "Pigs"] == "bouwman_fcr"
+  ))
+})
+
+test_that("Engine 1 demand scales linearly with heads and product output", {
+  prod1 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e5,
+    2000L, "DEU-1990-2025", 1096L,          NA_character_,   "1096",          "heads",  2e4,
+    2000L, "DEU-1990-2025", 2733L,          "1049",          "1035",          "tonnes", 3000
+  )
+  prod2 <- dplyr::mutate(prod1, value = .data$value * 2.5)
+
+  d1 <- whep:::.build_feed_demand_total(prod1, "ipcc") |>
+    dplyr::arrange(.data$livestock_category)
+  d2 <- whep:::.build_feed_demand_total(prod2, "ipcc") |>
+    dplyr::arrange(.data$livestock_category)
+
+  expect_identical(d1$livestock_category, d2$livestock_category)
+  expect_identical(d1$method_demand, d2$method_demand)
+  expect_true(all(d1$demand_dm_t > 0))
+  expect_equal(d2$demand_dm_t, d1$demand_dm_t * 2.5, tolerance = 1e-9)
+
+  # Method labels reflect the 3-method hybrid under ipcc.
+  expect_identical(
+    d1$method_demand[d1$livestock_category == "Cattle_milk"],
+    "ipcc_tier2_energy"
+  )
+  expect_identical(
+    d1$method_demand[d1$livestock_category == "Horses"],
+    "krausmann_per_head"
+  )
+  expect_identical(
+    d1$method_demand[d1$livestock_category == "Pigs"],
+    "bouwman_fcr"
+  )
+})
+
+test_that("national redistribution obeys capacity, demand ceiling, mode monotonicity, and determinism", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e5,
+    2000L, "DEU-1990-2025", 2733L,          "1049",          "1035",          "tonnes", 2000,
+    2001L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e5
+  )
+  # Large maize feed supply creates surplus above demand so scenario > historical.
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "DEU-1990-2025", 2514L,          2e6,
+    2000L, "DEU-1990-2025", 2105L,          5e4,
+    2001L, "DEU-1990-2025", 2514L,          1e5
+  )
+  res_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm,
+    2000L, "DEU-1990-2025", 2511L,               2105L,                  1000,   850
+  )
+
+  out_hist <- whep:::.build_redistribute_intake(
+    "national",
+    "ipcc",
+    "historical",
+    production = prod,
+    cbs = cbs,
+    years = 2000L,
+    residues = res_tbl,
+    format = "redistribute"
+  )
+  out_scen <- whep:::.build_redistribute_intake(
+    "national",
+    "ipcc",
+    "scenario",
+    production = prod,
+    cbs = cbs,
+    years = 2000L,
+    residues = res_tbl,
+    format = "redistribute"
+  )
+
+  # Years filter strictly restricts output to 2000L.
+  expect_identical(unique(out_hist$year), 2000L)
+  expect_identical(unique(out_scen$year), 2000L)
+
+  # Non-negativity everywhere.
+  expect_true(all(out_hist$demand_dm_t >= 0))
+  expect_true(all(out_hist$intake_dm_t >= 0))
+  expect_true(all(out_scen$intake_dm_t >= 0))
+
+  # Capacity constraint: every CBS item's total intake <= available DM.
+  avail_2000 <- whep:::.build_feed_avail_national(
+    cbs[cbs$year == 2000L, ],
+    residue_kgdm = whep:::.residue_feed_kgdm(res_tbl)
+  )
+  for (tbl in list(out_hist, out_scen)) {
+    by_item <- tbl |>
+      dplyr::filter(
+        !is.na(.data$item_cbs_code),
+        .data$item_cbs_code != 3500L
+      ) |>
+      dplyr::summarise(
+        intake = sum(.data$intake_dm_t),
+        .by = "item_cbs_code"
+      ) |>
+      dplyr::left_join(
+        dplyr::select(avail_2000, "item_cbs_code", "avail_dm_t"),
+        by = "item_cbs_code"
+      )
+    expect_true(all(by_item$intake <= by_item$avail_dm_t + 1e-6))
+  }
+
+  # Historical mode never overfeeds beyond demand; scenario distributes surplus.
+  hist_ng <- out_hist[
+    !is.na(out_hist$item_cbs_code) & out_hist$item_cbs_code != 3500L,
+  ]
+  scen_ng <- out_scen[
+    !is.na(out_scen$item_cbs_code) & out_scen$item_cbs_code != 3500L,
+  ]
+  expect_gt(sum(scen_ng$intake_dm_t), sum(hist_ng$intake_dm_t))
+
+  # Row-order invariance & data.table non-mutation.
+  prod_shuf <- prod[c(3L, 2L, 1L), ]
+  cbs_shuf <- cbs[c(3L, 1L, 2L), ]
+  out_shuf <- whep:::.build_redistribute_intake(
+    "national",
+    "ipcc",
+    "historical",
+    production = prod_shuf,
+    cbs = cbs_shuf,
+    years = 2000L,
+    residues = res_tbl,
+    format = "cbs"
+  )
+  out_cbs <- whep:::.build_redistribute_intake(
+    "national",
+    "ipcc",
+    "historical",
+    production = prod,
+    cbs = cbs,
+    years = 2000L,
+    residues = res_tbl,
+    format = "cbs"
+  )
+  expect_equal(out_shuf, out_cbs, tolerance = 1e-9)
+
+  prod_dt <- data.table::as.data.table(prod[prod$year == 2000L, ])
+  cbs_dt <- data.table::as.data.table(cbs[cbs$year == 2000L, ])
+  p_snap <- data.table::copy(prod_dt)
+  c_snap <- data.table::copy(cbs_dt)
+  eng_dt <- whep:::.national_redistribute(prod_dt, cbs_dt, "ipcc")
+  expect_identical(prod_dt, p_snap)
+  expect_identical(cbs_dt, c_snap)
+  expect_null(attr(eng_dt$result, ".internal.selfref"))
+  expect_null(attr(eng_dt$code_shares, ".internal.selfref"))
+
+  # Restricted provenance carries through non-empty national builds in both formats.
+  r_red <- whep:::.build_redistribute_intake(
+    "national",
+    "ipcc",
+    "historical",
+    production = mark_res(prod),
+    cbs = cbs,
+    years = 2000L,
+    residues = res_tbl,
+    format = "redistribute"
+  )
+  r_cbs <- whep:::.build_redistribute_intake(
+    "national",
+    "ipcc",
+    "historical",
+    production = prod,
+    cbs = mark_res(cbs),
+    years = 2000L,
+    residues = res_tbl,
+    format = "cbs"
+  )
+  expect_identical(whep::whep_data_access(r_red), "restricted")
+  expect_identical(whep::whep_data_access(r_cbs), "restricted")
+})
+
+test_that("local redistribution enforces grass_shortage conservation and monotonicity", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,   ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads", 1e5,
+    2000L, "ESP-1800-2025", 960L,           NA_character_,   "960",           "heads", 1e5
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "DEU-1990-2025", 2591L,          1e4,
+    2000L, "ESP-1800-2025", 2591L,          1e4
+  )
+  # DEU has two non-adjacent cells (deficit cell + spare donor cell, total 60k < demand).
+  # ESP has huge spare grass; polity_room must NEVER cross borders from ESP into DEU.
+  sp <- list(
+    cell_shares = tibble::tribble(
+      ~year, ~territory,      ~livestock_category, ~sub_territory, ~cell_share,
+      2000L, "DEU-1990-2025", "Cattle_milk",       "10.25_50.25",  0.8,
+      2000L, "DEU-1990-2025", "Cattle_milk",       "12.25_50.25",  0.2,
+      2000L, "ESP-1800-2025", "Cattle_milk",       "-3.25_40.25",  1.0
+    ),
+    grass_avail = tibble::tribble(
+      ~year, ~territory,      ~sub_territory, ~grass_avail_dm_t,
+      2000L, "DEU-1990-2025", "10.25_50.25",  1e4,
+      2000L, "DEU-1990-2025", "12.25_50.25",  5e4,
+      2000L, "ESP-1800-2025", "-3.25_40.25",  1e9
+    ),
+    grass_border_allowance = 0.1
+  )
+
+  run_gs <- function(mode) {
+    whep:::.run_redistribute_local(
+      mark_res(prod),
+      cbs,
+      "ipcc",
+      sp,
+      run = list(
+        distribute_surplus = FALSE,
+        feed_eligibility = "feed_table",
+        grass_shortage = mode
+      )
+    )$result
+  }
+  r_drop <- run_gs("drop")
+  r_room <- run_gs("polity_room")
+  r_both <- run_gs("polity_room_and_beyond")
+
+  expect_identical(unique(r_drop$method_grass_shortage), "drop")
+  expect_identical(unique(r_room$method_grass_shortage), "polity_room")
+  expect_identical(
+    unique(r_both$method_grass_shortage),
+    "polity_room_and_beyond"
+  )
+  expect_identical(whep::whep_data_access(r_drop), "restricted")
+  expect_identical(whep::whep_data_access(r_room), "restricted")
+  expect_identical(whep::whep_data_access(r_both), "restricted")
+
+  deu_grass <- function(df) {
+    g <- df[df$territory == "DEU-1990-2025" & df$feed_quality == "grass", ]
+    list(
+      intake = sum(g$intake_dm_t),
+      demand = sum(g$demand_dm_t),
+      within = sum(g$intake_dm_t[
+        g$hierarchy_level != "10_grass_beyond_estimate"
+      ]),
+      levels = unique(g$hierarchy_level)
+    )
+  }
+  g_drop <- deu_grass(r_drop)
+  g_room <- deu_grass(r_room)
+  g_both <- deu_grass(r_both)
+
+  # Monotonicity across shortage policies.
+  expect_lt(g_drop$intake, g_room$intake)
+  expect_lt(g_room$intake, g_both$intake)
+
+  # Strict polity grass ceiling conservation (never borrows ESP's 1e9 spare).
+  deu_cap <- 6e4
+  expect_lte(g_drop$intake, deu_cap + 1e-6)
+  expect_equal(g_room$intake, deu_cap, tolerance = 1e-6)
+  expect_equal(g_both$within, deu_cap, tolerance = 1e-6)
+  expect_equal(g_both$intake, g_both$demand, tolerance = 1e-6)
+  expect_true("9_grass_polity_room" %in% g_room$levels)
+  expect_true(all(
+    c("9_grass_polity_room", "10_grass_beyond_estimate") %in% g_both$levels
+  ))
+
+  # Invalid grass_shortage aborts cleanly.
+  expect_error(run_gs("invalid_policy"), class = "rlang_error")
+})
+
+test_that("build_feed_intake_local runs offline in-memory and restartably to parquet", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  prod <- mark_res(tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,   ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads", 1e5,
+    2001L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads", 1e5
+  ))
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "DEU-1990-2025", 2591L,          1e4,
+    2001L, "DEU-1990-2025", 2591L,          1e4
+  )
+  empty_res <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code_crop = integer(),
+    item_cbs_code_residue = integer(),
+    value = numeric(),
+    value_dm = numeric()
+  )
+  tracker <- new.env(parent = emptyenv())
+  tracker$spatial_calls <- 0L
+
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) prod,
+    get_wide_cbs = function(...) cbs,
+    get_primary_residues = function(...) empty_res,
+    .local_spatial_inputs = function(years, paths, country_grid = NULL) {
+      tracker$spatial_calls <- tracker$spatial_calls + 1L
+      yr <- as.integer(years[1L])
+      list(
+        cell_shares = tibble::tibble(
+          year = yr,
+          territory = "DEU-1990-2025",
+          livestock_category = "Cattle_milk",
+          sub_territory = "10.25_50.25",
+          cell_share = 1.0
+        ),
+        grass_avail = tibble::tibble(
+          year = yr,
+          territory = "DEU-1990-2025",
+          sub_territory = "10.25_50.25",
+          grass_avail_dm_t = 1e4
+        )
+      )
+    }
+  )
+
+  # In-memory builds in both cbs and redistribute formats preserve provenance & stamps.
+  out_cbs <- whep::build_feed_intake_local(
+    years = 2000L,
+    grass_shortage = "polity_room_and_beyond",
+    format = "cbs"
+  )
+  out_red <- whep::build_feed_intake_local(
+    years = 2000L,
+    grass_shortage = "polity_room_and_beyond",
+    format = "redistribute"
+  )
+  expect_identical(
+    unique(out_cbs$method_grass_shortage),
+    "polity_room_and_beyond"
+  )
+  expect_identical(
+    unique(out_red$method_grass_shortage),
+    "polity_room_and_beyond"
+  )
+  expect_identical(whep::whep_data_access(out_cbs), "restricted")
+  expect_identical(whep::whep_data_access(out_red), "restricted")
+  expect_equal(
+    sum(out_cbs$intake_dry_matter),
+    sum(out_red$intake_dm_t),
+    tolerance = 1e-6
+  )
+
+  # Disk-backed restartable build creates out_dir, skips existing, and honors overwrite.
+  out_dir <- file.path(withr::local_tempdir(), "nested_local")
+  tracker$spatial_calls <- 0L
+  files1 <- suppressMessages(
+    whep::build_feed_intake_local(
+      years = c(2000L, 2001L),
+      out_dir = out_dir,
+      overwrite = FALSE
+    )
+  )
+  expect_identical(length(files1), 2L)
+  expect_true(all(file.exists(files1)))
+  expect_identical(tracker$spatial_calls, 2L)
+  pq_2000 <- nanoparquet::read_parquet(files1[1L])
+  expect_gt(nrow(pq_2000), 0L)
+  expect_identical(unique(pq_2000$year), 2000L)
+
+  # Re-run with overwrite = FALSE skips both years (0 additional spatial calls).
+  files2 <- suppressMessages(
+    whep::build_feed_intake_local(
+      years = c(2000L, 2001L),
+      out_dir = out_dir,
+      overwrite = FALSE
+    )
+  )
+  expect_identical(files2, files1)
+  expect_identical(tracker$spatial_calls, 2L)
+
+  # Re-run with overwrite = TRUE rebuilds both years.
+  suppressMessages(
+    whep::build_feed_intake_local(
+      years = c(2000L, 2001L),
+      out_dir = out_dir,
+      overwrite = TRUE
+    )
+  )
+  expect_identical(tracker$spatial_calls, 4L)
+})
+
+test_that(".bind_local_years warns when binding more than 5 years in memory", {
+  testthat::local_mocked_bindings(
+    .local_year_intake = function(yr, ctx) tibble::tibble(year = yr)
+  )
+  expect_warning(
+    out <- whep:::.bind_local_years(2000:2005, list()),
+    "Binding 6 years of local intake in memory"
+  )
+  expect_identical(out$year, 2000:2005)
+})
+
+test_that("border grazing obeys diagonal neighbour, distance-2 isolation, proportional split, and empty/0-allowance invariants", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  # Donor (10.25, 50.25) has surplus 100.
+  # Diagonal neighbour (10.75, 50.75) has deficit 60; cardinal neighbour (10.75, 50.25)
+  # has deficit 20; distant cell (11.25, 50.25, 2 cells away) has deficit 100.
+  res <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand,
+    2010L, "ESP-1800-2025", "10.25_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       50,           50,           1.0,             "6_grassland_unlimited", NA_integer_,     "10.25_50.25",       TRUE,
+    2010L, "ESP-1800-2025", "10.75_50.75",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          40,           0.4,             "6_grassland_unlimited", NA_integer_,     "10.75_50.75",       TRUE,
+    2010L, "ESP-1800-2025", "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       40,           20,           0.5,             "6_grassland_unlimited", NA_integer_,     "10.75_50.25",       TRUE,
+    2010L, "ESP-1800-2025", "11.25_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       120,          20,           20 / 120,        "6_grassland_unlimited", NA_integer_,     "11.25_50.25",       TRUE
+  )
+  # Duplicate grass_availability rows for donor (80 + 70 = 150 -> surplus 100).
+  ga <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~grass_avail_dm_t,
+    2010L, "ESP-1800-2025", "10.25_50.25",  80,
+    2010L, "ESP-1800-2025", "10.25_50.25",  70,
+    2010L, "ESP-1800-2025", "10.75_50.75",  40,
+    2010L, "ESP-1800-2025", "10.75_50.25",  20,
+    2010L, "ESP-1800-2025", "11.25_50.25",  20
+  )
+
+  # Allowance 0.2 offers 20 t, split 60:20 (75%/25% -> 15 t diagonal, 5 t cardinal);
+  # distance-2 cell receives 0. Exact conservation: sum(donated) == sum(received).
+  out <- whep:::.apply_grass_border_grazing(
+    res,
+    mark_res(ga),
+    allowance = 0.2,
+    return_donated = TRUE
+  )
+  border <- out$result[out$result$hierarchy_level == "8_grass_border_grazing", ]
+  expect_identical(whep::whep_data_access(out$result), "restricted")
+  expect_equal(sum(border$intake_dm_t), 20, tolerance = 1e-12)
+  expect_equal(sum(out$donated$donated), 20, tolerance = 1e-12)
+  expect_equal(
+    border$intake_dm_t[border$sub_territory == "10.75_50.75"],
+    15,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    border$intake_dm_t[border$sub_territory == "10.75_50.25"],
+    5,
+    tolerance = 1e-12
+  )
+  expect_false("11.25_50.25" %in% border$sub_territory)
+
+  # Zero allowance emits zero border rows and zero donated rows.
+  out0 <- whep:::.apply_grass_border_grazing(
+    res,
+    ga,
+    allowance = 0,
+    return_donated = TRUE
+  )
+  expect_identical(nrow(out0$result), nrow(res))
+  expect_identical(nrow(out0$donated), 0L)
+
+  # Empty result and non-grass-only result return unchanged and carry access.
+  out_e <- whep:::.apply_grass_border_grazing(
+    res[0L, ],
+    mark_res(ga),
+    allowance = 0.1
+  )
+  expect_identical(nrow(out_e), 0L)
+  expect_identical(whep::whep_data_access(out_e), "restricted")
+
+  non_grass <- dplyr::mutate(
+    res[1L, ],
+    item_cbs_code = 2514L,
+    feed_quality = "high_quality",
+    hierarchy_level = "1_exact_item"
+  )
+  out_ng <- whep:::.apply_grass_border_grazing(
+    non_grass,
+    mark_res(ga),
+    allowance = 0.1
+  )
+  expect_identical(nrow(out_ng), 1L)
+  expect_identical(whep::whep_data_access(out_ng), "restricted")
+})
+
+test_that("energy, availability, spatial bridge, and reshape edge cases stay sound", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+
+  # .energy_to_dm: 0-row, unknown diet_quality warning, and zero-head NA GE no-warning.
+  e0 <- whep:::.energy_to_dm(tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    cohort_heads = numeric(),
+    gross_energy = numeric(),
+    diet_quality = character()
+  ))
+  expect_identical(nrow(e0), 0L)
+
+  e_bad_dq <- tibble::tibble(
+    year = 2000L,
+    polity_code = "DEU-1990-2025",
+    item_cbs_code = 976L,
+    cohort_heads = 100,
+    gross_energy = 20,
+    diet_quality = "UnknownDiet"
+  )
+  expect_warning(
+    out_bad_dq <- whep:::.energy_to_dm(e_bad_dq),
+    "undefined dry-matter demand"
+  )
+  expect_equal(out_bad_dq$demand_dm_t, 0)
+
+  e_zero_hd <- tibble::tibble(
+    year = 2000L,
+    polity_code = "DEU-1990-2025",
+    item_cbs_code = 976L,
+    cohort_heads = 0,
+    gross_energy = NA_real_,
+    diet_quality = "Medium"
+  )
+  expect_no_warning(out_zh <- whep:::.energy_to_dm(e_zero_hd))
+  expect_equal(out_zh$demand_dm_t, 0)
+
+  # .bouwman_feedtype_shares: empty years/table, duplicate/unsorted years, provenance.
+  sh_empty <- whep:::.bouwman_feedtype_shares(
+    mark_res(whep::conv_bouwman),
+    integer(0)
+  )
+  expect_identical(nrow(sh_empty), 0L)
+  expect_identical(whep::whep_data_access(sh_empty), "restricted")
+
+  sh_dup <- whep:::.bouwman_feedtype_shares(
+    whep::conv_bouwman,
+    c(2000L, 1970L, 2000L)
+  )
+  expect_identical(sort(unique(sh_dup$year)), c(1970L, 2000L))
+
+  # .build_feed_mix warns on unknown livestock_category and falls back to grazer mix.
+  region <- whep:::.feed_region_lookup()
+  b_regs <- unique(whep::conv_bouwman$region_bouwman)
+  pol <- region$polity_code[region$region_bouwman %in% b_regs][1L]
+  unk_dem <- tibble::tibble(
+    year = 1970L,
+    polity_code = pol,
+    livestock_category = "Alpacas",
+    demand_dm_t = 400,
+    method_demand = "krausmann_per_head"
+  )
+  expect_warning(
+    unk_mix <- whep:::.build_feed_mix(unk_dem),
+    "not in the crosswalk"
+  )
+  expect_equal(sum(unk_mix$demand_dm_t), 400, tolerance = 1e-6)
+
+  # .build_feed_avail_national filters 0, negative, NA, NaN cleanly and preserves data.table.
+  cbs_edge <- data.table::data.table(
+    year = rep(2000L, 5L),
+    polity_code = rep("ESP-1800-2025", 5L),
+    item_cbs_code = c(2514L, 2591L, 2105L, 2000L, 2001L),
+    feed = c(0, -100, NA_real_, NaN, 1000)
+  )
+  cbs_snap <- data.table::copy(cbs_edge)
+  avail_edge <- whep:::.build_feed_avail_national(cbs_edge)
+  expect_identical(cbs_edge, cbs_snap)
+  expect_identical(avail_edge$item_cbs_code, 2001L)
+  expect_gt(avail_edge$avail_dm_t, 0)
+  expect_null(attr(avail_edge, ".internal.selfref"))
+
+  # .grass_to_cells: coordinate rounding, uncovered validity-interval years, and data.table.
+  g_dt <- data.table::data.table(
+    lon = c(10.250001, 10.25),
+    lat = c(50.250002, 50.25),
+    year = c(1950L, 2010L),
+    grass_avail_dm_t = c(1000, 500)
+  )
+  cp_dt <- data.table::data.table(
+    lon = 10.25,
+    lat = 50.25,
+    area_code = 79L,
+    cell_area_frac = 1.0,
+    start_year = 1990L,
+    end_year = 2025L
+  )
+  g_snap <- data.table::copy(g_dt)
+  cp_snap <- data.table::copy(cp_dt)
+  g_out <- whep:::.grass_to_cells(g_dt, cp_dt)
+  expect_identical(g_dt, g_snap)
+  expect_identical(cp_dt, cp_snap)
+  expect_identical(nrow(g_out), 1L)
+  expect_identical(g_out$territory, "DEU-1990-2025")
+  expect_equal(g_out$grass_avail_dm_t, 500, tolerance = 1e-12)
+  expect_null(attr(g_out, ".internal.selfref"))
+
+  # .heads_to_cell_shares: zero/NA/negative heads -> equal split; unknown species -> 0 rows.
+  h_edge <- data.table::data.table(
+    year = c(2000L, 2000L, 2000L),
+    species_group = c("cattle_dairy", "cattle_dairy", "cattle_dairy"),
+    polity_code = rep("DEU-1990-2025", 3L),
+    lon = c(10.25, 10.75, 11.25),
+    lat = c(50.25, 50.25, 50.25),
+    heads = c(0, NA_real_, -5)
+  )
+  h_snap <- data.table::copy(h_edge)
+  cs_eq <- whep:::.heads_to_cell_shares(h_edge)
+  expect_identical(h_edge, h_snap)
+  expect_equal(cs_eq$cell_share, rep(1 / 3, 3L), tolerance = 1e-12)
+  expect_equal(sum(cs_eq$cell_share), 1, tolerance = 1e-12)
+  expect_null(attr(cs_eq, ".internal.selfref"))
+
+  h_unk <- dplyr::mutate(
+    tibble::as_tibble(h_edge[1L, ]),
+    species_group = "alpacas"
+  )
+  expect_identical(nrow(whep:::.heads_to_cell_shares(h_unk)), 0L)
+
+  # .distribute_demand_to_cells: 0-row demand, 0-row shares, and all-zero shares.
+  fd_one <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "ESP-1800-2025", NA_character_,  "Cattle_meat",       NA_integer_,    NA_character_, "grass",     100,          TRUE
+  )
+  cs_zero <- tibble::tribble(
+    ~year, ~territory,      ~livestock_category, ~sub_territory, ~cell_share,
+    2010L, "ESP-1800-2025", "Cattle_meat",       "0.25_0.25",    0,
+    2010L, "ESP-1800-2025", "Cattle_meat",       "0.75_0.25",    NA_real_
+  )
+  d_eq <- whep:::.distribute_demand_to_cells(fd_one, cs_zero)
+  expect_equal(d_eq$demand_dm_t, c(50, 50), tolerance = 1e-12)
+
+  d_e_fd <- whep:::.distribute_demand_to_cells(fd_one[0L, ], mark_res(cs_zero))
+  expect_identical(nrow(d_e_fd), 0L)
+  expect_identical(whep::whep_data_access(d_e_fd), "restricted")
+
+  expect_warning(
+    d_e_cs <- whep:::.distribute_demand_to_cells(
+      mark_res(fd_one),
+      cs_zero[0L, ]
+    ),
+    "dropped from the local"
+  )
+  expect_identical(nrow(d_e_cs), 0L)
+  expect_identical(whep::whep_data_access(d_e_cs), "restricted")
+
+  # .reshape_redistribute_intake: zero/NA intake, zero code_share, and multi-cat code collapse.
+  res_zero <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~intake_dm_t,
+    2000L, "DEU-1990-2025", NA_character_,  "Pigs",              2591L,          "oilcakes",  "high_quality", 0,
+    2000L, "DEU-1990-2025", NA_character_,  "Pigs",              2591L,          "oilcakes",  "high_quality", NA_real_
+  )
+  cs_ok <- tibble::tibble(
+    year = 2000L,
+    polity_code = "DEU-1990-2025",
+    livestock_category = "Pigs",
+    live_anim_code = 1049L,
+    code_share = 1.0
+  )
+  out_rz <- whep:::.reshape_redistribute_intake(mark_res(res_zero), cs_ok)
+  expect_identical(nrow(out_rz), 0L)
+  expect_identical(whep::whep_data_access(out_rz), "restricted")
+
+  res_pos <- dplyr::mutate(res_zero[1L, ], intake_dm_t = 50)
+  cs_zero_sh <- dplyr::mutate(cs_ok, code_share = 0)
+  out_zs <- whep:::.reshape_redistribute_intake(mark_res(res_pos), cs_zero_sh)
+  expect_identical(nrow(out_zs), 0L)
+  expect_identical(whep::whep_data_access(out_zs), "restricted")
+
+  # Two categories sharing one live_anim_code collapse into a single key row conserving DM.
+  res_two <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~intake_dm_t,
+    2000L, "DEU-1990-2025", NA_character_,  "CatA",              2591L,          "oilcakes",  "high_quality", 60,
+    2000L, "DEU-1990-2025", NA_character_,  "CatB",              2591L,          "oilcakes",  "high_quality", 40
+  )
+  cs_shared <- tibble::tribble(
+    ~year, ~polity_code,    ~livestock_category, ~live_anim_code, ~code_share,
+    2000L, "DEU-1990-2025", "CatA",              1049L,           1.0,
+    2000L, "DEU-1990-2025", "CatB",              1049L,           1.0
+  )
+  out_col <- whep:::.reshape_redistribute_intake(res_two, cs_shared)
+  expect_identical(nrow(out_col), 1L)
+  expect_equal(out_col$intake_dry_matter, 100, tolerance = 1e-12)
+  expect_null(attr(out_col, ".internal.selfref"))
+})
+
+test_that(".energy_to_dm handles NA cohort_heads without crashing", {
+  e_na <- tibble::tibble(
+    year = 2000L,
+    polity_code = "DEU-1990-2025",
+    item_cbs_code = 976L,
+    cohort_heads = NA_real_,
+    gross_energy = 20,
+    diet_quality = "Medium"
+  )
+  expect_no_warning(out_e_na <- whep:::.energy_to_dm(e_na))
+  expect_identical(nrow(out_e_na), 1L)
+  expect_equal(out_e_na$demand_dm_t, 0)
+})
+
+test_that(".reshape_redistribute_intake handles missing sub_territory on local and multi-cell collapse on national", {
+  cs_pig <- tibble::tibble(
+    year = 2000L,
+    polity_code = "DEU-1990-2025",
+    livestock_category = "Pigs",
+    live_anim_code = 1049L,
+    code_share = 1.0
+  )
+
+  # Local mode without sub_territory column emits NA sub_territory.
+  res_nosub <- tibble::tibble(
+    year = 2000L,
+    territory = "DEU-1990-2025",
+    livestock_category = "Pigs",
+    item_cbs_code = 2591L,
+    feed_group = "oilcakes",
+    feed_quality = "high_quality",
+    intake_dm_t = 100
+  )
+  out_ns <- whep:::.reshape_redistribute_intake(
+    res_nosub,
+    cs_pig,
+    local = TRUE
+  )
+  expect_identical(nrow(out_ns), 1L)
+  expect_true(is.na(out_ns$sub_territory))
+  expect_equal(out_ns$intake_dry_matter, 100, tolerance = 1e-12)
+
+  # National mode collapses multi-cell results onto unique keys.
+  res_cells <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~intake_dm_t,
+    2000L, "DEU-1990-2025", "cellA",        "Pigs",              2591L,          "oilcakes",  "high_quality", 60,
+    2000L, "DEU-1990-2025", "cellB",        "Pigs",              2591L,          "oilcakes",  "high_quality", 40
+  )
+  out_nat <- whep:::.reshape_redistribute_intake(
+    res_cells,
+    cs_pig,
+    local = FALSE
+  )
+  expect_identical(nrow(out_nat), 1L)
+  expect_false("sub_territory" %in% names(out_nat))
+  expect_equal(out_nat$intake_dry_matter, 100, tolerance = 1e-12)
+})
+
+test_that(".apply_grass_border_grazing ignores non-coordinate labels and never self-donates", {
+  res_lbl <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand,
+    2000L, "1",        "cellA",        "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          30,           0.3,             "6_grassland_unlimited", NA_integer_,     "cellA",             TRUE,
+    2000L, "1",        "cellB",        "Cattle_meat",       NA_integer_,    "grass",     "grass",       20,           20,           1.0,             "6_grassland_unlimited", NA_integer_,     "cellB",             TRUE
+  )
+  ga_lbl <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2000L, "1",        "cellA",        100,
+    2000L, "1",        "cellB",        200
+  )
+  expect_no_warning(
+    out_lbl <- whep:::.apply_grass_border_grazing(
+      res_lbl,
+      ga_lbl,
+      allowance = 0.1,
+      return_donated = TRUE
+    )
+  )
+  expect_identical(nrow(out_lbl$result), nrow(res_lbl))
+  expect_identical(nrow(out_lbl$donated), 0L)
+})
+
+test_that("border grazing and local runner validate grass_border_allowance in [0, 1]", {
+  res_xy <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand,
+    2000L, "1",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       500,          30,           30 / 500,        "6_grassland_unlimited", NA_integer_,     "10.25_50.25",       TRUE,
+    2000L, "1",        "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       20,           20,           1.0,             "6_grassland_unlimited", NA_integer_,     "10.75_50.25",       TRUE
+  )
+  ga_xy <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2000L, "1",        "10.25_50.25",  30,
+    2000L, "1",        "10.75_50.25",  100
+  )
+  bad_allow <- list(
+    2.0,
+    -0.1,
+    NA_real_,
+    NaN,
+    Inf,
+    "0.1",
+    c(0.1, 0.2),
+    numeric(0)
+  )
+  for (val in bad_allow) {
+    expect_error(
+      whep:::.apply_grass_border_grazing(res_xy, ga_xy, allowance = val),
+      class = "rlang_error"
+    )
+  }
+  prod_min <- tibble::tibble(
+    year = 2000L,
+    polity_code = "DEU-1990-2025",
+    item_cbs_code = 2733L,
+    live_anim_code = 1049L,
+    item_prod_code = "1035",
+    unit = "tonnes",
+    value = 100
+  )
+  cbs_min <- tibble::tibble(
+    year = 2000L,
+    polity_code = "DEU-1990-2025",
+    item_cbs_code = 2591L,
+    feed = 500
+  )
+  cs_loc <- tibble::tibble(
+    year = 2000L,
+    territory = "DEU-1990-2025",
+    livestock_category = "Pigs",
+    sub_territory = "10.25_50.25",
+    cell_share = 1.0
+  )
+  expect_error(
+    whep:::.run_redistribute_local(
+      prod_min,
+      cbs_min,
+      "fcr",
+      spatial = list(
+        cell_shares = cs_loc,
+        grass_avail = ga_xy[0L, ],
+        grass_border_allowance = NA_real_
+      )
+    ),
+    regexp = "grass_border_allowance",
+    class = "rlang_error"
+  )
+})
+
+test_that("feed_intake_redistribute propagates restricted provenance through 0-row returns and scavenging", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  cw <- whep:::.livestock_crosswalk()
+  p0_r <- mark_res(tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    live_anim_code = integer(),
+    item_prod_code = character(),
+    unit = character(),
+    value = numeric()
+  ))
+  c0_r <- mark_res(tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    feed = numeric()
+  ))
+
+  d0_r <- whep:::.build_feed_demand_codes(p0_r, "fcr")
+  expect_identical(whep::whep_data_access(d0_r), "restricted")
+
+  a0_r <- whep:::.aggregate_demand_to_category(d0_r, cw)
+  expect_identical(whep::whep_data_access(a0_r), "restricted")
+
+  s0_r <- whep:::.demand_code_shares(d0_r, cw)
+  expect_identical(whep::whep_data_access(s0_r), "restricted")
+
+  m0_r <- whep:::.build_feed_mix(a0_r)
+  expect_identical(whep::whep_data_access(m0_r), "restricted")
+
+  av0_r <- whep:::.build_feed_avail_national(c0_r)
+  expect_identical(whep::whep_data_access(av0_r), "restricted")
+
+  h0_r <- mark_res(tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    species_group = character(),
+    lon = numeric(),
+    lat = numeric(),
+    heads = numeric()
+  ))
+  expect_identical(
+    whep::whep_data_access(whep:::.heads_to_cell_shares(h0_r)),
+    "restricted"
+  )
+  h_unk_r <- mark_res(tibble::tibble(
+    year = 2000L,
+    polity_code = "DEU-1990-2025",
+    species_group = "alpacas",
+    lon = 10.25,
+    lat = 50.25,
+    heads = 10
+  ))
+  expect_identical(
+    whep::whep_data_access(whep:::.heads_to_cell_shares(h_unk_r)),
+    "restricted"
+  )
+
+  fd_scav_r <- mark_res(tibble::tibble(
+    year = 2000L,
+    territory = "DEU-1990-2025",
+    sub_territory = NA_character_,
+    livestock_category = "Pigs",
+    item_cbs_code = NA_integer_,
+    feed_group = NA_character_,
+    feed_quality = "scavenging",
+    demand_dm_t = 30,
+    fixed_demand = FALSE
+  ))
+  fa_pub <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    item_cbs_code = integer(),
+    feed_group = character(),
+    feed_quality = character(),
+    avail_dm_t = numeric(),
+    feed_scale = character()
+  )
+  expect_identical(
+    whep::whep_data_access(whep:::.add_scavenging_avail(fa_pub, fd_scav_r)),
+    "restricted"
+  )
+
+  res_b0 <- whep:::.build_redistribute_intake(
+    grain = "national",
+    demand_tier = "fcr",
+    feed_mode = "historical",
+    production = p0_r,
+    cbs = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      feed = numeric()
+    ),
+    residues = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code_residue = integer(),
+      value = numeric(),
+      value_dm = numeric()
+    ),
+    format = "redistribute"
+  )
+  expect_identical(whep::whep_data_access(res_b0), "restricted")
+})
+
+test_that(".bind_local_years returns typed empty contract when years is empty", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  p0_r <- mark_res(tibble::tibble(year = integer(), polity_code = character()))
+  b_cbs <- whep:::.bind_local_years(
+    integer(0),
+    list(format = "cbs", production = p0_r)
+  )
+  expect_identical(nrow(b_cbs), 0L)
+  expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "sub_territory",
+      "live_anim_code",
+      "item_cbs_code",
+      "feed_type",
+      "supply",
+      "intake",
+      "intake_dry_matter",
+      "loss",
+      "loss_share",
+      "method_grass_shortage"
+    ) %in%
+      names(b_cbs)
+  ))
+  expect_identical(whep::whep_data_access(b_cbs), "restricted")
+  expect_null(attr(b_cbs, ".internal.selfref"))
+
+  b_red <- whep:::.bind_local_years(
+    integer(0),
+    list(format = "redistribute", grass_shortage = "polity_room")
+  )
+  expect_identical(nrow(b_red), 0L)
+  expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "territory",
+      "sub_territory",
+      "livestock_category",
+      "intake_dm_t",
+      "hierarchy_level",
+      "method_grass_shortage"
+    ) %in%
+      names(b_red)
+  ))
+})
+
+test_that(".build_feed_avail_national warns and drops non-finite CBS feed", {
+  cbs_inf <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "ESP-1800-2025", 2591L,          Inf,
+    2000L, "ESP-1800-2025", 2514L,          500
+  )
+  expect_warning(
+    avail_inf <- whep:::.build_feed_avail_national(cbs_inf),
+    "non-finite"
+  )
+  expect_identical(avail_inf$item_cbs_code, 2514L)
+  expect_true(all(is.finite(avail_inf$avail_dm_t)))
+})

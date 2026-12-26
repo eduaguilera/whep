@@ -524,3 +524,401 @@ testthat::test_that("grazing water preserves dt immutability, access, factor ban
   testthat::expect_s3_class(out_res, "whep_restricted_tbl")
   testthat::expect_null(attr(out_res, ".internal.selfref"))
 })
+
+testthat::test_that("water conservation, scaling, symmetry, bounds, and example invariants hold", {
+  inp <- .gwlp_test_inputs()
+  base <- whep::build_grazing_water_lpjml(data = inp)
+
+  # Idempotency across repeated calls.
+  testthat::expect_identical(whep::build_grazing_water_lpjml(data = inp), base)
+
+  # Blue + green conservation equals rainfed + irrigated partition total.
+  by_comp <- dplyr::summarise(
+    base,
+    m3 = sum(.data$grass_water_m3),
+    .by = "component"
+  )
+  by_band <- dplyr::summarise(
+    base,
+    m3 = sum(.data$grass_water_m3),
+    .by = "band_name"
+  )
+  testthat::expect_equal(
+    sum(by_comp$m3),
+    sum(by_band$m3),
+    tolerance = 1e-12
+  )
+  per_stand <- base |>
+    dplyr::filter(.data$stand_frac > 0) |>
+    dplyr::summarise(
+      tot_mm = sum(.data$water_mm),
+      tot_m3 = sum(.data$grass_water_m3),
+      area_ha = .data$grass_area_ha[1L],
+      .by = c("lon", "lat", "year", "band_name")
+    )
+  testthat::expect_equal(
+    per_stand$tot_m3,
+    per_stand$tot_mm * per_stand$area_ha * 10,
+    tolerance = 1e-12
+  )
+
+  # Linear scaling of depths scales grass_water_m3 by k, leaving areas fixed.
+  k <- 2.5
+  scaled_d <- inp
+  scaled_d$green <- dplyr::mutate(inp$green, value = .data$value * k)
+  scaled_d$blue <- dplyr::mutate(inp$blue, value = .data$value * k)
+  out_d <- whep::build_grazing_water_lpjml(data = scaled_d)
+  testthat::expect_identical(out_d$grass_area_ha, base$grass_area_ha)
+  testthat::expect_equal(
+    out_d$grass_water_m3,
+    base$grass_water_m3 * k,
+    tolerance = 1e-12
+  )
+
+  # Linear scaling of stand_frac scales both grass_area_ha and grass_water_m3.
+  c_fac <- 0.5
+  scaled_sf <- inp
+  scaled_sf$stand_frac <- dplyr::mutate(
+    inp$stand_frac,
+    value = .data$value * c_fac
+  )
+  out_sf <- whep::build_grazing_water_lpjml(data = scaled_sf)
+  testthat::expect_identical(out_sf$water_mm, base$water_mm)
+  testthat::expect_equal(
+    out_sf$grass_area_ha,
+    base$grass_area_ha * c_fac,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_sf$grass_water_m3,
+    base$grass_water_m3 * c_fac,
+    tolerance = 1e-12
+  )
+
+  # Zero ET on positive stand yields 0 m3 with status == "supplied".
+  zero_et <- inp
+  zero_et$green$value <- c(0, NA_real_, 0, 0)
+  zero_et$blue$value <- c(0, NA_real_, 0, 0)
+  out_z <- whep::build_grazing_water_lpjml(data = zero_et)
+  pos_z <- dplyr::filter(out_z, .data$stand_frac > 0)
+  testthat::expect_true(all(pos_z$grass_water_m3 == 0))
+  testthat::expect_true(all(pos_z$grass_area_ha > 0))
+  testthat::expect_true(all(pos_z$water_input_status == "supplied"))
+
+  # Spherical area symmetry (+lat vs -lat) and equator > mid-latitude.
+  sym_cells <- tibble::tribble(
+    ~lon, ~lat, ~year, ~band_name,
+    0.25, 50.25, 2010L, "rainfed grassland",
+    0.25, 50.25, 2010L, "irrigated grassland",
+    0.25, -50.25, 2010L, "rainfed grassland",
+    0.25, -50.25, 2010L, "irrigated grassland"
+  )
+  sym_inp <- inp
+  sym_inp$green <- dplyr::mutate(sym_cells, value = c(200, 100, 200, 100))
+  sym_inp$blue <- dplyr::mutate(sym_cells, value = c(5, 50, 5, 50))
+  sym_inp$stand_frac <- dplyr::mutate(sym_cells, value = c(0.6, 0.4, 0.6, 0.4))
+  out_sym <- whep::build_grazing_water_lpjml(data = sym_inp)
+  north <- dplyr::filter(out_sym, .data$lat > 0)
+  south <- dplyr::filter(out_sym, .data$lat < 0)
+  testthat::expect_equal(
+    north$cell_area_ha,
+    south$cell_area_ha,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    north$grass_water_m3,
+    south$grass_water_m3,
+    tolerance = 1e-12
+  )
+  # Combined stand_frac == 1.0 exactly conserves full cell area.
+  north_once <- dplyr::filter(north, .data$component == "green")
+  testthat::expect_equal(
+    sum(north_once$grass_area_ha),
+    north_once$cell_area_ha[1L],
+    tolerance = 1e-12
+  )
+  # Equator cell area strictly exceeds mid-latitude cell area.
+  eq_area <- base$cell_area_ha[base$lat == 0.25][1L]
+  mid_area <- base$cell_area_ha[base$lat == 50.25][1L]
+  testthat::expect_gt(eq_area, mid_area)
+
+  # Rainfed blue guard weights by extensive grass_water_m3 across cells.
+  wt_inp <- inp
+  wt_inp$green$value <- c(80, NA_real_, 100, 300)
+  wt_inp$blue$value <- c(20, NA_real_, 0, 20)
+  wt_inp$stand_frac$value <- c(0.05, 0, 0.95, 0.05)
+  testthat::expect_no_error(whep::build_grazing_water_lpjml(data = wt_inp))
+
+  # Example fixture satisfies physical identities and idempotency.
+  ex <- whep::build_grazing_water_lpjml(example = TRUE)
+  testthat::expect_identical(
+    whep::build_grazing_water_lpjml(example = TRUE),
+    ex
+  )
+  testthat::expect_equal(
+    ex$grass_area_ha,
+    ex$stand_frac * ex$cell_area_ha,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    ex$grass_water_m3,
+    ex$water_mm * ex$grass_area_ha * 10,
+    tolerance = 1e-10
+  )
+  testthat::expect_true(all(ex$grass_water_m3 >= 0))
+})
+
+testthat::test_that("edge cases: bounds, 0-row, mixed types, provenance slots, and aborts", {
+  inp <- .gwlp_test_inputs()
+
+  # Single-cell, single-year, boundary coordinates (-179.75, -89.75), integer
+  # water depths, and units = "1" for stand_frac all succeed.
+  edge_cells <- tibble::tribble(
+    ~lon, ~lat, ~year, ~band_name,
+    -179.75, -89.75, 2010L, "rainfed grassland",
+    -179.75, -89.75, 2010L, "irrigated grassland"
+  )
+  edge_inp <- list(
+    green = dplyr::mutate(edge_cells, value = c(100L, NA_integer_)),
+    blue = dplyr::mutate(edge_cells, value = c(2, NA_real_)),
+    stand_frac = dplyr::mutate(edge_cells, value = c(0.5, 0)),
+    vintage = dplyr::mutate(
+      inp$vintage,
+      units = c("mm/yr", "mm/yr", "1")
+    )
+  )
+  out_edge <- whep::build_grazing_water_lpjml(data = edge_inp)
+  testthat::expect_identical(nrow(out_edge), 4L)
+  testthat::expect_true(all(out_edge$lon == -179.75))
+  testthat::expect_true(all(out_edge$lat == -89.75))
+
+  # Multi-year auto-discovery (years = NULL) and duplicate/unsorted years arg.
+  multi <- inp
+  for (nm in c("green", "blue", "stand_frac")) {
+    yr2 <- dplyr::mutate(inp[[nm]], year = 2011L)
+    multi[[nm]] <- dplyr::bind_rows(yr2, inp[[nm]])
+  }
+  out_auto <- whep::build_grazing_water_lpjml(data = multi)
+  out_dup_yr <- whep::build_grazing_water_lpjml(
+    data = multi,
+    years = c(2011L, 2010L, 2010L)
+  )
+  testthat::expect_identical(out_auto, out_dup_yr)
+  testthat::expect_setequal(out_auto$year, c(2010L, 2011L))
+
+  # Out-of-range / non-finite coordinates, bad stand_frac, NaN on positive
+  # stand, fractional/empty years, 0-row cube, and vintage defects abort.
+  bad_lon <- inp
+  bad_lon$green$lon[1L] <- 180.25
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = bad_lon),
+    class = "whep_grazing_water_input"
+  )
+  bad_lat <- inp
+  bad_lat$green$lat[1L] <- -90.25
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = bad_lat),
+    class = "whep_grazing_water_input"
+  )
+  for (bad_sf in c(-0.01, 1.01, Inf)) {
+    x_sf <- inp
+    x_sf$stand_frac$value[1L] <- bad_sf
+    testthat::expect_error(
+      whep::build_grazing_water_lpjml(data = x_sf),
+      class = "whep_grazing_water_input"
+    )
+  }
+  nan_pos <- inp
+  nan_pos$green$value[1L] <- NaN
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = nan_pos),
+    class = "whep_grazing_water_input"
+  )
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = inp, years = 2010.5),
+    class = "whep_grazing_water_input"
+  )
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = inp, years = NA_integer_),
+    class = "whep_grazing_water_input"
+  )
+  empty_sf <- inp
+  empty_sf$stand_frac <- inp$stand_frac[0L, ]
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = empty_sf),
+    class = "whep_grazing_water_input"
+  )
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = empty_sf, years = 2010L),
+    class = "whep_grazing_water_coverage"
+  )
+  missing_blue <- inp
+  missing_blue$blue <- NULL
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = missing_blue),
+    class = "whep_grazing_water_input"
+  )
+  blank_ver <- inp
+  blank_ver$vintage$lpjml_version <- "   "
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = blank_ver),
+    class = "whep_grazing_water_vintage"
+  )
+  dup_vint <- inp
+  dup_vint$vintage$input <- c("green", "green", "stand_frac")
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = dup_vint),
+    class = "whep_grazing_water_vintage"
+  )
+
+  # Restricted provenance propagates from blue, stand_frac, vintage, and dt.
+  for (slot in c("blue", "stand_frac", "vintage")) {
+    r_inp <- inp
+    r_inp[[slot]] <- whep::whep_carry_access(
+      dplyr::mutate(inp[[slot]], data_access = "restricted")
+    )
+    r_out <- whep::build_grazing_water_lpjml(data = r_inp)
+    testthat::expect_identical(whep::whep_data_access(r_out), "restricted")
+    testthat::expect_s3_class(r_out, "whep_restricted_tbl")
+  }
+  dt_res <- inp
+  dt_res$stand_frac <- whep::whep_carry_access(
+    data.table::as.data.table(
+      dplyr::mutate(inp$stand_frac, data_access = "restricted")
+    )
+  )
+  out_dt_res <- whep::build_grazing_water_lpjml(data = dt_res)
+  testthat::expect_identical(whep::whep_data_access(out_dt_res), "restricted")
+  testthat::expect_null(attr(out_dt_res, ".internal.selfref"))
+})
+
+testthat::test_that("NetCDF and config edges: 1-yr 365_day, unsorted years, bad metadata", {
+  testthat::skip_if_not_installed("ncdf4")
+  run <- .gwlp_test_run()
+
+  # Unsorted requested years on NetCDF match sorted years identically.
+  sorted_out <- whep::build_grazing_water_lpjml(
+    run$run_dir,
+    years = c(1750L, 1752L),
+    config = run$config
+  )
+  unsorted_out <- whep::build_grazing_water_lpjml(
+    run$run_dir,
+    years = c(1752L, 1750L),
+    config = run$config
+  )
+  testthat::expect_identical(unsorted_out, sorted_out)
+
+  # Bad config inputs (missing path, NA, length > 1, missing grid_scaled key).
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(
+      run$run_dir,
+      1750L,
+      file.path(run$run_dir, "absent.json")
+    ),
+    class = "whep_grazing_water_input"
+  )
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(run$run_dir, 1750L, NA_character_),
+    class = "whep_grazing_water_input"
+  )
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(
+      run$run_dir,
+      1750L,
+      c(run$config, run$config)
+    ),
+    class = "whep_grazing_water_input"
+  )
+  cfg_nokey <- file.path(run$run_dir, "nokey.json")
+  jsonlite::write_json(list(other = 1L), cfg_nokey, auto_unbox = TRUE)
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(run$run_dir, 1750L, cfg_nokey),
+    class = "whep_grazing_water_input"
+  )
+
+  # Wrong lon units aborts with whep_grazing_water_input.
+  nc <- ncdf4::nc_open(
+    file.path(run$run_dir, "cft_consump_water_g.nc"),
+    write = TRUE
+  )
+  ncdf4::ncatt_put(nc, "lon", "units", "degrees")
+  ncdf4::nc_close(nc)
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(run$run_dir, 1750L, run$config),
+    class = "whep_grazing_water_input"
+  )
+
+  # Single-year NetCDF with 365_day calendar, zero-padded date, and units = "1".
+  run1 <- withr::local_tempdir()
+  write_1yr <- function(spec) {
+    bands <- c("irrigated grassland", "rainfed grassland")
+    lon <- ncdf4::ncdim_def("lon", "degrees_east", c(-179.75, 179.75))
+    lat <- ncdf4::ncdim_def("lat", "degrees_north", c(-89.75, 89.75))
+    pft <- ncdf4::ncdim_def("pft", "", seq_len(2L))
+    len <- ncdf4::ncdim_def("len", "", seq_len(19L))
+    time <- ncdf4::ncdim_def("time", "days since 2000-01-01", 0)
+    val_v <- ncdf4::ncvar_def(
+      spec$var,
+      spec$units,
+      list(lon, lat, pft, time),
+      missval = -9999
+    )
+    nm_v <- ncdf4::ncvar_def("NamePFT", "", list(len, pft), prec = "char")
+    nc_f <- ncdf4::nc_create(file.path(run1, spec$file), list(val_v, nm_v))
+    on.exit(ncdf4::nc_close(nc_f))
+    ncdf4::ncvar_put(nc_f, nm_v, bands)
+    vals <- c(spec$zero, NA, NA, NA, spec$positive, NA, NA, NA)
+    ncdf4::ncvar_put(nc_f, val_v, array(vals, dim = c(2, 2, 2, 1)))
+    ncdf4::ncatt_put(nc_f, 0, "source", "Synthetic LPJmL fixture")
+    ncdf4::ncatt_put(nc_f, 0, "GIT_hash", "fixture")
+    ncdf4::ncatt_put(nc_f, 0, "history", "Mon Aug 31 14:13:10 2026: cfg.json")
+    ncdf4::ncatt_put(nc_f, "time", "calendar", "365_day")
+  }
+  specs1 <- tibble::tribble(
+    ~file,                    ~var,              ~units,  ~zero,    ~positive,
+    "cft_consump_water_g.nc", "consump_water_g", "mm/yr", NA_real_, 100,
+    "cft_consump_water_b.nc", "consump_water_b", "mm/yr", NA_real_, 5,
+    "cftfrac.nc",             "CFTfrac",         "1",     0,        0.25
+  )
+  purrr::walk(seq_len(nrow(specs1)), function(i) write_1yr(specs1[i, ]))
+  cfg1 <- file.path(run1, "cfg.json")
+  jsonlite::write_json(list(grid_scaled = FALSE), cfg1, auto_unbox = TRUE)
+  out1 <- whep::build_grazing_water_lpjml(run1, years = 2000L, config = cfg1)
+  testthat::expect_identical(nrow(out1), 4L)
+  testthat::expect_true(all(out1$year == 2000L))
+  testthat::expect_true(all(out1$lon == -179.75))
+
+  # Cell with one grassland band present and the other NA in cftfrac.nc aborts.
+  nc_sf <- ncdf4::nc_open(file.path(run1, "cftfrac.nc"), write = TRUE)
+  ncdf4::ncvar_put(
+    nc_sf,
+    "CFTfrac",
+    NA_real_,
+    start = c(1, 1, 1, 1),
+    count = c(1, 1, 1, 1)
+  )
+  ncdf4::nc_close(nc_sf)
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(run1, years = 2000L, config = cfg1),
+    class = "whep_grazing_water_input"
+  )
+})
+
+testthat::test_that("NaN water_mm on zero-area stand aborts cleanly", {
+  inp <- .gwlp_test_inputs()
+
+  nan_green <- inp
+  nan_green$green$value[2L] <- NaN
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = nan_green),
+    class = "whep_grazing_water_input"
+  )
+
+  nan_blue <- inp
+  nan_blue$blue$value[2L] <- NaN
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = nan_blue),
+    class = "whep_grazing_water_input"
+  )
+})

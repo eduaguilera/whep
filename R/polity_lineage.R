@@ -119,6 +119,7 @@ resolve_polity_lineage <- function(
   )
   years <- sort(unique(as.integer(national$year)))
   .check_lineage_support(support, years)
+  polities_orig <- polities
   columns <- as.list(polities)
   is_geometry <- purrr::map_lgl(columns, \(col) inherits(col, "sfc")) |
     names(columns) %in% attr(polities, "sf_column")
@@ -145,7 +146,7 @@ resolve_polity_lineage <- function(
     .lineage_walk(pairs, support, polities)
   }
   out <- .lineage_attach(national, resolved, polities)
-  whep_carry_access(out, national, support, polities)
+  whep_carry_access(out, national, support, polities_orig)
 }
 
 # --- Private helpers ----------------------------------------------------------
@@ -176,7 +177,7 @@ resolve_polity_lineage <- function(
   u_e <- iv[[".e"]]
   covered <- vapply(
     years,
-    function(yr) any(u_s <= yr & u_e > yr),
+    function(yr) any(!is.na(u_s) & !is.na(u_e) & u_s <= yr & u_e > yr),
     logical(1L)
   )
   if (all(covered)) {
@@ -499,6 +500,12 @@ resolve_polity_lineage <- function(
 # with several predecessors expands to one candidate each, ranked by the order
 # the edge lists them, so the pick below is deterministic.
 .lineage_expand <- function(pending, edges) {
+  pending <- pending[!is.na(pending$code), , drop = FALSE]
+  edges <- edges[
+    !is.na(edges$code) & !is.na(edges$predecessor),
+    ,
+    drop = FALSE
+  ]
   if (nrow(pending) == 0L || nrow(edges) == 0L) {
     return(pending[0L, , drop = FALSE])
   }
@@ -545,28 +552,33 @@ resolve_polity_lineage <- function(
 # reading them all inverts edges such as Norway's onto Sweden.
 .lineage_edges <- function(polities) {
   own <- polities |>
-    dplyr::distinct(polity_code, predecessor) |>
-    dplyr::filter(!is.na(predecessor)) |>
+    dplyr::distinct(.data$polity_code, .data$predecessor) |>
+    dplyr::filter(!is.na(.data$polity_code), !is.na(.data$predecessor)) |>
     dplyr::transmute(
-      code = polity_code,
-      predecessor = stringr::str_split(predecessor, ";")
+      code = .data$polity_code,
+      predecessor = stringr::str_split(.data$predecessor, ";")
     ) |>
-    tidyr::unnest_longer(predecessor, indices_to = "edge_rank") |>
+    tidyr::unnest_longer("predecessor", indices_to = "edge_rank") |>
     dplyr::mutate(
-      predecessor = stringr::str_trim(predecessor),
+      predecessor = stringr::str_trim(.data$predecessor),
       is_aggregate = FALSE
     )
   aggregate <- .lineage_aggregate_edges(polities) |>
     dplyr::anti_join(own, by = c("code", "predecessor")) |>
-    dplyr::arrange(code, predecessor) |>
+    dplyr::arrange(.data$code, .data$predecessor) |>
     dplyr::mutate(
       # Aggregate edges rank after a polity's own predecessor edges (offset 500).
       edge_rank = 500L + dplyr::row_number(),
       is_aggregate = TRUE,
-      .by = code
+      .by = "code"
     )
   dplyr::bind_rows(own, aggregate, .lineage_routed_part_edges(own)) |>
-    dplyr::filter(!is.na(predecessor), predecessor != "")
+    dplyr::filter(
+      !is.na(.data$code),
+      .data$code != "",
+      !is.na(.data$predecessor),
+      .data$predecessor != ""
+    )
 }
 
 # A part of a country that upstream routes a FAOSTAT area to (e.g. West
@@ -659,7 +671,15 @@ resolve_polity_lineage <- function(
   )
   idx <- res_dt[nat_dt, on = c("area_code", "year"), which = TRUE]
 
-  out <- tibble::as_tibble(national)
+  nat_src <- if (data.table::is.data.table(national)) {
+    data.table::copy(national)
+  } else {
+    national
+  }
+  out <- tibble::new_tibble(
+    .subset(nat_src, seq_along(nat_src)),
+    nrow = nrow(nat_src)
+  )
   out[["lineage_polity_code"]] <- resolved_named$lineage_polity_code[idx]
   out[["method_polity_lineage"]] <- resolved_named$method_polity_lineage[idx]
   out[["lineage_polity_name"]] <- resolved_named$polity_name[idx]

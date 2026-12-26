@@ -1682,3 +1682,978 @@ testthat::test_that("reconcile_admin_allocation preserves restricted provenance 
     testthat::expect_equal(whep::whep_data_access(out[[nm]]), "restricted")
   }
 })
+
+# --- Offline invariants, edge cases, data.table parity, and provenance -------
+
+.t14_polity_alloc <- function(
+  coverage = NULL,
+  targets = NULL,
+  breach = NULL
+) {
+  if (is.null(coverage)) {
+    coverage <- tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~n_units, ~n_units_reporting,
+      ~coverage, ~basis,             ~national_total_ha, ~admin_sum,
+      2000L, "ESP-1800-2025", 15L,             3L,       3L,
+      1.0,       "admin_sum",        300,                285,
+      2000L, "ESP-1800-2025", 27L,             3L,       2L,
+      2 / 3,     "residual",         200,                120,
+      2001L, "FRA-1871-2025", 15L,             2L,       0L,
+      0.0,       "pattern",          500,                0,
+      2001L, "FRA-1871-2025", 27L,             2L,       2L,
+      1.0,       "share_normalised", 400,                0
+    )
+  }
+  if (is.null(targets)) {
+    targets <- tibble::tribble(
+      ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~share,
+      ~target_ha, ~irrigation_clipped_ha, ~method_crop_alloc,
+      2000L, "ESP-1800-2025", "ES-1",             15L,             0.5,
+      150,        10,                     "admin_area_shares",
+      2000L, "ESP-1800-2025", "ES-2",             15L,             0.3,
+      90,         0,                      "admin_area_shares",
+      2000L, "ESP-1800-2025", "ES-3",             15L,             0.2,
+      60,         0,                      "admin_area_shares",
+      2000L, "ESP-1800-2025", "ES-1",             27L,             0.4,
+      80,         2,                      "admin_area_shares",
+      2000L, "ESP-1800-2025", "ES-2",             27L,             0.2,
+      40,         0,                      "admin_area_shares",
+      2000L, "ESP-1800-2025", "ES-3",             27L,             0.4,
+      80,         0,                      "residual_pattern",
+      2001L, "FRA-1871-2025", "FR-1",             15L,             0.6,
+      300,        0,                      "pattern",
+      2001L, "FRA-1871-2025", "FR-2",             15L,             0.4,
+      200,        0,                      "pattern",
+      2001L, "FRA-1871-2025", "FR-1",             27L,             0.75,
+      300,        0,                      "admin_area_shares",
+      2001L, "FRA-1871-2025", "FR-2",             27L,             0.25,
+      100,        0,                      "admin_area_shares"
+    )
+  }
+  if (is.null(breach)) {
+    breach <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      item_prod_code = integer(),
+      mc_basis = character(),
+      in_force = logical(),
+      over_ha = numeric()
+    )
+  }
+  list(coverage = coverage, targets = targets, breach = breach)
+}
+
+testthat::test_that("reconcile_admin_allocation obeys accounting, divergence, and sown-area invariants", {
+  alloc <- .t14_polity_alloc()
+  shares <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~item_prod_code,
+    ~indicator_used,   ~value, ~share,   ~treatment,
+    2000L, "ESP-1800-2025", "ES-1",             15L,
+    "area_harvested",  140,    NA_real_, "observed",
+    2000L, "ESP-1800-2025", "ES-2",             15L,
+    "area_harvested",  85,     NA_real_, "observed",
+    2000L, "ESP-1800-2025", "ES-3",             15L,
+    "area_harvested",  60,     NA_real_, "observed",
+    2000L, "ESP-1800-2025", "ES-1",             15L,
+    "production",      500,    NA_real_, "observed",
+    2000L, "ESP-1800-2025", "ES-2",             15L,
+    "production",      300,    NA_real_, "observed",
+    2000L, "ESP-1800-2025", "ES-3",             15L,
+    "production",      200,    NA_real_, "observed",
+    2000L, "ESP-1800-2025", "ES-1",             27L,
+    "area_harvested",  80,     NA_real_, "observed",
+    2000L, "ESP-1800-2025", "ES-2",             27L,
+    "area_harvested",  40,     NA_real_, "observed",
+    2000L, "ESP-1800-2025", "ES-1",             27L,
+    "production",      600,    NA_real_, "observed",
+    2000L, "ESP-1800-2025", "ES-2",             27L,
+    "production",      200,    NA_real_, "observed",
+    2001L, "FRA-1871-2025", "FR-1",             27L,
+    "production",      0,      NA_real_, "observed",
+    2001L, "FRA-1871-2025", "FR-2",             27L,
+    "production",      400,    NA_real_, "observed"
+  )
+  ext <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~cropland_ha,
+    2000L, "ESP-1800-2025", "ES-1",             200,
+    2000L, "ESP-1800-2025", "ES-2",             200,
+    2000L, "ESP-1800-2025", "ES-3",             100,
+    2001L, "FRA-1871-2025", "FR-1",             400,
+    2001L, "FRA-1871-2025", "FR-2",             400
+  )
+
+  out <- whep::reconcile_admin_allocation(
+    alloc,
+    shares,
+    intensity = list(unit_cropland = ext, mc_national = 1.2)
+  )
+
+  # Group-level accounting invariants across all four bases.
+  g <- out$groups
+  is_ha <- !(g$basis %in% c("pattern", "share_normalised"))
+  testthat::expect_true(all(is.na(g$admin_sum[!is_ha])))
+  testthat::expect_equal(
+    g$discrepancy[is_ha],
+    g$national_total[is_ha] - g$admin_sum[is_ha],
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    g$discrepancy_frac[is_ha],
+    g$discrepancy[is_ha] / g$national_total[is_ha],
+    tolerance = 1e-12
+  )
+  is_res <- g$basis == "residual"
+  testthat::expect_equal(
+    g$residual_target[is_res],
+    pmax(g$national_total[is_res] - g$admin_sum[is_res], 0)
+  )
+  testthat::expect_true(all(is.na(g$residual_target[!is_res])))
+  testthat::expect_identical(g$coverage_complete, g$basis == "admin_sum")
+
+  # Divergence invariants per group with production shares.
+  u <- out$units
+  div_chk <- u |>
+    dplyr::filter(!is.na(.data$share_divergence)) |>
+    dplyr::summarise(
+      sum_prod = sum(.data$production_share),
+      sum_area = sum(.data$area_share_renorm),
+      sum_div = sum(.data$share_divergence),
+      tvd = 0.5 * sum(abs(.data$share_divergence)),
+      wt_yield = sum(.data$area_share_renorm * .data$implied_yield_ratio),
+      .by = c("year", "polity_code", "item_prod_code")
+    )
+  testthat::expect_equal(
+    div_chk$sum_prod,
+    rep(1, nrow(div_chk)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    div_chk$sum_area,
+    rep(1, nrow(div_chk)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    div_chk$sum_div,
+    rep(0, nrow(div_chk)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    div_chk$wt_yield,
+    rep(1, nrow(div_chk)),
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(div_chk$tvd >= 0 & div_chk$tvd <= 1))
+
+  # Identical shapes (ESP item 15: 0.5/0.3/0.2 on both area and production)
+  # yield exact TVD = 0 and implied_yield_ratio = 1 for all units.
+  esp15_g <- g[g$polity_code == "ESP-1800-2025" & g$item_prod_code == 15L, ]
+  esp15_u <- u[u$polity_code == "ESP-1800-2025" & u$item_prod_code == 15L, ]
+  testthat::expect_equal(
+    esp15_g$production_divergence_tvd,
+    0,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    esp15_u$implied_yield_ratio,
+    c(1, 1, 1),
+    tolerance = 1e-12
+  )
+
+  # Production scaling invariance: scaling all production values by k leaves
+  # shares, yield ratios, and TVD strictly invariant.
+  shares_k <- dplyr::mutate(
+    shares,
+    value = dplyr::if_else(
+      .data$indicator_used == "production",
+      .data$value * 7.3,
+      .data$value
+    )
+  )
+  out_k <- whep::reconcile_admin_allocation(
+    alloc,
+    shares_k,
+    intensity = list(unit_cropland = ext, mc_national = 1.2)
+  )
+  testthat::expect_equal(out_k$units, out$units, tolerance = 1e-12)
+  testthat::expect_equal(out_k$groups, out$groups, tolerance = 1e-12)
+
+  # Unit-year sown_ha conservation and cropping_intensity identity.
+  uy_chk <- u |>
+    dplyr::summarise(
+      sum_target = sum(.data$target_ha),
+      sown = dplyr::first(.data$sown_ha),
+      n_floor = sum(.data$floor_binding),
+      rep_floor = dplyr::first(.data$n_floor_binding),
+      crop = dplyr::first(.data$cropland_ha),
+      ci = dplyr::first(.data$cropping_intensity),
+      .by = c("year", "polity_code", "level_polity_code")
+    )
+  testthat::expect_equal(uy_chk$sown, uy_chk$sum_target, tolerance = 1e-12)
+  testthat::expect_identical(uy_chk$rep_floor, uy_chk$n_floor)
+  testthat::expect_equal(
+    uy_chk$ci,
+    uy_chk$sown / uy_chk$crop,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(uy_chk$ci >= 0))
+
+  # Disjoint support (area 1/0 vs production 0/1) hits exact upper bound TVD = 1.
+  disjoint_alloc <- list(
+    coverage = alloc$coverage[1L, ] |>
+      dplyr::mutate(
+        n_units = 2L,
+        n_units_reporting = 2L,
+        national_total_ha = 100,
+        admin_sum = 100
+      ),
+    targets = alloc$targets[1L:2L, ] |>
+      dplyr::mutate(share = c(1, 0), target_ha = c(100, 0)),
+    breach = alloc$breach
+  )
+  disjoint_sh <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~indicator_used, ~value, ~treatment,
+    2000L, "ESP-1800-2025", "ES-1",             15L,             "production",    0,      "observed",
+    2000L, "ESP-1800-2025", "ES-2",             15L,             "production",    100,    "observed"
+  )
+  disjoint_out <- whep::reconcile_admin_allocation(disjoint_alloc, disjoint_sh)
+  testthat::expect_equal(
+    disjoint_out$groups$production_divergence_tvd,
+    1,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("reconcile_admin_allocation is row-order invariant and matches data.table inputs", {
+  alloc <- .t14_polity_alloc(
+    breach = tibble::tribble(
+      ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~mc_basis,  ~in_force, ~over_ha,
+      2000L, "ESP-1800-2025", "ES-1",             15L,             "national", TRUE,      10,
+      2000L, "ESP-1800-2025", "ES-1",             15L,             "national", TRUE,      5,
+      2000L, "ESP-1800-2025", "ES-1",             15L,             "unit",     FALSE,     4,
+      2000L, "ESP-1800-2025", "ES-2",             15L,             "other",    FALSE,     99
+    )
+  )
+  shares <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~indicator_used,  ~value, ~treatment,
+    2000L, "ESP-1800-2025", "ES-1",             15L,             "area_harvested", 140,    "observed",
+    2000L, "ESP-1800-2025", "ES-2",             15L,             "area_harvested", 85,     "observed",
+    2000L, "ESP-1800-2025", "ES-1",             15L,             "production",     400,    "observed",
+    2000L, "ESP-1800-2025", "ES-2",             15L,             "production",     100,    "observed",
+    1995L, "ESP-1800-2025", "ES-1",             15L,             "area_harvested", 130,    "observed",
+    1996L, "ESP-1800-2025", "ES-1",             15L,             "area_harvested", 132,    "backcast_t0_geometry",
+    1997L, "ESP-1800-2025", "ES-1",             15L,             "area_harvested", 134,    "backcast_t0_geometry",
+    1998L, "ESP-1800-2025", "ES-1",             15L,             "area_harvested", 136,    "observed"
+  )
+  ext <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~cropland_ha,
+    2000L, "ESP-1800-2025", "ES-1",             200,
+    2000L, "ESP-1800-2025", "ES-2",             200
+  )
+  mc_tbl <- tibble::tibble(
+    year = c(2000L, 2001L),
+    polity_code = c("ESP-1800-2025", "FRA-1871-2025"),
+    mc_factor = c(1.5, 1.3)
+  )
+
+  base <- whep::reconcile_admin_allocation(
+    alloc,
+    shares,
+    intensity = list(unit_cropland = ext, mc_national = mc_tbl)
+  )
+  # Multiple breach rows for same key sum (10 + 5 = 15); unknown basis ignored.
+  es1_15 <- base$units[
+    base$units$level_polity_code == "ES-1" & base$units$item_prod_code == 15L,
+  ]
+  es2_15 <- base$units[
+    base$units$level_polity_code == "ES-2" & base$units$item_prod_code == 15L,
+  ]
+  testthat::expect_equal(es1_15$breach_national_ha, 15)
+  testthat::expect_equal(es1_15$breach_unit_ha, 4)
+  testthat::expect_equal(es2_15$breach_national_ha, 0)
+  testthat::expect_identical(es1_15$breach_in_force_basis, "national")
+
+  # Reversing all input tables yields bitwise-identical output.
+  rev_df <- function(df) df[rev(seq_len(nrow(df))), , drop = FALSE]
+  out_rev <- whep::reconcile_admin_allocation(
+    purrr::map(alloc, rev_df),
+    rev_df(shares),
+    intensity = list(unit_cropland = rev_df(ext), mc_national = rev_df(mc_tbl))
+  )
+  testthat::expect_identical(out_rev, base)
+
+  # data.table inputs match tibble inputs with no selfref leaks and no mutation.
+  alloc_dt <- purrr::map(alloc, data.table::as.data.table)
+  shares_dt <- data.table::as.data.table(shares)
+  ext_dt <- data.table::as.data.table(ext)
+  mc_dt <- data.table::as.data.table(mc_tbl)
+  snap_cov <- data.table::copy(alloc_dt$coverage)
+  out_dt <- whep::reconcile_admin_allocation(
+    alloc_dt,
+    shares_dt,
+    intensity = list(unit_cropland = ext_dt, mc_national = mc_dt)
+  )
+  testthat::expect_identical(out_dt, base)
+  testthat::expect_identical(alloc_dt$coverage, snap_cov)
+  for (nm in c("groups", "units", "bridges")) {
+    testthat::expect_s3_class(out_dt[[nm]], "tbl_df")
+    testthat::expect_null(attr(out_dt[[nm]], ".internal.selfref"))
+  }
+})
+
+testthat::test_that("reconcile_admin_allocation handles 0-row, over-reporting, NA, and bridge edge cases", {
+  alloc <- .t14_polity_alloc()
+
+  # All-empty allocation produces locked-schema 0-row outputs.
+  empty_alloc <- purrr::map(alloc, \(df) df[0L, ])
+  out0 <- whep::reconcile_admin_allocation(empty_alloc)
+  testthat::expect_identical(nrow(out0$groups), 0L)
+  testthat::expect_identical(nrow(out0$units), 0L)
+  testthat::expect_identical(nrow(out0$bridges), 0L)
+  testthat::expect_identical(ncol(out0$groups), 18L)
+  testthat::expect_identical(ncol(out0$units), 23L)
+  testthat::expect_identical(ncol(out0$bridges), 9L)
+
+  # 0-row targets with non-empty coverage; 0-row admin_shares; 0-row intensity.
+  out_no_tgt <- whep::reconcile_admin_allocation(
+    list(
+      coverage = alloc$coverage[1L, ],
+      targets = alloc$targets[0L, ],
+      breach = alloc$breach
+    ),
+    admin_shares = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      item_prod_code = integer(),
+      indicator_used = character(),
+      value = numeric(),
+      treatment = character()
+    ),
+    intensity = list(
+      unit_cropland = tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        level_polity_code = character(),
+        cropland_ha = numeric()
+      ),
+      mc_national = tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        mc_factor = numeric()
+      )
+    )
+  )
+  testthat::expect_identical(nrow(out_no_tgt$groups), 1L)
+  testthat::expect_identical(nrow(out_no_tgt$units), 0L)
+  testthat::expect_identical(nrow(out_no_tgt$bridges), 0L)
+
+  # Over-reporting (negative discrepancy) past both tolerances STILL refuses.
+  over_alloc <- list(
+    coverage = alloc$coverage[1L, ] |>
+      dplyr::mutate(national_total_ha = 10000, admin_sum = 15000),
+    targets = alloc$targets[1L:3L, ],
+    breach = alloc$breach
+  )
+  testthat::expect_error(
+    whep::reconcile_admin_allocation(over_alloc),
+    class = "whep_recon_admin_discrepancy"
+  )
+
+  # Negative / NA national_total_ha produce NA discrepancy_frac and do not
+  # refuse; NA irrigation_clipped_ha & threshold 1e-9; NA target_ha -> 0 sown.
+  edge_alloc <- list(
+    coverage = tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~n_units, ~n_units_reporting,
+      ~coverage, ~basis,      ~national_total_ha, ~admin_sum,
+      2000L, "ESP-1800-2025", 15L,             2L,       2L,
+      1.0,       "admin_sum", -100,               50,
+      2000L, "ESP-1800-2025", 27L,             2L,       2L,
+      1.0,       "admin_sum", NA_real_,           50
+    ),
+    targets = tibble::tribble(
+      ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~share,
+      ~target_ha, ~irrigation_clipped_ha, ~method_crop_alloc,
+      2000L, "ESP-1800-2025", "ES-1",             15L,             0.5,
+      NA_real_,   NA_real_,               "admin_area_shares",
+      2000L, "ESP-1800-2025", "ES-2",             15L,             0.5,
+      100,        1e-10,                  "admin_area_shares",
+      2000L, "ESP-1800-2025", "ES-2",             27L,             0.5,
+      50,         1e-8,                   "admin_area_shares"
+    ),
+    breach = alloc$breach
+  )
+  edge_out <- whep::reconcile_admin_allocation(edge_alloc)
+  testthat::expect_true(all(is.na(edge_out$groups$discrepancy_frac)))
+  testthat::expect_true(all(!edge_out$groups$beyond_tolerance))
+  es1_e <- edge_out$units[edge_out$units$level_polity_code == "ES-1", ]
+  es2_e <- edge_out$units[edge_out$units$level_polity_code == "ES-2", ]
+  testthat::expect_false(es1_e$floor_binding)
+  testthat::expect_equal(es1_e$floor_binding_ha, 0)
+  testthat::expect_equal(es1_e$sown_ha, 0)
+  testthat::expect_identical(es2_e$floor_binding, c(FALSE, TRUE))
+  testthat::expect_identical(es2_e$n_floor_binding, c(1L, 1L))
+  testthat::expect_equal(es2_e$sown_ha, c(150, 150))
+
+  # Bridges: all-carried (0 observed), trailing carried, gapped carried, and
+  # tied longest interior runs.
+  br_shares <- dplyr::bind_rows(
+    tibble::tibble(
+      year = 1990L:1993L,
+      polity_code = "ESP-1800-2025",
+      level_polity_code = "ES-1",
+      item_prod_code = 15L,
+      indicator_used = "area_harvested",
+      value = 10,
+      treatment = "backcast_t0_geometry"
+    ),
+    tibble::tibble(
+      year = 1990L:1995L,
+      polity_code = "ESP-1800-2025",
+      level_polity_code = "ES-1",
+      item_prod_code = 27L,
+      indicator_used = "area_harvested",
+      value = 10,
+      treatment = c("observed", "observed", rep("carried_forward", 4L))
+    ),
+    tibble::tibble(
+      year = c(1990L, 1991L, 1992L, 1993L, 1994L, 1995L, 1996L),
+      polity_code = "FRA-1871-2025",
+      level_polity_code = "FR-1",
+      item_prod_code = 15L,
+      indicator_used = "area_harvested",
+      value = 10,
+      treatment = c(
+        "observed",
+        "proxy",
+        "proxy",
+        "observed",
+        "proxy",
+        "proxy",
+        "observed"
+      )
+    ),
+    tibble::tibble(
+      year = c(1990L, 1991L, 1993L, 1994L),
+      polity_code = "FRA-1871-2025",
+      level_polity_code = "FR-1",
+      item_prod_code = 27L,
+      indicator_used = "area_harvested",
+      value = 10,
+      treatment = c("observed", "proxy", "proxy", "observed")
+    )
+  )
+  br <- whep::reconcile_admin_allocation(alloc, br_shares)$bridges
+  testthat::expect_identical(nrow(br), 4L)
+  b_all <- br[br$polity_code == "ESP-1800-2025" & br$item_prod_code == 15L, ]
+  testthat::expect_identical(b_all$n_years_observed, 0L)
+  testthat::expect_identical(b_all$longest_run, 4L)
+  testthat::expect_identical(b_all$longest_interior_run, 0L)
+  testthat::expect_true(is.na(b_all$interior_run_start))
+
+  b_trail <- br[br$polity_code == "ESP-1800-2025" & br$item_prod_code == 27L, ]
+  testthat::expect_identical(b_trail$longest_run, 4L)
+  testthat::expect_identical(b_trail$longest_interior_run, 0L)
+
+  b_tie <- br[br$polity_code == "FRA-1871-2025" & br$item_prod_code == 15L, ]
+  testthat::expect_identical(b_tie$longest_interior_run, 2L)
+  testthat::expect_identical(b_tie$interior_run_start, 1991L)
+  testthat::expect_identical(b_tie$interior_run_end, 1992L)
+
+  b_gap <- br[br$polity_code == "FRA-1871-2025" & br$item_prod_code == 27L, ]
+  testthat::expect_identical(b_gap$longest_interior_run, 1L)
+  testthat::expect_identical(b_gap$n_years_carried, 2L)
+})
+
+testthat::test_that("unit_cropland_extent conserves cell cropland across intervals, year-keyed, and data.table", {
+  # Spatial conservation and scaling linearity across shared cells.
+  layer <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    0.25, 40.25, "ESP-1800-2025", "ES-1",             1L,     0.3,
+    0.25, 40.25, "ESP-1800-2025", "ES-2",             1L,     0.7,
+    0.75, 40.25, "ESP-1800-2025", "ES-1",             1L,     0.6,
+    0.75, 40.25, "ESP-1800-2025", "ES-2",             1L,     0.4
+  )
+  crop <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~cropland_ha,
+    0.25, 40.25, 2000L, 100,
+    0.75, 40.25, 2000L, 250,
+    0.25, 40.25, 2001L, 120,
+    0.75, 40.25, 2001L, 280
+  )
+
+  ext <- whep::unit_cropland_extent(layer, crop) |>
+    dplyr::arrange(year, level_polity_code)
+  per_yr <- dplyr::summarise(ext, total = sum(.data$cropland_ha), .by = "year")
+  crop_yr <- dplyr::summarise(
+    crop,
+    total = sum(.data$cropland_ha),
+    .by = "year"
+  )
+  testthat::expect_equal(per_yr$total, crop_yr$total, tolerance = 1e-12)
+  testthat::expect_true(all(ext$cropland_ha >= 0))
+
+  # Scaling linearity.
+  ext_scaled <- whep::unit_cropland_extent(
+    layer,
+    dplyr::mutate(crop, cropland_ha = .data$cropland_ha * 2.5)
+  ) |>
+    dplyr::arrange(year, level_polity_code)
+  testthat::expect_equal(ext_scaled$cropland_ha, 2.5 * ext$cropland_ha)
+  testthat::expect_identical(ext_scaled$n_cells, ext$n_cells)
+
+  # data.table parity (static, year-keyed, and interval layers).
+  ext_dt <- whep::unit_cropland_extent(
+    data.table::as.data.table(layer),
+    data.table::as.data.table(crop)
+  ) |>
+    dplyr::arrange(year, level_polity_code)
+  testthat::expect_identical(ext_dt, ext)
+  testthat::expect_null(attr(ext_dt, ".internal.selfref"))
+
+  # Year-keyed layer + data.table.
+  layer_yr <- data.table::data.table(
+    lon = c(0.25, 0.25),
+    lat = c(40.25, 40.25),
+    year = c(2000L, 2001L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    level_polity_code = c("ES-1", "ES-2"),
+    cell_area_frac = c(0.5, 1.0)
+  )
+  ext_yr <- whep::unit_cropland_extent(layer_yr, crop)
+  testthat::expect_equal(ext_yr$cropland_ha, c(50, 120))
+  testthat::expect_identical(ext_yr$level_polity_code, c("ES-1", "ES-2"))
+  testthat::expect_null(attr(ext_yr, ".internal.selfref"))
+
+  # Open-ended intervals (valid_from only, valid_to only, NA bounds).
+  l_from <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = "U1",
+    cell_area_frac = 1,
+    valid_from = 2001L
+  )
+  l_to <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = "U1",
+    cell_area_frac = 1,
+    valid_to = 2001L
+  )
+  l_na <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = "U1",
+    cell_area_frac = 1,
+    from_year = NA_integer_,
+    to_year = NA_integer_
+  )
+  testthat::expect_identical(
+    whep::unit_cropland_extent(l_from, crop)$year,
+    2001L
+  )
+  testthat::expect_identical(whep::unit_cropland_extent(l_to, crop)$year, 2000L)
+  testthat::expect_identical(
+    whep::unit_cropland_extent(l_na, crop)$year,
+    c(2000L, 2001L)
+  )
+
+  # 0-row layer and non-overlapping coordinates return typed 5-column 0-row tbl.
+  e_layer <- whep::unit_cropland_extent(layer[0L, ], crop)
+  e_miss <- whep::unit_cropland_extent(
+    layer,
+    tibble::tibble(lon = 99.25, lat = 40.25, year = 2000L, cropland_ha = 100)
+  )
+  expected_cols <- c(
+    "year",
+    "polity_code",
+    "level_polity_code",
+    "cropland_ha",
+    "n_cells"
+  )
+  testthat::expect_identical(nrow(e_layer), 0L)
+  testthat::expect_named(e_layer, expected_cols)
+  testthat::expect_identical(nrow(e_miss), 0L)
+  testthat::expect_named(e_miss, expected_cols)
+
+  # Missing required columns abort cleanly.
+  testthat::expect_error(
+    whep::unit_cropland_extent(layer, dplyr::select(crop, -"cropland_ha")),
+    "cropland_ha"
+  )
+})
+
+testthat::test_that("reconcile_admin_allocation validates duplicates, missing columns, and per-input access", {
+  alloc <- .t14_polity_alloc()
+  mark_res <- function(df) {
+    df |>
+      dplyr::mutate(data_access = "restricted") |>
+      whep::whep_carry_access() |>
+      dplyr::select(-"data_access")
+  }
+
+  # Non-list allocation aborts with whep_recon_missing_table.
+  testthat::expect_error(
+    whep::reconcile_admin_allocation("not_a_list"),
+    class = "whep_recon_missing_table"
+  )
+
+  # Missing column in targets, non-empty breach, admin_shares, intensity tables.
+  testthat::expect_error(
+    whep::reconcile_admin_allocation(list(
+      coverage = alloc$coverage,
+      targets = dplyr::select(alloc$targets, -"target_ha"),
+      breach = alloc$breach
+    )),
+    "target_ha"
+  )
+  bad_br <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = "ES-1",
+    item_prod_code = 15L,
+    mc_basis = "national"
+  )
+  testthat::expect_error(
+    whep::reconcile_admin_allocation(list(
+      coverage = alloc$coverage,
+      targets = alloc$targets,
+      breach = bad_br
+    )),
+    "over_ha"
+  )
+  testthat::expect_error(
+    whep::reconcile_admin_allocation(
+      alloc,
+      admin_shares = tibble::tibble(
+        year = 2000L,
+        polity_code = "ESP-1800-2025",
+        level_polity_code = "ES-1",
+        item_prod_code = 15L
+      )
+    ),
+    "indicator_used"
+  )
+
+  # Duplicate matched keys in production, unit_cropland, and mc_national abort,
+  # while unmatched duplicate keys in another year do not falsely abort.
+  dup_crop <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = c("ES-1", "ES-1"),
+    cropland_ha = c(100, 200)
+  )
+  testthat::expect_error(
+    whep::reconcile_admin_allocation(
+      alloc,
+      intensity = list(unit_cropland = dup_crop)
+    ),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+  unmatched_dup <- dplyr::mutate(dup_crop, year = 1950L)
+  testthat::expect_no_error(
+    whep::reconcile_admin_allocation(
+      alloc,
+      intensity = list(unit_cropland = unmatched_dup)
+    )
+  )
+
+  dup_mc <- tibble::tibble(
+    year = 2000L,
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    mc_factor = c(1.2, 1.4)
+  )
+  testthat::expect_error(
+    whep::reconcile_admin_allocation(
+      alloc,
+      intensity = list(mc_national = dup_mc)
+    ),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+
+  dup_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~indicator_used, ~value, ~treatment,
+    2000L, "ESP-1800-2025", "ES-1",             15L,             "production",    100,    "observed",
+    2000L, "ESP-1800-2025", "ES-1",             15L,             "production",    200,    "observed"
+  )
+  testthat::expect_error(
+    whep::reconcile_admin_allocation(alloc, dup_prod),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+
+  # Per-input restricted provenance propagation & open unmarked control.
+  open_res <- whep::reconcile_admin_allocation(alloc)
+  for (nm in c("groups", "units", "bridges")) {
+    testthat::expect_identical(
+      whep::whep_data_access(open_res[[nm]]),
+      "unknown"
+    )
+    testthat::expect_no_error(whep::whep_assert_publishable(open_res[[nm]]))
+  }
+
+  # Restricted ONLY in breach -> units restricted, groups & bridges stay open.
+  res_br <- whep::reconcile_admin_allocation(list(
+    coverage = alloc$coverage,
+    targets = alloc$targets,
+    breach = mark_res(tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      level_polity_code = "ES-1",
+      item_prod_code = 15L,
+      mc_basis = "national",
+      in_force = TRUE,
+      over_ha = 5
+    ))
+  ))
+  testthat::expect_identical(whep::whep_data_access(res_br$units), "restricted")
+  testthat::expect_identical(whep::whep_data_access(res_br$groups), "unknown")
+  testthat::expect_identical(whep::whep_data_access(res_br$bridges), "unknown")
+
+  # Restricted ONLY in intensity$mc_national -> units restricted.
+  res_mc <- whep::reconcile_admin_allocation(
+    alloc,
+    intensity = list(
+      mc_national = mark_res(tibble::tibble(
+        year = 2000L,
+        polity_code = "ESP-1800-2025",
+        mc_factor = 1.5
+      ))
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(res_mc$units), "restricted")
+  testthat::expect_identical(whep::whep_data_access(res_mc$groups), "unknown")
+
+  # Restricted 0-row admin_shares -> all three outputs restricted.
+  sh_res0 <- mark_res(tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = "ES-1",
+    item_prod_code = 15L,
+    indicator_used = "area_harvested",
+    value = 10,
+    treatment = "observed"
+  ))[0L, ]
+  res_sh0 <- whep::reconcile_admin_allocation(alloc, sh_res0)
+  for (nm in c("groups", "units", "bridges")) {
+    testthat::expect_identical(
+      whep::whep_data_access(res_sh0[[nm]]),
+      "restricted"
+    )
+  }
+
+  # unit_cropland_extent propagates restricted from allocation_layer alone.
+  ly_r <- mark_res(tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = "ES-1",
+    cell_area_frac = 1
+  ))
+  cr_open <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    year = 2000L,
+    cropland_ha = 100
+  )
+  ext_r <- whep::unit_cropland_extent(ly_r, cr_open)
+  testthat::expect_identical(whep::whep_data_access(ext_r), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(ext_r),
+    class = "whep_restricted_publish"
+  )
+})
+
+testthat::test_that("unit_cropland_extent preserves 5-column schema on empty or NA-year cropland (#2162)", {
+  layer <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = "ES-1",
+    cell_area_frac = 1
+  )
+  crop0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer(),
+    cropland_ha = numeric()
+  )
+  crop_na <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = NA_integer_,
+    cropland_ha = 100
+  )
+  expected_cols <- c(
+    "year",
+    "polity_code",
+    "level_polity_code",
+    "cropland_ha",
+    "n_cells"
+  )
+  ext0 <- whep::unit_cropland_extent(layer, crop0)
+  ext_na <- whep::unit_cropland_extent(layer, crop_na)
+  testthat::expect_named(ext0, expected_cols)
+  testthat::expect_named(ext_na, expected_cols)
+  testthat::expect_identical(nrow(ext0), 0L)
+  testthat::expect_identical(ext0, ext_na)
+  testthat::expect_identical(
+    ext0,
+    whep::unit_cropland_extent(layer[0L, ], crop_na)
+  )
+
+  alloc <- list(
+    coverage = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 15L,
+      n_units = 1L,
+      n_units_reporting = 1L,
+      coverage = 1,
+      basis = "admin_sum",
+      national_total_ha = 100,
+      admin_sum = 100
+    ),
+    targets = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      level_polity_code = "ES-1",
+      item_prod_code = 15L,
+      share = 1,
+      target_ha = 100,
+      irrigation_clipped_ha = 0,
+      method_crop_alloc = "admin_area_shares"
+    ),
+    breach = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      item_prod_code = integer(),
+      mc_basis = character(),
+      in_force = logical(),
+      over_ha = numeric()
+    )
+  )
+  rec0 <- whep::reconcile_admin_allocation(
+    alloc,
+    intensity = list(unit_cropland = ext0)
+  )
+  testthat::expect_true(is.na(rec0$units$cropland_ha))
+})
+
+testthat::test_that("reconcile_admin_allocation rejects NULL or non-data.frame tables (#2162)", {
+  alloc <- list(
+    coverage = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 15L,
+      n_units = 1L,
+      n_units_reporting = 1L,
+      coverage = 1,
+      basis = "admin_sum",
+      national_total_ha = 100,
+      admin_sum = 100
+    ),
+    targets = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      level_polity_code = "ES-1",
+      item_prod_code = 15L,
+      share = 1,
+      target_ha = 100,
+      irrigation_clipped_ha = 0,
+      method_crop_alloc = "admin_area_shares"
+    ),
+    breach = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      item_prod_code = integer(),
+      mc_basis = character(),
+      in_force = logical(),
+      over_ha = numeric()
+    )
+  )
+  for (bad_el in list(NULL, "bad", 1:3)) {
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(list(
+        coverage = alloc$coverage,
+        targets = alloc$targets,
+        breach = bad_el
+      )),
+      class = "whep_recon_missing_table"
+    )
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(list(
+        coverage = bad_el,
+        targets = alloc$targets,
+        breach = alloc$breach
+      )),
+      class = "whep_recon_missing_table"
+    )
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(list(
+        coverage = alloc$coverage,
+        targets = bad_el,
+        breach = alloc$breach
+      )),
+      class = "whep_recon_missing_table"
+    )
+  }
+})
+
+testthat::test_that("reconcile_admin_allocation validates tolerance_relative and tolerance_absolute (#2162)", {
+  alloc_bad <- list(
+    coverage = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 15L,
+      n_units = 1L,
+      n_units_reporting = 1L,
+      coverage = 1,
+      basis = "admin_sum",
+      national_total_ha = 1e6,
+      admin_sum = 100
+    ),
+    targets = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      level_polity_code = "ES-1",
+      item_prod_code = 15L,
+      share = 1,
+      target_ha = 1e6,
+      irrigation_clipped_ha = 0,
+      method_crop_alloc = "admin_area_shares"
+    ),
+    breach = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      item_prod_code = integer(),
+      mc_basis = character(),
+      in_force = logical(),
+      over_ha = numeric()
+    )
+  )
+  for (bad_tol in list(
+    NA_real_,
+    NA,
+    NaN,
+    -0.1,
+    Inf,
+    NULL,
+    "0.1",
+    c(0.1, 0.2)
+  )) {
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(alloc_bad, tolerance_relative = bad_tol),
+      class = "whep_recon_bad_tolerance"
+    )
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(alloc_bad, tolerance_absolute = bad_tol),
+      class = "whep_recon_bad_tolerance"
+    )
+  }
+})

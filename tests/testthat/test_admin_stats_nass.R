@@ -585,3 +585,725 @@ testthat::test_that("NASS fast-path prefilter, flags and restricted provenance h
   testthat::expect_s3_class(shaped, "whep_restricted_tbl")
   testthat::expect_null(attr(shaped, ".internal.selfref"))
 })
+
+# ---- Additional offline invariants and edge cases ----------------------
+
+nass_write_tsv <- function(rows, header = NULL) {
+  hdr <- header %||%
+    paste(
+      c(
+        "SOURCE_DESC",
+        "PRODN_PRACTICE_DESC",
+        "STATISTICCAT_DESC",
+        "UNIT_DESC",
+        "SHORT_DESC",
+        "DOMAIN_DESC",
+        "AGG_LEVEL_DESC",
+        "STATE_FIPS_CODE",
+        "STATE_NAME",
+        "COUNTY_CODE",
+        "COUNTY_NAME",
+        "YEAR",
+        "FREQ_DESC",
+        "REFERENCE_PERIOD_DESC",
+        "VALUE"
+      ),
+      collapse = "\t"
+    )
+  path <- withr::local_tempfile(fileext = ".txt", .local_envir = parent.frame())
+  writeLines(c(hdr, rows), path)
+  path
+}
+
+testthat::test_that("TONS conversion, whitespace, zero, empty, and residual+(D) flags work end-to-end", {
+  s_hay <- "HAY - PRODUCTION, MEASURED IN TONS"
+  rows <- c(
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "PRODUCTION",
+      "TONS",
+      s_hay,
+      "TOTAL",
+      "STATE",
+      "19",
+      "IOWA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "1,000",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "PRODUCTION",
+      "TONS",
+      s_hay,
+      "TOTAL",
+      "STATE",
+      "17",
+      "ILLINOIS",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "  2,500.5  ",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "PRODUCTION",
+      "TONS",
+      s_hay,
+      "TOTAL",
+      "STATE",
+      "06",
+      "CALIFORNIA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "0",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "PRODUCTION",
+      "TONS",
+      s_hay,
+      "TOTAL",
+      "STATE",
+      "08",
+      "COLORADO",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "PRODUCTION",
+      "TONS",
+      s_hay,
+      "TOTAL",
+      "STATE",
+      "98",
+      "OTHER STATES",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "  (D)  ",
+      sep = "\t"
+    )
+  )
+  tsv <- nass_write_tsv(rows)
+  testthat::local_mocked_bindings(
+    .fetch_nass_dump = function(domain, nass_dir) {
+      list(path = tsv, source_version = "20260902")
+    },
+    .package = "whep"
+  )
+
+  out <- whep::read_admin_stats_nass("crops", short_desc = s_hay)
+
+  testthat::expect_equal(nrow(out), 5L)
+  # Deterministically sorted by year, item, unit_id.
+  testthat::expect_identical(
+    out$source_native_unit_id,
+    c("06", "08", "17", "19", "98")
+  )
+  testthat::expect_equal(unique(out$indicator_used), "production")
+  testthat::expect_equal(unique(out$quantity), "production")
+  testthat::expect_equal(unique(out$value_unit), "tonnes")
+
+  # Exact NIST SP 811 short-ton conversion (0.90718474 t / short ton).
+  testthat::expect_equal(
+    out$value[out$source_native_unit_id == "19"],
+    1000 * 0.90718474,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$value[out$source_native_unit_id == "17"],
+    2500.5 * 0.90718474,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(out$value[out$source_native_unit_id == "06"], 0)
+  testthat::expect_true(is.na(out$value[out$source_native_unit_id == "08"]))
+  testthat::expect_true(is.na(out$value_flag[
+    out$source_native_unit_id == "08"
+  ]))
+  testthat::expect_true(is.na(out$value[out$source_native_unit_id == "98"]))
+  testthat::expect_identical(
+    out$value_flag[out$source_native_unit_id == "98"],
+    "residual; (D)"
+  )
+  testthat::expect_identical(
+    out$treatment_value,
+    c("observed", NA_character_, "observed", "observed", NA_character_)
+  )
+})
+
+testthat::test_that("multi-chunk streaming and gzipped dumps match plain single-chunk reads", {
+  nass_local_dump()
+  full <- nass_crops()
+
+  chunked <- testthat::with_mocked_bindings(
+    nass_crops(),
+    .nass_chunk_size = function() 7L,
+    .package = "whep"
+  )
+  testthat::expect_identical(
+    dplyr::select(chunked, -"recorded_at"),
+    dplyr::select(full, -"recorded_at")
+  )
+
+  gz_path <- withr::local_tempfile(fileext = ".txt.gz")
+  raw_bytes <- readBin(nass_fixture(), "raw", file.info(nass_fixture())$size)
+  gz_con <- gzfile(gz_path, "wb")
+  writeBin(raw_bytes, gz_con)
+  close(gz_con)
+
+  gz_out <- testthat::with_mocked_bindings(
+    suppressWarnings(whep::read_admin_stats_nass("crops")),
+    .fetch_nass_dump = function(domain, nass_dir) {
+      list(path = gz_path, source_version = "20260902")
+    },
+    .package = "whep"
+  )
+  testthat::expect_identical(
+    dplyr::select(gz_out, -"recorded_at"),
+    dplyr::select(full, -"recorded_at")
+  )
+})
+
+testthat::test_that("lone quotes, boundary columns, non-integer years, single row, and duplicates work", {
+  # SHORT_DESC first and AGG_LEVEL_DESC last disables prefilter needles cleanly;
+  # embedded lone double-quote must not swallow the following row.
+  hdr_bnd <- paste(
+    c(
+      "SHORT_DESC",
+      "SOURCE_DESC",
+      "PRODN_PRACTICE_DESC",
+      "STATISTICCAT_DESC",
+      "UNIT_DESC",
+      "DOMAIN_DESC",
+      "STATE_FIPS_CODE",
+      "STATE_NAME",
+      "COUNTY_CODE",
+      "COUNTY_NAME",
+      "YEAR",
+      "FREQ_DESC",
+      "REFERENCE_PERIOD_DESC",
+      "VALUE",
+      "AGG_LEVEL_DESC"
+    ),
+    collapse = "\t"
+  )
+  s_w <- "WHEAT - ACRES HARVESTED"
+  rows <- c(
+    paste(
+      s_w,
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      "TOTAL",
+      "19",
+      "IOWA \"TEST",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "100",
+      "STATE",
+      sep = "\t"
+    ),
+    paste(
+      s_w,
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      "TOTAL",
+      "06",
+      "CALIFORNIA",
+      "",
+      "",
+      "bad_yr",
+      "ANNUAL",
+      "YEAR",
+      "200",
+      "STATE",
+      sep = "\t"
+    ),
+    paste(
+      s_w,
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      "TOTAL",
+      "19",
+      "IOWA \"TEST",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "100",
+      "STATE",
+      sep = "\t"
+    )
+  )
+  tsv <- nass_write_tsv(rows, header = hdr_bnd)
+  out <- testthat::with_mocked_bindings(
+    whep::read_admin_stats_nass("crops", short_desc = s_w),
+    .fetch_nass_dump = function(domain, nass_dir) {
+      list(path = tsv, source_version = "20260902")
+    },
+    .package = "whep"
+  )
+  testthat::expect_equal(nrow(out), 3L)
+  # Duplicate 2020 rows stay first; NA year sorts last via na.last = TRUE.
+  testthat::expect_identical(out$year, c(2020L, 2020L, NA_integer_))
+  testthat::expect_identical(
+    out$source_native_unit_name,
+    c("IOWA \"TEST", "IOWA \"TEST", "CALIFORNIA")
+  )
+  testthat::expect_null(attr(out, ".internal.selfref"))
+
+  # Single-row dump skips multi-row sort and returns clean 1-row tibble.
+  tsv_one <- nass_write_tsv(rows[[1L]], header = hdr_bnd)
+  one <- testthat::with_mocked_bindings(
+    whep::read_admin_stats_nass("crops", short_desc = s_w),
+    .fetch_nass_dump = function(domain, nass_dir) {
+      list(path = tsv_one, source_version = "20260902")
+    },
+    .package = "whep"
+  )
+  testthat::expect_equal(nrow(one), 1L)
+  testthat::expect_null(attr(one, ".internal.selfref"))
+
+  # Empty 0-byte file and non-existent explicit nass_dir abort clearly.
+  empty_f <- withr::local_tempfile(fileext = ".txt")
+  file.create(empty_f)
+  testthat::expect_error(
+    whep:::.nass_scan_dump(empty_f, NULL, "STATE"),
+    "is empty"
+  )
+  testthat::expect_error(
+    whep::read_admin_stats_nass("crops", nass_dir = "/no/such/nass/dir"),
+    "does not exist"
+  )
+})
+
+testthat::test_that("national check conserves state sums, counts flags, and preserves one-sided rows", {
+  s_w <- "WHEAT - ACRES HARVESTED"
+  s_b <- "BARLEY - ACRES HARVESTED"
+  rows <- c(
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_w,
+      "TOTAL",
+      "NATIONAL",
+      "99",
+      "US TOTAL",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "1,000",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_w,
+      "TOTAL",
+      "STATE",
+      "19",
+      "IOWA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "600",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_w,
+      "TOTAL",
+      "STATE",
+      "98",
+      "OTHER STATES",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "400",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_w,
+      "TOTAL",
+      "STATE",
+      "06",
+      "CALIFORNIA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "(D)",
+      sep = "\t"
+    ),
+    # One-sided series: STATE only, no NATIONAL row.
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_b,
+      "TOTAL",
+      "STATE",
+      "19",
+      "IOWA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "250",
+      sep = "\t"
+    )
+  )
+  tsv <- nass_write_tsv(rows)
+  testthat::local_mocked_bindings(
+    .fetch_nass_dump = function(domain, nass_dir) {
+      list(path = tsv, source_version = "20260902")
+    },
+    .package = "whep"
+  )
+
+  chk <- whep:::.nass_national_check("crops", short_desc = c(s_w, s_b))
+  w_row <- chk[chk$source_native_item_name == s_w, ]
+  b_row <- chk[chk$source_native_item_name == s_b, ]
+
+  testthat::expect_equal(w_row$ratio, 1, tolerance = 1e-12)
+  testthat::expect_equal(w_row$n_states, 3L)
+  testthat::expect_equal(w_row$n_suppressed, 1L)
+  testthat::expect_equal(w_row$n_residual, 1L)
+  testthat::expect_equal(nrow(b_row), 1L)
+  testthat::expect_true(is.na(b_row$national_value))
+  testthat::expect_true(is.na(b_row$ratio))
+})
+
+testthat::test_that("NASS conversion and shaping strip selfref and keep restricted provenance on data.table", {
+  raw <- whep:::.nass_scan_dump(
+    nass_fixture(),
+    "WHEAT - ACRES HARVESTED",
+    "STATE"
+  ) |>
+    whep:::.nass_common_filters("WHEAT - ACRES HARVESTED", "YEAR", "ANNUAL")
+  dt_r <- data.table::as.data.table(raw)
+  attr(dt_r, "whep_access") <- "restricted"
+  dt_r <- whep::whep_carry_access(dt_r)
+
+  conv <- whep:::.nass_convert(dt_r)
+  shaped <- whep:::.nass_shape_rows(conv, "20260902", "STATE")
+  testthat::expect_identical(whep::whep_data_access(conv), "restricted")
+  testthat::expect_identical(whep::whep_data_access(shaped), "restricted")
+  testthat::expect_s3_class(shaped, "whep_restricted_tbl")
+  testthat::expect_null(attr(conv, ".internal.selfref"))
+  testthat::expect_null(attr(shaped, ".internal.selfref"))
+})
+
+# ---- Regression tests for W666 mechanical bugs (Bugs 2, 3, 4, 5) -------
+
+testthat::test_that("0-row NASS outputs preserve character types and empty COUNTY labels", {
+  nass_local_dump()
+  empty_hogs <- suppressWarnings(
+    whep::read_admin_stats_nass("animals", short_desc = "HOGS - INVENTORY")
+  )
+  testthat::expect_equal(nrow(empty_hogs), 0L)
+  testthat::expect_identical(typeof(empty_hogs$treatment_value), "character")
+  testthat::expect_identical(typeof(empty_hogs$value_flag), "character")
+
+  empty_county <- suppressWarnings(whep::read_admin_stats_nass(
+    "animals",
+    short_desc = "HOGS - INVENTORY",
+    agg_level = "COUNTY"
+  ))
+  testthat::expect_equal(nrow(empty_county), 0L)
+  testthat::expect_identical(typeof(empty_county$treatment_value), "character")
+  testthat::expect_identical(typeof(empty_county$value_flag), "character")
+
+  raw0 <- whep:::.nass_empty_raw(names(whep:::.nass_col_types()$cols))
+  conv0 <- whep:::.nass_convert(raw0)
+  testthat::expect_identical(typeof(conv0$value_flag), "character")
+  testthat::expect_identical(
+    whep:::.nass_value_code(character(0L)),
+    character(0L)
+  )
+  testthat::expect_identical(
+    whep:::.nass_unit_name(raw0, "COUNTY"),
+    character(0L)
+  )
+  testthat::expect_identical(
+    whep:::.nass_unit_id(raw0, "COUNTY"),
+    character(0L)
+  )
+})
+
+testthat::test_that("missing required TSV columns abort loudly in scan and convert", {
+  hdr_no_val <- paste(
+    c(
+      "SOURCE_DESC",
+      "PRODN_PRACTICE_DESC",
+      "STATISTICCAT_DESC",
+      "UNIT_DESC",
+      "SHORT_DESC",
+      "DOMAIN_DESC",
+      "AGG_LEVEL_DESC",
+      "STATE_FIPS_CODE",
+      "STATE_NAME",
+      "COUNTY_CODE",
+      "COUNTY_NAME",
+      "YEAR",
+      "FREQ_DESC",
+      "REFERENCE_PERIOD_DESC"
+    ),
+    collapse = "\t"
+  )
+  row_no_val <- paste(
+    "SURVEY",
+    "ALL PRODUCTION PRACTICES",
+    "AREA HARVESTED",
+    "ACRES",
+    "WHEAT - ACRES HARVESTED",
+    "TOTAL",
+    "STATE",
+    "19",
+    "IOWA",
+    "",
+    "",
+    "2020",
+    "ANNUAL",
+    "YEAR",
+    sep = "\t"
+  )
+  tsv_bad <- nass_write_tsv(row_no_val, header = hdr_no_val)
+
+  testthat::expect_error(
+    whep:::.nass_scan_dump(tsv_bad, "WHEAT - ACRES HARVESTED", "STATE"),
+    class = "whep_nass_missing_columns"
+  )
+  testthat::expect_error(
+    testthat::with_mocked_bindings(
+      whep::read_admin_stats_nass(
+        "crops",
+        short_desc = "WHEAT - ACRES HARVESTED"
+      ),
+      .fetch_nass_dump = function(domain, nass_dir) {
+        list(path = tsv_bad, source_version = "20260902")
+      },
+      .package = "whep"
+    ),
+    class = "whep_nass_missing_columns"
+  )
+  testthat::expect_error(
+    whep:::.nass_convert(tibble::tibble(
+      STATISTICCAT_DESC = "AREA HARVESTED",
+      UNIT_DESC = "ACRES"
+    )),
+    "VALUE"
+  )
+})
+
+testthat::test_that("national check keeps NA on suppressed sums, NA FIPS, and Inf/NaN VALUE", {
+  s_sup <- "WHEAT - ACRES HARVESTED"
+  s_all_na <- "BARLEY - ACRES HARVESTED"
+  s_nonfin <- "OATS - ACRES HARVESTED"
+  rows <- c(
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_sup,
+      "TOTAL",
+      "NATIONAL",
+      "99",
+      "US TOTAL",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "(D)",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_sup,
+      "TOTAL",
+      "STATE",
+      "19",
+      "IOWA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "500",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_all_na,
+      "TOTAL",
+      "NATIONAL",
+      "99",
+      "US TOTAL",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "1,000",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_all_na,
+      "TOTAL",
+      "STATE",
+      "19",
+      "IOWA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "(D)",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_nonfin,
+      "TOTAL",
+      "STATE",
+      "19",
+      "IOWA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "Inf",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_nonfin,
+      "TOTAL",
+      "STATE",
+      "06",
+      "CALIFORNIA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "NaN",
+      sep = "\t"
+    )
+  )
+  tsv <- nass_write_tsv(rows)
+  testthat::local_mocked_bindings(
+    .fetch_nass_dump = function(domain, nass_dir) {
+      list(path = tsv, source_version = "20260902")
+    },
+    .package = "whep"
+  )
+
+  chk <- whep:::.nass_national_check("crops", short_desc = c(s_sup, s_all_na))
+  sup_row <- chk[chk$source_native_item_name == s_sup, ]
+  all_na_row <- chk[chk$source_native_item_name == s_all_na, ]
+  testthat::expect_true(is.na(sup_row$national_value))
+  testthat::expect_true(is.na(sup_row$ratio))
+  testthat::expect_true(is.na(all_na_row$state_sum))
+  testthat::expect_true(is.na(all_na_row$ratio))
+
+  # NA STATE_FIPS_CODE must not poison n_residual to NA.
+  st_na <- whep:::.nass_state_side(tibble::tibble(
+    AGG_LEVEL_DESC = c("STATE", "STATE"),
+    SHORT_DESC = c("W", "W"),
+    YEAR = c(2020L, 2020L),
+    STATE_FIPS_CODE = c("19", NA_character_),
+    quantity = c("area", "area"),
+    value_unit = c("ha", "ha"),
+    value = c(100, 50)
+  ))
+  testthat::expect_identical(st_na$n_residual, 0L)
+
+  # Inf/-Inf/NaN parse as NA_real_, never as observed finite values or NaN.
+  parsed <- whep:::.nass_parse_number(c("Inf", "-Inf", "NaN", "1,200"))
+  testthat::expect_identical(parsed, c(NA_real_, NA_real_, NA_real_, 1200))
+  testthat::expect_false(is.nan(parsed[[3L]]))
+  testthat::expect_identical(
+    whep:::.nass_value_code(c("Inf", "-Inf", "NaN", "1,200")),
+    c("Inf", "-Inf", "NaN", NA_character_)
+  )
+
+  out_nf <- whep::read_admin_stats_nass("crops", short_desc = s_nonfin)
+  testthat::expect_true(all(is.na(out_nf$value)))
+  testthat::expect_false(any(is.nan(out_nf$value)))
+  testthat::expect_true(all(is.na(out_nf$treatment_value)))
+  testthat::expect_identical(out_nf$value_flag, c("NaN", "Inf"))
+})

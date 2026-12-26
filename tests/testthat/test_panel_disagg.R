@@ -1074,3 +1074,831 @@ testthat::test_that("chow_lin geometry cache and fast KKT handle heterogeneous m
   )
   testthat::expect_identical(whep_data_access(res_r), "restricted")
 })
+
+# --- Hardened offline invariants and edge cases -------------------------------
+
+testthat::test_that("disaggregation is idempotent and satisfies scaling/shift invariants", {
+  yrs <- 1900L:1939L
+  t_idx <- seq_along(yrs) - 1
+  x <- 100 + 2 * t_idx + 18 * sin(2 * pi * t_idx / 7)
+  starts <- seq(1900L, 1935L, by = 5L)
+  y_ref <- 20 + 1.4 * x + 6 * cos(2 * pi * t_idx / 11)
+
+  df <- tibble::tibble(year = yrs, indicator = x)
+  bm_sum <- tibble::tibble(
+    start_year = starts,
+    end_year = starts + 4L,
+    benchmark = purrr::map_dbl(
+      starts,
+      function(s) sum(y_ref[yrs >= s & yrs <= s + 4L])
+    )
+  )
+
+  # Idempotency across all three methods and all four conversions.
+  for (conv in c("sum", "average", "first", "last")) {
+    bm_c <- tibble::tibble(
+      start_year = starts,
+      end_year = starts + 4L,
+      benchmark = purrr::map_dbl(
+        starts,
+        function(s) {
+          vals <- y_ref[yrs >= s & yrs <= s + 4L]
+          switch(
+            conv,
+            sum = sum(vals),
+            average = mean(vals),
+            first = vals[[1L]],
+            last = vals[[length(vals)]]
+          )
+        }
+      )
+    )
+    for (m in c("denton_proportional", "denton_additive", "chow_lin")) {
+      r1 <- whep::disaggregate_benchmark_series(
+        df,
+        indicator_col = indicator,
+        benchmarks = bm_c,
+        method = m,
+        conversion = conv
+      )
+      r2 <- whep::disaggregate_benchmark_series(
+        r1,
+        indicator_col = value_disagg,
+        benchmarks = bm_c,
+        method = m,
+        conversion = conv
+      )
+      testthat::expect_equal(r2$value_disagg, r1$value_disagg, tolerance = 1e-9)
+    }
+  }
+
+  # Homogeneity: scaling benchmarks by c scales denton_proportional by c;
+  # scaling both indicator and benchmarks by c scales all three methods by c.
+  c_fac <- 3.5
+  bm_sc <- dplyr::mutate(bm_sum, benchmark = .data$benchmark * c_fac)
+  df_sc <- dplyr::mutate(df, indicator = .data$indicator * c_fac)
+
+  dp_base <- whep::disaggregate_benchmark_series(
+    df,
+    indicator_col = indicator,
+    benchmarks = bm_sum,
+    method = "denton_proportional",
+    conversion = "sum"
+  )
+  dp_bm_sc <- whep::disaggregate_benchmark_series(
+    df,
+    indicator_col = indicator,
+    benchmarks = bm_sc,
+    method = "denton_proportional",
+    conversion = "sum"
+  )
+  testthat::expect_equal(
+    dp_bm_sc$value_disagg,
+    dp_base$value_disagg * c_fac,
+    tolerance = 1e-9
+  )
+
+  for (m in c("denton_additive", "chow_lin")) {
+    r_base <- whep::disaggregate_benchmark_series(
+      df,
+      indicator_col = indicator,
+      benchmarks = bm_sum,
+      method = m,
+      conversion = "sum"
+    )
+    r_both <- whep::disaggregate_benchmark_series(
+      df_sc,
+      indicator_col = indicator,
+      benchmarks = bm_sc,
+      method = m,
+      conversion = "sum"
+    )
+    testthat::expect_equal(
+      r_both$value_disagg,
+      r_base$value_disagg * c_fac,
+      tolerance = 1e-9
+    )
+
+    # Shift invariance: adding constant +a to indicator leaves denton_additive
+    # and chow_lin (with intercept) invariant.
+    df_shift <- dplyr::mutate(df, indicator = .data$indicator + 500)
+    r_shift <- whep::disaggregate_benchmark_series(
+      df_shift,
+      indicator_col = indicator,
+      benchmarks = bm_sum,
+      method = m,
+      conversion = "sum"
+    )
+    testthat::expect_equal(
+      r_shift$value_disagg,
+      r_base$value_disagg,
+      tolerance = 1e-8
+    )
+  }
+})
+
+testthat::test_that("sparse KKT, sparse constraint matrix, dense Chow-Lin fallback, and geometry cache parity hold", {
+  # 1. Sparse KKT path (n_tot = n_t + n_k > 250): 260 years + 26 benchmarks = 286.
+  yrs_sp <- 1740L:1999L
+  t_sp <- seq_along(yrs_sp) - 1
+  x_sp <- 80 + 0.4 * t_sp + 12 * sin(2 * pi * t_sp / 9)
+  bm_yrs <- seq(1740L, 1990L, by = 10L)
+  df_sp <- tibble::tibble(
+    year = yrs_sp,
+    indicator = x_sp,
+    census = ifelse(
+      yrs_sp %in% bm_yrs,
+      1.25 * x_sp + 8 * cos(t_sp / 15),
+      NA_real_
+    )
+  )
+  for (m in c("denton_proportional", "denton_additive", "chow_lin")) {
+    res <- whep::disaggregate_benchmark_series(
+      df_sp,
+      indicator_col = indicator,
+      benchmark_col = census,
+      method = m
+    )
+    bm_mask <- res$is_benchmark
+    testthat::expect_true(all(is.finite(res$value_disagg)))
+    testthat::expect_lt(
+      max(abs(res$value_disagg[bm_mask] - df_sp$census[bm_mask])),
+      1e-9
+    )
+    testthat::expect_lt(max(abs(res$disagg_residual[bm_mask])), 1e-9)
+  }
+
+  # 2. Sparse C-matrix path (n_k * n_t > 100000): 350 years, 300 point benchmarks.
+  yrs_cm <- 1650L:1999L
+  bm_cm <- seq(1650L, 1949L)
+  df_cm <- tibble::tibble(
+    year = yrs_cm,
+    indicator = 100 + seq_along(yrs_cm),
+    census = ifelse(yrs_cm %in% bm_cm, 140 + 1.2 * seq_along(yrs_cm), NA_real_)
+  )
+  res_cm <- whep::disaggregate_benchmark_series(
+    df_cm,
+    indicator_col = indicator,
+    benchmark_col = census,
+    method = "denton_proportional"
+  )
+  testthat::expect_lt(
+    max(abs(res_cm$disagg_residual[res_cm$is_benchmark])),
+    1e-9
+  )
+
+  # 3. Chow-Lin dense fallback paths: n_k > 64 and d_max > 400.
+  yrs_70 <- 1900L:2039L
+  bm_70 <- seq(1900L, 2038L, by = 2L)
+  df_70 <- tibble::tibble(
+    year = yrs_70,
+    indicator = 60 + seq_along(yrs_70) + 8 * sin(seq_along(yrs_70) / 4),
+    census = ifelse(
+      yrs_70 %in% bm_70,
+      1.3 * (60 + seq_along(yrs_70)) + 5 * cos(seq_along(yrs_70) / 6),
+      NA_real_
+    )
+  )
+  res_70 <- whep::disaggregate_benchmark_series(
+    df_70,
+    indicator_col = indicator,
+    benchmark_col = census,
+    method = "chow_lin"
+  )
+  testthat::expect_true(all(is.finite(res_70$value_disagg)))
+  testthat::expect_lt(
+    max(abs(res_70$disagg_residual[res_70$is_benchmark])),
+    1e-9
+  )
+
+  yrs_far <- c(1500L:1505L, 1950L:1955L)
+  df_far <- tibble::tibble(
+    year = yrs_far,
+    indicator = c(10, 12, 11, 14, 15, 13, 80, 85, 82, 90, 95, 92),
+    census = c(15, NA, NA, NA, NA, 20, 120, NA, NA, NA, NA, 140)
+  )
+  res_far <- whep::disaggregate_benchmark_series(
+    df_far,
+    indicator_col = indicator,
+    benchmark_col = census,
+    method = "chow_lin"
+  )
+  testthat::expect_true(all(is.finite(res_far$value_disagg)))
+  testthat::expect_lt(
+    max(abs(res_far$disagg_residual[res_far$is_benchmark])),
+    1e-9
+  )
+
+  # 4. Direct parity between fast poly Chow-Lin solver and dense fallback solver.
+  yrs_p <- 1900L:1939L
+  t_p <- seq_along(yrs_p) - 1
+  x_p <- 100 + 2 * t_p + 15 * sin(2 * pi * t_p / 7)
+  u_p <- numeric(length(yrs_p))
+  eps_p <- withr::with_seed(7L, stats::rnorm(length(yrs_p), sd = 4))
+  u_p[[1L]] <- eps_p[[1L]]
+  for (i in 2:length(yrs_p)) {
+    u_p[[i]] <- 0.7 * u_p[[i - 1L]] + eps_p[[i]]
+  }
+  y_p <- 20 + 1.5 * x_p + u_p
+  starts_p <- seq(1900L, 1935L, by = 5L)
+  b_p <- purrr::map_dbl(
+    starts_p,
+    function(s) mean(y_p[yrs_p >= s & yrs_p <= s + 4L])
+  )
+  con_p <- whep:::.disagg_build_constraints(
+    yrs_p,
+    list(
+      start = starts_p,
+      end = starts_p + 4L,
+      value = b_p,
+      conv = rep("average", length(starts_p))
+    ),
+    "g"
+  )
+  des_p <- whep:::.disagg_cl_design(x_p, con_p$c_mat, TRUE)
+  geom_p <- whep:::.irp_cl_geom(yrs_p, con_p, max(yrs_p) - min(yrs_p), NULL)
+  rho_fast <- whep:::.irp_cl_select_rho("maxlog", geom_p, des_p$x_low, con_p$b)
+  dist_p <- abs(outer(yrs_p, yrs_p, "-"))
+  rho_slow <- whep:::.disagg_cl_select_rho(
+    "maxlog",
+    dist_p,
+    con_p$c_mat,
+    des_p$x_low,
+    con_p$b
+  )
+  testthat::expect_equal(rho_fast, rho_slow, tolerance = 1e-10)
+
+  # 5. Geometry cache hit (multi-group same relative years) matches cold-cache single-group.
+  g1 <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = yrs_p,
+    indicator = x_p
+  )
+  g2 <- tibble::tibble(
+    polity_code = "FRA-1945-2025",
+    year = yrs_p + 10L,
+    indicator = x_p * 1.3 + 15
+  )
+  bm_g1 <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    start_year = starts_p,
+    end_year = starts_p + 4L,
+    benchmark = b_p
+  )
+  bm_g2 <- tibble::tibble(
+    polity_code = "FRA-1945-2025",
+    start_year = starts_p + 10L,
+    end_year = starts_p + 14L,
+    benchmark = b_p * 1.4
+  )
+  pooled <- whep::disaggregate_benchmark_series(
+    dplyr::bind_rows(g1, g2),
+    indicator_col = indicator,
+    benchmarks = dplyr::bind_rows(bm_g1, bm_g2),
+    .by = "polity_code",
+    method = "chow_lin",
+    conversion = "average"
+  )
+  solo_g2 <- whep::disaggregate_benchmark_series(
+    g2,
+    indicator_col = indicator,
+    benchmarks = bm_g2,
+    .by = "polity_code",
+    method = "chow_lin",
+    conversion = "average"
+  )
+  testthat::expect_equal(
+    pooled$value_disagg[pooled$polity_code == "FRA-1945-2025"],
+    solo_g2$value_disagg,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("edge cases: zero indicator, 1-period, T=2, negative benchmarks, strings, custom opts, dt, and provenance", {
+  # All-zero indicator and zero-period-sum oscillating indicator under denton_additive & chow_lin.
+  df_zero <- tibble::tibble(
+    year = 1900L:1909L,
+    indicator = rep(0, 10L),
+    census = ifelse(
+      1900L:1909L %in% c(1900L, 1905L, 1909L),
+      c(10, 25, 40)[match(1900L:1909L, c(1900L, 1905L, 1909L))],
+      NA_real_
+    )
+  )
+  for (m in c("denton_additive", "chow_lin")) {
+    r_z <- whep::disaggregate_benchmark_series(
+      df_zero,
+      indicator_col = indicator,
+      benchmark_col = census,
+      method = m
+    )
+    testthat::expect_true(all(is.finite(r_z$value_disagg)))
+    testthat::expect_lt(max(abs(r_z$disagg_residual[r_z$is_benchmark])), 1e-10)
+  }
+
+  # Chow-Lin with include_intercept = FALSE and zero-sum indicator falls back cleanly.
+  df_osc <- tibble::tibble(
+    year = 1900L:1905L,
+    indicator = c(5, -5, 5, -5, 5, -5)
+  )
+  bm_osc <- tibble::tribble(
+    ~start_year, ~end_year, ~benchmark,
+    1900L,       1901L,     20,
+    1902L,       1903L,     30,
+    1904L,       1905L,     40
+  )
+  r_osc <- whep::disaggregate_benchmark_series(
+    df_osc,
+    indicator_col = indicator,
+    benchmarks = bm_osc,
+    method = "chow_lin",
+    conversion = "sum",
+    options = list(include_intercept = FALSE, rho = 0.4)
+  )
+  testthat::expect_true(all(is.finite(r_osc$value_disagg)))
+  testthat::expect_lt(
+    max(abs(r_osc$disagg_residual[r_osc$is_benchmark])),
+    1e-10
+  )
+
+  # Single benchmark period (K = 1) with Chow-Lin fixed rho and all 4 conversions.
+  df_1p <- tibble::tibble(
+    year = 1900L:1905L,
+    indicator = c(10, 15, 20, 25, 30, 35)
+  )
+  bm_1p <- tibble::tibble(start_year = 1901L, end_year = 1904L, benchmark = 100)
+  for (conv in c("sum", "average", "first", "last")) {
+    r_1p <- whep::disaggregate_benchmark_series(
+      df_1p,
+      indicator_col = indicator,
+      benchmarks = bm_1p,
+      method = "chow_lin",
+      conversion = conv,
+      options = list(rho = 0.5)
+    )
+    testthat::expect_lt(
+      max(abs(r_1p$disagg_residual[r_1p$is_benchmark])),
+      1e-10
+    )
+  }
+
+  # Two-year series (T = 2, K = 2) and negative benchmarks / BCE double years.
+  df_t2 <- tibble::tibble(
+    yr = c(-500, -499),
+    ind = c(10, 20),
+    bm = c(-30, -60)
+  )
+  for (m in c("denton_proportional", "denton_additive", "chow_lin")) {
+    r_t2 <- whep::disaggregate_benchmark_series(
+      df_t2,
+      indicator_col = "ind",
+      benchmark_col = "bm",
+      time_col = "yr",
+      method = m
+    )
+    testthat::expect_equal(r_t2$value_disagg, c(-30, -60), tolerance = 1e-10)
+  }
+
+  # Custom benchmark column names via options and string column args match unquoted.
+  df_str <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", 6L),
+    yr = 1900L:1905L,
+    ind = c(10, 12, 15, 14, 18, 20)
+  )
+  bm_cust <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    s_yr = 1900L,
+    e_yr = 1905L,
+    target = 150
+  )
+  r_str <- whep::disaggregate_benchmark_series(
+    df_str,
+    indicator_col = "ind",
+    time_col = "yr",
+    .by = "polity_code",
+    benchmarks = bm_cust,
+    options = list(
+      start_col = "s_yr",
+      end_col = "e_yr",
+      benchmark_value_col = "target"
+    )
+  )
+  r_sym <- whep::disaggregate_benchmark_series(
+    df_str,
+    indicator_col = ind,
+    time_col = yr,
+    .by = "polity_code",
+    benchmarks = bm_cust,
+    options = list(
+      start_col = "s_yr",
+      end_col = "e_yr",
+      benchmark_value_col = "target"
+    )
+  )
+  testthat::expect_identical(r_str, r_sym)
+  testthat::expect_equal(sum(r_str$value_disagg), 150, tolerance = 1e-10)
+
+  # 0-row benchmarks table returns NA value_disagg cleanly.
+  r_0bm <- whep::disaggregate_benchmark_series(
+    df_str,
+    indicator_col = ind,
+    time_col = yr,
+    .by = "polity_code",
+    benchmarks = bm_cust[0L, ],
+    options = list(
+      start_col = "s_yr",
+      end_col = "e_yr",
+      benchmark_value_col = "target"
+    )
+  )
+  testthat::expect_true(all(is.na(r_0bm$value_disagg)))
+  testthat::expect_true(all(!r_0bm$is_benchmark))
+
+  # Grouped tibble (0-row and non-empty) returns ungrouped tbl_df.
+  r_grp <- whep::disaggregate_benchmark_series(
+    dplyr::group_by(df_str, .data$polity_code),
+    indicator_col = ind,
+    time_col = yr,
+    .by = "polity_code",
+    benchmarks = bm_cust,
+    options = list(
+      start_col = "s_yr",
+      end_col = "e_yr",
+      benchmark_value_col = "target"
+    )
+  )
+  testthat::expect_false(dplyr::is_grouped_df(r_grp))
+  r_grp0 <- whep::disaggregate_benchmark_series(
+    dplyr::group_by(df_str[0L, ], .data$polity_code),
+    indicator_col = ind,
+    time_col = yr,
+    .by = "polity_code",
+    benchmarks = bm_cust[0L, ],
+    options = list(
+      start_col = "s_yr",
+      end_col = "e_yr",
+      benchmark_value_col = "target"
+    )
+  )
+  testthat::expect_false(dplyr::is_grouped_df(r_grp0))
+  testthat::expect_identical(nrow(r_grp0), 0L)
+
+  # data.table inputs for BOTH data and benchmarks (non-empty and 0-row):
+  # immutable, returns tbl_df with no .internal.selfref.
+  dt_d <- data.table::as.data.table(df_str)
+  dt_b <- data.table::as.data.table(bm_cust)
+  dt_d_snap <- data.table::copy(dt_d)
+  dt_b_snap <- data.table::copy(dt_b)
+  r_dt <- whep::disaggregate_benchmark_series(
+    dt_d,
+    indicator_col = ind,
+    time_col = yr,
+    .by = "polity_code",
+    benchmarks = dt_b,
+    options = list(
+      start_col = "s_yr",
+      end_col = "e_yr",
+      benchmark_value_col = "target"
+    )
+  )
+  testthat::expect_identical(dt_d, dt_d_snap)
+  testthat::expect_identical(dt_b, dt_b_snap)
+  testthat::expect_s3_class(r_dt, "tbl_df")
+  testthat::expect_null(attr(r_dt, ".internal.selfref"))
+
+  r_dt0 <- whep::disaggregate_benchmark_series(
+    dt_d[0L],
+    indicator_col = ind,
+    time_col = yr,
+    .by = "polity_code",
+    benchmarks = dt_b[0L],
+    options = list(
+      start_col = "s_yr",
+      end_col = "e_yr",
+      benchmark_value_col = "target"
+    )
+  )
+  testthat::expect_s3_class(r_dt0, "tbl_df")
+  testthat::expect_null(attr(r_dt0, ".internal.selfref"))
+
+  # Restricted provenance propagates from data alone (0-row and non-empty),
+  # and public inputs remain "unknown".
+  df_r <- whep:::.mark_restricted_derived(df_str)
+  r_dr <- whep::disaggregate_benchmark_series(
+    df_r,
+    indicator_col = ind,
+    time_col = yr,
+    .by = "polity_code",
+    benchmarks = bm_cust,
+    options = list(
+      start_col = "s_yr",
+      end_col = "e_yr",
+      benchmark_value_col = "target"
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(r_dr), "restricted")
+
+  r_dr0 <- whep::disaggregate_benchmark_series(
+    whep:::.mark_restricted_derived(df_str[0L, ]),
+    indicator_col = ind,
+    time_col = yr,
+    .by = "polity_code",
+    benchmarks = bm_cust[0L, ],
+    options = list(
+      start_col = "s_yr",
+      end_col = "e_yr",
+      benchmark_value_col = "target"
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(r_dr0), "restricted")
+  testthat::expect_identical(whep::whep_data_access(r_str), "unknown")
+})
+
+testthat::test_that("all option/schema abort paths and conservation failure guard fire cleanly", {
+  base_df <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", 5L),
+    year = 1900L:1904L,
+    indicator = c(10, 20, 30, 40, 50),
+    census = c(20, NA_real_, NA_real_, NA_real_, 100)
+  )
+  bm_ok <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    start_year = 1900L,
+    end_year = 1904L,
+    benchmark = 250
+  )
+
+  # Invalid data / .by / benchmark_col / time_col / benchmarks types.
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series("bad", indicator, census)
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(base_df, indicator, census, .by = 1L)
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(base_df, indicator, census, .by = "")
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      base_df,
+      indicator,
+      census,
+      .by = "missing_col"
+    )
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      base_df,
+      indicator,
+      benchmark_col = "no_such_col"
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      dplyr::mutate(base_df, census = "abc"),
+      indicator,
+      census
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      dplyr::mutate(base_df, census = c(Inf, NA, NA, NA, 100)),
+      indicator,
+      census
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      dplyr::mutate(base_df, census = c(NaN, NA, NA, NA, 100)),
+      indicator,
+      census
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      dplyr::mutate(base_df, indicator = c(10, Inf, 30, 40, 50)),
+      indicator,
+      census
+    )
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      dplyr::mutate(base_df, year = c(1900.5, 1901, 1902, 1903, 1904)),
+      indicator,
+      census
+    )
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      dplyr::mutate(base_df, year = c(NA_integer_, 1901L, 1902L, 1903L, 1904L)),
+      indicator,
+      census
+    )
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      base_df,
+      indicator,
+      benchmarks = "not_a_df"
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      base_df,
+      indicator,
+      .by = "polity_code",
+      benchmarks = dplyr::select(bm_ok, -"polity_code")
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      base_df,
+      indicator,
+      .by = "polity_code",
+      benchmarks = dplyr::mutate(bm_ok, start_year = 1900.5)
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      base_df,
+      indicator,
+      .by = "polity_code",
+      benchmarks = dplyr::mutate(bm_ok, benchmark = Inf)
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      base_df,
+      indicator,
+      .by = "polity_code",
+      benchmarks = dplyr::mutate(bm_ok, conv = "median"),
+      options = list(conversion_col = "conv")
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      base_df,
+      indicator,
+      .by = "polity_code",
+      benchmarks = bm_ok,
+      options = list(conversion_col = "missing_conv")
+    ),
+    class = "whep_disagg_invalid_benchmark"
+  )
+
+  # Invalid options.
+  for (bad_opt in list(
+    list(start_col = ""),
+    list(end_col = 123L),
+    list(benchmark_value_col = ""),
+    list(conversion_col = ""),
+    list(include_intercept = NA),
+    list(rho = "invalid"),
+    list(rho = -0.1),
+    list(rho = 0.99),
+    list(rho = Inf),
+    list(tol = 0),
+    list(tol = -1e-6),
+    list(tol = Inf),
+    list(tol = NA_real_)
+  )) {
+    testthat::expect_error(
+      whep::disaggregate_benchmark_series(
+        base_df,
+        indicator,
+        census,
+        options = bad_opt
+      )
+    )
+  }
+
+  # Conservation failure branch (whep_disagg_conservation_error) via mocked solver.
+  testthat::local_mocked_bindings(
+    .disagg_denton_add = function(yrs, x, con) rep(0, length(yrs)),
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep::disaggregate_benchmark_series(
+      base_df,
+      indicator,
+      census,
+      method = "denton_additive"
+    ),
+    class = "whep_disagg_conservation_error"
+  )
+})
+
+testthat::test_that("BUG-PD-1a: single .by NA group keeps benchmarks and matches benchmark_col", {
+  df_na <- tibble::tibble(
+    polity_code = c(
+      "A",
+      "A",
+      "A",
+      "NA",
+      "NA",
+      "NA",
+      NA_character_,
+      NA_character_,
+      NA_character_
+    ),
+    year = rep(c(1900L, 1901L, 1902L), times = 3L),
+    indicator = rep(c(10, 20, 30), times = 3L)
+  )
+  bm_na <- tibble::tibble(
+    polity_code = c("A", "NA", NA_character_),
+    start_year = c(1900L, 1900L, 1900L),
+    end_year = c(1902L, 1902L, 1902L),
+    benchmark = c(120, 240, 180)
+  )
+  for (m in c("denton_proportional", "denton_additive", "chow_lin")) {
+    res <- whep::disaggregate_benchmark_series(
+      df_na,
+      indicator_col = indicator,
+      benchmarks = bm_na,
+      .by = "polity_code",
+      method = m
+    )
+    a_vals <- res$value_disagg[!is.na(res$polity_code) & res$polity_code == "A"]
+    lit_vals <- res$value_disagg[
+      !is.na(res$polity_code) & res$polity_code == "NA"
+    ]
+    na_vals <- res$value_disagg[is.na(res$polity_code)]
+    testthat::expect_true(all(is.finite(na_vals)))
+    testthat::expect_equal(sum(a_vals), 120, tolerance = 1e-10)
+    testthat::expect_equal(sum(lit_vals), 240, tolerance = 1e-10)
+    testthat::expect_equal(sum(na_vals), 180, tolerance = 1e-10)
+  }
+
+  df_pt <- tibble::tibble(
+    polity_code = c("A", "A", "A", NA_character_, NA_character_, NA_character_),
+    year = rep(c(1900L, 1901L, 1902L), times = 2L),
+    indicator = rep(c(10, 20, 30), times = 2L),
+    census = c(20, NA_real_, NA_real_, 30, NA_real_, NA_real_)
+  )
+  bm_pt <- tibble::tibble(
+    polity_code = c("A", NA_character_),
+    start_year = c(1900L, 1900L),
+    end_year = c(1900L, 1900L),
+    benchmark = c(20, 30)
+  )
+  r_col <- whep::disaggregate_benchmark_series(
+    df_pt,
+    indicator_col = indicator,
+    benchmark_col = census,
+    .by = "polity_code"
+  )
+  r_tbl <- whep::disaggregate_benchmark_series(
+    dplyr::select(df_pt, -"census"),
+    indicator_col = indicator,
+    benchmarks = bm_pt,
+    .by = "polity_code"
+  )
+  testthat::expect_equal(
+    r_tbl$value_disagg,
+    r_col$value_disagg,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("BUG-PD-1b: multi-column .by distinguishes NA_character_ from literal NA", {
+  df_2by <- tibble::tibble(
+    polity_code = c(
+      "NA",
+      "NA",
+      "NA",
+      NA_character_,
+      NA_character_,
+      NA_character_
+    ),
+    item_prod_code = rep("15", 6L),
+    year = rep(c(1900L, 1901L, 1902L), times = 2L),
+    indicator = rep(c(10, 20, 30), times = 2L)
+  )
+  bm_2by <- tibble::tibble(
+    polity_code = c("NA", NA_character_),
+    item_prod_code = c("15", "15"),
+    start_year = c(1900L, 1900L),
+    end_year = c(1902L, 1902L),
+    benchmark = c(120, 300)
+  )
+  res_2by <- whep::disaggregate_benchmark_series(
+    df_2by,
+    indicator_col = indicator,
+    benchmarks = bm_2by,
+    .by = c("polity_code", "item_prod_code"),
+    method = "denton_proportional"
+  )
+  lit_2 <- res_2by$value_disagg[!is.na(res_2by$polity_code)]
+  na_2 <- res_2by$value_disagg[is.na(res_2by$polity_code)]
+  testthat::expect_equal(lit_2, c(20, 40, 60), tolerance = 1e-12)
+  testthat::expect_equal(na_2, c(50, 100, 150), tolerance = 1e-12)
+})

@@ -1013,3 +1013,33 @@ testthat::test_that("remaining invalid column values abort with whep_fsv_invalid
     )
   }
 })
+
+testthat::test_that(".fsv_validate_int_col rejects 32-bit integer overflows cleanly without warning", {
+  base <- .fsv_closed_cycle_panel()
+
+  for (col in c("year", "item_cbs_code")) {
+    for (bad_int in c(3e9, 2147483648, -2147483648, -3e9)) {
+      p <- base
+      p[[col]] <- c(bad_int, as.double(p[[col]][2L]))
+      testthat::expect_no_warning(
+        testthat::expect_error(
+          whep::diagnose_stock_vintage_footprint(p),
+          class = "whep_fsv_invalid_value"
+        )
+      )
+    }
+  }
+
+  # Boundary values within 32-bit integer range remain valid without warning
+  p_edge <- base
+  p_edge$item_cbs_code <- c(2147483647, 2147483647)
+  p_edge$year <- c(-2147483647, 2147483647)
+  testthat::expect_no_warning(
+    res_edge <- whep::diagnose_stock_vintage_footprint(p_edge)
+  )
+  testthat::expect_identical(
+    res_edge$series$item_cbs_code,
+    c(2147483647L, 2147483647L)
+  )
+  testthat::expect_identical(res_edge$series$year, c(-2147483647L, 2147483647L))
+})

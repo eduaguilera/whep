@@ -26,6 +26,12 @@ get_polity_geometries <- function(polity_codes = NULL) {
   if (is.null(polity_codes)) {
     return(polities)
   }
+  if (!is.character(polity_codes)) {
+    cli::cli_abort(
+      "{.arg polity_codes} must be a character vector or {.code NULL}.",
+      class = "whep_invalid_polity_codes"
+    )
+  }
   # Row-subsetting an sf data frame only keeps its geometry column an `sfc`
   # through `[.sf`, registered when the suggested sf namespace is loaded
   # (whep#620). Without it `[.data.frame` returns a bare list under class `sf`.
@@ -39,7 +45,8 @@ get_polity_geometries <- function(polity_codes = NULL) {
       class = "whep_sf_required"
     )
   }
-  polities[polities$polity_code %in% polity_codes, ]
+  codes <- polity_codes[!is.na(polity_codes)]
+  polities[polities$polity_code %in% codes, ]
 }
 
 .sf_namespace_available <- function() {

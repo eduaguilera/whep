@@ -274,7 +274,7 @@ build_critical_n_binding <- function(
   }
   .critn_validate_thresholds(critical, land_use)
   .critn_validate_exceedance(exceedance, land_use)
-  method_stamp <- .critn_check_binding_method(critical, exceedance)
+  method_stamp <- .critn_check_binding_method(critical, exceedance, method)
   wide <- .critn_binding_wide(critical, exceedance)
   out <- .critn_label_binding(wide)
   n <- nrow(out)
@@ -320,11 +320,34 @@ build_critical_n_binding <- function(
   invisible(TRUE)
 }
 
+.critn_as_clean_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    return(
+      tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x)) |>
+        whep_carry_access(x)
+    )
+  }
+  x
+}
+
+.critn_check_numeric_val <- function(v, label) {
+  if (is.numeric(v)) {
+    return(v)
+  }
+  if (is.logical(v) && all(is.na(v))) {
+    return(as.numeric(v))
+  }
+  cli::cli_abort(
+    "{.field {label}} must be numeric, not {.cls {class(v)}}."
+  )
+}
+
 # One layer of calculate_critical_n() in the deposited layer's lon/lat/value
 # form. "exceedance" is the surplus exceedance, current minus critical, as
 # in the archive's "Exeedance of critical N surpluses" folder.
 .critn_reproduced_layer <- function(dir, var, threshold, land_use) {
-  calculate_critical_n(dir = dir) |>
+  reproduced <- calculate_critical_n(dir = dir)
+  reproduced |>
     dplyr::filter(
       .data$critical_threshold == .env$threshold,
       .data$critical_land_use == .env$land_use
@@ -339,7 +362,8 @@ build_critical_n_binding <- function(
         exceedance = .data$current_n_surplus_kgn_ha -
           .data$critical_n_surplus_kgn_ha
       )
-    )
+    ) |>
+    whep_carry_access(reproduced)
 }
 
 # "binding_threshold" named the threshold-exceedance map, which records the
@@ -423,29 +447,52 @@ build_critical_n_binding <- function(
     lat = sub$lat,
     value = value
   ) |>
+    whep_carry_access(reproduced) |>
     .critical_n_finalize(var, threshold, land_use, method = "reproduced")
 }
 
 # Every threshold and exceedance layer entering build_critical_n_binding()
 # must share one critical method; layers predating the stamp default to
 # "archive".
-.critn_check_binding_method <- function(critical, exceedance) {
+.critn_check_binding_method <- function(
+  critical,
+  exceedance,
+  default_method = "archive"
+) {
+  crit_names <- intersect(c("de", "gw", "sw", "mi"), names(critical))
   layers <- c(
-    rlang::set_names(
-      critical[intersect(c("de", "gw", "sw", "mi"), names(critical))],
-      paste0("critical$", intersect(c("de", "gw", "sw", "mi"), names(critical)))
-    ),
+    rlang::set_names(critical[crit_names], paste0("critical$", crit_names)),
     rlang::set_names(
       exceedance[c("de", "gw", "sw")],
       paste0("exceedance$", c("de", "gw", "sw"))
     )
   )
-  methods <- purrr::map_chr(layers, \(layer) {
+  observed <- purrr::imap(layers, \(layer, nm) {
+    if (nrow(layer) == 0L) {
+      return(character())
+    }
     if (!rlang::has_name(layer, "method_critical_n")) {
       return("archive")
     }
-    paste(unique(layer$method_critical_n), collapse = "+")
+    u <- unique(layer$method_critical_n)
+    if (!is.character(u) || anyNA(u) || any(!nzchar(u)) || length(u) > 1L) {
+      cli::cli_abort(
+        c(
+          "The binding layer {.field {nm}} has invalid or mixed
+           {.field method_critical_n} values.",
+          i = "Read every layer with one consistent {.arg method} in
+               {.fn read_critical_n}."
+        ),
+        class = "whep_critn_mixed_method"
+      )
+    }
+    u
   })
+  present <- observed[lengths(observed) > 0L]
+  if (length(present) == 0L) {
+    return(default_method)
+  }
+  methods <- vapply(present, `[[`, character(1L), 1L)
   if (length(unique(methods)) > 1L) {
     cli::cli_abort(
       c(
@@ -466,6 +513,7 @@ build_critical_n_binding <- function(
 .critn_validate_exceedance <- function(exceedance, land_use) {
   if (
     !is.list(exceedance) ||
+      is.data.frame(exceedance) ||
       !all(c("de", "gw", "sw") %in% names(exceedance))
   ) {
     cli::cli_abort(c(
@@ -485,7 +533,11 @@ build_critical_n_binding <- function(
 }
 
 .critn_validate_thresholds <- function(critical, land_use) {
-  if (!is.list(critical) || !all(c("de", "gw", "sw") %in% names(critical))) {
+  if (
+    !is.list(critical) ||
+      is.data.frame(critical) ||
+      !all(c("de", "gw", "sw") %in% names(critical))
+  ) {
     cli::cli_abort(
       "{.arg critical} must be a named list with elements {.val de},
        {.val gw} and {.val sw}, and optionally {.val mi}."
@@ -507,6 +559,12 @@ build_critical_n_binding <- function(
   land_use,
   var = "critical_n_surplus"
 ) {
+  label <- paste0(var, "$", threshold)
+  if (!is.data.frame(layer)) {
+    cli::cli_abort(
+      "{.field {label}} must be a data frame, not {.cls {class(layer)}}."
+    )
+  }
   .check_columns(
     layer,
     c(
@@ -517,8 +575,12 @@ build_critical_n_binding <- function(
       "critical_threshold",
       "critical_land_use"
     ),
-    paste0(var, "$", threshold)
+    label
   )
+  .critn_check_numeric_val(layer$value, paste0(label, "$value"))
+  if (nrow(layer) == 0L) {
+    return(invisible(TRUE))
+  }
   stamps <- list(
     critical_var = var,
     critical_threshold = threshold,
@@ -537,17 +599,25 @@ build_critical_n_binding <- function(
 }
 
 .critn_keyed_layer <- function(layer, label) {
-  keyed <- .nbx_add_cell_key(layer, label)
+  clean <- .critn_as_clean_tibble(layer)
+  keyed <- .nbx_add_cell_key(clean, label)
   list(
     cell_id = keyed$cell_id,
     lon = keyed$lon,
     lat = keyed$lat,
-    value = keyed$value,
+    value = as.numeric(keyed$value),
     label = label
   )
 }
 
 .critn_merge_keyed <- function(layers) {
+  for (k in layers) {
+    if (anyDuplicated(k$cell_id) > 0L) {
+      cli::cli_abort(
+        "Duplicate cell keys in {.field {k$label}} (expected one-to-one)."
+      )
+    }
+  }
   ref <- layers[[1L]]
   same_grid <- length(layers) == 1L ||
     all(vapply(
@@ -559,7 +629,7 @@ build_critical_n_binding <- function(
       },
       logical(1L)
     ))
-  if (same_grid && anyDuplicated(ref$cell_id) == 0L) {
+  if (same_grid) {
     ord <- order(ref$cell_id)
     vals <- lapply(layers, \(k) k$value[ord])
     return(tibble::new_tibble(
@@ -574,86 +644,30 @@ build_critical_n_binding <- function(
       nrow = length(ord)
     ))
   }
-  unique_ids <- all(vapply(
-    layers,
-    \(k) anyDuplicated(k$cell_id) == 0L,
-    logical(1L)
-  ))
-  if (unique_ids) {
-    u_ids <- sort(unique(unlist(
-      lapply(layers, `[[`, "cell_id"),
-      use.names = FALSE
-    )))
-    n_u <- length(u_ids)
-    lon_u <- rep(NA_real_, n_u)
-    lat_u <- rep(NA_real_, n_u)
-    coords_ok <- TRUE
-    matches <- lapply(layers, \(k) match(u_ids, k$cell_id))
-    for (i in seq_along(layers)) {
-      k <- layers[[i]]
-      m <- matches[[i]]
-      hit <- !is.na(m)
-      if (!any(hit)) {
-        next
-      }
-      new_c <- hit & is.na(lon_u)
-      if (any(new_c)) {
-        lon_u[new_c] <- k$lon[m[new_c]]
-        lat_u[new_c] <- k$lat[m[new_c]]
-      }
-      old_c <- hit & !new_c
-      if (
-        any(old_c) &&
-          (!identical(lon_u[old_c], k$lon[m[old_c]]) ||
-            !identical(lat_u[old_c], k$lat[m[old_c]]))
-      ) {
-        coords_ok <- FALSE
-        break
-      }
-    }
-    if (coords_ok) {
-      vals <- rlang::set_names(
-        lapply(seq_along(layers), \(i) layers[[i]]$value[matches[[i]]]),
-        names(layers)
-      )
-      return(tibble::new_tibble(
-        c(list(cell_id = u_ids, lon = lon_u, lat = lat_u), vals),
-        nrow = n_u
-      ))
+  u_ids <- sort(unique(unlist(
+    lapply(layers, `[[`, "cell_id"),
+    use.names = FALSE
+  )))
+  n_u <- length(u_ids)
+  lon_u <- rep(NA_real_, n_u)
+  lat_u <- rep(NA_real_, n_u)
+  matches <- lapply(layers, \(k) match(u_ids, k$cell_id))
+  for (i in seq_along(layers)) {
+    k <- layers[[i]]
+    m <- matches[[i]]
+    new_c <- !is.na(m) & is.na(lon_u)
+    if (any(new_c)) {
+      lon_u[new_c] <- k$lon[m[new_c]]
+      lat_u[new_c] <- k$lat[m[new_c]]
     }
   }
-  key_cols <- c("cell_id", "lon", "lat")
-  dts <- lapply(layers, \(k) {
-    dt <- data.table::data.table(
-      cell_id = k$cell_id,
-      lon = k$lon,
-      lat = k$lat,
-      value = k$value
-    )
-    if (anyDuplicated(dt, by = key_cols) > 0L) {
-      cli::cli_abort(
-        "Duplicate cell keys in {.field {k$label}} (expected one-to-one)."
-      )
-    }
-    dt
-  })
-  keys <- unique(data.table::rbindlist(
-    lapply(dts, \(dt) dt[, key_cols, with = FALSE])
-  ))
-  data.table::setorderv(keys, "cell_id")
   vals <- rlang::set_names(
-    lapply(dts, \(dt) {
-      idx <- dt[keys, on = key_cols, which = TRUE]
-      dt$value[idx]
-    }),
+    lapply(seq_along(layers), \(i) layers[[i]]$value[matches[[i]]]),
     names(layers)
   )
   tibble::new_tibble(
-    c(
-      list(cell_id = keys$cell_id, lon = keys$lon, lat = keys$lat),
-      vals
-    ),
-    nrow = nrow(keys)
+    c(list(cell_id = u_ids, lon = lon_u, lat = lat_u), vals),
+    nrow = n_u
   )
 }
 
@@ -736,13 +750,14 @@ build_critical_n_binding <- function(
 # floor applies where every threshold is exceeded and the yield-potential cap
 # where none is. A non-negative tie with any exceedance missing stays NA.
 .critn_tie_rule <- function(tied, exc_de, exc_gw, exc_sw) {
-  all_exceeded <- exc_de > 0 & exc_gw > 0 & exc_sw > 0
+  any_exc_na <- is.na(exc_de) | is.na(exc_gw) | is.na(exc_sw)
+  all_exceeded <- !any_exc_na & exc_de > 0 & exc_gw > 0 & exc_sw > 0
   neg <- !is.na(tied) & tied < 0
   .critn_ifelse(
     neg,
     "non_agricultural_floor",
     .critn_ifelse(
-      is.na(all_exceeded),
+      any_exc_na,
       NA_character_,
       .critn_ifelse(
         all_exceeded,
@@ -878,12 +893,10 @@ build_critical_n_binding <- function(
   if (!file.exists(path)) {
     return(FALSE)
   }
-  header <- .read_asc_header(path)
-  isTRUE(all.equal(unname(header[["ncols"]]), 720)) &&
-    isTRUE(all.equal(unname(header[["nrows"]]), 360)) &&
-    isTRUE(all.equal(unname(header[["xllcorner"]]), -180)) &&
-    isTRUE(all.equal(unname(header[["yllcorner"]]), -90)) &&
-    isTRUE(all.equal(unname(header[["cellsize"]]), 0.5))
+  tryCatch(
+    .critn_is_canonical_header(.read_asc_header(path)),
+    error = \(e) FALSE
+  )
 }
 
 # Return the cache directory holding the extracted archive, downloading and
@@ -992,6 +1005,14 @@ build_critical_n_binding <- function(
 # are quoted: an unquoted `-o` output path splits at the first space, and 7-Zip
 # then reads the tail as a member filter, extracts nothing and still exits 0.
 .critn_extract_7z <- function(archive, exdir, bin = .critn_7z_binary()) {
+  if (
+    is.null(bin) ||
+      !is.character(bin) ||
+      length(bin) != 1L ||
+      !nzchar(bin)
+  ) {
+    return(FALSE)
+  }
   status <- system2(
     bin,
     c("x", "-y", shQuote(archive), paste0("-o", shQuote(exdir))),
@@ -1027,9 +1048,20 @@ build_critical_n_binding <- function(
   image <- .critn_image_region(root)
   keyed <- .nbx_add_cell_key(grid, "deposited critical-N raster")
   keyed |>
-    dplyr::left_join(area, by = "cell_id", relationship = "many-to-one") |>
-    dplyr::left_join(image, by = "cell_id", relationship = "many-to-one") |>
-    dplyr::mutate(image_region = as.integer(.data$image_region))
+    dplyr::left_join(
+      area,
+      by = "cell_id",
+      relationship = "many-to-one",
+      na_matches = "never"
+    ) |>
+    dplyr::left_join(
+      image,
+      by = "cell_id",
+      relationship = "many-to-one",
+      na_matches = "never"
+    ) |>
+    dplyr::mutate(image_region = as.integer(.data$image_region)) |>
+    whep_carry_access(grid)
 }
 
 # The IMAGE region of each archive cell (`Input_files/image_region28.asc`),
@@ -1040,7 +1072,7 @@ build_critical_n_binding <- function(
     "Input_files",
     "image_region28.asc"
   )) |>
-    dplyr::rename(image_region = value) |>
+    dplyr::rename(image_region = "value") |>
     .nbx_add_cell_key("deposited IMAGE-region raster") |>
     dplyr::select("cell_id", "image_region")
 }
@@ -1072,7 +1104,8 @@ build_critical_n_binding <- function(
       grass_ha = .data$source_area_ha
     ),
     by = "cell_id",
-    relationship = "one-to-one"
+    relationship = "one-to-one",
+    na_matches = "never"
   ) |>
     dplyr::transmute(
       cell_id = .data$cell_id,
@@ -1124,7 +1157,7 @@ build_critical_n_binding <- function(
     cli::cli_abort("Critical-nitrogen grid file not found: {.file {path}}.")
   }
   header <- .read_asc_header(path)
-  n_cells <- as.integer(header[["ncols"]] * header[["nrows"]])
+  n_cells <- .critn_asc_n_cells(header)
   values <- scan(
     path,
     what = double(),
@@ -1132,24 +1165,108 @@ build_critical_n_binding <- function(
     nmax = n_cells,
     quiet = TRUE
   )
+  if (length(values) != n_cells) {
+    cli::cli_abort(
+      "Truncated ESRI ASCII grid {.file {path}}: expected {n_cells} cell{?s},
+       found {length(values)}."
+    )
+  }
   .asc_to_grid(values, header)
 }
 
 # Read the 6-line ESRI header into a named numeric vector.
 .read_asc_header <- function(path) {
-  lines <- readLines(path, n = 6)
+  lines <- readLines(path, n = 6L, warn = FALSE)
+  if (length(lines) < 6L) {
+    cli::cli_abort(
+      "Malformed ESRI ASCII header in {.file {path}}: expected 6 lines,
+       found {length(lines)}."
+    )
+  }
   parts <- stringr::str_split(
     stringr::str_trim(lines),
     "\\s+",
     simplify = TRUE
   )
-  vals <- as.numeric(parts[, 2])
-  names(vals) <- stringr::str_to_lower(parts[, 1])
+  if (ncol(parts) < 2L) {
+    cli::cli_abort(
+      "Malformed ESRI ASCII header in {.file {path}}: expected key-value
+       pairs."
+    )
+  }
+  vals <- suppressWarnings(as.numeric(parts[, 2L]))
+  names(vals) <- stringr::str_to_lower(parts[, 1L])
+  req <- c(
+    "ncols",
+    "nrows",
+    "xllcorner",
+    "yllcorner",
+    "cellsize",
+    "nodata_value"
+  )
+  missing <- setdiff(req, names(vals))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "Malformed ESRI ASCII header in {.file {path}}: missing
+       {.field {missing}}."
+    )
+  }
+  if (
+    any(!is.finite(vals[req])) ||
+      vals[["ncols"]] <= 0 ||
+      vals[["nrows"]] <= 0 ||
+      vals[["ncols"]] != floor(vals[["ncols"]]) ||
+      vals[["nrows"]] != floor(vals[["nrows"]]) ||
+      vals[["cellsize"]] <= 0
+  ) {
+    cli::cli_abort(
+      "Malformed ESRI ASCII header in {.file {path}}: invalid numeric
+       dimensions or metadata."
+    )
+  }
   vals
+}
+
+.critn_asc_n_cells <- function(header) {
+  req <- c(
+    "ncols",
+    "nrows",
+    "xllcorner",
+    "yllcorner",
+    "cellsize",
+    "nodata_value"
+  )
+  if (!all(req %in% names(header)) || any(!is.finite(header[req]))) {
+    cli::cli_abort("Malformed ESRI ASCII header: missing or non-finite fields.")
+  }
+  ncols <- header[["ncols"]]
+  nrows <- header[["nrows"]]
+  n_dbl <- ncols * nrows
+  if (
+    !is.finite(n_dbl) ||
+      ncols <= 0 ||
+      nrows <= 0 ||
+      ncols != floor(ncols) ||
+      nrows != floor(nrows) ||
+      header[["cellsize"]] <= 0 ||
+      n_dbl > .Machine$integer.max
+  ) {
+    cli::cli_abort(
+      "Invalid ESRI ASCII grid dimensions ({ncols} x {nrows})."
+    )
+  }
+  as.integer(n_dbl)
 }
 
 # Expand a row-major (north-first) value vector to cell-centre coordinates.
 .asc_to_grid <- function(values, header) {
+  n_cells <- .critn_asc_n_cells(header)
+  if (length(values) != n_cells) {
+    cli::cli_abort(
+      "Truncated ESRI ASCII grid: expected {n_cells} cell{?s},
+       found {length(values)}."
+    )
+  }
   ncols <- as.integer(header[["ncols"]])
   nrows <- as.integer(header[["nrows"]])
   cell <- header[["cellsize"]]
@@ -1177,56 +1294,76 @@ build_critical_n_binding <- function(
   land_use,
   method = "archive"
 ) {
+  if (!is.data.frame(grid)) {
+    cli::cli_abort(
+      "Critical-nitrogen grid must be a data frame, not {.cls {class(grid)}}."
+    )
+  }
   if (!all(rlang::has_name(grid, c("lon", "lat", "value")))) {
     cli::cli_abort(
       "Critical-nitrogen grid needs columns {.field lon}, {.field lat} and
        {.field value}."
     )
   }
-  if (!rlang::has_name(grid, "cell_id")) {
-    grid <- .nbx_add_cell_key(grid, "critical-N grid")
+  clean <- .critn_as_clean_tibble(grid)
+  val <- .critn_check_numeric_val(clean$value, "value")
+  if (!all(rlang::has_name(clean, c("cell_id", "source_row", "source_col")))) {
+    clean <- .nbx_add_cell_key(clean, "critical-N grid")
   }
-  if (!rlang::has_name(grid, "source_area_ha")) {
-    grid$source_area_ha <- NA_real_
+  n <- nrow(clean)
+  thr_val <- if (
+    var %in% c("critical_n_surplus", "critical_n_input", "exceedance")
+  ) {
+    threshold
+  } else {
+    NA_character_
   }
-  if (!rlang::has_name(grid, "image_region")) {
-    grid$image_region <- NA_integer_
+  lu_val <- if (
+    var %in%
+      c(
+        "critical_n_surplus",
+        "critical_n_input",
+        "exceedance",
+        "threshold_exceedance"
+      )
+  ) {
+    land_use
+  } else {
+    NA_character_
   }
-  grid |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      value = .data$value,
-      critical_var = var,
-      critical_threshold = dplyr::if_else(
-        var %in% c("critical_n_surplus", "critical_n_input", "exceedance"),
-        threshold,
-        NA_character_
-      ),
-      critical_land_use = dplyr::if_else(
-        var %in%
-          c(
-            "critical_n_surplus",
-            "critical_n_input",
-            "exceedance",
-            "threshold_exceedance"
-          ),
-        land_use,
-        NA_character_
-      ),
-      critical_year = 2010L,
-      critical_source = .critn_source_label(method),
-      cell_id = .data$cell_id,
-      source_row = .data$source_row,
-      source_col = .data$source_col,
-      source_area_ha = .data$source_area_ha,
-      image_region = as.integer(.data$image_region),
-      critical_source_doi = .critn_source_doi(),
-      critical_source_version = .critn_source_version(),
-      archive_md5 = .critn_archive_md5(),
-      method_critical_n = method
-    ) |>
-    tibble::as_tibble()
+  area <- if (rlang::has_name(clean, "source_area_ha")) {
+    clean$source_area_ha
+  } else {
+    rep(NA_real_, n)
+  }
+  img <- if (rlang::has_name(clean, "image_region")) {
+    as.integer(clean$image_region)
+  } else {
+    rep(NA_integer_, n)
+  }
+  tibble::new_tibble(
+    list(
+      lon = clean$lon,
+      lat = clean$lat,
+      value = val,
+      critical_var = rep(var, n),
+      critical_threshold = rep(thr_val, n),
+      critical_land_use = rep(lu_val, n),
+      critical_year = rep(2010L, n),
+      critical_source = rep(.critn_source_label(method), n),
+      cell_id = clean$cell_id,
+      source_row = clean$source_row,
+      source_col = clean$source_col,
+      source_area_ha = area,
+      image_region = img,
+      critical_source_doi = rep(.critn_source_doi(), n),
+      critical_source_version = rep(.critn_source_version(), n),
+      archive_md5 = rep(.critn_archive_md5(), n),
+      method_critical_n = rep(method, n)
+    ),
+    nrow = n
+  ) |>
+    whep_carry_access(grid)
 }
 
 .critn_source_label <- function(method) {
@@ -1258,15 +1395,28 @@ build_critical_n_binding <- function(
 # 3.7e-9 kg per cell (37.7443 Tg globally, of which nh3_stor 10.4430 Tg), and
 # the whole-cell layers are used. A missing layer value stays NA.
 .critical_n_nh3_tot <- function(graz, spread_fe, spread_man, stor) {
-  graz + spread_fe + spread_man + stor
+  as.numeric(graz) +
+    as.numeric(spread_fe) +
+    as.numeric(spread_man) +
+    as.numeric(stor)
 }
 
 # Read one grassland-intensity archive raster and key it to the canonical
 # WHEP grid, keeping only cell_id and the renamed value column.
 .critn_grassland_layer <- function(root, file, value_col) {
-  .read_esri_asc(file.path(root, "Input_files", paste0(file, ".asc"))) |>
-    .nbx_add_cell_key(paste0("deposited ", file, " raster")) |>
-    dplyr::transmute(cell_id = .data$cell_id, !!value_col := .data$value)
+  keyed <- .read_esri_asc(file.path(
+    root,
+    "Input_files",
+    paste0(file, ".asc")
+  )) |>
+    .nbx_add_cell_key(paste0("deposited ", file, " raster"))
+  tibble::new_tibble(
+    rlang::set_names(
+      list(keyed$cell_id, keyed$value),
+      c("cell_id", value_col)
+    ),
+    nrow = nrow(keyed)
+  )
 }
 
 # The grassland-layers base: total cell area, keyed, with lon/lat retained
@@ -1305,8 +1455,8 @@ build_critical_n_binding <- function(
 # grassland: the two are mutually exclusive land-use classes.
 .critn_grassland_check_mixed <- function(layers) {
   mixed <- layers$a_gr_int_ha > 0 & layers$a_gr_ext_ha > 0
-  n_mixed <- sum(mixed)
-  if (n_mixed > 0) {
+  n_mixed <- sum(mixed, na.rm = TRUE)
+  if (n_mixed > 0L) {
     cli::cli_abort(
       "{n_mixed} cell{?s} ha{?s/ve} both intensive and extensive
        IMAGE 2010 grassland.",
@@ -1317,6 +1467,10 @@ build_critical_n_binding <- function(
 }
 
 .critn_is_canonical_header <- function(header) {
+  req <- c("ncols", "nrows", "xllcorner", "yllcorner", "cellsize")
+  if (!all(req %in% names(header))) {
+    return(FALSE)
+  }
   isTRUE(all.equal(unname(header[["ncols"]]), 720)) &&
     isTRUE(all.equal(unname(header[["nrows"]]), 360)) &&
     isTRUE(all.equal(unname(header[["xllcorner"]]), -180)) &&
@@ -1331,13 +1485,20 @@ build_critical_n_binding <- function(
   }
   header <- .read_asc_header(path)
   if (canonical_base && .critn_is_canonical_header(header)) {
+    n_cells <- 720L * 360L
     vals <- scan(
       path,
       what = double(),
       skip = 6L,
-      nmax = 720L * 360L,
+      nmax = n_cells,
       quiet = TRUE
     )
+    if (length(vals) != n_cells) {
+      cli::cli_abort(
+        "Truncated ESRI ASCII grid {.file {path}}: expected {n_cells} cell{?s},
+         found {length(vals)}."
+      )
+    }
     out <- vals[base_ids]
     out[out == header[["nodata_value"]]] <- NA_real_
     return(out)
@@ -1361,13 +1522,20 @@ build_critical_n_binding <- function(
   base_header <- .read_asc_header(base_path)
   canonical_base <- .critn_is_canonical_header(base_header)
   if (canonical_base) {
+    n_cells <- 720L * 360L
     raw_tot <- scan(
       base_path,
       what = double(),
       skip = 6L,
-      nmax = 720L * 360L,
+      nmax = n_cells,
       quiet = TRUE
     )
+    if (length(raw_tot) != n_cells) {
+      cli::cli_abort(
+        "Truncated ESRI ASCII grid {.file {base_path}}: expected {n_cells}
+         cell{?s}, found {length(raw_tot)}."
+      )
+    }
     base_ids <- which(raw_tot != base_header[["nodata_value"]])
     col_i <- ((base_ids - 1L) %% 720L) + 1L
     row_i <- ((base_ids - 1L) %/% 720L) + 1L
@@ -1458,29 +1626,41 @@ build_critical_n_binding <- function(
 # Resulting global extensive budget: input 47.28 Tg (manure 24.39, fixation
 # 11.71, deposition 11.19), uptake 32.95 Tg, surplus 14.33 Tg on 2,342 Mha.
 .critical_n_extensive_budget <- function(layers) {
+  if (!is.data.frame(layers)) {
+    cli::cli_abort(
+      "{.arg layers} must be a data frame, not {.cls {class(layers)}}."
+    )
+  }
   .check_columns(layers, .critn_budget_columns(), "layers")
-  .critn_budget_validate(layers)
-  layers |>
+  clean <- .critn_as_clean_tibble(layers)
+  .critn_budget_validate(clean)
+  clean |>
     dplyr::mutate(
-      has_ext = !is.na(.data$a_gr_ext_ha) & .data$a_gr_ext_ha > 0,
-      dep_corr = pmax(.data$ndep_n_kg, .data$nh3_tot_n_kg),
-      dep_ext = dplyr::if_else(
-        .data$a_gr_ext_ha == 0,
-        0,
-        .data$dep_corr * .data$a_gr_ext_ha / .data$a_tot_ha
+      a_tot = as.numeric(.data$a_tot_ha),
+      a_ext = as.numeric(.data$a_gr_ext_ha),
+      has_ext = !is.na(.data$a_ext) & .data$a_ext > 0,
+      dep_corr = pmax(
+        as.numeric(.data$ndep_n_kg),
+        as.numeric(.data$nh3_tot_n_kg)
       ),
-      ext_input_n_kg = .data$manure_ext_n_kg +
-        .data$fix_ext_n_kg +
+      dep_ext = dplyr::if_else(
+        .data$a_ext == 0,
+        0,
+        .data$dep_corr * .data$a_ext / .data$a_tot
+      ),
+      ext_input_n_kg = as.numeric(.data$manure_ext_n_kg) +
+        as.numeric(.data$fix_ext_n_kg) +
         .data$dep_ext,
-      ext_surplus_n_kg = .data$ext_input_n_kg - .data$uptake_ext_n_kg,
+      ext_surplus_n_kg = .data$ext_input_n_kg -
+        as.numeric(.data$uptake_ext_n_kg),
       ext_input_kgn_ha = dplyr::if_else(
         .data$has_ext,
-        .data$ext_input_n_kg / .data$a_gr_ext_ha,
+        .data$ext_input_n_kg / .data$a_ext,
         NA_real_
       ),
       ext_surplus_kgn_ha = dplyr::if_else(
         .data$has_ext,
-        .data$ext_surplus_n_kg / .data$a_gr_ext_ha,
+        .data$ext_surplus_n_kg / .data$a_ext,
         NA_real_
       )
     ) |>
@@ -1491,7 +1671,8 @@ build_critical_n_binding <- function(
       "ext_input_kgn_ha",
       "ext_surplus_kgn_ha"
     ) |>
-    tibble::as_tibble()
+    tibble::as_tibble() |>
+    whep_carry_access(layers)
 }
 
 .critn_budget_columns <- function() {
@@ -1527,18 +1708,25 @@ build_critical_n_binding <- function(
   invisible(layers)
 }
 
-# f_egl must be a share of the cell: a missing or smaller total area would
-# turn the deposition share into NA, Inf or more than the cell receives.
+# f_egl must be a share of the cell: a missing, negative, non-finite or smaller
+# total area would turn the deposition share into NA, NaN, Inf, negative or
+# more than the cell receives.
 .critn_budget_check_area <- function(layers, has_ext) {
-  bad <- has_ext &
-    (is.na(layers$a_tot_ha) | layers$a_tot_ha < layers$a_gr_ext_ha)
+  bad_ext <- !is.na(layers$a_gr_ext_ha) &
+    (!is.finite(layers$a_gr_ext_ha) | layers$a_gr_ext_ha < 0)
+  bad_tot <- !is.na(layers$a_tot_ha) &
+    (!is.finite(layers$a_tot_ha) | layers$a_tot_ha < 0)
+  bad_exceed <- has_ext &
+    (!is.finite(layers$a_tot_ha) | layers$a_tot_ha < layers$a_gr_ext_ha)
+  bad <- bad_ext | bad_tot | bad_exceed
   n_bad <- sum(bad)
-  if (n_bad > 0) {
+  if (n_bad > 0L) {
     ids <- utils::head(layers$cell_id[bad], 5)
     cli::cli_abort(
       c(
         "Extensive grassland exceeds the cell area in {n_bad} cell{?s}.",
-        x = "{.field a_tot_ha} is missing or below {.field a_gr_ext_ha}.",
+        x = "{.field a_tot_ha} or {.field a_gr_ext_ha} is missing, negative,
+             non-finite, or below {.field a_gr_ext_ha}.",
         i = "{cli::qty(length(ids))}Cell{?s}: {.val {ids}}."
       ),
       class = "whep_critn_budget_bad_area"
@@ -1549,9 +1737,10 @@ build_critical_n_binding <- function(
 
 .critn_budget_check_flows <- function(layers, has_ext) {
   core <- c("manure_ext_n_kg", "fix_ext_n_kg", "uptake_ext_n_kg")
-  empty <- has_ext & rowSums(!is.na(as.matrix(layers[core]))) == 0
+  empty <- has_ext &
+    rowSums(!is.na(as.matrix(layers[, core, drop = FALSE]))) == 0
   n_empty <- sum(empty)
-  if (n_empty > 0) {
+  if (n_empty > 0L) {
     cli::cli_abort(
       c(
         "{n_empty} cell{?s} with extensive grassland ha{?s/ve} no manure,
@@ -1565,10 +1754,10 @@ build_critical_n_binding <- function(
   n_na <- vapply(
     flows,
     \(col) sum(has_ext & is.na(layers[[col]])),
-    integer(1)
+    integer(1L)
   )
-  if (any(n_na > 0)) {
-    detail <- paste0(flows[n_na > 0], ": ", n_na[n_na > 0], " cell(s)")
+  if (any(n_na > 0L)) {
+    detail <- paste0(flows[n_na > 0L], ": ", n_na[n_na > 0L], " cell(s)")
     cli::cli_abort(
       c(
         "Missing N flow on cells with extensive grassland.",
@@ -1576,6 +1765,22 @@ build_critical_n_binding <- function(
         i = "An absent flow is a reader defect, not a zero."
       ),
       class = "whep_critn_budget_missing_flow"
+    )
+  }
+  n_inf <- vapply(
+    flows,
+    \(col) sum(has_ext & is.infinite(layers[[col]])),
+    integer(1L)
+  )
+  if (any(n_inf > 0L)) {
+    detail <- paste0(flows[n_inf > 0L], ": ", n_inf[n_inf > 0L], " cell(s)")
+    cli::cli_abort(
+      c(
+        "Non-finite N flow on cells with extensive grassland.",
+        rlang::set_names(detail, rep("x", length(detail))),
+        i = "Extensive grassland N flows must be finite."
+      ),
+      class = "whep_critn_budget_nonfinite_flow"
     )
   }
   invisible(TRUE)
@@ -1586,12 +1791,11 @@ build_critical_n_binding <- function(
 # The archive has none (0 cells for manure, fixation and uptake).
 .critn_budget_check_orphans <- function(layers) {
   no_ext <- !is.na(layers$a_gr_ext_ha) & layers$a_gr_ext_ha == 0
-  core <- as.matrix(
-    layers[c("manure_ext_n_kg", "fix_ext_n_kg", "uptake_ext_n_kg")]
-  )
+  core_cols <- c("manure_ext_n_kg", "fix_ext_n_kg", "uptake_ext_n_kg")
+  core <- as.matrix(layers[, core_cols, drop = FALSE])
   orphan <- no_ext & rowSums(!is.na(core) & core != 0) > 0
   n_orphan <- sum(orphan)
-  if (n_orphan > 0) {
+  if (n_orphan > 0L) {
     ids <- utils::head(layers$cell_id[orphan], 5)
     cli::cli_abort(
       c(

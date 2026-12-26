@@ -84,7 +84,12 @@ build_grassland_land_extension <- function(
   if (isTRUE(example)) {
     return(.example_grassland_extension())
   }
+  .gle_check_data_arg(data)
+  if (grassland_metric == "active_grazing") {
+    .check_usable_grass_yield(usable_grass_yield_dm_t_ha)
+  }
 
+  source_input <- if (source == "luh2") data$primary_prod else data$landuse
   occupation <- switch(
     source,
     luh2 = .grassland_occupation_luh2(
@@ -102,12 +107,11 @@ build_grassland_land_extension <- function(
   if (grassland_metric == "occupation") {
     out <- dplyr::mutate(occupation, method_grassland = "occupation") |>
       .attach_polity_label_meta() |>
-      whep_carry_access(occupation, data$primary_prod, data$landuse)
+      whep_carry_access(occupation, source_input)
     attr(out, "held_years") <- held_years
     return(out)
   }
 
-  .check_usable_grass_yield(usable_grass_yield_dm_t_ha)
   feed_intake <- if (is.null(data$feed_intake)) {
     get_feed_intake(format = "cbs")
   } else {
@@ -119,12 +123,7 @@ build_grassland_land_extension <- function(
     usable_grass_yield_dm_t_ha
   ) |>
     .attach_polity_label_meta() |>
-    whep_carry_access(
-      occupation,
-      feed_intake,
-      data$primary_prod,
-      data$landuse
-    )
+    whep_carry_access(occupation, feed_intake, source_input)
   attr(out, "held_years") <- held_years
   out
 }
@@ -139,9 +138,20 @@ build_grassland_land_extension <- function(
   if (is.null(primary_prod)) {
     primary_prod <- get_primary_production()
   }
+  orig_prod <- primary_prod
   primary_prod <- .ensure_polity_key(primary_prod)
   .check_luh2_grass_unit(primary_prod)
+  .gle_check_required_cols(
+    primary_prod,
+    c("year", "item_cbs_code", "value"),
+    "primary_prod"
+  )
   yr_all <- primary_prod[["year"]]
+  .gle_check_year_col(yr_all, "primary_prod$year")
+  vals_all <- primary_prod[["value"]]
+  if (!is.numeric(vals_all)) {
+    cli::cli_abort("{.field primary_prod$value} must be numeric.")
+  }
   target_years <- if (!is.null(years)) {
     years
   } else {
@@ -150,7 +160,8 @@ build_grassland_land_extension <- function(
   grass_items <- setdiff(.grass_item_cbs(), .fallow_item_cbs())
   units <- primary_prod[["unit"]]
   items <- primary_prod[["item_cbs_code"]]
-  keep <- !is.na(units) &
+  keep <- !is.na(yr_all) &
+    !is.na(units) &
     units == "ha" &
     !is.na(items) &
     items %in% grass_items
@@ -164,6 +175,8 @@ build_grassland_land_extension <- function(
       luh2_horizon_source = character()
     )
   } else {
+    vals_keep <- vals_all[keep]
+    .gle_check_nonneg_finite(vals_keep, "primary_prod$value")
     has_source <- rlang::has_name(primary_prod, "source")
     held_flag <- if (has_source) {
       src <- primary_prod[["source"]][keep]
@@ -175,7 +188,7 @@ build_grassland_land_extension <- function(
       year = as.integer(yr_all[keep]),
       polity_code = as.character(primary_prod[["polity_code"]][keep]),
       item_cbs_code = as.integer(items[keep]),
-      value = primary_prod[["value"]][keep]
+      value = as.numeric(vals_keep)
     )
     if (!any(held_flag)) {
       agg <- dt[,
@@ -185,7 +198,7 @@ build_grassland_land_extension <- function(
       n_out <- nrow(agg)
       occupation <- tibble::new_tibble(
         c(
-          as.list(agg),
+          .subset(agg, seq_along(agg)),
           list(luh2_horizon_source = rep.int("observed", n_out))
         ),
         nrow = n_out
@@ -203,8 +216,8 @@ build_grassland_land_extension <- function(
           year = agg[["year"]],
           polity_code = agg[["polity_code"]],
           item_cbs_code = agg[["item_cbs_code"]],
-          impact_u = agg[["value"]],
-          luh2_horizon_source = ifelse(
+          impact_u = as.numeric(agg[["value"]]),
+          luh2_horizon_source = dplyr::if_else(
             agg[["fep_held"]] > 0L,
             "hold_last",
             "observed"
@@ -221,7 +234,7 @@ build_grassland_land_extension <- function(
     beyond_horizon = beyond_horizon,
     context = "LUH2 grassland (item_cbs_code 3000) in primary production"
   ) |>
-    whep_carry_access(primary_prod)
+    whep_carry_access(orig_prod)
 }
 
 # FAOSTAT "Permanent meadows and pastures" area (item 6655), filtered live from
@@ -244,11 +257,26 @@ build_grassland_land_extension <- function(
   if (is.null(landuse)) {
     landuse <- whep_read_file("faostat-landuse")
   }
+  if (!is.data.frame(landuse)) {
+    cli::cli_abort("{.arg landuse} must be a data frame.")
+  }
   landuse <- .check_landuse_labels(landuse)
+  .gle_check_required_cols(
+    landuse,
+    c("Year", "Area Code", "Value"),
+    "landuse"
+  )
+  .gle_check_year_col(landuse[["Year"]], "landuse$Year")
+  vals_all <- landuse[["Value"]]
+  if (!is.numeric(vals_all)) {
+    cli::cli_abort("{.field landuse$Value} must be numeric.")
+  }
   ic <- landuse[["Item Code"]]
   el <- landuse[["Element"]]
   keep <- !is.na(ic) & ic == 6655 & !is.na(el) & el == "Area"
-  imp <- round(landuse[["Value"]][keep] * 1000, 1)
+  vals_keep <- vals_all[keep]
+  .gle_check_nonneg_finite(vals_keep, "landuse$Value")
+  imp <- round(as.numeric(vals_keep) * 1000, 1)
   pos <- !is.na(imp) & imp > 0
   idx <- which(keep)[pos]
   n_pos <- length(idx)
@@ -303,6 +331,11 @@ build_grassland_land_extension <- function(
 # `polity_code` via the canonical crosswalk, dropping unmapped statistical
 # aggregates while keeping real post-split and small polities unfolded.
 .grassland_faostat_to_polities <- function(occupation) {
+  .gle_check_required_cols(
+    occupation,
+    c("year", "area_code", "item_cbs_code", "impact_u"),
+    "occupation"
+  )
   resolved <- add_polity_code(
     occupation,
     code_column = "area_code",
@@ -311,24 +344,28 @@ build_grassland_land_extension <- function(
   pol <- resolved[["polity_code"]]
   keep <- !is.na(pol)
   if (!any(keep)) {
-    return(tibble::tibble(
-      year = integer(),
-      polity_code = character(),
-      item_cbs_code = integer(),
-      impact_u = numeric()
-    ))
+    return(
+      tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        item_cbs_code = integer(),
+        impact_u = numeric()
+      ) |>
+        whep_carry_access(occupation)
+    )
   }
   dt <- data.table::data.table(
     year = as.integer(resolved[["year"]][keep]),
     polity_code = as.character(pol[keep]),
     item_cbs_code = as.integer(resolved[["item_cbs_code"]][keep]),
-    impact_u = resolved[["impact_u"]][keep]
+    impact_u = as.numeric(resolved[["impact_u"]][keep])
   )
   out <- dt[,
     .(impact_u = sum(impact_u, na.rm = TRUE)),
     by = c("year", "polity_code", "item_cbs_code")
   ]
-  tibble::new_tibble(as.list(out), nrow = nrow(out))
+  tibble::new_tibble(.subset(out, seq_along(out)), nrow = nrow(out)) |>
+    whep_carry_access(occupation)
 }
 
 .fallow_item_cbs <- function() {
@@ -349,15 +386,45 @@ build_grassland_land_extension <- function(
   feed_intake,
   usable_grass_yield_dm_t_ha
 ) {
+  .check_usable_grass_yield(usable_grass_yield_dm_t_ha)
+  orig_occ <- occupation
+  orig_fi <- feed_intake
   occupation <- .ensure_polity_key(occupation)
   feed_intake <- .ensure_polity_key(feed_intake)
+  .gle_check_required_cols(
+    occupation,
+    c("year", "item_cbs_code", "impact_u", "luh2_horizon_source"),
+    "occupation"
+  )
+  .gle_check_required_cols(
+    feed_intake,
+    c("year", "feed_type", "intake_dry_matter"),
+    "feed_intake"
+  )
+  .gle_check_year_col(occupation[["year"]], "occupation$year")
+  .gle_check_year_col(feed_intake[["year"]], "feed_intake$year")
+  .gle_check_nonneg_finite(occupation[["impact_u"]], "occupation$impact_u")
+  fi_vals_all <- feed_intake[["intake_dry_matter"]]
+  if (!is.numeric(fi_vals_all)) {
+    cli::cli_abort("{.field feed_intake$intake_dry_matter} must be numeric.")
+  }
+
   ft <- feed_intake[["feed_type"]]
   keep_fi <- !is.na(ft) & ft == "grass"
   if (any(keep_fi)) {
+    .gle_check_nonneg_finite(
+      fi_vals_all[keep_fi],
+      "feed_intake$intake_dry_matter"
+    )
+  }
+  fi_yr <- feed_intake[["year"]]
+  fi_pol <- feed_intake[["polity_code"]]
+  keep_fi <- keep_fi & !is.na(fi_yr) & !is.na(fi_pol)
+  if (any(keep_fi)) {
     fi_dt <- data.table::data.table(
-      year = as.integer(feed_intake[["year"]][keep_fi]),
-      polity_code = as.character(feed_intake[["polity_code"]][keep_fi]),
-      value = feed_intake[["intake_dry_matter"]][keep_fi]
+      year = as.integer(fi_yr[keep_fi]),
+      polity_code = as.character(fi_pol[keep_fi]),
+      value = as.numeric(fi_vals_all[keep_fi])
     )
     intake <- fi_dt[,
       .(value = sum(value, na.rm = TRUE)),
@@ -374,14 +441,14 @@ build_grassland_land_extension <- function(
   n_occ <- nrow(occupation)
   yr <- as.integer(occupation[["year"]])
   pol <- as.character(occupation[["polity_code"]])
-  imp_raw <- occupation[["impact_u"]]
+  imp_raw <- as.numeric(occupation[["impact_u"]])
   if (n_occ > 0L) {
     occ_keys <- tibble::new_tibble(
       list(year = yr, polity_code = pol),
       nrow = n_occ
     )
     gid <- vctrs::vec_group_id(occ_keys)
-    imp_no_na <- data.table::fcoalesce(as.numeric(imp_raw), 0)
+    imp_no_na <- data.table::fcoalesce(imp_raw, 0)
     tot_by_g <- as.numeric(rowsum.default(imp_no_na, gid, reorder = FALSE))
     occ_total <- tot_by_g[gid]
     in_idx <- if (nrow(intake) > 0L) {
@@ -395,6 +462,7 @@ build_grassland_land_extension <- function(
     } else {
       rep.int(NA_integer_, n_occ)
     }
+    in_idx[is.na(yr) | is.na(pol)] <- NA_integer_
     intake_vec <- intake[["value"]][in_idx]
   } else {
     occ_total <- numeric()
@@ -429,33 +497,125 @@ build_grassland_land_extension <- function(
     intake_clean / usable_grass_yield_dm_t_ha,
     na.rm = TRUE
   )
-  impact_u <- ifelse(occ_total > 0, imp_raw * capped_total / occ_total, 0)
+  raw_scaled <- imp_raw * capped_total / occ_total
+  overflow <- occ_total > 0 & !is.finite(raw_scaled) & is.finite(imp_raw)
+  if (any(overflow)) {
+    raw_scaled[overflow] <- imp_raw[overflow] *
+      (capped_total[overflow] / occ_total[overflow])
+  }
+  impact_u <- dplyr::if_else(occ_total > 0, raw_scaled, 0)
 
   tibble::new_tibble(
     list(
       year = yr,
       polity_code = pol,
-      item_cbs_code = occupation[["item_cbs_code"]],
+      item_cbs_code = as.integer(occupation[["item_cbs_code"]]),
       impact_u = impact_u,
       method_grassland = rep.int("active_grazing", n_occ),
-      luh2_horizon_source = occupation[["luh2_horizon_source"]]
+      luh2_horizon_source = as.character(occupation[["luh2_horizon_source"]])
     ),
     nrow = n_occ
   ) |>
-    whep_carry_access(occupation, feed_intake)
+    whep_carry_access(orig_occ, orig_fi)
 }
 
 .check_usable_grass_yield <- function(usable_grass_yield_dm_t_ha) {
   if (
     !is.numeric(usable_grass_yield_dm_t_ha) ||
       length(usable_grass_yield_dm_t_ha) != 1L ||
-      is.na(usable_grass_yield_dm_t_ha) ||
+      !is.finite(usable_grass_yield_dm_t_ha) ||
       usable_grass_yield_dm_t_ha <= 0
   ) {
     cli::cli_abort(
-      "{.arg usable_grass_yield_dm_t_ha} must be one positive number."
+      "{.arg usable_grass_yield_dm_t_ha} must be one finite positive number."
     )
   }
+}
+
+.gle_check_data_arg <- function(data) {
+  if (!is.list(data) || is.data.frame(data)) {
+    cli::cli_abort("{.arg data} must be a named list of input tables.")
+  }
+  if (length(data) > 0L) {
+    nms <- names(data)
+    if (is.null(nms) || anyNA(nms) || any(!nzchar(nms))) {
+      cli::cli_abort("All entries in {.arg data} must be named.")
+    }
+  }
+  invisible(data)
+}
+
+.gle_check_required_cols <- function(df, cols, arg_name) {
+  if (!is.data.frame(df)) {
+    cli::cli_abort("{.arg {arg_name}} must be a data frame.")
+  }
+  missing_cols <- cols[!rlang::has_name(df, cols)]
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(
+      "{.arg {arg_name}} is missing required {cli::qty(length(missing_cols))}column{?s}: {.field {missing_cols}}."
+    )
+  }
+  invisible(df)
+}
+
+.gle_check_year_col <- function(x, label) {
+  if (!is.numeric(x)) {
+    cli::cli_abort("{.field {label}} must be numeric.")
+  }
+  if (any(is.nan(x))) {
+    cli::cli_abort("{.field {label}} must not contain {.val NaN}.")
+  }
+  non_na <- x[!is.na(x)]
+  if (
+    any(!is.finite(non_na)) ||
+      any(non_na != trunc(non_na)) ||
+      any(abs(non_na) > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "{.field {label}} must contain only finite whole-number years."
+    )
+  }
+  invisible(x)
+}
+
+.gle_check_nonneg_finite <- function(x, label) {
+  if (!is.numeric(x)) {
+    cli::cli_abort("{.field {label}} must be numeric.")
+  }
+  if (any(is.nan(x)) || any(is.infinite(x))) {
+    cli::cli_abort(
+      "{.field {label}} must not contain non-finite values."
+    )
+  }
+  if (any(x < 0, na.rm = TRUE)) {
+    cli::cli_abort("{.field {label}} must not contain negative values.")
+  }
+  invisible(x)
+}
+
+.gle_check_horizon_years <- function(years) {
+  if (
+    !is.numeric(years) ||
+      anyNA(years) ||
+      any(!is.finite(years)) ||
+      any(years != trunc(years)) ||
+      any(abs(years) > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "{.arg years} must be a finite integer numeric vector with no {.val NA}."
+    )
+  }
+  sort(unique(as.integer(years)))
+}
+
+.gle_as_clean_tibble <- function(df) {
+  if (data.table::is.data.table(df)) {
+    return(
+      tibble::new_tibble(.subset(df, seq_along(df)), nrow = nrow(df)) |>
+        whep_carry_access(df)
+    )
+  }
+  df
 }
 
 # Shared horizon planner for the national `luh2-areas` pin and grassland
@@ -468,6 +628,7 @@ build_grassland_land_extension <- function(
   context = "luh2-areas"
 ) {
   beyond_horizon <- rlang::arg_match(beyond_horizon)
+  .gle_check_year_col(avail_years, "avail_years")
   avail_years <- sort(unique(as.integer(avail_years[!is.na(avail_years)])))
   if (is.null(req_years)) {
     return(list(
@@ -481,10 +642,7 @@ build_grassland_land_extension <- function(
       }
     ))
   }
-  if (!is.numeric(req_years) || anyNA(req_years)) {
-    cli::cli_abort("{.arg years} must be a numeric vector with no {.val NA}.")
-  }
-  req_years <- sort(unique(as.integer(req_years)))
+  req_years <- .gle_check_horizon_years(req_years)
   if (length(req_years) == 0L) {
     return(list(
       req_years = integer(0L),
@@ -603,14 +761,15 @@ build_grassland_land_extension <- function(
   beyond_horizon,
   context
 ) {
-  avail_years <- sort(unique(as.integer(occupation$year)))
+  orig_occ <- occupation
+  out <- .gle_as_clean_tibble(occupation)
+  avail_years <- sort(unique(as.integer(out$year)))
   plan <- .luh2_areas_plan_horizon(
     req_years = target_years,
     avail_years = avail_years,
     beyond_horizon = beyond_horizon,
     context = context
   )
-  out <- occupation
   if (length(plan$held_years) > 0L) {
     last_slice <- dplyr::filter(out, .data$year == plan$last_year)
     held_rows <- purrr::map(plan$held_years, \(yr) {
@@ -625,9 +784,10 @@ build_grassland_land_extension <- function(
   if (isTRUE(filter_years)) {
     out <- dplyr::filter(out, .data$year %in% plan$req_years)
   }
-  prior_held <- sort(unique(as.integer(
-    out$year[out$luh2_horizon_source == "hold_last"]
-  )))
+  out <- whep_carry_access(out, orig_occ)
+  is_held <- !is.na(out$luh2_horizon_source) &
+    out$luh2_horizon_source == "hold_last"
+  prior_held <- sort(unique(as.integer(out$year[is_held])))
   attr(out, "held_years") <- sort(unique(as.integer(c(
     prior_held,
     plan$held_years
@@ -643,22 +803,45 @@ build_grassland_land_extension <- function(
     beyond_horizon,
     c("warn", "error", "hold_last")
   )
-  dt <- data.table::as.data.table(dt)
+  .gle_check_required_cols(dt, "Year", "dt")
+  orig_dt <- dt
+  .gle_check_year_col(dt[["Year"]], "dt$Year")
+  dt <- if (data.table::is.data.table(dt)) {
+    data.table::copy(dt)
+  } else {
+    data.table::as.data.table(dt)
+  }
   if (is.null(years)) {
-    return(list(dt = dt, held_years = integer(0L)))
+    return(list(
+      dt = whep_carry_access(dt, orig_dt),
+      held_years = integer(0L)
+    ))
   }
-  if (!is.numeric(years) || anyNA(years)) {
-    cli::cli_abort("{.arg years} must be a numeric vector with no {.val NA}.")
-  }
-  req_years <- sort(unique(as.integer(years)))
+  req_years <- .gle_check_horizon_years(years)
   if (length(req_years) == 0L) {
-    return(list(dt = dt, held_years = integer(0L)))
+    return(list(
+      dt = whep_carry_access(dt[0L], orig_dt),
+      held_years = integer(0L)
+    ))
   }
   present_years <- unique(as.integer(dt[["Year"]]))
   if (all(req_years %in% present_years)) {
-    return(list(dt = dt, held_years = integer(0L)))
+    return(list(
+      dt = whep_carry_access(dt, orig_dt),
+      held_years = integer(0L)
+    ))
   }
-  full_dt <- data.table::as.data.table(read_all())
+  if (!is.function(read_all)) {
+    cli::cli_abort("{.arg read_all} must be a function.")
+  }
+  orig_full <- read_all()
+  .gle_check_required_cols(orig_full, "Year", "read_all()")
+  .gle_check_year_col(orig_full[["Year"]], "luh2-areas$Year")
+  full_dt <- if (data.table::is.data.table(orig_full)) {
+    data.table::copy(orig_full)
+  } else {
+    data.table::as.data.table(orig_full)
+  }
   avail_years <- sort(unique(as.integer(full_dt[["Year"]])))
   plan <- .luh2_areas_plan_horizon(
     req_years = req_years,
@@ -667,9 +850,13 @@ build_grassland_land_extension <- function(
     context = "luh2-areas"
   )
   if (length(plan$held_years) == 0L) {
-    return(list(dt = dt, held_years = integer(0L)))
+    return(list(
+      dt = whep_carry_access(dt, orig_dt, orig_full),
+      held_years = integer(0L)
+    ))
   }
-  last_slice <- full_dt[as.integer(full_dt[["Year"]]) == plan$last_year]
+  yr_full <- as.integer(full_dt[["Year"]])
+  last_slice <- full_dt[!is.na(yr_full) & yr_full == plan$last_year]
   yr_is_int <- is.integer(last_slice[["Year"]])
   held_list <- lapply(plan$held_years, \(yr) {
     slice <- data.table::copy(last_slice)
@@ -678,5 +865,8 @@ build_grassland_land_extension <- function(
     slice
   })
   out <- data.table::rbindlist(c(list(dt), held_list), use.names = TRUE)
-  list(dt = out, held_years = plan$held_years)
+  list(
+    dt = whep_carry_access(out, orig_dt, orig_full),
+    held_years = plan$held_years
+  )
 }

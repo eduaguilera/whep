@@ -1307,3 +1307,198 @@ testthat::test_that(".nmf aggregation and key-match helpers handle empty, unique
   )
   testthat::expect_equal(s3_dup$sum, c(5, 4))
 })
+
+testthat::test_that(".n_inputs_manure_faostat preserves restricted provenance when only pasture surface is restricted", {
+  d <- .nmf_grid_data()
+  d$livestock_spatial$gridded_pasture <- whep::whep_carry_access(
+    d$livestock_spatial$gridded_pasture,
+    tibble::tibble(data_access = "restricted")
+  )
+  out <- .nmf_quiet(whep:::.n_inputs_manure_faostat(d))
+  testthat::expect_s3_class(out, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+
+  # Legacy .geo_key == "area_code" path must preserve restricted provenance too
+  d_leg <- d
+  d_leg$.geo_key <- "area_code"
+  out_leg <- .nmf_quiet(whep:::.n_inputs_manure_faostat(d_leg))
+  testthat::expect_s3_class(out_leg, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_leg), "restricted")
+  testthat::expect_false(anyNA(out_leg$area_code))
+})
+
+testthat::test_that(".ni_check_pasture_leaves rejects missing leaves for All Animals and tolerates NA item_code", {
+  # All Animals alone with zero leaves must abort, not silently drop 10 t N
+  only_tot <- tibble::tribble(
+    ~year, ~polity_code,    ~item_code, ~item,         ~n_t,
+    2010L, "AUS-1901-2025", 1755L,      "All Animals", 10
+  )
+  testthat::expect_error(
+    whep:::.ni_check_pasture_leaves(only_tot),
+    class = "whep_manure_faostat_leaves"
+  )
+
+  # Positive All Animals without leaves alongside another polity with valid leaves
+  mixed_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_code, ~item,           ~n_t,
+    2010L, "AUS-1901-2025", 960L,       "Cattle, dairy", 4,
+    2010L, "AUS-1901-2025", 1755L,      "All Animals",   4,
+    2010L, "ESP-1800-2025", 1755L,      "All Animals",   10
+  )
+  testthat::expect_error(
+    whep:::.ni_check_pasture_leaves(mixed_pol),
+    class = "whep_manure_faostat_leaves"
+  )
+
+  # Zero All Animals with zero leaves is consistent and returns 0 rows
+  zero_tot <- tibble::tribble(
+    ~year, ~polity_code,    ~item_code, ~item,         ~n_t,
+    2010L, "AUS-1901-2025", 1755L,      "All Animals", 0
+  )
+  testthat::expect_identical(
+    nrow(whep:::.ni_check_pasture_leaves(zero_tot)),
+    0L
+  )
+
+  # NA item_code does not crash with missing value where TRUE/FALSE needed
+  na_ic <- tibble::tribble(
+    ~year, ~polity_code,    ~item_code,  ~item,     ~n_t,
+    2010L, "AUS-1901-2025", NA_integer_, "Mystery", 4
+  )
+  out_na <- whep:::.ni_check_pasture_leaves(na_ic)
+  testthat::expect_identical(nrow(out_na), 1L)
+  testthat::expect_equal(out_na$n_t, 4)
+})
+
+testthat::test_that("conflicting species_proxy or mapping entries abort instead of doubling pasture N", {
+  conflict_proxy <- tibble::tribble(
+    ~species_group, ~spatial_proxy,
+    "cattle_dairy", "pasture",
+    "cattle_dairy", "cropland"
+  )
+  testthat::expect_error(
+    whep:::.ni_livestock_mapping(list(
+      livestock_spatial = list(species_proxy = conflict_proxy)
+    )),
+    class = "whep_manure_faostat_proxy"
+  )
+
+  sp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_code, ~item,           ~n_t,
+    2010L, "AUS-1901-2025", 960L,       "Cattle, dairy", 3
+  )
+  bad_mapping <- tibble::tribble(
+    ~item_code, ~species_group, ~spatial_proxy,
+    960L,       "cattle_dairy", "pasture",
+    960L,       "cattle_dairy", "cropland"
+  )
+  testthat::expect_error(
+    whep:::.ni_pasture_species_groups(sp, bad_mapping),
+    class = "whep_manure_faostat_proxy"
+  )
+
+  # Identical duplicate rows in mapping deduplicate cleanly without doubling N
+  dup_same_mapping <- tibble::tribble(
+    ~item_code, ~species_group, ~spatial_proxy,
+    960L,       "cattle_dairy", "pasture",
+    960L,       "cattle_dairy", "pasture"
+  )
+  out_same <- whep:::.ni_pasture_species_groups(sp, dup_same_mapping)
+  testthat::expect_equal(out_same$pasture_n_t, 3)
+})
+
+testthat::test_that(".ni_warn_pasture_unplaced names affected polities on partial mass loss", {
+  species <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~pasture_n_t,
+    2010L, "AUS-1901-2025", "cattle",       100
+  )
+  gridded <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~species_group, ~pasture_n_t,
+    0.25, 50.25, "AUS-1901-2025", 2010L, "cattle",       60
+  )
+  w <- testthat::expect_warning(
+    whep:::.ni_warn_pasture_unplaced(species, gridded),
+    class = "whep_manure_faostat_unplaced"
+  )
+  msg <- cli::ansi_strip(paste(
+    rlang::cnd_message(w, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg, "40 t of 100 t", fixed = TRUE)
+  testthat::expect_match(msg, "AUS-1901-2025", fixed = TRUE)
+
+  # Combined partial shortfall + completely unplaced polity names both
+  sp_both <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~pasture_n_t,
+    2010L, "AUS-1901-2025", "cattle",       100,
+    2010L, "ESP-1800-2025", "sheep",        20
+  )
+  w_both <- testthat::expect_warning(
+    whep:::.ni_warn_pasture_unplaced(sp_both, gridded),
+    class = "whep_manure_faostat_unplaced"
+  )
+  msg_both <- cli::ansi_strip(paste(
+    rlang::cnd_message(w_both, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_both, "60 t of 120 t", fixed = TRUE)
+  testthat::expect_match(msg_both, "AUS-1901-2025", fixed = TRUE)
+  testthat::expect_match(msg_both, "ESP-1800-2025", fixed = TRUE)
+
+  # Multi-cell exact reconciliation stays quiet
+  gr_ok <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~species_group, ~pasture_n_t,
+    0.25, 50.25, "AUS-1901-2025", 2010L, "cattle",       60,
+    0.75, 50.25, "AUS-1901-2025", 2010L, "cattle",       40
+  )
+  testthat::expect_no_warning(whep:::.ni_warn_pasture_unplaced(species, gr_ok))
+})
+
+testthat::test_that(".ni_faostat_raw_polity_map and legacy .geo_key handle manure without Area Code", {
+  manure_pol <- .nmf_manure_pin() |>
+    dplyr::filter(.data[["Area Code"]] == 10L) |>
+    dplyr::mutate(polity_code = "AUS-1901-2025") |>
+    dplyr::select(-"Area Code")
+
+  mp_pol <- whep:::.ni_faostat_raw_polity_map(manure_pol)
+  testthat::expect_identical(nrow(mp_pol), 1L)
+  testthat::expect_identical(mp_pol$polity_code, "AUS-1901-2025")
+  testthat::expect_identical(mp_pol$area_code, 10L)
+
+  manure_lc <- .nmf_manure_pin() |>
+    dplyr::filter(.data[["Area Code"]] == 10L) |>
+    dplyr::rename(area_code = "Area Code", year = "Year")
+  mp_lc <- whep:::.ni_faostat_raw_polity_map(manure_lc)
+  testthat::expect_identical(mp_lc$area_code, 10L)
+
+  # End-to-end .n_inputs_manure_faostat with .geo_key = "area_code" and polity_code manure
+  d_pol <- .nmf_polity_data()
+  d_pol$manure <- manure_pol
+  d_pol$.geo_key <- "area_code"
+  out_pol <- .nmf_quiet(whep:::.n_inputs_manure_faostat(d_pol))
+  testthat::expect_true("area_code" %in% names(out_pol))
+  testthat::expect_false(anyNA(out_pol$area_code))
+  testthat::expect_true(all(out_pol$area_code == 10L))
+
+  # Unmappable polity_code under .geo_key = "area_code" aborts loudly rather than yielding NA
+  d_unmap <- list(
+    livestock_intake = .nmf_intake(NA_character_) |>
+      dplyr::mutate(territory = "ZZZ-2000-2025"),
+    gridded = .nmf_gridded(NA_character_) |>
+      purrr::modify_at(
+        "crops",
+        \(df) dplyr::mutate(df, territory = "ZZZ-2000-2025")
+      ),
+    methods = list(allocation = list(cap_method = "potential_uptake")),
+    primary_prod = .nmf_primary_prod() |>
+      dplyr::mutate(polity_code = "ZZZ-2000-2025") |>
+      dplyr::select(-"area_code"),
+    manure = manure_pol |> dplyr::mutate(polity_code = "ZZZ-2000-2025"),
+    manure_method = "faostat",
+    .geo_key = "area_code"
+  )
+  testthat::expect_error(
+    .nmf_quiet(whep:::.n_inputs_manure_faostat(d_unmap)),
+    class = "whep_manure_faostat_geo_map"
+  )
+})

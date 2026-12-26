@@ -3537,3 +3537,1485 @@ testthat::test_that("loss functions preserve restricted-access provenance", {
   gnm_out <- whep::calculate_n_leaching(mark(.gnm_rows()), method = "image_gnm")
   testthat::expect_identical(whep::whep_data_access(gnm_out), "restricted")
 })
+
+# Offline invariants, bounds, scaling, idempotency, and edge cases -------------
+
+testthat::test_that("all loss example fixtures run offline without remote reads", {
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) {
+      cli::cli_abort("Unexpected remote read during example = TRUE.")
+    },
+    .package = "whep"
+  )
+
+  for (fn in list(
+    whep::calculate_nh3,
+    whep::calculate_soil_n2o,
+    whep::calculate_n_leaching,
+    whep::calculate_indirect_n2o_nh3
+  )) {
+    ex <- fn(example = TRUE)
+    testthat::expect_s3_class(ex, "tbl_df")
+    testthat::expect_gt(nrow(ex), 0L)
+    testthat::expect_null(attr(ex, ".internal.selfref", exact = TRUE))
+  }
+})
+
+testthat::test_that("zero-row and zero-N inputs work cleanly across all loss functions and methods", {
+  empty_nh3 <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    year = integer(),
+    n_input_t = double(),
+    fert_type = character(),
+    manner_fertiliser = character(),
+    soil_ph = double(),
+    rate_kg_ha = double(),
+    rainfall_mm = double(),
+    irrigated = logical(),
+    temp_c = double(),
+    temp_c_annual_mean = double(),
+    windspeed_ms = double(),
+    technique = character(),
+    system = character(),
+    incorporation_delay_h = double(),
+    species = character()
+  )
+  for (m in c("ipcc", "manner", "manner_default")) {
+    out <- whep::calculate_nh3(empty_nh3, method = m)
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_identical(nrow(out), 0L)
+    testthat::expect_type(out$nh3_n_t, "double")
+    testthat::expect_type(out$method_nh3, "character")
+  }
+  out_lpjml_0 <- whep::calculate_nh3(
+    dplyr::select(empty_nh3, -"windspeed_ms"),
+    method = "manner",
+    wind_source = "lpjml"
+  )
+  testthat::expect_identical(nrow(out_lpjml_0), 0L)
+  testthat::expect_true(all(
+    c("nh3_n_t", "method_nh3", "windspeed_ms", "method_windspeed") %in%
+      names(out_lpjml_0)
+  ))
+
+  empty_n2o <- tibble::tibble(
+    n_input_t = double(),
+    fert_type = character(),
+    item_cbs_code = integer(),
+    moisture_regime = character(),
+    climate = character(),
+    irrig_type = character(),
+    water_regime = character(),
+    excreta_cpp_share = double(),
+    nh3_n_t = double()
+  )
+  for (m in c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")) {
+    out <- whep::calculate_soil_n2o(empty_n2o, method = m)
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_identical(nrow(out), 0L)
+    testthat::expect_type(out$n2o_direct_n_t, "double")
+    testthat::expect_type(out$method_soil_n2o, "character")
+  }
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    out <- whep::calculate_indirect_n2o_nh3(empty_n2o, method = m)
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_identical(nrow(out), 0L)
+    testthat::expect_type(out$n2o_indirect_nh3_n_t, "double")
+    testthat::expect_type(out$method_n2o_indirect_nh3, "character")
+  }
+
+  empty_leach <- tibble::tibble(
+    cell = character(),
+    year = integer(),
+    n_surplus_t = double(),
+    n_input_for_n2o_t = double(),
+    n_input_std_t = double(),
+    nh3_n_t = double(),
+    area_ha = double(),
+    runoff_mm = double(),
+    surface_runoff_fraction = double(),
+    slope_m_per_km = double(),
+    land_use = character(),
+    temp_c_annual_mean = double(),
+    soil_field_capacity = double(),
+    soil_wilting_point = double(),
+    soil_texture_class = character(),
+    soil_drainage_class = character(),
+    soil_organic_carbon_pct = double(),
+    fert_type = character(),
+    moisture_regime = character(),
+    water_regime = character(),
+    climate = character(),
+    irrig_cat = character(),
+    cn_input = double(),
+    tillage = character(),
+    som_share = double(),
+    root_depth_cm = double(),
+    soil_porosity = double()
+  )
+  for (m in c(
+    "meisinger_drainage",
+    "ipcc_fracleach",
+    "fracleach_surplus",
+    "image_gnm"
+  )) {
+    out <- whep::calculate_n_leaching(
+      empty_leach,
+      drainage_mm = double(),
+      method = m
+    )
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_identical(nrow(out), 0L)
+    testthat::expect_type(out$no3_n_t, "double")
+    testthat::expect_type(out$denitrification_n_t, "double")
+    testthat::expect_type(out$retained_profile_n_t, "double")
+    testthat::expect_type(out$n2o_indirect_no3_n_t, "double")
+    testthat::expect_type(out$method_leaching, "character")
+  }
+  for (tr in c("swat_mixing", "swat_uniform", "burns", "unlimited")) {
+    out_tr <- whep::calculate_n_leaching(
+      empty_leach,
+      drainage_mm = 600,
+      method = "meisinger_drainage",
+      transport = tr,
+      carry_over_by = "cell"
+    )
+    testthat::expect_identical(nrow(out_tr), 0L)
+  }
+
+  # Zero-N single-row inputs produce exact zero losses everywhere.
+  z_nh3 <- tibble::tibble(
+    n_input_t = 0,
+    fert_type = "Liquid",
+    manner_fertiliser = "cattle_slurry",
+    rainfall_mm = 20,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = 24,
+    species = "Cattle"
+  )
+  for (m in c("ipcc", "manner", "manner_default")) {
+    testthat::expect_identical(
+      whep::calculate_nh3(z_nh3, method = m)$nh3_n_t,
+      0
+    )
+  }
+  z_n2o <- tibble::tibble(
+    n_input_t = 0,
+    nh3_n_t = 0,
+    fert_type = "Solid",
+    item_cbs_code = 2511L,
+    moisture_regime = "wet",
+    climate = "MED",
+    irrig_type = "Drip"
+  )
+  for (m in c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")) {
+    testthat::expect_identical(
+      whep::calculate_soil_n2o(z_n2o, method = m)$n2o_direct_n_t,
+      0
+    )
+  }
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    testthat::expect_identical(
+      whep::calculate_indirect_n2o_nh3(z_n2o, method = m)$n2o_indirect_nh3_n_t,
+      0
+    )
+  }
+  z_ms <- .leach_rows(1L, n_surplus_t = 0)
+  o_zms <- whep::calculate_n_leaching(z_ms, drainage_mm = 600)
+  testthat::expect_identical(o_zms$no3_n_t, 0)
+  testthat::expect_identical(o_zms$denitrification_n_t, 0)
+  testthat::expect_identical(o_zms$retained_profile_n_t, 0)
+  testthat::expect_identical(o_zms$n2o_indirect_no3_n_t, 0)
+
+  z_fl <- tibble::tibble(
+    n_surplus_t = 0,
+    n_input_for_n2o_t = 0,
+    moisture_regime = "wet"
+  )
+  for (m in c("ipcc_fracleach", "fracleach_surplus")) {
+    o_zfl <- whep::calculate_n_leaching(z_fl, method = m)
+    testthat::expect_identical(o_zfl$no3_n_t, 0)
+    testthat::expect_identical(o_zfl$denitrification_n_t, 0)
+    testthat::expect_identical(o_zfl$retained_profile_n_t, 0)
+    testthat::expect_identical(o_zfl$n2o_indirect_no3_n_t, 0)
+  }
+  z_gnm <- .gnm_rows(
+    1L,
+    n_surplus_t = 0,
+    n_input_std_t = 0,
+    nh3_n_t = 0,
+    surface_runoff_fraction = 0.5
+  )
+  o_zgnm <- whep::calculate_n_leaching(z_gnm, method = "image_gnm")
+  testthat::expect_identical(o_zgnm$surface_runoff_n_t, 0)
+  testthat::expect_identical(o_zgnm$no3_n_t, 0)
+  testthat::expect_identical(o_zgnm$denitrification_n_t, 0)
+  testthat::expect_identical(o_zgnm$retained_profile_n_t, 0)
+  testthat::expect_identical(o_zgnm$n2o_indirect_no3_n_t, 0)
+})
+
+testthat::test_that("all loss pathways respect non-negativity, physical upper bounds, and cascade closure", {
+  # NH3 bounds across synthetic + organic MANNER parameter sweep (0 <= nh3 <= n_input_t)
+  synth_grid <- tidyr::expand_grid(
+    manner_fertiliser = c("Urea", "AN", "CAN", "AS"),
+    soil_ph = c(5.5, 8.2),
+    rate_kg_ha = c(30, 200),
+    rainfall_mm = c(0, 120),
+    irrigated = c(FALSE, TRUE),
+    temp_c = c(5, 35)
+  ) |>
+    dplyr::mutate(
+      n_input_t = 100,
+      fert_type = "Synthetic",
+      temp_c_annual_mean = 14
+    )
+  out_ms <- whep::calculate_nh3(synth_grid, method = "manner")
+  testthat::expect_true(all(is.finite(out_ms$nh3_n_t)))
+  testthat::expect_true(all(out_ms$nh3_n_t >= 0))
+  testthat::expect_true(all(out_ms$nh3_n_t <= out_ms$n_input_t))
+
+  org_grid <- tidyr::expand_grid(
+    manner_fertiliser = c(
+      "cattle_slurry",
+      "pig_slurry",
+      "FYM",
+      "poultry_manure",
+      "urban"
+    ),
+    rainfall_mm = c(0, 120),
+    windspeed_ms = c(0.5, 10),
+    system = c("Arable", "Grassland"),
+    temp_c = c(2, 35)
+  ) |>
+    dplyr::mutate(
+      n_input_t = 100,
+      fert_type = "Solid",
+      irrigated = FALSE,
+      technique = "Broadcast",
+      incorporation_delay_h = Inf,
+      species = NA_character_
+    )
+  for (m in c("manner", "manner_default")) {
+    out_mo <- whep::calculate_nh3(org_grid, method = m)
+    testthat::expect_true(all(is.finite(out_mo$nh3_n_t)))
+    testthat::expect_true(all(out_mo$nh3_n_t >= 0))
+    testthat::expect_true(all(out_mo$nh3_n_t <= out_mo$n_input_t))
+  }
+
+  # Full end-to-end cascade mass closure on a single-year zero-pool budget:
+  # all gaseous, leached, retained, and crop-uptake sinks sum to n_input_t.
+  budget <- tibble::tribble(
+    ~n_input_t, ~crop_uptake_t, ~fert_type,  ~item_cbs_code, ~moisture_regime,
+    ~water_regime, ~climate, ~irrig_type, ~irrig_cat,  ~land_use,  ~cn_input,
+    ~tillage,        ~som_share, ~root_depth_cm, ~soil_porosity,
+    ~soil_field_capacity, ~excreta_cpp_share,
+    120,        55,             "Synthetic", 2511L,          "wet",
+    "rainfed",     "ATL",    "Tier_1",    "Rainfed",   "Cropland", 12,
+    "Tillage",       0.03,       100,            0.45,
+    0.30,                 NA_real_,
+    90,         40,             "Solid",     2511L,          "dry",
+    "irrigated",   "MED",    "Drip",      "Irrigated", "Cropland", 22,
+    "Not_specified", 0.06,       80,             0.42,
+    0.28,                 NA_real_,
+    60,         20,             "Excreta",   3000L,          "dry",
+    "rainfed",     "MED",    "Rainfed",   "Rainfed",   "Other",    18,
+    "Not_specified", 0.03,       60,             0.40,
+    0.26,                 0.7
+  )
+  casc <- budget |>
+    whep::calculate_nh3(method = "ipcc") |>
+    whep::calculate_soil_n2o(method = "ipcc2019") |>
+    whep::calculate_indirect_n2o_nh3(method = "ipcc2019") |>
+    dplyr::mutate(
+      n_input_for_n2o_t = .data$n_input_t,
+      n_surplus_t = .data$n_input_t -
+        .data$nh3_n_t -
+        .data$n2o_direct_n_t -
+        .data$crop_uptake_t
+    )
+  testthat::expect_true(all(casc$n_surplus_t > 0))
+  testthat::expect_true(all(
+    casc$n2o_direct_n_t >= 0 & casc$n2o_direct_n_t < 0.05 * casc$n_input_t
+  ))
+  testthat::expect_true(all(
+    casc$n2o_indirect_nh3_n_t >= 0 & casc$n2o_indirect_nh3_n_t <= casc$nh3_n_t
+  ))
+
+  for (tr in c("swat_mixing", "swat_uniform", "burns", "unlimited")) {
+    leached <- whep::calculate_n_leaching(
+      casc,
+      drainage_mm = c(400, 150, 0),
+      method = "meisinger_drainage",
+      transport = tr,
+      initial_pool = "zero"
+    )
+    .expect_leaching_closes(leached)
+    total_accounted <- leached$crop_uptake_t +
+      leached$nh3_n_t +
+      leached$n2o_direct_n_t +
+      leached$no3_n_t +
+      leached$denitrification_n_t +
+      leached$retained_profile_n_t
+    testthat::expect_equal(
+      total_accounted,
+      leached$n_input_t,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      leached$n2o_indirect_no3_n_t,
+      leached$no3_n_t * 0.011,
+      tolerance = 1e-12
+    )
+  }
+
+  for (m in c("ipcc_fracleach", "fracleach_surplus")) {
+    leached <- whep::calculate_n_leaching(casc, method = m)
+    testthat::expect_true(all(leached$no3_n_t >= 0))
+    testthat::expect_true(all(leached$denitrification_n_t >= 0))
+    testthat::expect_true(all(leached$retained_profile_n_t >= 0))
+    testthat::expect_true(all(leached$no3_n_t <= leached$n_surplus_t + 1e-12))
+    testthat::expect_equal(
+      leached$no3_n_t +
+        leached$denitrification_n_t +
+        leached$retained_profile_n_t,
+      leached$n_surplus_t,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      leached$n2o_indirect_no3_n_t,
+      leached$no3_n_t * 0.011,
+      tolerance = 1e-12
+    )
+  }
+})
+
+testthat::test_that("all loss functions are homogeneous of degree 1 in nitrogen inputs", {
+  k <- 3.7
+
+  # NH3 (all 3 methods)
+  x_nh3 <- tibble::tibble(
+    n_input_t = c(40, 80),
+    fert_type = c("Liquid", "Solid"),
+    manner_fertiliser = c("cattle_slurry", "FYM"),
+    rainfall_mm = c(10, 45),
+    irrigated = c(FALSE, TRUE),
+    windspeed_ms = c(2.5, 4.5),
+    technique = c("Broadcast", "Broadcast"),
+    system = c("Arable", "Grassland"),
+    temp_c = c(14, 18),
+    incorporation_delay_h = c(12, Inf),
+    species = c("Cattle", "Cattle")
+  )
+  for (m in c("ipcc", "manner", "manner_default")) {
+    o1 <- whep::calculate_nh3(x_nh3, method = m)
+    o2 <- whep::calculate_nh3(
+      dplyr::mutate(x_nh3, n_input_t = .data$n_input_t * k),
+      method = m
+    )
+    testthat::expect_equal(o2$nh3_n_t, o1$nh3_n_t * k, tolerance = 1e-12)
+  }
+
+  # Direct and indirect N2O (all methods)
+  x_n2o <- tibble::tribble(
+    ~n_input_t, ~nh3_n_t, ~fert_type,  ~item_cbs_code, ~moisture_regime,
+    ~climate, ~irrig_type, ~excreta_cpp_share,
+    50,         5.5,      "Synthetic", 2511L,          "wet",
+    "ATL",    "Tier_1",    NA_real_,
+    75,         15.75,    "Excreta",   3000L,          "dry",
+    "MED",    "Drip",      0.6
+  )
+  for (m in c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")) {
+    o1 <- whep::calculate_soil_n2o(x_n2o, method = m)
+    o2 <- whep::calculate_soil_n2o(
+      dplyr::mutate(x_n2o, n_input_t = .data$n_input_t * k),
+      method = m
+    )
+    testthat::expect_equal(
+      o2$n2o_direct_n_t,
+      o1$n2o_direct_n_t * k,
+      tolerance = 1e-12
+    )
+  }
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    o1 <- whep::calculate_indirect_n2o_nh3(x_n2o, method = m)
+    o2 <- whep::calculate_indirect_n2o_nh3(
+      dplyr::mutate(x_n2o, nh3_n_t = .data$nh3_n_t * k),
+      method = m
+    )
+    testthat::expect_equal(
+      o2$n2o_indirect_nh3_n_t,
+      o1$n2o_indirect_nh3_n_t * k,
+      tolerance = 1e-12
+    )
+  }
+
+  # Leaching: Meisinger (with carry-over & pool), FracLEACH, and IMAGE-GNM
+  x_ms <- .leach_rows(
+    2L,
+    cell = "c1",
+    year = c(2010L, 2011L),
+    n_surplus_t = c(80, 120)
+  )
+  pool1 <- tibble::tibble(cell = "c1", retained_profile_n_t = 15)
+  pool2 <- tibble::tibble(cell = "c1", retained_profile_n_t = 15 * k)
+  for (tr in c("swat_mixing", "swat_uniform", "burns", "unlimited")) {
+    o1 <- whep::calculate_n_leaching(
+      x_ms,
+      drainage_mm = c(300, 600),
+      transport = tr,
+      carry_over_by = "cell",
+      initial_retained_pool = pool1
+    )
+    o2 <- whep::calculate_n_leaching(
+      dplyr::mutate(x_ms, n_surplus_t = .data$n_surplus_t * k),
+      drainage_mm = c(300, 600),
+      transport = tr,
+      carry_over_by = "cell",
+      initial_retained_pool = pool2
+    )
+    testthat::expect_equal(o2$no3_n_t, o1$no3_n_t * k, tolerance = 1e-12)
+    testthat::expect_equal(
+      o2$denitrification_n_t,
+      o1$denitrification_n_t * k,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      o2$retained_profile_n_t,
+      o1$retained_profile_n_t * k,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      o2$n2o_indirect_no3_n_t,
+      o1$n2o_indirect_no3_n_t * k,
+      tolerance = 1e-12
+    )
+  }
+
+  x_fl <- tibble::tribble(
+    ~n_surplus_t, ~n_input_for_n2o_t, ~moisture_regime, ~water_regime,
+    30,           100,                "wet",            "rainfed",
+    10,           100,                "dry",            "irrigated",
+    50,           100,                "dry",            "rainfed"
+  )
+  for (m in c("ipcc_fracleach", "fracleach_surplus")) {
+    o1 <- whep::calculate_n_leaching(x_fl, method = m)
+    o2 <- whep::calculate_n_leaching(
+      dplyr::mutate(
+        x_fl,
+        n_surplus_t = .data$n_surplus_t * k,
+        n_input_for_n2o_t = .data$n_input_for_n2o_t * k
+      ),
+      method = m
+    )
+    testthat::expect_equal(o2$no3_n_t, o1$no3_n_t * k, tolerance = 1e-12)
+    testthat::expect_equal(
+      o2$denitrification_n_t,
+      o1$denitrification_n_t * k,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      o2$retained_profile_n_t,
+      o1$retained_profile_n_t * k,
+      tolerance = 1e-12
+    )
+  }
+
+  x_gnm <- .gnm_rows(
+    2L,
+    land_use = c("Cropland", "Grassland"),
+    surface_runoff_fraction = c(0.2, 0.3),
+    slope_m_per_km = c(10, 15)
+  )
+  g1 <- whep::calculate_n_leaching(x_gnm, method = "image_gnm")
+  g2 <- whep::calculate_n_leaching(
+    dplyr::mutate(
+      x_gnm,
+      n_surplus_t = .data$n_surplus_t * k,
+      n_input_std_t = .data$n_input_std_t * k,
+      nh3_n_t = .data$nh3_n_t * k
+    ),
+    method = "image_gnm"
+  )
+  testthat::expect_equal(g2$no3_n_t, g1$no3_n_t * k, tolerance = 1e-12)
+  testthat::expect_equal(
+    g2$surface_runoff_n_t,
+    g1$surface_runoff_n_t * k,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    g2$denitrification_n_t,
+    g1$denitrification_n_t * k,
+    tolerance = 1e-12
+  )
+  # Erosion depends on area and SOC, not N inputs.
+  testthat::expect_identical(g2$erosion_n_t, g1$erosion_n_t)
+  g_area <- whep::calculate_n_leaching(
+    dplyr::mutate(x_gnm, area_ha = .data$area_ha * k),
+    method = "image_gnm"
+  )
+  testthat::expect_equal(
+    g_area$erosion_n_t,
+    g1$erosion_n_t * k,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("transport ordering, monotonicity, steady-state fixed point, and vadose rules hold", {
+  # SWAT uniform < SWAT mixing < 1 for all positive drainage, ratio -> 0.5 as D -> 0+
+  d_vals <- c(1e-7, 1, 50, 200, 600, 2000)
+  f_mix <- whep:::.leaching_f_swat(
+    d_vals,
+    rep(0.45, length(d_vals)),
+    rep(100, length(d_vals))
+  )
+  f_uni <- whep:::.leaching_f_swat_uniform(
+    d_vals,
+    rep(0.45, length(d_vals)),
+    rep(100, length(d_vals))
+  )
+  f_brn <- whep:::.leaching_f_burns(
+    d_vals,
+    rep(0.30, length(d_vals)),
+    rep(100, length(d_vals))
+  )
+
+  testthat::expect_true(all(f_uni > 0 & f_uni < f_mix & f_mix < 1))
+  testthat::expect_true(all(f_brn >= 0 & f_brn < 1))
+  testthat::expect_true(all(diff(f_mix) > 0))
+  testthat::expect_true(all(diff(f_uni) > 0))
+  testthat::expect_true(all(diff(f_brn) > 0))
+  testthat::expect_equal(f_uni[[1L]] / f_mix[[1L]], 0.5, tolerance = 1e-6)
+
+  # Deeper root zone strictly decreases transport across all three finite models.
+  depths <- c(30, 60, 100, 150)
+  d200 <- rep(200, length(depths))
+  testthat::expect_true(all(
+    diff(whep:::.leaching_f_swat(d200, 0.45, depths)) < 0
+  ))
+  testthat::expect_true(all(
+    diff(whep:::.leaching_f_swat_uniform(d200, 0.45, depths)) < 0
+  ))
+  testthat::expect_true(all(
+    diff(whep:::.leaching_f_burns(d200, 0.30, depths)) < 0
+  ))
+
+  # Steady-state fixed-point invariant and zero-start monotonic convergence
+  # across all finite transports.
+  x_5yr <- .leach_rows(5L, cell = "a", year = seq.int(2010L, 2014L))
+  for (tr in c("swat_mixing", "swat_uniform", "burns")) {
+    ss <- whep::calculate_n_leaching(
+      x_5yr,
+      drainage_mm = 250,
+      transport = tr,
+      carry_over_by = "cell",
+      initial_pool = "steady_state"
+    )
+    .expect_leaching_closes(ss)
+    testthat::expect_equal(
+      ss$retained_profile_n_t,
+      ss$retained_carried_in_n_t,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      ss$no3_n_t,
+      rep(ss$no3_n_t[[1L]], 5L),
+      tolerance = 1e-12
+    )
+
+    z0 <- whep::calculate_n_leaching(
+      x_5yr,
+      drainage_mm = 250,
+      transport = tr,
+      carry_over_by = "cell",
+      initial_pool = "zero"
+    )
+    .expect_leaching_closes(z0)
+    testthat::expect_true(all(diff(z0$no3_n_t) >= -1e-12))
+    testthat::expect_true(all(diff(z0$retained_profile_n_t) >= -1e-12))
+    testthat::expect_true(all(z0$no3_n_t <= ss$no3_n_t + 1e-12))
+    # Multi-year telescope mass closure.
+    testthat::expect_equal(
+      sum(z0$n_surplus_t) + z0$retained_carried_in_n_t[[1L]],
+      sum(z0$no3_n_t + z0$denitrification_n_t) + z0$retained_profile_n_t[[5L]],
+      tolerance = 1e-12
+    )
+  }
+
+  # Transport leaching ordering on a single-year zero-start drained row:
+  # swat_uniform < swat_mixing < unlimited.
+  x1 <- .leach_rows(1L)
+  l_uni <- whep::calculate_n_leaching(
+    x1,
+    drainage_mm = 250,
+    transport = "swat_uniform",
+    initial_pool = "zero"
+  )$no3_n_t
+  l_mix <- whep::calculate_n_leaching(
+    x1,
+    drainage_mm = 250,
+    transport = "swat_mixing",
+    initial_pool = "zero"
+  )$no3_n_t
+  l_unl <- whep::calculate_n_leaching(
+    x1,
+    drainage_mm = 250,
+    transport = "unlimited",
+    initial_pool = "zero"
+  )$no3_n_t
+  testthat::expect_lt(l_uni, l_mix)
+  testthat::expect_lt(l_mix, l_unl)
+
+  # LPJmL negative float residue (-0.05 mm) matches exact 0 mm drainage under
+  # both none_class options, and deep vadose storage survives a waterlogged dry year.
+  for (nc in c("retention", "waterlogged")) {
+    o_neg <- whep::calculate_n_leaching(
+      x1,
+      drainage_mm = -0.05,
+      none_class = nc
+    )
+    o_zero <- whep::calculate_n_leaching(x1, drainage_mm = 0, none_class = nc)
+    testthat::expect_identical(o_neg, o_zero)
+  }
+  x_wl <- .leach_rows(2L, cell = "a", year = c(2010L, 2011L))
+  o_wl <- whep::calculate_n_leaching(
+    x_wl,
+    drainage_mm = c(0, 600),
+    none_class = "waterlogged",
+    carry_over_by = "cell",
+    initial_retained_pool = tibble::tibble(
+      cell = "a",
+      retained_profile_n_t = 25
+    )
+  )
+  .expect_leaching_closes(o_wl)
+  testthat::expect_equal(o_wl$no3_n_t[[1L]], 0)
+  testthat::expect_equal(o_wl$denitrification_n_t[[1L]], 100)
+  testthat::expect_equal(o_wl$retained_profile_n_t[[1L]], 25)
+  testthat::expect_equal(o_wl$retained_carried_in_n_t[[2L]], 25)
+
+  # C:N attenuation monotonicity, bounds, and land_use span difference.
+  cn_crop <- tibble::tibble(
+    land_use = "Cropland",
+    cn_input = c(NA_real_, 10, 15, 25, 45, 500)
+  )
+  cn_other <- dplyr::mutate(cn_crop, land_use = "Other")
+  a_crop <- whep:::.leaching_a_cn(cn_crop)
+  a_other <- whep:::.leaching_a_cn(cn_other)
+  testthat::expect_identical(a_crop[1:3], c(0, 0, 0))
+  testthat::expect_true(all(diff(a_crop) >= 0))
+  testthat::expect_true(all(a_crop >= 0 & a_crop <= 0.98))
+  testthat::expect_equal(a_crop[[6L]], 0.98, tolerance = 1e-12)
+  # Other land use has the steeper span (60 vs 120), doubling attenuation before cap.
+  testthat::expect_equal(a_other[[4L]], 2 * a_crop[[4L]], tolerance = 1e-12)
+})
+
+testthat::test_that("loss functions are idempotent, permutation-invariant, and accept drainage column names", {
+  # NH3 idempotency (pre-existing nh3_n_t is overwritten identically)
+  x_nh3 <- tibble::tibble(
+    n_input_t = c(25, 60, 15),
+    fert_type = c("Synthetic", "Solid", "Recycling")
+  )
+  nh3_1 <- whep::calculate_nh3(x_nh3, method = "ipcc")
+  nh3_2 <- whep::calculate_nh3(nh3_1, method = "ipcc")
+  testthat::expect_identical(nh3_2, nh3_1)
+
+  # Direct and indirect N2O idempotency & permutation invariance
+  x_n2o <- tibble::tribble(
+    ~id, ~n_input_t, ~nh3_n_t, ~fert_type,  ~item_cbs_code, ~moisture_regime,
+    ~climate, ~irrig_type, ~excreta_cpp_share,
+    1L,  30,         3.3,      "Synthetic", 2511L,          "wet",
+    "ATL",    "Tier_1",    NA_real_,
+    2L,  45,         9.45,     "Solid",     2807L,          "dry",
+    "MED",    "Drip",      NA_real_,
+    3L,  20,         4.2,      "Excreta",   3000L,          "wet",
+    "ATL",    "Tier_1",    0.35
+  )
+  perm <- c(3L, 1L, 2L)
+  for (m in c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")) {
+    o1 <- whep::calculate_soil_n2o(x_n2o, method = m)
+    o2 <- whep::calculate_soil_n2o(o1, method = m)
+    testthat::expect_identical(o2, o1)
+    op <- whep::calculate_soil_n2o(x_n2o[perm, ], method = m)
+    testthat::expect_identical(
+      dplyr::arrange(op, .data$id),
+      dplyr::arrange(o1, .data$id)
+    )
+  }
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    o1 <- whep::calculate_indirect_n2o_nh3(x_n2o, method = m)
+    o2 <- whep::calculate_indirect_n2o_nh3(o1, method = m)
+    testthat::expect_identical(o2, o1)
+    op <- whep::calculate_indirect_n2o_nh3(x_n2o[perm, ], method = m)
+    testthat::expect_identical(
+      dplyr::arrange(op, .data$id),
+      dplyr::arrange(o1, .data$id)
+    )
+  }
+
+  # Leaching: drainage_mm as column name equals vector, idempotency on Meisinger
+  # & FracLEACH, and IMAGE-GNM refuses re-run on its own output.
+  x_ms <- .leach_rows(
+    4L,
+    id = seq_len(4L),
+    cell = c("a", "b", "a", "b"),
+    year = c(2010L, 2010L, 2011L, 2011L),
+    n_surplus_t = c(80, 50, 90, 40),
+    drain_col = c(300, 150, 600, 0)
+  )
+  pool <- tibble::tibble(cell = c("a", "b"), retained_profile_n_t = c(10, 5))
+  o_vec <- whep::calculate_n_leaching(
+    x_ms,
+    drainage_mm = x_ms$drain_col,
+    carry_over_by = "cell",
+    initial_retained_pool = pool
+  )
+  o_col <- whep::calculate_n_leaching(
+    x_ms,
+    drainage_mm = "drain_col",
+    carry_over_by = "cell",
+    initial_retained_pool = pool
+  )
+  testthat::expect_identical(o_col, o_vec)
+  testthat::expect_identical(
+    whep::calculate_n_leaching(
+      o_col,
+      drainage_mm = "drain_col",
+      carry_over_by = "cell",
+      initial_retained_pool = pool
+    ),
+    o_col
+  )
+  p4 <- c(4L, 2L, 1L, 3L)
+  o_perm <- whep::calculate_n_leaching(
+    x_ms[p4, ],
+    drainage_mm = "drain_col",
+    carry_over_by = "cell",
+    initial_retained_pool = pool
+  )
+  testthat::expect_identical(
+    dplyr::arrange(o_perm, .data$id),
+    dplyr::arrange(o_col, .data$id)
+  )
+
+  # Non-existent drainage_mm column name aborts cleanly.
+  testthat::expect_error(
+    whep::calculate_n_leaching(x_ms, drainage_mm = "no_such_col"),
+    class = "whep_missing_leaching_driver"
+  )
+
+  # IMAGE-GNM explicitly refuses re-running on output containing surface_runoff_n_t.
+  g1 <- whep::calculate_n_leaching(.gnm_rows(), method = "image_gnm")
+  testthat::expect_error(
+    whep::calculate_n_leaching(g1, method = "image_gnm"),
+    class = "whep_gnm_runoff_supplied"
+  )
+})
+
+testthat::test_that("calculate_nh3 wind_source = 'lpjml' works offline via preloaded or mocked wind", {
+  x_mix <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = c(50.25, 50.25),
+    year = c(2010L, 2010L),
+    n_input_t = c(100, 50),
+    fert_type = c("Synthetic", "Liquid"),
+    manner_fertiliser = c("Urea", "cattle_slurry"),
+    soil_ph = c(6.5, NA_real_),
+    rate_kg_ha = c(100, NA_real_),
+    rainfall_mm = c(0, 40),
+    irrigated = c(FALSE, FALSE),
+    temp_c = c(15, 15),
+    temp_c_annual_mean = c(13, 13),
+    technique = c(NA_character_, "Broadcast"),
+    system = c(NA_character_, "Arable"),
+    incorporation_delay_h = c(NA_real_, Inf),
+    species = c(NA_character_, "Cattle")
+  )
+  wind_tbl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2010L,
+    month = seq_len(12L),
+    windspeed_ms = rep(3.0, 12L)
+  )
+
+  # Preloaded wind matches explicit windspeed_ms on organic row and ignores on synthetic.
+  out_lp <- whep::calculate_nh3(
+    x_mix,
+    method = "manner",
+    wind_source = "lpjml",
+    wind = wind_tbl
+  )
+  out_ref <- whep::calculate_nh3(
+    dplyr::mutate(x_mix, windspeed_ms = c(NA_real_, 3.0)),
+    method = "manner"
+  )
+  testthat::expect_equal(out_lp$nh3_n_t, out_ref$nh3_n_t, tolerance = 1e-12)
+  testthat::expect_identical(
+    out_lp$method_windspeed,
+    c("not_used_synthetic", "lpjml_annual_mean")
+  )
+
+  # Restricted wind marks a public x as restricted.
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  out_rw <- whep::calculate_nh3(
+    x_mix,
+    method = "manner",
+    wind_source = "lpjml",
+    wind = whep::whep_carry_access(wind_tbl, tag)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rw), "restricted")
+
+  # Mocked read_lpjml_wind works offline with wind = NULL.
+  called <- new.env(parent = emptyenv())
+  called$n <- 0L
+  testthat::local_mocked_bindings(
+    read_lpjml_wind = function(...) {
+      called$n <- called$n + 1L
+      wind_tbl
+    },
+    .package = "whep"
+  )
+  out_mock <- whep::calculate_nh3(
+    x_mix[2L, ],
+    method = "manner_default",
+    wind_source = "lpjml"
+  )
+  testthat::expect_identical(called$n, 1L)
+  testthat::expect_equal(
+    out_mock$nh3_n_t,
+    whep::calculate_nh3(
+      dplyr::mutate(x_mix[2L, ], windspeed_ms = 3.0),
+      method = "manner_default"
+    )$nh3_n_t,
+    tolerance = 1e-12
+  )
+
+  # method = "ipcc" ignores wind_source = "lpjml" without calling read_lpjml_wind.
+  out_ipcc <- whep::calculate_nh3(
+    tibble::tibble(n_input_t = 10, fert_type = "Synthetic"),
+    method = "ipcc",
+    wind_source = "lpjml"
+  )
+  testthat::expect_identical(called$n, 1L)
+  testthat::expect_equal(out_ipcc$nh3_n_t, 1.1, tolerance = 1e-12)
+})
+
+testthat::test_that("loss functions validate arguments, keep data.table inputs immutable, and preserve access", {
+  x_min <- tibble::tibble(n_input_t = 10, fert_type = "Synthetic")
+
+  # Invalid enum arguments abort via rlang::arg_match.
+  testthat::expect_error(
+    whep::calculate_nh3(x_min, method = "bad_method"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(x_min, wind_source = "era5"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_soil_n2o(x_min, method = "bad_method"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x_min, method = "bad_method"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x_min, transport = "bad_transport"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x_min, none_class = "bad_none"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x_min, initial_pool = "bad_pool"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_indirect_n2o_nh3(x_min, method = "bad_method"),
+    class = "rlang_error"
+  )
+
+  # data.table parity and zero in-place mutation across loss functions.
+  tbl_nh3 <- tibble::tibble(
+    n_input_t = c(40, 80),
+    fert_type = c("Liquid", "Solid"),
+    manner_fertiliser = c("cattle_slurry", "FYM"),
+    rainfall_mm = c(10, 40),
+    irrigated = c(FALSE, FALSE),
+    windspeed_ms = c(2.5, 3.5),
+    technique = c("Broadcast", "Broadcast"),
+    system = c("Arable", "Grassland"),
+    temp_c = c(15, 16),
+    incorporation_delay_h = c(24, Inf),
+    species = c("Cattle", "Cattle")
+  )
+  dt_nh3 <- data.table::as.data.table(tbl_nh3)
+  h_nh3 <- rlang::hash(dt_nh3)
+  for (m in c("ipcc", "manner", "manner_default")) {
+    o_dt <- whep::calculate_nh3(dt_nh3, method = m)
+    o_tb <- whep::calculate_nh3(tbl_nh3, method = m)
+    testthat::expect_s3_class(o_dt, "tbl_df")
+    testthat::expect_equal(o_dt$nh3_n_t, o_tb$nh3_n_t, tolerance = 1e-12)
+    testthat::expect_identical(o_dt$method_nh3, o_tb$method_nh3)
+  }
+  testthat::expect_identical(rlang::hash(dt_nh3), h_nh3)
+
+  tbl_n2o <- tibble::tibble(
+    n_input_t = c(50, 30),
+    nh3_n_t = c(5.5, 6.3),
+    fert_type = c("Synthetic", "Solid"),
+    item_cbs_code = c(2511L, 2511L),
+    moisture_regime = c("wet", "dry"),
+    climate = c("ATL", "MED"),
+    irrig_type = c("Tier_1", "Drip")
+  )
+  dt_n2o <- data.table::as.data.table(tbl_n2o)
+  h_n2o <- rlang::hash(dt_n2o)
+  for (m in c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")) {
+    o_dt <- whep::calculate_soil_n2o(dt_n2o, method = m)
+    o_tb <- whep::calculate_soil_n2o(tbl_n2o, method = m)
+    testthat::expect_s3_class(o_dt, "tbl_df")
+    testthat::expect_equal(
+      o_dt$n2o_direct_n_t,
+      o_tb$n2o_direct_n_t,
+      tolerance = 1e-12
+    )
+  }
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    o_dt <- whep::calculate_indirect_n2o_nh3(dt_n2o, method = m)
+    o_tb <- whep::calculate_indirect_n2o_nh3(tbl_n2o, method = m)
+    testthat::expect_s3_class(o_dt, "tbl_df")
+    testthat::expect_equal(
+      o_dt$n2o_indirect_nh3_n_t,
+      o_tb$n2o_indirect_nh3_n_t,
+      tolerance = 1e-12
+    )
+  }
+  testthat::expect_identical(rlang::hash(dt_n2o), h_n2o)
+
+  tbl_leach <- .gnm_rows(2L, cell = "a", year = c(2010L, 2011L)) |>
+    dplyr::mutate(
+      n_input_for_n2o_t = 150,
+      fert_type = "Solid",
+      moisture_regime = "wet",
+      climate = "MED",
+      irrig_cat = "Rainfed",
+      cn_input = NA_real_,
+      tillage = "Not_specified",
+      som_share = 0.06,
+      root_depth_cm = 100,
+      soil_porosity = 0.45
+    )
+  dt_leach <- data.table::as.data.table(tbl_leach)
+  h_leach <- rlang::hash(dt_leach)
+  for (m in c(
+    "meisinger_drainage",
+    "ipcc_fracleach",
+    "fracleach_surplus",
+    "image_gnm"
+  )) {
+    cb <- if (m == "meisinger_drainage") "cell" else NULL
+    o_dt <- whep::calculate_n_leaching(
+      dt_leach,
+      drainage_mm = 600,
+      method = m,
+      carry_over_by = cb
+    )
+    o_tb <- whep::calculate_n_leaching(
+      tbl_leach,
+      drainage_mm = 600,
+      method = m,
+      carry_over_by = cb
+    )
+    testthat::expect_s3_class(o_dt, "tbl_df")
+    testthat::expect_equal(o_dt$no3_n_t, o_tb$no3_n_t, tolerance = 1e-12)
+  }
+  testthat::expect_identical(rlang::hash(dt_leach), h_leach)
+
+  # Restricted provenance via data_access column and remaining methods,
+  # plus unmarked public inputs stay "unknown".
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  mark <- function(df) whep::whep_carry_access(df, tag)
+
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::calculate_soil_n2o(mark(tbl_n2o), method = "ipcc2019_atl_med")
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::calculate_n_leaching(mark(tbl_leach), method = "fracleach_surplus")
+    ),
+    "restricted"
+  )
+  col_r <- dplyr::mutate(tbl_n2o, data_access = "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(whep::calculate_nh3(col_r, method = "ipcc")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep::calculate_soil_n2o(
+      col_r,
+      method = "ipcc2019"
+    )),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::calculate_indirect_n2o_nh3(col_r, method = "ipcc2019")
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep::calculate_nh3(tbl_n2o, method = "ipcc")),
+    "unknown"
+  )
+})
+
+testthat::test_that("calculate_n_leaching(meisinger_drainage) handles data.table x and initial_retained_pool", {
+  x_tbl <- tibble::tibble(
+    cell = c("a", "a"),
+    year = c(2010L, 2011L),
+    n_surplus_t = c(100, 100),
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45
+  )
+  pool_tbl <- tibble::tibble(cell = "a", retained_profile_n_t = 5)
+  x_dt <- data.table::as.data.table(x_tbl)
+  pool_dt <- data.table::as.data.table(pool_tbl)
+  h_x <- rlang::hash(x_dt)
+  h_p <- rlang::hash(pool_dt)
+
+  ref <- whep::calculate_n_leaching(
+    x_tbl,
+    600,
+    carry_over_by = "cell",
+    initial_retained_pool = pool_tbl
+  )
+  got_p <- whep::calculate_n_leaching(
+    x_tbl,
+    600,
+    carry_over_by = "cell",
+    initial_retained_pool = pool_dt
+  )
+  got_x <- whep::calculate_n_leaching(
+    x_dt,
+    600,
+    carry_over_by = "cell",
+    initial_retained_pool = pool_tbl
+  )
+  got_both <- whep::calculate_n_leaching(
+    x_dt,
+    600,
+    carry_over_by = "cell",
+    initial_retained_pool = pool_dt
+  )
+
+  testthat::expect_identical(got_p, ref)
+  testthat::expect_identical(got_x, ref)
+  testthat::expect_identical(got_both, ref)
+  testthat::expect_identical(rlang::hash(x_dt), h_x)
+  testthat::expect_identical(rlang::hash(pool_dt), h_p)
+})
+
+testthat::test_that("loss functions strip .internal.selfref on data.table inputs", {
+  nh3_tbl <- tibble::tibble(
+    n_input_t = 10,
+    fert_type = "Liquid",
+    manner_fertiliser = "cattle_slurry",
+    rainfall_mm = 10,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf,
+    species = "Cattle"
+  )
+  nh3_dt <- data.table::as.data.table(nh3_tbl)
+  for (m in c("ipcc", "manner", "manner_default")) {
+    o_dt <- whep::calculate_nh3(nh3_dt, method = m)
+    o_tb <- whep::calculate_nh3(nh3_tbl, method = m)
+    testthat::expect_null(attr(o_dt, ".internal.selfref", exact = TRUE))
+    testthat::expect_identical(o_dt, o_tb)
+  }
+
+  n2o_tbl <- tibble::tibble(
+    n_input_t = 10,
+    nh3_n_t = 2.1,
+    fert_type = "Solid",
+    item_cbs_code = 2511L,
+    moisture_regime = "wet",
+    climate = "MED",
+    irrig_type = "Drip"
+  )
+  n2o_dt <- data.table::as.data.table(n2o_tbl)
+  for (m in c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")) {
+    o_dt <- whep::calculate_soil_n2o(n2o_dt, method = m)
+    o_tb <- whep::calculate_soil_n2o(n2o_tbl, method = m)
+    testthat::expect_null(attr(o_dt, ".internal.selfref", exact = TRUE))
+    testthat::expect_identical(o_dt, o_tb)
+  }
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    o_dt <- whep::calculate_indirect_n2o_nh3(n2o_dt, method = m)
+    o_tb <- whep::calculate_indirect_n2o_nh3(n2o_tbl, method = m)
+    testthat::expect_null(attr(o_dt, ".internal.selfref", exact = TRUE))
+    testthat::expect_identical(o_dt, o_tb)
+  }
+
+  leach_tbl <- tibble::tibble(
+    cell = "a",
+    year = 2010L,
+    n_surplus_t = 80,
+    n_input_for_n2o_t = 100,
+    n_input_std_t = 100,
+    nh3_n_t = 10,
+    area_ha = 100,
+    runoff_mm = 200,
+    surface_runoff_fraction = 0.2,
+    slope_m_per_km = 5,
+    moisture_regime = "wet",
+    water_regime = "rainfed",
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45,
+    temp_c_annual_mean = 15,
+    soil_field_capacity = 0.29,
+    soil_wilting_point = 0.14,
+    soil_texture_class = "medium",
+    soil_drainage_class = "moderately_well_drained",
+    soil_organic_carbon_pct = 2
+  )
+  leach_dt <- data.table::as.data.table(leach_tbl)
+  for (m in c(
+    "meisinger_drainage",
+    "ipcc_fracleach",
+    "fracleach_surplus",
+    "image_gnm"
+  )) {
+    o_dt <- whep::calculate_n_leaching(leach_dt, drainage_mm = 600, method = m)
+    o_tb <- whep::calculate_n_leaching(leach_tbl, drainage_mm = 600, method = m)
+    testthat::expect_null(attr(o_dt, ".internal.selfref", exact = TRUE))
+    testthat::expect_identical(o_dt, o_tb)
+  }
+})
+
+testthat::test_that("meisinger_drainage aborts cleanly on NA tillage for Synthetic rows", {
+  x <- tibble::tibble(
+    n_surplus_t = 100,
+    fert_type = "Synthetic",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = NA_character_,
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45
+  )
+  err <- testthat::expect_error(
+    whep::calculate_n_leaching(x, drainage_mm = 600),
+    "Tillage"
+  )
+  testthat::expect_false(
+    grepl("missing value where TRUE/FALSE needed", conditionMessage(err))
+  )
+})
+
+testthat::test_that("meisinger_drainage rejects empty or NA carry_over_by with whep_leaching_carry_key", {
+  x <- tibble::tibble(
+    year = 2010L,
+    n_surplus_t = 100,
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x, 600, carry_over_by = character(0)),
+    class = "whep_leaching_carry_key"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x, 600, carry_over_by = NA_character_),
+    class = "whep_leaching_carry_key"
+  )
+})
+
+testthat::test_that("leaching driver checks reject Inf and sub-0 K values", {
+  x_meis <- tibble::tibble(
+    n_surplus_t = 100,
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45,
+    soil_field_capacity = 0.30
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      dplyr::mutate(x_meis, root_depth_cm = Inf),
+      drainage_mm = 600
+    ),
+    class = "whep_leaching_driver_value"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      dplyr::mutate(x_meis, soil_porosity = Inf),
+      drainage_mm = 600
+    ),
+    class = "whep_leaching_driver_value"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      dplyr::mutate(x_meis, soil_field_capacity = Inf),
+      drainage_mm = 600,
+      transport = "burns"
+    ),
+    class = "whep_leaching_driver_value"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x_meis, drainage_mm = Inf),
+    class = "whep_leaching_driver_value"
+  )
+
+  x_gnm <- tibble::tibble(
+    n_surplus_t = 100,
+    n_input_std_t = 120,
+    nh3_n_t = 10,
+    area_ha = 100,
+    runoff_mm = 100,
+    surface_runoff_fraction = 0.2,
+    slope_m_per_km = 5,
+    land_use = "Cropland",
+    temp_c_annual_mean = 15,
+    soil_field_capacity = 0.29,
+    soil_wilting_point = 0.14,
+    soil_texture_class = "medium",
+    soil_drainage_class = "moderately_well_drained",
+    soil_organic_carbon_pct = 2
+  )
+  for (col in c(
+    "n_surplus_t",
+    "n_input_std_t",
+    "nh3_n_t",
+    "area_ha",
+    "soil_organic_carbon_pct",
+    "slope_m_per_km"
+  )) {
+    bad_tbl <- x_gnm
+    bad_tbl[[col]] <- Inf
+    testthat::expect_error(
+      whep::calculate_n_leaching(bad_tbl, method = "image_gnm"),
+      class = "whep_leaching_driver_value"
+    )
+  }
+  for (bad_t in c(-273.15, -300)) {
+    testthat::expect_error(
+      whep::calculate_n_leaching(
+        dplyr::mutate(x_gnm, temp_c_annual_mean = bad_t),
+        method = "image_gnm"
+      ),
+      class = "whep_leaching_driver_value"
+    )
+  }
+})
+
+testthat::test_that("loss functions abort clearly on missing required columns including 0-row inputs", {
+  # calculate_indirect_n2o_nh3
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    x0 <- tibble::tibble(moisture_regime = character(), climate = character())
+    x1 <- tibble::tibble(moisture_regime = "wet", climate = "ATL")
+    testthat::expect_error(
+      whep::calculate_indirect_n2o_nh3(x0, method = m),
+      class = "whep_indirect_n2o_columns"
+    )
+    testthat::expect_error(
+      whep::calculate_indirect_n2o_nh3(x1, method = m),
+      class = "whep_indirect_n2o_columns"
+    )
+  }
+
+  # calculate_nh3
+  testthat::expect_error(
+    whep::calculate_nh3(
+      tibble::tibble(fert_type = character()),
+      method = "ipcc"
+    ),
+    class = "whep_nh3_columns"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(tibble::tibble(n_input_t = double()), method = "ipcc"),
+    class = "whep_nh3_columns"
+  )
+  x_man <- tibble::tibble(
+    manner_fertiliser = "cattle_slurry",
+    rainfall_mm = 10,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf,
+    species = "Cattle"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(x_man[0L, ], method = "manner"),
+    class = "whep_nh3_columns"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(x_man, method = "manner"),
+    class = "whep_nh3_columns"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(x_man[0L, ], method = "manner_default"),
+    class = "whep_nh3_columns"
+  )
+
+  # calculate_soil_n2o
+  x_n2o <- tibble::tibble(
+    fert_type = "Solid",
+    item_cbs_code = 2511L,
+    moisture_regime = "wet",
+    climate = "MED",
+    irrig_type = "Drip"
+  )
+  for (m in c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")) {
+    testthat::expect_error(
+      whep::calculate_soil_n2o(x_n2o[0L, ], method = m),
+      class = "whep_soil_n2o_columns"
+    )
+    testthat::expect_error(
+      whep::calculate_soil_n2o(x_n2o, method = m),
+      class = "whep_soil_n2o_columns"
+    )
+  }
+  x_n2o_full <- dplyr::mutate(x_n2o, n_input_t = 10)
+  for (col in c("fert_type", "climate", "irrig_type")) {
+    testthat::expect_error(
+      whep::calculate_soil_n2o(
+        dplyr::select(x_n2o_full, -dplyr::all_of(col)),
+        method = "aguilera"
+      ),
+      class = "whep_soil_n2o_columns"
+    )
+  }
+  for (col in c("climate", "irrig_type")) {
+    testthat::expect_error(
+      whep::calculate_soil_n2o(
+        dplyr::select(x_n2o_full, -dplyr::all_of(col)),
+        method = "ipcc2006"
+      ),
+      class = "whep_soil_n2o_columns"
+    )
+  }
+
+  # calculate_n_leaching
+  x_fl <- tibble::tibble(
+    moisture_regime = "wet",
+    n_input_for_n2o_t = 100
+  )
+  for (m in c("ipcc_fracleach", "fracleach_surplus")) {
+    testthat::expect_error(
+      whep::calculate_n_leaching(x_fl[0L, ], method = m),
+      class = "whep_leaching_columns"
+    )
+    testthat::expect_error(
+      whep::calculate_n_leaching(x_fl, method = m),
+      class = "whep_leaching_columns"
+    )
+  }
+  x_meis <- tibble::tibble(
+    n_surplus_t = 100,
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45
+  )
+  for (col in c(
+    "n_surplus_t",
+    "fert_type",
+    "climate",
+    "irrig_cat",
+    "land_use",
+    "cn_input",
+    "tillage",
+    "som_share"
+  )) {
+    testthat::expect_error(
+      whep::calculate_n_leaching(
+        dplyr::select(x_meis[0L, ], -dplyr::all_of(col)),
+        drainage_mm = numeric()
+      ),
+      class = "whep_leaching_columns"
+    )
+    testthat::expect_error(
+      whep::calculate_n_leaching(
+        dplyr::select(x_meis, -dplyr::all_of(col)),
+        drainage_mm = 600
+      ),
+      class = "whep_leaching_columns"
+    )
+  }
+})
+
+testthat::test_that("MANNER organic path aborts cleanly on unsupported (species, manure_stream) pairs", {
+  x <- tibble::tibble(
+    n_input_t = 100,
+    fert_type = "Liquid",
+    manner_fertiliser = "cattle_slurry",
+    rainfall_mm = 10,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf,
+    species = "Sheep"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(x, method = "manner"),
+    class = "whep_error_nh3_species_stream"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(
+      dplyr::select(x, -"technique", -"incorporation_delay_h"),
+      method = "manner_default"
+    ),
+    class = "whep_error_nh3_species_stream"
+  )
+})

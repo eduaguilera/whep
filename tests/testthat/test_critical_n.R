@@ -1258,3 +1258,835 @@ testthat::test_that("read_critical_n and build_critical_n_binding preserve restr
     )
   )
 })
+
+# ---- Regression & invariant audit tests ------------------------------------
+
+.critn_test_layer <- function(
+  lon,
+  lat,
+  value,
+  var,
+  threshold,
+  land_use = "ara",
+  method = "archive"
+) {
+  n <- length(lon)
+  tibble::tibble(
+    lon = lon,
+    lat = lat,
+    value = value,
+    critical_var = rep(var, n),
+    critical_threshold = rep(threshold, n),
+    critical_land_use = rep(land_use, n),
+    method_critical_n = rep(method, n)
+  )
+}
+
+testthat::test_that("read_critical_n handles 0-row data.frame, tibble, and data.table cleanly", {
+  df0 <- data.frame(lon = numeric(), lat = numeric(), value = numeric())
+  tb0 <- tibble::tibble(lon = numeric(), lat = numeric(), value = numeric())
+  dt0 <- data.table::data.table(
+    lon = numeric(),
+    lat = numeric(),
+    value = numeric()
+  )
+
+  out_df <- whep::read_critical_n(data = df0)
+  out_tb <- whep::read_critical_n(data = tb0)
+  out_dt <- whep::read_critical_n(data = dt0)
+
+  testthat::expect_equal(nrow(out_df), 0L)
+  testthat::expect_identical(out_df, out_tb)
+  testthat::expect_identical(out_dt, out_tb)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+})
+
+testthat::test_that("read_critical_n strips .internal.selfref and preserves caller data.table", {
+  dt_plain <- data.table::data.table(lon = 0.25, lat = 0.25, value = 10)
+  dt_keyed <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    value = 10,
+    cell_id = 129241L,
+    source_row = 180L,
+    source_col = 361L
+  )
+  dt_restr <- whep::whep_carry_access(
+    data.table::data.table(
+      lon = 0.25,
+      lat = 0.25,
+      value = 10,
+      data_access = "restricted"
+    )
+  )
+
+  cols_plain <- names(dt_plain)
+  cols_keyed <- names(dt_keyed)
+  out_plain <- whep::read_critical_n(data = dt_plain)
+  out_keyed <- whep::read_critical_n(data = dt_keyed)
+  out_restr <- whep::read_critical_n(data = dt_restr)
+
+  testthat::expect_identical(names(dt_plain), cols_plain)
+  testthat::expect_identical(names(dt_keyed), cols_keyed)
+  testthat::expect_null(attr(out_plain, ".internal.selfref"))
+  testthat::expect_null(attr(out_keyed, ".internal.selfref"))
+  testthat::expect_null(attr(out_restr, ".internal.selfref"))
+  testthat::expect_true(inherits(out_restr, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out_restr), "restricted")
+})
+
+testthat::test_that("read_critical_n derives source_row/col when data has cell_id only", {
+  grid <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 15,
+    cell_id = 129241L
+  )
+  out <- whep::read_critical_n(data = grid)
+  testthat::expect_equal(out$cell_id, 129241L)
+  testthat::expect_equal(out$source_row, 180L)
+  testthat::expect_equal(out$source_col, 361L)
+})
+
+testthat::test_that("read_critical_n rejects non-data.frame data and non-numeric value", {
+  testthat::expect_error(
+    whep::read_critical_n(data = list(lon = 0.25, lat = 0.25, value = 10)),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::read_critical_n(
+      data = tibble::tibble(lon = 0.25, lat = 0.25, value = "abc")
+    ),
+    "numeric"
+  )
+  out_na <- whep::read_critical_n(
+    data = tibble::tibble(lon = 0.25, lat = 0.25, value = NA)
+  )
+  testthat::expect_true(is.double(out_na$value))
+  testthat::expect_true(is.na(out_na$value))
+})
+
+testthat::test_that("restricted provenance survives finalize, reproduced reads, and binding", {
+  unclassed <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 10,
+    data_access = "restricted"
+  )
+  fin <- whep:::.critical_n_finalize(
+    unclassed,
+    "exceedance",
+    "mi",
+    "all",
+    "archive"
+  )
+  testthat::expect_true(inherits(fin, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(fin), "restricted")
+
+  tmp <- withr::local_tempdir()
+  .critical_n_write_asc(tmp)
+  repro_unclassed <- tibble::tibble(
+    cell_id = 128521L,
+    lon = 0.25,
+    lat = 0.75,
+    critical_threshold = c("de", "gw", "sw", "mi"),
+    critical_land_use = "all",
+    critical_n_surplus_kgn_ha = c(10, 20, 30, 10),
+    critical_n_input_kgn_ha = c(50, 60, 70, 50),
+    current_n_surplus_kgn_ha = c(25, 25, 25, 25),
+    data_access = "restricted"
+  )
+  repro_classed <- whep::whep_carry_access(repro_unclassed)
+
+  testthat::local_mocked_bindings(
+    calculate_critical_n = function(...) repro_unclassed
+  )
+  out_sur <- whep::read_critical_n(
+    "critical_n_surplus",
+    threshold = "mi",
+    land_use = "all",
+    dir = tmp,
+    method = "reproduced"
+  )
+  out_bind_u <- whep::build_critical_n_binding(
+    land_use = "all",
+    dir = tmp,
+    method = "reproduced"
+  )
+  testthat::expect_true(inherits(out_sur, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out_sur), "restricted")
+  testthat::expect_true(inherits(out_bind_u, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out_bind_u), "restricted")
+
+  testthat::local_mocked_bindings(
+    calculate_critical_n = function(...) repro_classed
+  )
+  out_bind_c <- whep::build_critical_n_binding(
+    land_use = "all",
+    dir = tmp,
+    method = "reproduced"
+  )
+  testthat::expect_true(inherits(out_bind_c, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out_bind_c), "restricted")
+})
+
+testthat::test_that("build_critical_n_binding handles 0-row layers cleanly", {
+  empty_crit <- list(
+    de = .critn_test_layer(
+      numeric(),
+      numeric(),
+      numeric(),
+      "critical_n_surplus",
+      "de"
+    ),
+    gw = .critn_test_layer(
+      numeric(),
+      numeric(),
+      numeric(),
+      "critical_n_surplus",
+      "gw"
+    ),
+    sw = .critn_test_layer(
+      numeric(),
+      numeric(),
+      numeric(),
+      "critical_n_surplus",
+      "sw"
+    )
+  )
+  empty_exc <- list(
+    de = .critn_test_layer(numeric(), numeric(), numeric(), "exceedance", "de"),
+    gw = .critn_test_layer(numeric(), numeric(), numeric(), "exceedance", "gw"),
+    sw = .critn_test_layer(numeric(), numeric(), numeric(), "exceedance", "sw")
+  )
+  out0 <- whep::build_critical_n_binding(
+    empty_crit,
+    empty_exc,
+    land_use = "ara"
+  )
+  testthat::expect_equal(nrow(out0), 0L)
+  testthat::expect_equal(ncol(out0), 15L)
+  testthat::expect_true(is.integer(out0$cell_id))
+  testthat::expect_true(is.double(out0$binding_critical_kgn_ha))
+  testthat::expect_true(is.character(out0$binding_threshold))
+  testthat::expect_true(is.logical(out0$binding_matches_mi))
+
+  # Empty optional mi alongside populated de/gw/sw.
+  crit_empty_mi <- list(
+    de = .critn_test_layer(0.25, 0.25, 10, "critical_n_surplus", "de"),
+    gw = .critn_test_layer(0.25, 0.25, 20, "critical_n_surplus", "gw"),
+    sw = .critn_test_layer(0.25, 0.25, 30, "critical_n_surplus", "sw"),
+    mi = .critn_test_layer(
+      numeric(),
+      numeric(),
+      numeric(),
+      "critical_n_surplus",
+      "mi"
+    )
+  )
+  exc_one <- list(
+    de = .critn_test_layer(0.25, 0.25, -1, "exceedance", "de"),
+    gw = .critn_test_layer(0.25, 0.25, -1, "exceedance", "gw"),
+    sw = .critn_test_layer(0.25, 0.25, -1, "exceedance", "sw")
+  )
+  out_mi0 <- whep::build_critical_n_binding(
+    crit_empty_mi,
+    exc_one,
+    land_use = "ara"
+  )
+  testthat::expect_equal(nrow(out_mi0), 1L)
+  testthat::expect_identical(out_mi0$binding_threshold, "deposition")
+  testthat::expect_true(is.na(out_mi0$critical_mi_kgn_ha))
+  testthat::expect_true(is.na(out_mi0$binding_matches_mi))
+
+  # 0-row reproduced pass.
+  empty_repro <- tibble::tibble(
+    cell_id = integer(),
+    lon = numeric(),
+    lat = numeric(),
+    critical_threshold = character(),
+    critical_land_use = character(),
+    critical_n_surplus_kgn_ha = numeric(),
+    current_n_surplus_kgn_ha = numeric()
+  )
+  testthat::local_mocked_bindings(
+    calculate_critical_n = function(...) empty_repro
+  )
+  out_r0 <- whep::build_critical_n_binding(
+    land_use = "ara",
+    dir = "archive",
+    method = "reproduced"
+  )
+  testthat::expect_equal(nrow(out_r0), 0L)
+})
+
+testthat::test_that("build_critical_n_binding rejects intra-layer mixed and NA methods", {
+  mk_mix <- function(var, th) {
+    tibble::tibble(
+      lon = c(0.25, 0.75),
+      lat = c(0.25, 0.25),
+      value = c(10, 20),
+      critical_var = var,
+      critical_threshold = th,
+      critical_land_use = "ara",
+      method_critical_n = c("archive", "reproduced")
+    )
+  }
+  crit_mix <- list(
+    de = mk_mix("critical_n_surplus", "de"),
+    gw = mk_mix("critical_n_surplus", "gw"),
+    sw = mk_mix("critical_n_surplus", "sw")
+  )
+  exc_mix <- list(
+    de = mk_mix("exceedance", "de"),
+    gw = mk_mix("exceedance", "gw"),
+    sw = mk_mix("exceedance", "sw")
+  )
+  testthat::expect_error(
+    whep::build_critical_n_binding(crit_mix, exc_mix, land_use = "ara"),
+    class = "whep_critn_mixed_method"
+  )
+
+  crit_na <- list(
+    de = .critn_test_layer(
+      0.25,
+      0.25,
+      10,
+      "critical_n_surplus",
+      "de",
+      method = NA_character_
+    ),
+    gw = .critn_test_layer(
+      0.25,
+      0.25,
+      20,
+      "critical_n_surplus",
+      "gw",
+      method = NA_character_
+    ),
+    sw = .critn_test_layer(
+      0.25,
+      0.25,
+      30,
+      "critical_n_surplus",
+      "sw",
+      method = NA_character_
+    )
+  )
+  exc_na <- list(
+    de = .critn_test_layer(
+      0.25,
+      0.25,
+      -1,
+      "exceedance",
+      "de",
+      method = NA_character_
+    ),
+    gw = .critn_test_layer(
+      0.25,
+      0.25,
+      -1,
+      "exceedance",
+      "gw",
+      method = NA_character_
+    ),
+    sw = .critn_test_layer(
+      0.25,
+      0.25,
+      -1,
+      "exceedance",
+      "sw",
+      method = NA_character_
+    )
+  )
+  testthat::expect_error(
+    whep::build_critical_n_binding(crit_na, exc_na, land_use = "ara"),
+    class = "whep_critn_mixed_method"
+  )
+})
+
+testthat::test_that("build_critical_n_binding validates container type and numeric values", {
+  df <- data.frame(de = 1, gw = 2, sw = 3)
+  testthat::expect_error(
+    whep::build_critical_n_binding(df, df, land_use = "ara"),
+    "named list"
+  )
+
+  crit_chr <- list(
+    de = .critn_test_layer(0.25, 0.25, "5", "critical_n_surplus", "de"),
+    gw = .critn_test_layer(0.25, 0.25, 10, "critical_n_surplus", "gw"),
+    sw = .critn_test_layer(0.25, 0.25, 20, "critical_n_surplus", "sw")
+  )
+  exc_ok <- list(
+    de = .critn_test_layer(0.25, 0.25, -1, "exceedance", "de"),
+    gw = .critn_test_layer(0.25, 0.25, -1, "exceedance", "gw"),
+    sw = .critn_test_layer(0.25, 0.25, -1, "exceedance", "sw")
+  )
+  testthat::expect_error(
+    whep::build_critical_n_binding(crit_chr, exc_ok, land_use = "ara"),
+    "numeric"
+  )
+
+  # All-NA logical values coerce cleanly to double NA_real_.
+  crit_lgl <- list(
+    de = .critn_test_layer(0.25, 0.25, NA, "critical_n_surplus", "de"),
+    gw = .critn_test_layer(0.25, 0.25, NA, "critical_n_surplus", "gw"),
+    sw = .critn_test_layer(0.25, 0.25, NA, "critical_n_surplus", "sw")
+  )
+  out_lgl <- whep::build_critical_n_binding(crit_lgl, exc_ok, land_use = "ara")
+  testthat::expect_true(is.double(out_lgl$binding_critical_kgn_ha))
+  testthat::expect_true(is.double(out_lgl$critical_de_kgn_ha))
+  testthat::expect_true(is.na(out_lgl$binding_threshold))
+})
+
+testthat::test_that("build_critical_n_binding joins on cell_id despite sub-1e-9 coord drift and rejects duplicate cell_ids", {
+  crit_drift <- list(
+    de = .critn_test_layer(0.25, 0.25, 10, "critical_n_surplus", "de"),
+    gw = .critn_test_layer(0.25 + 1e-12, 0.25, 20, "critical_n_surplus", "gw"),
+    sw = .critn_test_layer(0.25, 0.25 - 1e-12, 30, "critical_n_surplus", "sw")
+  )
+  exc_drift <- list(
+    de = .critn_test_layer(0.25, 0.25, -1, "exceedance", "de"),
+    gw = .critn_test_layer(0.25, 0.25, -1, "exceedance", "gw"),
+    sw = .critn_test_layer(0.25, 0.25, -1, "exceedance", "sw")
+  )
+  out_drift <- whep::build_critical_n_binding(
+    crit_drift,
+    exc_drift,
+    land_use = "ara"
+  )
+  testthat::expect_equal(nrow(out_drift), 1L)
+  testthat::expect_identical(out_drift$binding_threshold, "deposition")
+  testthat::expect_equal(out_drift$critical_gw_kgn_ha, 20)
+  testthat::expect_equal(out_drift$critical_sw_kgn_ha, 30)
+
+  # Duplicate canonical cell_id within a layer must abort even with 1e-12 lon drift.
+  crit_dup <- list(
+    de = .critn_test_layer(
+      c(0.25, 0.25 + 1e-12),
+      c(0.25, 0.25),
+      c(10, 15),
+      "critical_n_surplus",
+      "de"
+    ),
+    gw = .critn_test_layer(0.25, 0.25, 20, "critical_n_surplus", "gw"),
+    sw = .critn_test_layer(0.25, 0.25, 30, "critical_n_surplus", "sw")
+  )
+  testthat::expect_error(
+    whep::build_critical_n_binding(crit_dup, exc_drift, land_use = "ara"),
+    "Duplicate cell keys"
+  )
+})
+
+testthat::test_that("three-way non-negative tie with any missing exceedance stays NA", {
+  lons <- c(0.25, 0.75, 1.25, 1.75)
+  lats <- rep(0.25, 4L)
+  crit <- list(
+    de = .critn_test_layer(
+      lons,
+      lats,
+      c(10, 10, 10, -5),
+      "critical_n_surplus",
+      "de"
+    ),
+    gw = .critn_test_layer(
+      lons,
+      lats,
+      c(10, 10, 10, -5),
+      "critical_n_surplus",
+      "gw"
+    ),
+    sw = .critn_test_layer(
+      lons,
+      lats,
+      c(10, 10, 10, -5),
+      "critical_n_surplus",
+      "sw"
+    )
+  )
+  exc <- list(
+    de = .critn_test_layer(
+      lons,
+      lats,
+      c(-1, NA_real_, -1, -1),
+      "exceedance",
+      "de"
+    ),
+    gw = .critn_test_layer(
+      lons,
+      lats,
+      c(NA_real_, -1, -1, NA_real_),
+      "exceedance",
+      "gw"
+    ),
+    sw = .critn_test_layer(lons, lats, c(5, -1, NaN, 5), "exceedance", "sw")
+  )
+  out <- whep::build_critical_n_binding(crit, exc, land_use = "ara")
+  testthat::expect_identical(
+    out$binding_threshold,
+    c(NA_character_, NA_character_, NA_character_, "non_agricultural_floor")
+  )
+})
+
+testthat::test_that(".critical_n_extensive_budget handles data.table, restricted access, and integer overflow", {
+  base <- .critn_budget_fixture()
+  dt <- data.table::as.data.table(base)
+  cols_before <- names(dt)
+
+  out_tb <- whep:::.critical_n_extensive_budget(base)
+  out_dt <- whep:::.critical_n_extensive_budget(dt)
+  testthat::expect_identical(out_dt, out_tb)
+  testthat::expect_identical(names(dt), cols_before)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  out_dt0 <- whep:::.critical_n_extensive_budget(dt[0])
+  testthat::expect_equal(nrow(out_dt0), 0L)
+  testthat::expect_null(attr(out_dt0, ".internal.selfref"))
+
+  # Unclassed tibble and data.table carrying data_access = "restricted".
+  tb_r <- dplyr::mutate(base, data_access = "restricted")
+  dt_r <- data.table::as.data.table(tb_r)
+  out_r1 <- whep:::.critical_n_extensive_budget(tb_r)
+  out_r2 <- whep:::.critical_n_extensive_budget(dt_r)
+  testthat::expect_true(inherits(out_r1, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out_r1), "restricted")
+  testthat::expect_true(inherits(out_r2, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out_r2), "restricted")
+  testthat::expect_null(attr(out_r2, ".internal.selfref"))
+
+  # Large integer columns must not overflow 32-bit int.
+  int_df <- tibble::tibble(
+    cell_id = 1L,
+    a_tot_ha = 300000L,
+    a_gr_ext_ha = 200000L,
+    manure_ext_n_kg = 1000000000L,
+    fix_ext_n_kg = 1000000000L,
+    uptake_ext_n_kg = 500000000L,
+    ndep_n_kg = 20000000L,
+    nh3_tot_n_kg = 10000000L
+  )
+  out_int <- testthat::expect_no_warning(
+    whep:::.critical_n_extensive_budget(int_df)
+  )
+  exp_dep <- 20000000 * (200000 / 300000)
+  exp_inp <- 2e9 + exp_dep
+  testthat::expect_equal(out_int$ext_input_n_kg, exp_inp)
+  testthat::expect_equal(out_int$ext_surplus_n_kg, exp_inp - 5e8)
+
+  nh3_big <- testthat::expect_no_warning(
+    whep:::.critical_n_nh3_tot(1000000000L, 1000000000L, 1000000000L, 0L)
+  )
+  testthat::expect_equal(nh3_big, 3e9)
+})
+
+testthat::test_that(".critical_n_extensive_budget rejects negative/Inf areas and Inf flows", {
+  base <- .critn_budget_fixture()
+
+  neg_ext <- base
+  neg_ext$a_gr_ext_ha[3] <- -100
+  testthat::expect_error(
+    whep:::.critical_n_extensive_budget(neg_ext),
+    class = "whep_critn_budget_bad_area"
+  )
+
+  neg_tot <- base
+  neg_tot$a_tot_ha[3] <- -50
+  testthat::expect_error(
+    whep:::.critical_n_extensive_budget(neg_tot),
+    class = "whep_critn_budget_bad_area"
+  )
+
+  inf_area <- base
+  inf_area$a_tot_ha[1] <- Inf
+  inf_area$a_gr_ext_ha[1] <- Inf
+  testthat::expect_error(
+    whep:::.critical_n_extensive_budget(inf_area),
+    class = "whep_critn_budget_bad_area"
+  )
+
+  inf_flow <- base
+  inf_flow$manure_ext_n_kg[1] <- Inf
+  testthat::expect_error(
+    whep:::.critical_n_extensive_budget(inf_flow),
+    class = "whep_critn_budget_nonfinite_flow"
+  )
+
+  testthat::expect_error(
+    whep:::.critical_n_extensive_budget(as.list(base)),
+    "data frame"
+  )
+})
+
+testthat::test_that("ESRI ASCII parser rejects malformed headers, overflow, and truncated bodies", {
+  tmp <- withr::local_tempdir()
+
+  short_hdr <- file.path(tmp, "short.asc")
+  writeLines(c("ncols 3", "nrows 2"), short_hdr)
+  testthat::expect_error(
+    whep:::.read_asc_header(short_hdr),
+    "Malformed ESRI ASCII header"
+  )
+
+  bad_num <- file.path(tmp, "bad_num.asc")
+  writeLines(
+    c(
+      "ncols abc",
+      "nrows 2",
+      "xllcorner 0",
+      "yllcorner 0",
+      "cellsize 0.5",
+      "NODATA_value -9999",
+      "1 2"
+    ),
+    bad_num
+  )
+  testthat::expect_error(
+    whep:::.read_esri_asc(bad_num),
+    "Malformed ESRI ASCII header"
+  )
+
+  zero_dim <- file.path(tmp, "zero.asc")
+  writeLines(
+    c(
+      "ncols 0",
+      "nrows 2",
+      "xllcorner 0",
+      "yllcorner 0",
+      "cellsize 0.5",
+      "NODATA_value -9999",
+      ""
+    ),
+    zero_dim
+  )
+  testthat::expect_error(
+    whep:::.read_esri_asc(zero_dim),
+    "Malformed ESRI ASCII header"
+  )
+
+  ovf_dim <- file.path(tmp, "ovf.asc")
+  writeLines(
+    c(
+      "ncols 100000",
+      "nrows 100000",
+      "xllcorner 0",
+      "yllcorner 0",
+      "cellsize 0.5",
+      "NODATA_value -9999",
+      "1"
+    ),
+    ovf_dim
+  )
+  testthat::expect_error(
+    whep:::.read_esri_asc(ovf_dim),
+    "Invalid ESRI ASCII grid dimensions"
+  )
+
+  trunc_asc <- file.path(tmp, "trunc.asc")
+  writeLines(
+    c(
+      "ncols 3",
+      "nrows 2",
+      "xllcorner 0",
+      "yllcorner 0",
+      "cellsize 0.5",
+      "NODATA_value -9999",
+      "10 20"
+    ),
+    trunc_asc
+  )
+  testthat::expect_error(
+    whep:::.read_esri_asc(trunc_asc),
+    "Truncated ESRI ASCII grid"
+  )
+
+  hdr <- c(
+    ncols = 3,
+    nrows = 2,
+    xllcorner = 0,
+    yllcorner = 0,
+    cellsize = 0.5,
+    nodata_value = -9999
+  )
+  testthat::expect_error(
+    whep:::.asc_to_grid(c(10, 20), hdr),
+    "Truncated ESRI ASCII grid"
+  )
+
+  # .critn_has_source_geometry() returns FALSE cleanly on corrupted headers.
+  bad_dir <- file.path(tmp, "bad_geom")
+  target <- file.path(
+    bad_dir,
+    "extracted",
+    whep:::.critn_archive_root(),
+    "Output_files",
+    "Critical N surpluses"
+  )
+  dir.create(target, recursive = TRUE)
+  writeLines("corrupted", file.path(target, "nsur_crit_mi_all_ph.asc"))
+  testthat::expect_false(
+    whep:::.critn_has_source_geometry(
+      bad_dir,
+      "critical_n_surplus",
+      "mi",
+      "all"
+    )
+  )
+  testthat::expect_false(whep:::.critn_is_canonical_header(c(ncols = 720)))
+
+  # Canonical 720x360 grassland reader aborts on truncated files.
+  gl_root <- file.path(tmp, "gl_trunc")
+  gl_in <- file.path(gl_root, "Input_files")
+  dir.create(gl_in, recursive = TRUE)
+  canon_hdr <- c(
+    "ncols 720",
+    "nrows 360",
+    "xllcorner -180",
+    "yllcorner -90",
+    "cellsize 0.5",
+    "NODATA_value -9999"
+  )
+  writeLines(c(canon_hdr, "100 200"), file.path(gl_in, "a_tot.asc"))
+  testthat::expect_error(
+    whep:::.critical_n_grassland_layers(gl_root),
+    "Truncated ESRI ASCII grid"
+  )
+})
+
+testthat::test_that(".critn_grassland_check_mixed tolerates NA and .critn_extract_7z guards NULL bin", {
+  ok <- tibble::tibble(a_gr_int_ha = c(NA_real_, 10), a_gr_ext_ha = c(5, 0))
+  testthat::expect_invisible(whep:::.critn_grassland_check_mixed(ok))
+
+  bad <- tibble::tibble(a_gr_int_ha = c(NA_real_, 10), a_gr_ext_ha = c(5, 2))
+  testthat::expect_error(
+    whep:::.critn_grassland_check_mixed(bad),
+    class = "whep_critn_mixed_grassland"
+  )
+
+  res <- testthat::expect_no_warning(
+    whep:::.critn_extract_7z("a.7z", tempdir(), bin = NULL)
+  )
+  testthat::expect_false(res)
+})
+
+testthat::test_that("extensive budget obeys mass-balance, monotonicity, and permutation invariants", {
+  base <- .critn_budget_fixture()
+  out <- whep:::.critical_n_extensive_budget(base)
+
+  # Exact algebraic identities on every extensive cell.
+  ext <- base$a_gr_ext_ha > 0
+  dep_corr <- pmax(base$ndep_n_kg[ext], base$nh3_tot_n_kg[ext])
+  dep_ext <- dep_corr * base$a_gr_ext_ha[ext] / base$a_tot_ha[ext]
+  testthat::expect_equal(
+    out$ext_input_n_kg[ext],
+    base$manure_ext_n_kg[ext] + base$fix_ext_n_kg[ext] + dep_ext
+  )
+  testthat::expect_equal(
+    out$ext_surplus_n_kg[ext],
+    out$ext_input_n_kg[ext] - base$uptake_ext_n_kg[ext]
+  )
+  testthat::expect_equal(
+    out$ext_input_kgn_ha[ext] * base$a_gr_ext_ha[ext],
+    out$ext_input_n_kg[ext]
+  )
+  testthat::expect_equal(
+    out$ext_surplus_kgn_ha[ext] * base$a_gr_ext_ha[ext],
+    out$ext_surplus_n_kg[ext]
+  )
+
+  # Row-permutation invariance.
+  perm <- c(4L, 2L, 1L, 3L)
+  out_perm <- whep:::.critical_n_extensive_budget(base[perm, ])
+  testthat::expect_identical(
+    dplyr::arrange(out_perm, .data$cell_id),
+    dplyr::arrange(out, .data$cell_id)
+  )
+
+  # Monotonicity: higher ndep increases/maintains input & surplus; higher uptake lowers surplus 1:1.
+  up_ndep <- dplyr::mutate(base, ndep_n_kg = .data$ndep_n_kg + 1000)
+  out_ndep <- whep:::.critical_n_extensive_budget(up_ndep)
+  testthat::expect_true(all(out_ndep$ext_input_n_kg >= out$ext_input_n_kg))
+  testthat::expect_true(all(out_ndep$ext_surplus_n_kg >= out$ext_surplus_n_kg))
+
+  up_upt <- dplyr::mutate(
+    base,
+    uptake_ext_n_kg = dplyr::if_else(
+      .data$a_gr_ext_ha > 0,
+      .data$uptake_ext_n_kg + 100,
+      .data$uptake_ext_n_kg
+    )
+  )
+  out_upt <- whep:::.critical_n_extensive_budget(up_upt)
+  testthat::expect_equal(
+    out_upt$ext_surplus_n_kg[ext],
+    out$ext_surplus_n_kg[ext] - 100
+  )
+})
+
+testthat::test_that("build_critical_n_binding satisfies argmin, uniqueness, and permutation invariants", {
+  lons <- c(-179.75, 0.25, 179.75, -179.75, 179.75, 10.25, 20.25)
+  lats <- c(89.75, 0.25, 89.75, -89.75, -89.75, 15.25, -15.25)
+  vals <- list(
+    de = c(5, 40, 30, 10, 20, 7, -3),
+    gw = c(9, 12, 30, 10, 25, 7, -3),
+    sw = c(9, 50, -4, 15, 20, 7, -3),
+    mi = c(5, 12, -4, 10, 18, 7, -3)
+  )
+  crit <- purrr::imap(vals, \(v, th) {
+    .critn_test_layer(lons, lats, v, "critical_n_surplus", th)
+  })
+  exc <- purrr::imap(
+    list(
+      de = c(-1, 2, 3, -1, 0, -2, 1),
+      gw = c(-1, 2, 3, -1, 0, -2, 1),
+      sw = c(-1, 2, 3, -1, 0, -2, 1)
+    ),
+    \(v, th) .critn_test_layer(lons, lats, v, "exceedance", th)
+  )
+
+  out <- whep::build_critical_n_binding(crit, exc, land_use = "ara")
+  testthat::expect_equal(anyDuplicated(out$cell_id), 0L)
+  testthat::expect_identical(out$cell_id, sort(out$cell_id))
+
+  # Argmin invariant on every row.
+  mins <- pmin(
+    out$critical_de_kgn_ha,
+    out$critical_gw_kgn_ha,
+    out$critical_sw_kgn_ha
+  )
+  testthat::expect_equal(out$binding_critical_kgn_ha, mins)
+
+  # Shuffling row order in every layer yields bit-identical output.
+  perms <- list(
+    c(7L, 2L, 5L, 1L, 6L, 3L, 4L),
+    c(3L, 6L, 1L, 7L, 4L, 2L, 5L),
+    c(5L, 4L, 3L, 2L, 1L, 7L, 6L),
+    c(2L, 1L, 4L, 3L, 6L, 5L, 7L)
+  )
+  crit_shuf <- purrr::map2(crit, perms, \(df, p) df[p, ])
+  exc_shuf <- purrr::map2(exc, perms[seq_len(3L)], \(df, p) df[p, ])
+  out_shuf <- whep::build_critical_n_binding(
+    crit_shuf,
+    exc_shuf,
+    land_use = "ara"
+  )
+  testthat::expect_identical(out_shuf, out)
+})
+
+testthat::test_that("read_critical_n canonical corner cell keys round-trip exactly", {
+  corners <- tibble::tribble(
+    ~lon,     ~lat,   ~value,
+    -179.75,   89.75, 1,
+     179.75,   89.75, 2,
+    -179.75,  -89.75, 3,
+     179.75,  -89.75, 4
+  )
+  out <- whep::read_critical_n(data = corners)
+  testthat::expect_identical(out$source_row, c(1L, 1L, 360L, 360L))
+  testthat::expect_identical(out$source_col, c(1L, 720L, 1L, 720L))
+  testthat::expect_identical(
+    out$cell_id,
+    c(1L, 720L, 359L * 720L + 1L, 360L * 720L)
+  )
+  testthat::expect_equal(-179.75 + (out$source_col - 1L) * 0.5, out$lon)
+  testthat::expect_equal(89.75 - (out$source_row - 1L) * 0.5, out$lat)
+})
