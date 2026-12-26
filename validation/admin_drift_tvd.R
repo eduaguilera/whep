@@ -105,14 +105,16 @@
 #
 # Exits non-zero when any recorded row moved, so CI can gate on it.
 
-suppressPackageStartupMessages({
-  # devtools::load_all() is a thin re-export of this one; calling pkgload
-  # directly keeps the script runnable where only pkgload is installed.
-  pkgload::load_all(".", quiet = TRUE)
-  library(dplyr)
-})
+if (sys.nframe() == 0L) {
+  suppressPackageStartupMessages({
+    # devtools::load_all() is a thin re-export of this one; calling pkgload
+    # directly keeps the script runnable where only pkgload is installed.
+    pkgload::load_all(".", quiet = TRUE)
+    library(dplyr)
+  })
 
-source("validation/validate.R")
+  source("validation/validate.R")
+}
 
 adt_baseline <- "validation/gt_admin_drift.json"
 adt_cache <- "validation/cache"
@@ -245,7 +247,11 @@ adt_clean_panel <- function(panel) {
 # Most frequent value, ties broken by sort order. Used where a series spans more
 # than one source (Japan's three ministry vintages are one series, not three).
 .adt_mode <- function(x) {
-  names(sort(table(x), decreasing = TRUE))[[1]]
+  tab <- table(x)
+  if (length(tab) == 0L) {
+    return(NA_character_)
+  }
+  names(sort(tab, decreasing = TRUE))[[1L]]
 }
 
 # Distort the share vector without touching the totals' order of magnitude:
@@ -318,8 +324,15 @@ adt_aggregate <- function(per_item) {
       tvd_weighted = sum(.data$tvd_pct * .data$total_year) /
         sum(.data$total_year),
       tvd_median = stats::median(.data$tvd_pct),
-      max_item = .data$item_clean[[which.max(.data$tvd_pct)]],
-      max_tvd = max(.data$tvd_pct),
+      max_item = {
+        idx <- which.max(.data$tvd_pct)
+        if (length(idx) == 1L) .data$item_clean[[idx]] else NA_character_
+      },
+      max_tvd = if (any(!is.na(.data$tvd_pct))) {
+        max(.data$tvd_pct, na.rm = TRUE)
+      } else {
+        NA_real_
+      },
       .by = c("country_clean", "indicator", "ref_year", "year")
     ) |>
     dplyr::arrange(
@@ -554,18 +567,29 @@ adt_judge <- function(measured, recorded, num_fields, chr_fields) {
   joined <- measured |>
     dplyr::left_join(reference, by = "key", suffix = c("", "_rec"))
   drifted <- purrr::map(num_fields, function(f) {
-    recorded_value <- as.numeric(joined[[paste0(f, "_rec")]])
-    abs(joined[[f]] - recorded_value) /
-      pmax(abs(recorded_value), .adt_floor) >
-      .adt_floor
+    was <- as.numeric(joined[[paste0(f, "_rec")]])
+    now <- as.numeric(joined[[f]])
+    both_na <- is.na(was) & is.na(now)
+    dplyr::coalesce(
+      !both_na & abs(now - was) / pmax(abs(was), .adt_floor) > .adt_floor,
+      !both_na
+    )
   })
   changed <- purrr::map(chr_fields, function(f) {
-    as.character(joined[[f]]) != as.character(joined[[paste0(f, "_rec")]])
+    was <- as.character(joined[[paste0(f, "_rec")]])
+    now <- as.character(joined[[f]])
+    both_na <- is.na(was) & is.na(now)
+    dplyr::coalesce(!both_na & now != was, !both_na)
   })
-  moved <- Reduce(`|`, c(drifted, changed))
+  checks <- c(drifted, changed)
+  moved <- if (length(checks) == 0L) {
+    rep(FALSE, nrow(joined))
+  } else {
+    Reduce(`|`, checks)
+  }
   judged <- joined |>
     dplyr::mutate(
-      missing_record = is.na(.data[[paste0(num_fields[[1]], "_rec")]]),
+      missing_record = !.data$key %in% reference$key,
       fail = .data$missing_record | dplyr::coalesce(moved, TRUE),
       why = dplyr::case_when(
         .data$missing_record ~ "not recorded",
@@ -593,234 +617,258 @@ adt_record_group <- function(measured, drop_cols) {
   )
 }
 
-# --- Driver -------------------------------------------------------------------
-
-args <- commandArgs(trailingOnly = TRUE)
-record <- "--record" %in% args
-refresh <- "--refresh" %in% args
-perturb <- as.numeric(Sys.getenv(
-  "VAL_ADT_PERTURB",
-  if ("--perturb" %in% args) "1.2" else "1"
-))
-
-panel_path <- Sys.getenv("WHEP_SUBNATIONAL")
-if (!nzchar(panel_path) || !file.exists(panel_path)) {
-  cli::cli_alert_info(
-    "Skipping admin drift: {.envvar WHEP_SUBNATIONAL} is unset or does not
-     point at a file."
-  )
-  cat("METRIC status=skipped reason=no_WHEP_SUBNATIONAL\n")
-  quit(save = "no", status = 0L)
-}
-
-cli::cli_h1("Admin-unit drift (TVD) from {.path {basename(panel_path)}}")
-if (perturb != 1) {
-  cli::cli_alert_warning(
-    "{.envvar VAL_ADT_PERTURB}={perturb}: every other unit's value is scaled,
-     so the recorded rows are expected to FAIL."
-  )
-}
-
-raw_panel <- adt_read_panel(panel_path)
-panel <- adt_clean_panel(raw_panel) |> adt_perturb(perturb)
-cli::cli_alert_info(
-  "{nrow(raw_panel)} observed row{?s} read, {nrow(panel)} after the flag filter
-   and duplicate collapse."
-)
-
-crops <- panel |>
-  dplyr::filter(
-    .data$indicator == "area",
-    .data$country_clean %in% .adt_crop_countries,
-    .data$item_clean %in% .adt_crop_items
-  )
-livestock <- panel |>
-  dplyr::filter(
-    .data$indicator == "livestock_stock",
-    .data$country_clean %in% .adt_livestock_countries,
-    .data$item_clean %in% .adt_livestock_items
-  )
-
-per_item <- dplyr::bind_rows(
-  adt_tvd(crops, .adt_crop_ref, .adt_crop_years),
-  purrr::map_dfr(.adt_livestock_refs, function(r) {
-    adt_tvd(livestock, r, .adt_livestock_years)
-  })
-)
-measured <- adt_aggregate(per_item)
-
-cli::cli_h2("TVD vs the reference year, percent of the national total")
-measured |>
-  dplyr::select(
-    "country_clean",
-    "indicator",
-    "ref_year",
-    "year",
-    "n_items",
-    "tvd_weighted",
-    "tvd_median",
-    "max_item",
-    "max_tvd"
-  ) |>
-  print(n = Inf, width = Inf)
-
-cli::cli_h2("Per item, largest first")
-per_item |>
-  dplyr::arrange(dplyr::desc(.data$tvd_pct)) |>
-  dplyr::select(
-    "country_clean",
-    "indicator",
-    "item_clean",
-    "ref_year",
-    "year",
-    "n_units",
-    "tvd_pct"
-  ) |>
-  print(n = 30, width = Inf)
-
-dir.create(adt_cache, showWarnings = FALSE, recursive = TRUE)
-readr::write_csv(per_item, file.path(adt_cache, "admin_drift_tvd_by_item.csv"))
-
-# The two companion outputs.
-gap_runs <- adt_gap_runs(panel)
-gap_series <- adt_gap_series(panel, gap_runs)
-gap_summary <- adt_gap_summary(gap_series)
-readr::write_csv(gap_series, file.path(adt_cache, "admin_drift_gap_years.csv"))
-
-cli::cli_h2("Interior gap years per source (T31(e))")
-gap_summary |> print(n = Inf, width = Inf)
-
-national_path <- Sys.getenv("VAL_ADT_NATIONAL_CSV")
-discrepancy_summary <- NULL
-if (!nzchar(national_path) || !file.exists(national_path)) {
-  cli::cli_alert_warning(c(
-    "Discrepancy section skipped: {.envvar VAL_ADT_NATIONAL_CSV} is unset or
-     does not point at a file.",
-    i = "It wants a {.fn build_primary_production} export with columns
-         {.field year}, {.field area_code}, {.field item_prod_code},
-         {.field unit}, {.field value}."
-  ))
-} else {
-  national <- harness_build_or_cache(
-    .adt_national_cache(national_path),
-    function() adt_read_national(national_path),
-    refresh = refresh
-  )
-  discrepancy <- adt_discrepancy(panel, national)
-  discrepancy_summary <- adt_discrepancy_summary(discrepancy)
-  readr::write_csv(
-    discrepancy,
-    file.path(adt_cache, "admin_drift_discrepancy.csv")
-  )
-  cli::cli_h2("admin_sum / national_total - 1 per source (T31(d))")
-  discrepancy_summary |> print(n = Inf, width = Inf)
-}
-
-if (record) {
-  baseline <- list(
-    recorded_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
-    panel = list(
-      env = "WHEP_SUBNATIONAL",
-      file = basename(panel_path),
-      rows_observed = nrow(raw_panel),
-      rows_scored = nrow(panel)
-    ),
-    note = paste(
-      "Measured within-country drift of admin-unit share vectors against a",
-      "frozen reference year, on directly transcribed statistics only. Not a",
-      "tolerance: every number is a measurement to be re-recorded when the",
-      "panel changes. `tvd` and `gaps` are judged every run; `discrepancy` is",
-      "judged only when VAL_ADT_NATIONAL_CSV supplied national totals."
-    ),
-    tvd = adt_record_group(measured, c("country_clean", "ref_year")),
-    gaps = adt_record_group(gap_summary, "source_primary")
-  )
-  if (!is.null(discrepancy_summary)) {
-    baseline$discrepancy <- adt_record_group(
-      discrepancy_summary,
-      "source_primary"
+.adt_parse_perturb <- function(raw) {
+  val <- suppressWarnings(as.numeric(raw))
+  if (length(val) != 1L || !is.finite(val) || val <= 0) {
+    cli::cli_abort(
+      "{.envvar VAL_ADT_PERTURB} must be a finite positive number, got
+       {.val {raw}}."
     )
   }
-  writeLines(
-    jsonlite::toJSON(baseline, auto_unbox = TRUE, pretty = TRUE, digits = 17),
-    adt_baseline
-  )
-  cli::cli_alert_success("Recorded into {.path {adt_baseline}}.")
+  val
 }
 
-baseline <- if (file.exists(adt_baseline)) {
-  jsonlite::fromJSON(adt_baseline, simplifyVector = FALSE)
-} else {
-  list()
-}
+# --- Driver -------------------------------------------------------------------
 
-verdict <- dplyr::bind_rows(
-  adt_judge(
-    measured,
-    baseline$tvd,
-    c("n_items", "n_unit_pairs", "tvd_weighted", "tvd_median", "max_tvd"),
-    "max_item"
-  ) |>
-    dplyr::mutate(group = "tvd"),
-  adt_judge(
-    gap_summary,
-    baseline$gaps,
-    c(
-      "n_series",
-      "n_series_with_gaps",
-      "gap_years",
-      "observed_years",
-      "max_run"
-    ),
-    character()
-  ) |>
-    dplyr::mutate(group = "gaps")
-)
-if (is.null(discrepancy_summary)) {
+adt_main <- function() {
+  args <- commandArgs(trailingOnly = TRUE)
+  record <- "--record" %in% args
+  refresh <- "--refresh" %in% args
+  perturb <- .adt_parse_perturb(Sys.getenv(
+    "VAL_ADT_PERTURB",
+    if ("--perturb" %in% args) "1.2" else "1"
+  ))
+
+  panel_path <- Sys.getenv("WHEP_SUBNATIONAL")
+  if (!nzchar(panel_path) || !file.exists(panel_path)) {
+    cli::cli_alert_info(
+      "Skipping admin drift: {.envvar WHEP_SUBNATIONAL} is unset or does not
+     point at a file."
+    )
+    cat("METRIC status=skipped reason=no_WHEP_SUBNATIONAL\n")
+    quit(save = "no", status = 0L)
+  }
+
+  cli::cli_h1("Admin-unit drift (TVD) from {.path {basename(panel_path)}}")
+  if (perturb != 1) {
+    cli::cli_alert_warning(
+      "{.envvar VAL_ADT_PERTURB}={perturb}: every other unit's value is scaled,
+     so the recorded rows are expected to FAIL."
+    )
+  }
+
+  raw_panel <- adt_read_panel(panel_path)
+  panel <- adt_clean_panel(raw_panel) |> adt_perturb(perturb)
   cli::cli_alert_info(
-    "Discrepancy rows not compared: no national totals in this run."
+    "{nrow(raw_panel)} observed row{?s} read, {nrow(panel)} after the flag filter
+   and duplicate collapse."
   )
-} else {
+
+  crops <- panel |>
+    dplyr::filter(
+      .data$indicator == "area",
+      .data$country_clean %in% .adt_crop_countries,
+      .data$item_clean %in% .adt_crop_items
+    )
+  livestock <- panel |>
+    dplyr::filter(
+      .data$indicator == "livestock_stock",
+      .data$country_clean %in% .adt_livestock_countries,
+      .data$item_clean %in% .adt_livestock_items
+    )
+
+  per_item <- dplyr::bind_rows(
+    adt_tvd(crops, .adt_crop_ref, .adt_crop_years),
+    purrr::map_dfr(.adt_livestock_refs, function(r) {
+      adt_tvd(livestock, r, .adt_livestock_years)
+    })
+  )
+  measured <- adt_aggregate(per_item)
+
+  cli::cli_h2("TVD vs the reference year, percent of the national total")
+  measured |>
+    dplyr::select(
+      "country_clean",
+      "indicator",
+      "ref_year",
+      "year",
+      "n_items",
+      "tvd_weighted",
+      "tvd_median",
+      "max_item",
+      "max_tvd"
+    ) |>
+    print(n = Inf, width = Inf)
+
+  cli::cli_h2("Per item, largest first")
+  per_item |>
+    dplyr::arrange(dplyr::desc(.data$tvd_pct)) |>
+    dplyr::select(
+      "country_clean",
+      "indicator",
+      "item_clean",
+      "ref_year",
+      "year",
+      "n_units",
+      "tvd_pct"
+    ) |>
+    print(n = 30, width = Inf)
+
+  dir.create(adt_cache, showWarnings = FALSE, recursive = TRUE)
+  readr::write_csv(
+    per_item,
+    file.path(adt_cache, "admin_drift_tvd_by_item.csv")
+  )
+
+  # The two companion outputs.
+  gap_runs <- adt_gap_runs(panel)
+  gap_series <- adt_gap_series(panel, gap_runs)
+  gap_summary <- adt_gap_summary(gap_series)
+  readr::write_csv(
+    gap_series,
+    file.path(adt_cache, "admin_drift_gap_years.csv")
+  )
+
+  cli::cli_h2("Interior gap years per source (T31(e))")
+  gap_summary |> print(n = Inf, width = Inf)
+
+  national_path <- Sys.getenv("VAL_ADT_NATIONAL_CSV")
+  discrepancy_summary <- NULL
+  if (!nzchar(national_path) || !file.exists(national_path)) {
+    cli::cli_alert_warning(c(
+      "Discrepancy section skipped: {.envvar VAL_ADT_NATIONAL_CSV} is unset or
+     does not point at a file.",
+      i = "It wants a {.fn build_primary_production} export with columns
+         {.field year}, {.field area_code}, {.field item_prod_code},
+         {.field unit}, {.field value}."
+    ))
+  } else {
+    national <- harness_build_or_cache(
+      .adt_national_cache(national_path),
+      function() adt_read_national(national_path),
+      refresh = refresh
+    )
+    discrepancy <- adt_discrepancy(panel, national)
+    discrepancy_summary <- adt_discrepancy_summary(discrepancy)
+    readr::write_csv(
+      discrepancy,
+      file.path(adt_cache, "admin_drift_discrepancy.csv")
+    )
+    cli::cli_h2("admin_sum / national_total - 1 per source (T31(d))")
+    discrepancy_summary |> print(n = Inf, width = Inf)
+  }
+
+  if (record) {
+    baseline <- list(
+      recorded_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
+      panel = list(
+        env = "WHEP_SUBNATIONAL",
+        file = basename(panel_path),
+        rows_observed = nrow(raw_panel),
+        rows_scored = nrow(panel)
+      ),
+      note = paste(
+        "Measured within-country drift of admin-unit share vectors against a",
+        "frozen reference year, on directly transcribed statistics only. Not a",
+        "tolerance: every number is a measurement to be re-recorded when the",
+        "panel changes. `tvd` and `gaps` are judged every run; `discrepancy` is",
+        "judged only when VAL_ADT_NATIONAL_CSV supplied national totals."
+      ),
+      tvd = adt_record_group(measured, c("country_clean", "ref_year")),
+      gaps = adt_record_group(gap_summary, "source_primary")
+    )
+    if (!is.null(discrepancy_summary)) {
+      baseline$discrepancy <- adt_record_group(
+        discrepancy_summary,
+        "source_primary"
+      )
+    }
+    writeLines(
+      jsonlite::toJSON(baseline, auto_unbox = TRUE, pretty = TRUE, digits = 17),
+      adt_baseline
+    )
+    cli::cli_alert_success("Recorded into {.path {adt_baseline}}.")
+  }
+
+  baseline <- if (file.exists(adt_baseline)) {
+    jsonlite::fromJSON(adt_baseline, simplifyVector = FALSE)
+  } else {
+    list()
+  }
+
   verdict <- dplyr::bind_rows(
-    verdict,
     adt_judge(
-      discrepancy_summary,
-      baseline$discrepancy,
-      c("n", "n_no_national", "p05", "p25", "p50", "p75", "p95"),
+      measured,
+      baseline$tvd,
+      c("n_items", "n_unit_pairs", "tvd_weighted", "tvd_median", "max_tvd"),
+      "max_item"
+    ) |>
+      dplyr::mutate(group = "tvd"),
+    adt_judge(
+      gap_summary,
+      baseline$gaps,
+      c(
+        "n_series",
+        "n_series_with_gaps",
+        "gap_years",
+        "observed_years",
+        "max_run"
+      ),
       character()
     ) |>
-      dplyr::mutate(group = "discrepancy")
+      dplyr::mutate(group = "gaps")
   )
+  if (is.null(discrepancy_summary)) {
+    cli::cli_alert_info(
+      "Discrepancy rows not compared: no national totals in this run."
+    )
+  } else {
+    verdict <- dplyr::bind_rows(
+      verdict,
+      adt_judge(
+        discrepancy_summary,
+        baseline$discrepancy,
+        c("n", "n_no_national", "p05", "p25", "p50", "p75", "p95"),
+        character()
+      ) |>
+        dplyr::mutate(group = "discrepancy")
+    )
+  }
+
+  cli::cli_h2("Judged against {.path {adt_baseline}}")
+  verdict |>
+    dplyr::select("group", "key", "fail", "why") |>
+    dplyr::filter(.data$fail) |>
+    print(n = 40, width = Inf)
+
+  n_fail <- sum(verdict$fail)
+  spain_1961 <- measured$tvd_weighted[measured$key == "Spain|area|2000|1961"]
+  cat(sprintf(
+    paste0(
+      "METRIC status=run rows_observed=%d rows_scored=%d n_tvd_rows=%d ",
+      "n_items_scored=%d spain_area_1961=%s n_gap_sources=%d n_failed=%d ",
+      "perturb=%s\n"
+    ),
+    nrow(raw_panel),
+    nrow(panel),
+    nrow(measured),
+    nrow(per_item),
+    if (length(spain_1961) == 1L) sprintf("%.4f", spain_1961) else "NA",
+    nrow(gap_summary),
+    n_fail,
+    format(perturb)
+  ))
+
+  if (n_fail > 0) {
+    cli::cli_abort(
+      "{n_fail} recorded row{?s} moved against {.path {adt_baseline}}; re-record
+       with {.code --record} once the change is understood."
+    )
+  }
+  cli::cli_alert_success("All {nrow(verdict)} recorded rows match.")
+  invisible(verdict)
 }
 
-cli::cli_h2("Judged against {.path {adt_baseline}}")
-verdict |>
-  dplyr::select("group", "key", "fail", "why") |>
-  dplyr::filter(.data$fail) |>
-  print(n = 40, width = Inf)
-
-n_fail <- sum(verdict$fail)
-spain_1961 <- measured$tvd_weighted[measured$key == "Spain|area|2000|1961"]
-cat(sprintf(
-  paste0(
-    "METRIC status=run rows_observed=%d rows_scored=%d n_tvd_rows=%d ",
-    "n_items_scored=%d spain_area_1961=%s n_gap_sources=%d n_failed=%d ",
-    "perturb=%s\n"
-  ),
-  nrow(raw_panel),
-  nrow(panel),
-  nrow(measured),
-  nrow(per_item),
-  if (length(spain_1961) == 1L) sprintf("%.4f", spain_1961) else "NA",
-  nrow(gap_summary),
-  n_fail,
-  format(perturb)
-))
-
-if (n_fail > 0) {
-  cli::cli_abort(
-    "{n_fail} recorded row{?s} moved against {.path {adt_baseline}}; re-record
-     with {.code --record} once the change is understood."
-  )
+if (sys.nframe() == 0L) {
+  adt_main()
 }
-cli::cli_alert_success("All {nrow(verdict)} recorded rows match.")
