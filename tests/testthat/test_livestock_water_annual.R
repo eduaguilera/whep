@@ -800,3 +800,53 @@ test_that("large n > 64 fast path, list columns, and inventory restricted proven
   expect_null(attr(pol_dt, ".internal.selfref"))
   expect_true(all(pol_dt$polity_year_basis == "territorial_period"))
 })
+
+test_that("withdrawal arithmetic tolerates IEEE 754 rounding", {
+  inv <- .annual_water_inventory()[1L, ]
+  led <- .annual_water_ledger()[1L, ] |>
+    dplyr::mutate(
+      quantity_basis = "withdrawal",
+      drinking_m3 = 0.1,
+      service_m3 = 0.2,
+      drinking_fraction = 1,
+      service_fraction = 1,
+      consumption_m3 = 0.3
+    )
+  out <- whep::as_annual_livestock_water(led, inv)
+  expect_identical(out$coverage_status, "matched")
+  expect_equal(out$impact_u, 0.3)
+
+  led_bad <- dplyr::mutate(led, consumption_m3 = 0.301)
+  expect_error(
+    whep::as_annual_livestock_water(led_bad, inv),
+    class = "whep_annual_water_input"
+  )
+})
+
+test_that("non-character label columns (factors, numeric IDs) abort", {
+  inv <- .annual_water_inventory()
+  led <- .annual_water_ledger()
+
+  inv_blank_fac <- dplyr::mutate(inv, inventory_scope = factor(c("", "   ")))
+  expect_error(
+    whep::as_annual_livestock_water(led, inv_blank_fac),
+    class = "whep_annual_water_input"
+  )
+
+  inv_val_fac <- dplyr::mutate(inv, inventory_scope = factor(inventory_scope))
+  expect_error(
+    whep::as_annual_livestock_water(led, inv_val_fac),
+    class = "whep_annual_water_input"
+  )
+
+  inv_num_id <- dplyr::mutate(inv, exposure_id = c(1, 2))
+  led_num_id <- dplyr::mutate(led, exposure_id = c(1, 2))
+  expect_error(
+    whep::as_annual_livestock_water(led_num_id, inv_num_id),
+    class = "whep_annual_water_input"
+  )
+  expect_error(
+    whep::as_annual_livestock_water(led_num_id[0L, ], inv_num_id[0L, ]),
+    class = "whep_annual_water_input"
+  )
+})
