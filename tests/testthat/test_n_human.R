@@ -2457,6 +2457,42 @@ testthat::test_that("Bug 3: NA territory never relocates across unrelated cells"
       tolerance = 1e-12
     )
   }
+
+  # Adjacent ring-1 NA-territory cells never exchange N via transport, while
+  # resolved-territory cells in the same run still transport normally.
+  testthat::expect_warning(
+    mixed <- whep::build_human_n(
+      population_basis = "urban",
+      method_residual = "nearest",
+      data = list(
+        urban_population = tibble::tribble(
+          ~lon,  ~lat,  ~year, ~urban_pop,
+          0.25,  -0.25, 2000L, 1000,
+          10.25, 40.25, 2000L, 1000
+        ),
+        cell_polity = tibble::tribble(
+          ~lon,  ~lat,  ~polity_code,
+          0.25,  -0.25, NA_character_,
+          0.75,  -0.25, NA_character_,
+          10.25, 40.25, "ESP-1800-2025",
+          10.75, 40.25, "ESP-1800-2025"
+        ),
+        cropland_ha = tibble::tribble(
+          ~lon,  ~lat,  ~polity_code,    ~year, ~cropland_ha,
+          0.75,  -0.25, NA_character_,   2000L, 1000,
+          10.75, 40.25, "ESP-1800-2025", 2000L, 1000
+        )
+      )
+    ),
+    class = "whep_human_n_undelivered"
+  )
+  na_row <- mixed[is.na(mixed$polity_code), ]
+  esp_row <- mixed[!is.na(mixed$polity_code), ]
+  testthat::expect_equal(na_row$lon, 0.25)
+  testthat::expect_equal(na_row$human_n_stranded_t, na_row$human_n_t)
+  testthat::expect_equal(na_row$human_n_relocated_t, 0)
+  testthat::expect_equal(esp_row$lon, 10.75)
+  testthat::expect_equal(esp_row$human_n_stranded_t, 0)
 })
 
 testthat::test_that("Bug 4: FP rounding dust does not trigger spurious drop warnings", {
