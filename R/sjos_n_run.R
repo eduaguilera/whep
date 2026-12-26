@@ -550,7 +550,9 @@
     )
   }
   sha256 <- unname(tools::sha256sum(path))
-  balance <- tibble::as_tibble(arrow::read_parquet(path))
+  src <- arrow::ReadableFile$create(path)
+  on.exit(src$close(), add = TRUE)
+  balance <- tibble::as_tibble(arrow::read_parquet(src))
   if (nrow(balance) != expected_rows || !all(balance$year == year)) {
     cli::cli_abort(
       c(

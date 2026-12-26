@@ -758,7 +758,9 @@ diagnose_headline_policy <- function(
     lbl[mid] <- "E(<0.1%)"
   }
   if (any(hi)) {
-    lbl[hi] <- sprintf("E(%.1f%%)", 100 * est_share[hi])
+    fmt <- sprintf("E(%.1f%%)", 100 * est_share[hi])
+    fmt[fmt == "E(0.0%)"] <- "E(0.1%)"
+    lbl[hi] <- fmt
   }
   lbl
 }
