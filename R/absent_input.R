@@ -76,13 +76,16 @@ check_inputs_supplied <- function(
   action = c("abort", "warn"),
   details = NULL
 ) {
+  .check_absent_data_arg(data)
   action <- rlang::arg_match(action)
+  .check_stamp_arg(stamp)
+  .check_details_arg(details)
   keys <- .supplied_keys(required)
   absent <- .absent_inputs(data, required, keys, stamp)
   if (length(absent) == 0L) {
     return(invisible(data))
   }
-  .signal_absent_inputs(absent, action, details)
+  .signal_absent_inputs(absent, action, details, call = rlang::caller_env())
   invisible(data)
 }
 
@@ -140,24 +143,49 @@ check_labels_supplied <- function(
   action = c("abort", "warn"),
   details = NULL
 ) {
+  .check_absent_data_arg(data)
+  if (!rlang::is_string(column) || !nzchar(column)) {
+    cli::cli_abort("{.arg column} must be a single non-empty string.")
+  }
   action <- rlang::arg_match(action)
-  wanted <- unique(as.character(labels))
+  .check_details_arg(details)
+  if (is.null(labels) || !is.atomic(labels)) {
+    cli::cli_abort("{.arg labels} must be a non-missing, non-empty vector.")
+  }
+  wanted <- unique(.label_as_char(labels))
   if (length(wanted) == 0L || anyNA(wanted)) {
     cli::cli_abort("{.arg labels} must be a non-missing, non-empty vector.")
   }
+  caller <- rlang::caller_env()
   if (!rlang::has_name(data, column)) {
-    .signal_absent_labels(wanted, column, character(), action, details)
+    .signal_absent_labels(
+      wanted,
+      column,
+      character(),
+      action,
+      details,
+      column_missing = TRUE,
+      call = caller
+    )
     return(invisible(data))
   }
   if (nrow(data) == 0L) {
     return(invisible(data))
   }
-  observed <- unique(as.character(data[[column]]))
+  observed <- unique(.label_as_char(data[[column]]))
   absent <- wanted[!wanted %in% observed]
   if (length(absent) == 0L) {
     return(invisible(data))
   }
-  .signal_absent_labels(absent, column, observed, action, details)
+  .signal_absent_labels(
+    absent,
+    column,
+    observed,
+    action,
+    details,
+    column_missing = FALSE,
+    call = caller
+  )
   invisible(data)
 }
 
@@ -187,50 +215,117 @@ stamp_inputs_supplied <- function(
   supplied,
   column = "inputs_supplied"
 ) {
+  .check_absent_data_arg(data)
+  if (!rlang::is_string(column) || !nzchar(column)) {
+    cli::cli_abort("{.arg column} must be a single non-empty string.")
+  }
   if (!rlang::is_character(supplied)) {
     cli::cli_abort("{.arg supplied} must be a character vector.")
   }
-  supplied <- sort(unique(supplied[!is.na(supplied)]))
+  supplied <- supplied[!is.na(supplied)]
+  if (
+    any(!nzchar(trimws(supplied))) || any(grepl(",", supplied, fixed = TRUE))
+  ) {
+    cli::cli_abort(
+      "{.arg supplied} keys must be non-empty strings without commas."
+    )
+  }
+  supplied <- sort(unique(trimws(supplied)))
   label <- if (length(supplied) == 0L) {
     "none"
   } else {
     paste(supplied, collapse = ",")
   }
-  data[[column]] <- label
-  data
+  values <- rep(label, nrow(data))
+  if (data.table::is.data.table(data)) {
+    out <- data.table::copy(data)
+    data.table::set(out, j = column, value = values)
+    return(whep_carry_access(out, data))
+  }
+  data[[column]] <- values
+  whep_carry_access(data, data)
+}
+
+.check_absent_data_arg <- function(data) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort("{.arg data} must be a data frame.")
+  }
+}
+
+.check_stamp_arg <- function(stamp) {
+  if (!is.null(stamp) && (!rlang::is_string(stamp) || !nzchar(stamp))) {
+    cli::cli_abort("{.arg stamp} must be {.code NULL} or a non-empty string.")
+  }
+}
+
+.check_details_arg <- function(details) {
+  if (!is.null(details) && (!rlang::is_character(details) || anyNA(details))) {
+    cli::cli_abort(
+      "{.arg details} must be {.code NULL} or a non-missing character vector."
+    )
+  }
+}
+
+.label_as_char <- function(values) {
+  if (is.double(values) && !is.object(values)) {
+    out <- as.character(values)
+    whole <- is.finite(values) & values == trunc(values) & abs(values) < 1e15
+    if (any(whole)) {
+      vals <- values[whole]
+      vals[vals == 0] <- 0
+      out[whole] <- sprintf("%.0f", vals)
+    }
+    return(out)
+  }
+  as.character(values)
 }
 
 # The keys are what the message names and what the stamp is matched on. An
 # unnamed entry is its own key, which keeps the common case a bare character
 # vector.
 .supplied_keys <- function(required) {
-  if (!rlang::is_character(required) || length(required) == 0L) {
-    cli::cli_abort("{.arg required} must be a non-empty character vector.")
+  if (
+    !rlang::is_character(required) ||
+      length(required) == 0L ||
+      anyNA(required) ||
+      any(!nzchar(required))
+  ) {
+    cli::cli_abort(
+      "{.arg required} must be a non-empty character vector of column names."
+    )
   }
   keys <- rlang::names2(required)
-  ifelse(nzchar(keys), keys, unname(required))
+  dplyr::if_else(nzchar(keys), keys, unname(required))
 }
 
 # Stamp first, columns second. A table whose producer wrote the stamp is judged
 # on the stamp alone: it is the only evidence that survives a value being
 # legitimately zero everywhere, and the only one no downstream sum can forge.
 .absent_inputs <- function(data, required, keys, stamp) {
+  if (nrow(data) == 0L) {
+    present <- purrr::map_lgl(required, \(col) rlang::has_name(data, col))
+    return(unique(keys[!present]))
+  }
   named <- .stamped_keys(data, stamp)
   if (!is.null(named)) {
     return(setdiff(keys, named))
   }
-  if (nrow(data) == 0L) {
-    return(keys[!purrr::map_lgl(required, ~ rlang::has_name(data, .x))])
-  }
-  keys[purrr::map_lgl(required, ~ .input_is_absent(data, .x))]
+  absent <- purrr::map_lgl(required, \(col) .input_is_absent(data, col))
+  unique(keys[absent])
 }
 
 .stamped_keys <- function(data, stamp) {
   if (is.null(stamp) || !rlang::has_name(data, stamp)) {
     return(NULL)
   }
-  labels <- unique(stats::na.omit(as.character(data[[stamp]])))
-  stringr::str_trim(unlist(stringr::str_split(labels, ",")))
+  raw <- as.character(data[[stamp]])
+  labels <- unique(stringr::str_trim(raw[!is.na(raw)]))
+  labels <- labels[nzchar(labels)]
+  if (length(labels) == 0L) {
+    return(NULL)
+  }
+  tokens <- stringr::str_trim(unlist(stringr::str_split(labels, ",")))
+  unique(tokens[nzchar(tokens) & tokens != "none"])
 }
 
 .input_is_absent <- function(data, column) {
@@ -246,62 +341,82 @@ stamp_inputs_supplied <- function(
 # all empty is vacuous for a label. Anything else is left alone -- an
 # all-`FALSE` flag is a perfectly ordinary observation.
 .input_is_vacuous <- function(values) {
-  present <- values[!is.na(values)]
-  if (length(present) == 0L) {
+  missing <- vctrs::vec_detect_missing(values)
+  if (all(missing)) {
     return(TRUE)
   }
+  present <- vctrs::vec_slice(values, !missing)
   if (is.numeric(present)) {
     return(all(present == 0))
   }
   if (is.character(present)) {
     return(all(!nzchar(present)))
   }
+  if (is.factor(present)) {
+    return(all(!nzchar(as.character(present))))
+  }
   FALSE
 }
 
-.signal_absent_inputs <- function(absent, action, details) {
+.signal_absent_inputs <- function(
+  absent,
+  action,
+  details,
+  call = rlang::caller_env()
+) {
   message <- c(
-    "{cli::qty(length(absent))}Input{?s} {.field {absent}}
-     {cli::qty(length(absent))}{?was/were} not supplied.",
+    "{cli::qty(length(whep_absent_))}Input{?s} {.field {whep_absent_}}
+     {cli::qty(length(whep_absent_))}{?was/were} not supplied.",
     x = "An absent input and a measured zero are the same number downstream,
          so every total that reconciles will go on reconciling while this is
          missing.",
     details
   )
+  envir <- rlang::env(call, whep_absent_ = absent)
   if (identical(action, "abort")) {
     cli::cli_abort(
       message,
       class = "whep_absent_input",
       absent = absent,
-      call = rlang::caller_env(2)
+      call = call,
+      .envir = envir
     )
   }
   cli::cli_warn(
     message,
     class = "whep_absent_input",
-    absent = absent
+    absent = absent,
+    .envir = envir
   )
 }
 
 # Naming what IS there is the whole diagnostic value. "no rows matched" sends
 # the reader looking for a data gap; "the column now says `Area under
 # cultivation`" sends them to the rename that caused it.
-.signal_absent_labels <- function(absent, column, observed, action, details) {
-  shown <- utils::head(sort(observed), 6L)
+.signal_absent_labels <- function(
+  absent,
+  column,
+  observed,
+  action,
+  details,
+  column_missing = FALSE,
+  call = rlang::caller_env()
+) {
+  shown <- utils::head(sort(observed, na.last = TRUE), 6L)
   extra <- length(observed) - length(shown)
-  seen <- if (length(observed) == 0L) {
-    c(x = "{.field {column}} is not a column of this table at all.")
+  seen <- if (column_missing) {
+    c(x = "{.field {whep_col_}} is not a column of this table at all.")
   } else if (extra > 0L) {
     c(
-      i = "{.field {column}} holds {.val {shown}} and {extra}
-           {cli::qty(extra)}other{?s}."
+      i = "{.field {whep_col_}} holds {.val {whep_shown_}} and {whep_extra_}
+           {cli::qty(whep_extra_)}other{?s}."
     )
   } else {
-    c(i = "{.field {column}} holds {.val {shown}}.")
+    c(i = "{.field {whep_col_}} holds {.val {whep_shown_}}.")
   }
   message <- c(
-    "{cli::qty(length(absent))}Label{?s} {.val {absent}}
-     {cli::qty(length(absent))}{?is/are} not in the {.field {column}}
+    "{cli::qty(length(whep_absent_))}Label{?s} {.val {whep_absent_}}
+     {cli::qty(length(whep_absent_))}{?is/are} not in the {.field {whep_col_}}
      vocabulary.",
     x = "A filter on a label nothing carries matches no rows, and the sum of
          no rows is zero -- which no total, conservation check or row count
@@ -309,19 +424,28 @@ stamp_inputs_supplied <- function(
     seen,
     details
   )
+  envir <- rlang::env(
+    call,
+    whep_absent_ = absent,
+    whep_col_ = column,
+    whep_shown_ = shown,
+    whep_extra_ = extra
+  )
   if (identical(action, "abort")) {
     cli::cli_abort(
       message,
       class = c("whep_absent_label", "whep_absent_input"),
       absent = absent,
       observed = observed,
-      call = rlang::caller_env(2)
+      call = call,
+      .envir = envir
     )
   }
   cli::cli_warn(
     message,
     class = c("whep_absent_label", "whep_absent_input"),
     absent = absent,
-    observed = observed
+    observed = observed,
+    .envir = envir
   )
 }
