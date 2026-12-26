@@ -81,7 +81,14 @@ build_n_boundary_percapita <- function(
   params = NULL,
   afs_share = 0.8
 ) {
+  .nbp_check_afs_share(afs_share)
+  params_in <- params
   params <- params %||% whep::n_boundary_params
+  npc_in <- n_percapita
+  nour_in <- nourishment
+  pop_in <- population
+  n_percapita <- .nbp_as_tibble(n_percapita, "n_percapita")
+  nourishment <- .nbp_as_tibble(nourishment, "nourishment")
   .check_columns(
     n_percapita,
     c("year", "n_percapita_kg"),
@@ -92,18 +99,28 @@ build_n_boundary_percapita <- function(
     c("year", "value_norm", "population"),
     "nourishment"
   )
+  .nbp_check_finite_num(n_percapita, "n_percapita_kg", "n_percapita")
+  .nbp_check_finite_num(nourishment, "value_norm", "nourishment")
+  .nbp_check_pop_vals(nourishment, "nourishment")
   npc <- .nb_enter_polity(n_percapita)
   nour <- .nb_enter_polity(nourishment, legacy = FALSE)
+  .nbp_check_unique_keys(npc$data, "n_percapita")
+  .nbp_check_unique_keys(nour$data, "nourishment")
   pop_tbl <- if (is.null(population)) {
     nour$data
   } else {
-    .check_columns(population, c("year", "population"), "population")
-    .nb_enter_polity(population, legacy = FALSE)$data
+    pop_clean <- .nbp_as_tibble(population, "population")
+    .check_columns(pop_clean, c("year", "population"), "population")
+    .nbp_check_pop_vals(pop_clean, "population")
+    pop_entered <- .nb_enter_polity(pop_clean, legacy = FALSE)$data
+    .nbp_check_unique_keys(pop_entered, "population")
+    pop_entered
   }
-  npc$data |>
+  out <- npc$data |>
     dplyr::left_join(
       .n_boundary_world_bounds(pop_tbl, params),
-      by = "year"
+      by = "year",
+      na_matches = "never"
     ) |>
     dplyr::mutate(
       boundary_norm = .n_boundary_normalize(
@@ -114,32 +131,149 @@ build_n_boundary_percapita <- function(
         afs_share
     ) |>
     .n_boundary_join_nourishment(nour$data) |>
-    .nb_exit_polity(npc)
+    .nb_exit_polity(npc) |>
+    .nbp_as_tibble()
+  whep_carry_access(out, npc_in, nour_in, pop_in, params_in)
 }
 
 # ---- Private helpers -------------------------------------------------------
+
+.nbp_as_tibble <- function(x, arg = "x") {
+  if (!is.data.frame(x)) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a data frame.",
+      class = "whep_n_boundary_invalid_input"
+    )
+  }
+  clean <- if (data.table::is.data.table(x)) {
+    cp <- data.table::copy(x)
+    tibble::new_tibble(.subset(cp, seq_along(cp)), nrow = nrow(cp))
+  } else {
+    out <- dplyr::ungroup(x)
+    tibble::new_tibble(.subset(out, seq_along(out)), nrow = nrow(out))
+  }
+  whep_carry_access(clean, x)
+}
+
+.nbp_check_afs_share <- function(afs_share) {
+  if (
+    !is.numeric(afs_share) ||
+      length(afs_share) != 1L ||
+      !is.finite(afs_share) ||
+      afs_share < 0 ||
+      afs_share > 1
+  ) {
+    cli::cli_abort(
+      "{.arg afs_share} must be a single finite number between 0 and 1.",
+      class = "whep_n_boundary_invalid_afs_share"
+    )
+  }
+  invisible(afs_share)
+}
+
+.nbp_check_finite_num <- function(df, col, arg) {
+  vals <- df[[col]]
+  if (!is.numeric(vals) || any(is.nan(vals) | is.infinite(vals))) {
+    cli::cli_abort(
+      "{.field {col}} in {.arg {arg}} must be numeric with no NaN or infinite
+       values.",
+      class = "whep_n_boundary_nonfinite_input"
+    )
+  }
+  invisible(vals)
+}
+
+.nbp_check_unique_keys <- function(df, arg) {
+  if (anyDuplicated(df[c("year", "polity_code")]) > 0L) {
+    cli::cli_abort(
+      "{.arg {arg}} must have unique {.field year} and {.field polity_code}
+       rows.",
+      class = "whep_n_boundary_duplicate_keys"
+    )
+  }
+  invisible(df)
+}
+
+.nbp_check_pop_vals <- function(population, arg = "population") {
+  vals <- population[["population"]]
+  if (
+    !is.numeric(vals) ||
+      any(is.nan(vals) | is.infinite(vals)) ||
+      any(!is.na(vals) & vals < 0)
+  ) {
+    cli::cli_abort(
+      "{.field population} in {.arg {arg}} must be finite and non-negative.",
+      class = "whep_n_boundary_invalid_population"
+    )
+  }
+  invisible(vals)
+}
 
 # World per-capita boundary per year: the Tg N/yr low/high limits converted to
 # kg N/cap/yr by 1e9 (Tg N -> kg N) over the year's world population (the
 # nourishment population sum).
 .n_boundary_world_bounds <- function(population, params) {
+  pop_in <- population
+  population <- .nbp_as_tibble(population, "population")
+  .check_columns(population, c("year", "population"), "population")
+  .nbp_check_pop_vals(population, "population")
   low_tg <- .n_boundary_param(params, "boundary_low")
   high_tg <- .n_boundary_param(params, "boundary_high")
   cap <- .n_boundary_param(params, "per_capita_cap")
-  population |>
-    dplyr::summarise(world_pop = .sum_if_any(.data$population), .by = year) |>
+  if (low_tg > high_tg) {
+    cli::cli_abort(
+      "{.field boundary_low} ({low_tg}) must not exceed {.field boundary_high}
+       ({high_tg}).",
+      class = "whep_n_boundary_invalid_params"
+    )
+  }
+  agg <- population |>
+    dplyr::summarise(world_pop = .sum_if_any(.data$population), .by = "year")
+  if (any(!is.na(agg$world_pop) & agg$world_pop <= 0)) {
+    cli::cli_abort(
+      "World population per year must be strictly positive.",
+      class = "whep_n_boundary_invalid_population"
+    )
+  }
+  out <- agg |>
     dplyr::mutate(
       low_pc = low_tg * .kg_per_teragram() / .data$world_pop,
       high_pc = pmin(high_tg * .kg_per_teragram() / .data$world_pop, cap)
     ) |>
-    dplyr::select("year", "low_pc", "high_pc")
+    dplyr::select("year", "low_pc", "high_pc") |>
+    .nbp_as_tibble()
+  whep_carry_access(out, pop_in, params)
 }
 
 # Pull one boundary parameter value from the long-form params tibble.
 .n_boundary_param <- function(params, name) {
-  params |>
-    dplyr::filter(.data$parameter == name) |>
-    dplyr::pull(.data$value)
+  if (!is.data.frame(params)) {
+    cli::cli_abort(
+      "{.arg params} must be a data frame.",
+      class = "whep_n_boundary_invalid_params"
+    )
+  }
+  params <- .nbp_as_tibble(params, "params")
+  if (!all(c("parameter", "value") %in% names(params))) {
+    cli::cli_abort(
+      "{.arg params} must contain {.field parameter} and {.field value}.",
+      class = "whep_n_boundary_invalid_params"
+    )
+  }
+  vals <- params$value[!is.na(params$parameter) & params$parameter == name]
+  if (
+    length(vals) != 1L ||
+      !is.numeric(vals) ||
+      !is.finite(vals) ||
+      vals <= 0
+  ) {
+    cli::cli_abort(
+      "{.arg params} must define exactly one finite positive value for
+       {.val {name}}.",
+      class = "whep_n_boundary_invalid_params"
+    )
+  }
+  vals
 }
 
 # The Global Normalize_impacts piecewise: below the lower per-capita bound the
@@ -147,7 +281,7 @@ build_n_boundary_percapita <- function(
 # bound it grows past 2 up to a hard cap of 6.
 .n_boundary_normalize <- function(value, low_pc, high_pc) {
   dplyr::case_when(
-    value < low_pc ~ value / low_pc,
+    value <= low_pc ~ value / low_pc,
     value > high_pc ~ pmin(1 + value / high_pc, 6),
     .default = 1 + (value - low_pc) / (high_pc - low_pc)
   )
@@ -156,7 +290,7 @@ build_n_boundary_percapita <- function(
 # Inner-join the normalized boundary pressure to the nourishment normalization,
 # keeping only country-years present on both axes, and shape the scatter.
 .n_boundary_join_nourishment <- function(boundary, nourishment) {
-  boundary |>
+  out <- boundary |>
     dplyr::inner_join(
       dplyr::select(
         nourishment,
@@ -165,7 +299,8 @@ build_n_boundary_percapita <- function(
         "value_norm",
         "population"
       ),
-      by = c("year", "polity_code")
+      by = c("year", "polity_code"),
+      na_matches = "never"
     ) |>
     dplyr::transmute(
       year = .data$year,
@@ -174,4 +309,5 @@ build_n_boundary_percapita <- function(
       boundary_norm = .data$boundary_norm,
       population = .data$population
     )
+  whep_carry_access(out, boundary, nourishment)
 }

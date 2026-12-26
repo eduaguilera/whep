@@ -280,3 +280,138 @@ testthat::test_that("build_n_percapita runs natively on polity_code with exact p
     class = "whep_missing_polity_key"
   )
 })
+
+# ---- Mechanical invariants & edge-case guards ------------------------------
+
+testthat::test_that("build_n_percapita propagates restricted access from every input", {
+  inp <- tibble::tribble(
+    ~year, ~polity_code,    ~fert_type,  ~n_input_t,
+    2000L, "AUS-1901-2025", "synthetic", 5
+  )
+  pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "AUS-1901-2025", 1000
+  )
+  marker <- tibble::tibble(data_access = "restricted")
+  pop_r <- whep::whep_carry_access(pop, marker)
+  params_r <- whep::whep_carry_access(whep::n_boundary_params, marker)
+
+  out_pop_r <- whep::build_n_percapita(inp, pop_r)
+  testthat::expect_identical(whep::whep_data_access(out_pop_r), "restricted")
+
+  out_par_r <- whep::build_n_percapita(inp, pop, params = params_r)
+  testthat::expect_identical(whep::whep_data_access(out_par_r), "restricted")
+
+  # Legacy path carries restricted access from population too.
+  pop_leg_r <- whep::whep_carry_access(.npc_population(), marker)
+  out_leg_r <- whep::build_n_percapita(.npc_n_inputs(), pop_leg_r)
+  testthat::expect_identical(whep::whep_data_access(out_leg_r), "restricted")
+})
+
+testthat::test_that("build_n_percapita handles grouped_df and data.table cleanly", {
+  inp <- tibble::tribble(
+    ~year, ~polity_code,    ~fert_type,  ~n_input_t,
+    2000L, "AUS-1901-2025", "synthetic", 5,
+    2000L, "AUS-1901-2025", "bnf",       3
+  )
+  pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "AUS-1901-2025", 1000
+  )
+  expected <- whep::build_n_percapita(inp, pop)
+
+  out_grp <- whep::build_n_percapita(
+    dplyr::group_by(inp, .data$fert_type),
+    dplyr::group_by(pop, .data$polity_code)
+  )
+  testthat::expect_false(dplyr::is_grouped_df(out_grp))
+  testthat::expect_identical(out_grp, expected)
+
+  out_dt <- whep::build_n_percapita(
+    data.table::as.data.table(inp),
+    data.table::as.data.table(pop)
+  )
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(out_dt, expected)
+})
+
+testthat::test_that("0-row or excluded-only n_inputs skips read_population() and keeps schema", {
+  testthat::local_mocked_bindings(
+    read_population = function(...) {
+      testthat::fail("read_population() must not be called on empty inputs")
+    }
+  )
+  empty_pol <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    fert_type = character(),
+    n_input_t = numeric()
+  )
+  out_empty <- whep::build_n_percapita(empty_pol)
+  testthat::expect_equal(nrow(out_empty), 0L)
+  testthat::expect_named(
+    out_empty,
+    c(
+      "year",
+      "polity_code",
+      "n_percapita_kg",
+      "framing",
+      "method_population",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry"
+    )
+  )
+
+  manure_only <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AUS-1901-2025",
+    fert_type = "manure_solid",
+    n_input_t = 5
+  )
+  out_manure <- whep::build_n_percapita(manure_only)
+  testthat::expect_equal(nrow(out_manure), 0L)
+})
+
+testthat::test_that("build_n_percapita rejects duplicate population keys, non-finite inputs, and bad params", {
+  inp <- tibble::tribble(
+    ~year, ~polity_code,    ~fert_type,  ~n_input_t,
+    2000L, "AUS-1901-2025", "synthetic", 5
+  )
+  pop_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "AUS-1901-2025", 1000,
+    2000L, "AUS-1901-2025", 2000
+  )
+  testthat::expect_error(
+    whep::build_n_percapita(inp, pop_dup),
+    class = "whep_n_percapita_duplicate_population"
+  )
+
+  pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "AUS-1901-2025", 1000
+  )
+  inp_inf <- tibble::tribble(
+    ~year, ~polity_code,    ~fert_type,  ~n_input_t,
+    2000L, "AUS-1901-2025", "synthetic", Inf,
+    2000L, "AUS-1901-2025", "synthetic", -Inf
+  )
+  testthat::expect_error(
+    whep::build_n_percapita(inp_inf, pop),
+    class = "whep_n_percapita_invalid_input"
+  )
+
+  bad_params <- tibble::tibble(parameter = "other", value = 1)
+  testthat::expect_error(
+    whep::build_n_percapita(inp, pop, params = bad_params),
+    class = "whep_n_boundary_invalid_params"
+  )
+
+  testthat::expect_error(
+    whep::build_n_percapita(inp, pop, example = NA),
+    class = "whep_n_percapita_invalid_input"
+  )
+})
