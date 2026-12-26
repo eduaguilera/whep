@@ -89,14 +89,22 @@ build_n_pathway_exceedance <- function(
   }
   nh3_source <- rlang::arg_match(nh3_source)
   resolution <- rlang::arg_match(resolution)
+  balance_in <- balance
+  manure_in <- if (is.list(data)) data$manure_mgmt_nh3_n_t else NULL
+  manure_used <- if (nh3_source == "total_agricultural") manure_in else NULL
   entered <- .nbc_enter_input(balance)
   balance <- entered$data
-  if (is.data.frame(data$manure_mgmt_nh3_n_t)) {
-    data$manure_mgmt_nh3_n_t <- .nbc_enter_input(data$manure_mgmt_nh3_n_t)$data
+  if (is.data.frame(balance)) {
+    balance <- tibble::as_tibble(balance)
+  }
+  if (is.data.frame(manure_in)) {
+    data$manure_mgmt_nh3_n_t <- tibble::as_tibble(
+      .nbc_enter_input(manure_in)$data
+    )
   }
   .check_columns(balance, .npb_balance_required(), "balance")
   .npb_check_loads(critical_loads)
-  balance |>
+  out <- balance |>
     .npb_join_critical(critical_loads) |>
     .npb_air(nh3_source, data) |>
     .npb_water() |>
@@ -105,6 +113,7 @@ build_n_pathway_exceedance <- function(
     .npb_resolve(resolution) |>
     .nb_exit_polity(entered) |>
     .balance_polity_tail()
+  whep_carry_access(out, balance_in, critical_loads, manure_used)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -226,7 +235,7 @@ build_n_pathway_exceedance <- function(
 .npb_air_pressure <- function(x, nh3_source, data) {
   x <- .npb_air_nh3(x, nh3_source, data)
   x$actual_air_kgn_ha <- data.table::fifelse(
-    x$area_ha > 0,
+    is.finite(x$area_ha) & x$area_ha > 0,
     x$nh3_air_n_t * .kg_per_tonne() / x$area_ha,
     NA_real_
   )
@@ -256,7 +265,7 @@ build_n_pathway_exceedance <- function(
     c(key, "manure_mgmt_nh3_n_t"),
     "manure_mgmt_nh3_n_t"
   )
-  m_dt <- data.table::setDT(as.list(manure[key]))
+  m_dt <- data.table::setDT(as.list(manure)[key])
   if (anyDuplicated(m_dt, by = key) > 0L) {
     x <- dplyr::left_join(
       x,
@@ -265,7 +274,7 @@ build_n_pathway_exceedance <- function(
       relationship = "many-to-one"
     )
   } else {
-    x_dt <- data.table::setDT(as.list(x[key]))
+    x_dt <- data.table::setDT(as.list(x)[key])
     idx <- m_dt[x_dt, on = key, which = TRUE]
     x$manure_mgmt_nh3_n_t <- manure$manure_mgmt_nh3_n_t[idx]
   }
@@ -298,7 +307,7 @@ build_n_pathway_exceedance <- function(
     numeric(n)
   }
   dt <- data.table::setDT(c(
-    as.list(x[key]),
+    as.list(x)[key],
     list(.area = area, .inp = input)
   ))
   dt[,
@@ -327,7 +336,7 @@ build_n_pathway_exceedance <- function(
   gw <- x$critical_gw_kgn_ha
   sw <- x$critical_sw_kgn_ha
   x$actual_water_kgn_ha <- data.table::fifelse(
-    x$area_ha > 0,
+    is.finite(x$area_ha) & x$area_ha > 0,
     x$no3_n_t * .kg_per_tonne() / x$area_ha,
     NA_real_
   )
@@ -350,17 +359,52 @@ build_n_pathway_exceedance <- function(
   # An emitted or leached N mass per hectare cannot be negative; report any
   # that is rather than let it through unseen (#378). Values are unchanged.
   .warn_out_of_bounds(actual, paste0("actual_", medium, "_kgn_ha"), lower = 0)
-  share <- .n_exceed_split(actual, critical)
+  parts <- .npb_split_rates(actual, critical)
   kg_per_t <- .kg_per_tonne()
-  exc_rate <- actual * share
-  wit_rate <- actual * (1 - share)
-  x[[paste0("exceed_share_", medium)]] <- share
-  x[[paste0("exceedance_", medium, "_kgn_ha")]] <- exc_rate
-  x[[paste0("within_", medium, "_kgn_ha")]] <- wit_rate
-  x[[paste0("exceedance_", medium, "_n_t")]] <- exc_rate * area / kg_per_t
-  x[[paste0("within_", medium, "_n_t")]] <- wit_rate * area / kg_per_t
+  x[[paste0("exceed_share_", medium)]] <- parts$share
+  x[[paste0("exceedance_", medium, "_kgn_ha")]] <- parts$exc_rate
+  x[[paste0("within_", medium, "_kgn_ha")]] <- parts$wit_rate
+  x[[paste0("exceedance_", medium, "_n_t")]] <- parts$exc_rate * area / kg_per_t
+  x[[paste0("within_", medium, "_n_t")]] <- parts$wit_rate * area / kg_per_t
   x[[paste0("actual_", medium, "_n_t")]] <- actual * area / kg_per_t
   x
+}
+
+# Split per-hectare pressure into share, exceedance rate, and within rate.
+# Finite rows stay on .n_exceed_split() verbatim; infinite pressures resolve
+# analytically so Inf / Inf and Inf * 0 never produce NaN.
+.npb_split_rates <- function(actual, critical) {
+  share <- .n_exceed_split(actual, critical)
+  exc_rate <- actual * share
+  wit_rate <- actual * (1 - share)
+  inf_idx <- which(is.infinite(actual))
+  if (length(inf_idx) > 0L) {
+    act_i <- actual[inf_idx]
+    crt_i <- critical[inf_idx]
+    pos_inf <- act_i > 0
+    neg_inf <- act_i < 0
+    pos_det <- pos_inf & !is.na(crt_i) & crt_i < Inf
+    pos_ind <- pos_inf & (is.na(crt_i) | crt_i == Inf)
+    neg_det <- neg_inf & !is.na(crt_i)
+    neg_na <- neg_inf & is.na(crt_i)
+
+    share[inf_idx[pos_det]] <- 1
+    exc_rate[inf_idx[pos_det]] <- Inf
+    wit_rate[inf_idx[pos_det]] <- pmax(0, crt_i[pos_det])
+
+    share[inf_idx[pos_ind]] <- NA_real_
+    exc_rate[inf_idx[pos_ind]] <- NA_real_
+    wit_rate[inf_idx[pos_ind]] <- NA_real_
+
+    share[inf_idx[neg_det]] <- 0
+    exc_rate[inf_idx[neg_det]] <- 0
+    wit_rate[inf_idx[neg_det]] <- -Inf
+
+    share[inf_idx[neg_na]] <- NA_real_
+    exc_rate[inf_idx[neg_na]] <- NA_real_
+    wit_rate[inf_idx[neg_na]] <- NA_real_
+  }
+  list(share = share, exc_rate = exc_rate, wit_rate = wit_rate)
 }
 
 # The medium exceeded most: NA when a share is NA (a per-cell row with no
@@ -437,7 +481,7 @@ build_n_pathway_exceedance <- function(
     "method_boundary",
     intersect(c("method_nh3", "method_leaching"), names(x))
   )
-  x[keep]
+  tibble::new_tibble(as.list(x)[keep], nrow = nrow(x))
 }
 
 # Sum the per-medium mass terms over cells to the requested key, carrying the
@@ -454,12 +498,12 @@ build_n_pathway_exceedance <- function(
   method_cols <- intersect(c("method_nh3", "method_leaching"), names(x))
   if (nrow(x) == 0L) {
     empty <- c(
-      as.list(x[key]),
+      as.list(x)[key],
       rlang::set_names(rep(list(numeric()), length(mass_cols)), mass_cols),
       list(nh3_source = character(), method_boundary = character()),
       rlang::set_names(rep(list(character()), length(method_cols)), method_cols)
     )
-    return(tibble::as_tibble(empty))
+    return(whep_carry_access(tibble::as_tibble(empty), x))
   }
   out <- .nbrp_sum_if_any_dt(x, mass_cols, key)
   n_out <- nrow(out)
@@ -476,7 +520,7 @@ build_n_pathway_exceedance <- function(
       val <- if (is.na(u)) "" else u
       data.table::set(out, j = mc, value = rep(val, n_out))
     } else {
-      mdt <- data.table::setDT(c(as.list(x[key]), list(.m = v)))
+      mdt <- data.table::setDT(c(as.list(x)[key], list(.m = v)))
       magg <- mdt[,
         list(
           .val = paste(sort(unique(stats::na.omit(.SD[[1L]]))), collapse = "|")
@@ -487,13 +531,13 @@ build_n_pathway_exceedance <- function(
       data.table::set(out, j = mc, value = magg[[".val"]])
     }
   }
-  tibble::new_tibble(as.list(out), nrow = nrow(out))
+  whep_carry_access(tibble::new_tibble(as.list(out), nrow = nrow(out)), x)
 }
 
 # Grouped sum with .sum_if_any() NA semantics (all-NA group -> NA_real_),
 # using base::sum() for 80-bit extended-precision parity with dplyr/base sums.
 .nbrp_sum_if_any_dt <- function(x, cols, by) {
-  dt <- data.table::setDT(as.list(x[c(by, cols)]))
+  dt <- data.table::setDT(as.list(x)[c(by, cols)])
   has_na <- vapply(cols, \(col) anyNA(dt[[col]]), logical(1L))
   if (!any(has_na)) {
     return(dt[, lapply(.SD, base::sum), by = by, .SDcols = cols])
@@ -502,7 +546,7 @@ build_n_pathway_exceedance <- function(
   na_cols <- cols[has_na]
   nn_list <- lapply(na_cols, \(col) as.integer(!is.na(dt[[col]])))
   names(nn_list) <- na_cols
-  nn_dt <- data.table::setDT(c(as.list(x[by]), nn_list))
+  nn_dt <- data.table::setDT(c(as.list(x)[by], nn_list))
   cnt <- nn_dt[, lapply(.SD, sum), by = by, .SDcols = na_cols]
   for (col in na_cols) {
     zero <- cnt[[col]] == 0L
