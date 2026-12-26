@@ -403,7 +403,14 @@ whep_list_file_versions <- function(file_alias, registry = NULL) {
 #' system.file("extdata", "whep_inputs.csv", package = "whep") |>
 #'   whep_registry()
 whep_registry <- function(path) {
-  if (!rlang::is_string(path) || !fs::file_exists(path)) {
+  if (!rlang::is_string(path)) {
+    cli::cli_abort(
+      "Registry {.arg path} must be a single file path, not
+       {.obj_type_friendly {path}}.",
+      class = "whep_registry_error"
+    )
+  }
+  if (!nzchar(path) || !fs::is_file(path)) {
     cli::cli_abort(
       "Registry file {.file {path}} does not exist.",
       class = "whep_registry_error"
@@ -551,7 +558,12 @@ whep_registry <- function(path) {
 }
 
 .read_pin_polities_sha256 <- function(paths) {
-  if (length(paths) == 0L || !rlang::is_character(paths)) {
+  if (
+    length(paths) == 0L ||
+      !rlang::is_character(paths) ||
+      is.na(paths[[1L]]) ||
+      !nzchar(paths[[1L]])
+  ) {
     return(NULL)
   }
   meta_path <- fs::path(fs::path_dir(paths[[1L]]), "data.txt")
@@ -562,6 +574,9 @@ whep_registry <- function(path) {
     yaml::read_yaml(meta_path, eval.expr = FALSE),
     error = function(e) NULL
   )
+  if (!is.list(meta) || !is.list(meta$user)) {
+    return(NULL)
+  }
   sha <- meta$user$polities_sha256
   if (rlang::is_string(sha) && nzchar(sha)) sha else NULL
 }
@@ -612,6 +627,32 @@ whep_registry <- function(path) {
 }
 
 .read_file <- function(paths, extension, years = NULL, year_col = "year") {
+  if (identical(extension, "raw")) {
+    if (!is.null(years)) {
+      cli::cli_abort(c(
+        "{.arg years} cannot be applied to a {.val {extension}} file.",
+        i = "That format is returned as a path for the caller to read lazily."
+      ))
+    }
+    raw_match <- purrr::detect(
+      paths,
+      ~ stringr::str_ends(.x, stringr::fixed(".raw"))
+    )
+    if (!is.null(raw_match)) {
+      return(raw_match)
+    }
+    data_paths <- paths[
+      !fs::path_file(paths) %in% c("data.txt", "_pins.yaml")
+    ]
+    if (length(data_paths) == 0L) {
+      cli::cli_abort(c(
+        "This input has no {.val {extension}} file.",
+        i = "No readable file formats were found in this input."
+      ))
+    }
+    return(data_paths)
+  }
+
   # `extension` (e.g. "tar.gz") is a literal suffix, not a pattern: its "."
   # would otherwise match any character as a regex, so a path ending in
   # "tarXgz" (any X) would wrongly count as a "tar.gz" match (whep#172).
@@ -633,6 +674,12 @@ whep_registry <- function(path) {
       purrr::map_chr(fs::path_ext) |>
       unique() |>
       setdiff(c("", "txt", "yaml"))
+    if (length(available) == 0L) {
+      cli::cli_abort(c(
+        "This input has no {.val {extension}} file.",
+        i = "No readable file formats were found in this input."
+      ))
+    }
     cli::cli_abort(c(
       "This input has no {.val {extension}} file.",
       i = "Available format{?s}: {.val {available}}.",
@@ -1023,6 +1070,23 @@ whep_registry <- function(path) {
   any(nzchar(Sys.getenv(var_names)))
 }
 
+.is_nonempty_path <- function(path) {
+  rlang::is_string(path) && nzchar(trimws(unname(path)))
+}
+
+.is_blank_version <- function(version) {
+  is.null(version) ||
+    length(version) == 0L ||
+    all(is.na(version)) ||
+    (length(version) == 1L && !nzchar(trimws(unname(as.character(version)))))
+}
+
+.is_latest_version <- function(version) {
+  length(version) == 1L &&
+    !is.na(version) &&
+    identical(unname(as.character(version)), "latest")
+}
+
 # Resolve a local path argument, falling back to a `WHEP_*` environment
 # variable. Returns the non-empty path string when supplied via `path` or
 # `env_var`. When neither is set, returns `NULL` if `required = FALSE`, or
@@ -1040,7 +1104,7 @@ whep_registry <- function(path) {
   call = rlang::caller_env()
 ) {
   resolved <- path %||% Sys.getenv(env_var, unset = "")
-  if (!.has_path(resolved)) {
+  if (!.is_nonempty_path(resolved)) {
     if (!required) {
       return(NULL)
     }
@@ -1068,18 +1132,16 @@ whep_registry <- function(path) {
 }
 
 .choose_version <- function(frozen_version, user_version) {
-  if (is.null(user_version)) {
+  if (.is_blank_version(user_version)) {
     if (
-      length(frozen_version) == 0L ||
-        is.na(frozen_version) ||
-        !nzchar(frozen_version) ||
-        isTRUE(frozen_version == "latest")
+      .is_blank_version(frozen_version) ||
+        .is_latest_version(frozen_version)
     ) {
       NULL
     } else {
       frozen_version
     }
-  } else if (user_version == "latest") {
+  } else if (.is_latest_version(user_version)) {
     NULL
   } else {
     user_version
@@ -1163,7 +1225,11 @@ whep_registry <- function(path) {
     .abort_registry("The registry has no rows.", source)
   }
 
-  checked <- tibble::as_tibble(registry)
+  checked <- tibble::new_tibble(
+    .subset(registry, seq_along(registry)),
+    nrow = nrow(registry)
+  ) |>
+    whep_carry_access(registry)
   checked$version <- .registry_version_text(checked$version, source)
 
   .check_registry_aliases(checked$alias, source)
