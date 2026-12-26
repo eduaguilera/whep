@@ -159,3 +159,152 @@ test_that(".project_to_fabio_regions validates arguments and ambiguity cleanly",
     "Ambiguous"
   )
 })
+
+test_that(".project_to_fabio_regions handles data.table without selfref leak", {
+  df <- tibble::tribble(
+    ~polity_code,    ~year, ~item_cbs_code, ~production,
+    "SYR-1967-2025", 2015L,          2511L,       100.5,
+    "MKD-1991-2025", 2015L,          2511L,        25.5,
+    "ESP-1800-2025", 2015L,          2511L,       500.0
+  )
+  dt <- data.table::as.data.table(df)
+  dt_copy <- data.table::copy(dt)
+
+  out_ann_df <- whep:::.project_to_fabio_regions(df)
+  out_ann_dt <- whep:::.project_to_fabio_regions(dt)
+  expect_identical(out_ann_dt, out_ann_df)
+  expect_null(attr(out_ann_dt, ".internal.selfref"))
+  expect_identical(dt, dt_copy)
+
+  out_agg_df <- whep:::.project_to_fabio_regions(df, value_cols = "production")
+  out_agg_dt <- whep:::.project_to_fabio_regions(dt, value_cols = "production")
+  expect_identical(out_agg_dt, out_agg_df)
+  expect_null(attr(out_agg_dt, ".internal.selfref"))
+})
+
+test_that(".project_to_fabio_regions preserves restricted provenance", {
+  r_mark <- whep::whep_carry_access(
+    tibble::tibble(data_access = "restricted")
+  )
+  df <- tibble::tribble(
+    ~polity_code,    ~year, ~production,
+    "SYR-1967-2025", 2015L,       100.0,
+    "MKD-1991-2025", 2015L,        25.0
+  )
+  r_tbl <- whep::whep_carry_access(df, r_mark)
+  r_dt <- whep::whep_carry_access(data.table::as.data.table(df), r_mark)
+
+  out_tbl_ann <- whep:::.project_to_fabio_regions(r_tbl)
+  out_tbl_agg <- whep:::.project_to_fabio_regions(
+    r_tbl,
+    value_cols = "production"
+  )
+  out_dt_ann <- whep:::.project_to_fabio_regions(r_dt)
+  out_dt_agg <- whep:::.project_to_fabio_regions(
+    r_dt,
+    value_cols = "production"
+  )
+
+  expect_identical(whep::whep_data_access(out_tbl_ann), "restricted")
+  expect_identical(whep::whep_data_access(out_tbl_agg), "restricted")
+  expect_identical(whep::whep_data_access(out_dt_ann), "restricted")
+  expect_identical(whep::whep_data_access(out_dt_agg), "restricted")
+  expect_null(attr(out_dt_ann, ".internal.selfref"))
+  expect_null(attr(out_dt_agg, ".internal.selfref"))
+})
+
+test_that(".project_to_fabio_regions rejects conflicting and invalid cols", {
+  df <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    polity_area_code = 203L,
+    year = 2015L,
+    val = 10
+  )
+  expect_error(
+    whep:::.project_to_fabio_regions(df, value_cols = "year"),
+    "overlap|key"
+  )
+  expect_error(
+    whep:::.project_to_fabio_regions(df, value_cols = "polity_area_code"),
+    "overlap|key"
+  )
+  expect_error(
+    whep:::.project_to_fabio_regions(df, value_cols = c("val", "val")),
+    "duplicate|Duplicate"
+  )
+  expect_error(
+    whep:::.project_to_fabio_regions(df, value_cols = NA_character_),
+    "non-empty|missing|NA"
+  )
+  expect_error(
+    whep:::.project_to_fabio_regions(
+      df,
+      polity_col = "year",
+      year_col = "year",
+      value_cols = "val"
+    ),
+    "distinct|same|different"
+  )
+  expect_error(
+    whep:::.project_to_fabio_regions(
+      tibble::tibble(polity_code = list("ESP-1800-2025"), year = 2015L, val = 1)
+    ),
+    "atomic"
+  )
+  dup_df <- data.frame(
+    polity_code = "ESP-1800-2025",
+    val = 1,
+    val = 2,
+    check.names = FALSE
+  )
+  expect_error(
+    whep:::.project_to_fabio_regions(dup_df, value_cols = "val"),
+    "duplicate|Duplicate"
+  )
+})
+
+test_that(".fabio_region_lookup validates schema and carries access", {
+  expect_error(
+    whep:::.fabio_region_lookup(1:3),
+    "data frame"
+  )
+  expect_error(
+    whep:::.fabio_region_lookup(tibble::tibble(
+      area_code = 1L,
+      fabio_code = 1L
+    )),
+    "polity_code"
+  )
+  expect_error(
+    whep:::.fabio_region_lookup(tibble::tibble(polity_code = "ESP-1800-2025")),
+    "fabio_code|polity_area_code"
+  )
+
+  r_mark <- whep::whep_carry_access(
+    tibble::tibble(data_access = "restricted")
+  )
+  cw_dt <- whep::whep_carry_access(
+    data.table::data.table(
+      polity_code = "ESP-1800-2025",
+      area_code = 203L,
+      fabio_code = 203L
+    ),
+    r_mark
+  )
+  lk <- whep:::.fabio_region_lookup(cw_dt)
+  expect_identical(whep::whep_data_access(lk), "restricted")
+  expect_null(attr(lk, ".internal.selfref"))
+})
+
+test_that(".sum_conserving_na is permutation-invariant for NA/NaN inputs", {
+  expect_identical(
+    whep:::.sum_conserving_na(c(NA_real_, NaN)),
+    whep:::.sum_conserving_na(c(NaN, NA_real_))
+  )
+  expect_true(is.nan(whep:::.sum_conserving_na(c(NA_real_, NaN))))
+  expect_identical(whep:::.sum_conserving_na(c(NA_real_, NA_real_)), NA_real_)
+  expect_identical(
+    whep:::.sum_conserving_na(c(NA_integer_, NA_integer_)),
+    NA_integer_
+  )
+})
