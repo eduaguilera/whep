@@ -693,7 +693,8 @@ testthat::test_that("europe_fao_spain_trade_extract.R guards dir and columns", {
   testthat::skip_if_not_installed("readxl")
   testthat::skip_if_not_installed("openxlsx")
   bad_xlsx <- file.path(tmp, "no_years.xlsx")
-  openxlsx::write.xlsx(
+  write_xlsx <- getExportedValue("openxlsx", "write.xlsx")
+  write_xlsx(
     list(Export = data.frame(Area = "Spain", Item = "Wheat", Notes = "x")),
     file = bad_xlsx
   )
