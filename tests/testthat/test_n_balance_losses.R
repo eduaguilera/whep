@@ -4579,3 +4579,443 @@ testthat::test_that("loss functions validate arguments, keep data.table inputs i
     "unknown"
   )
 })
+
+testthat::test_that("calculate_n_leaching(meisinger_drainage) handles data.table x and initial_retained_pool", {
+  x_tbl <- tibble::tibble(
+    cell = c("a", "a"),
+    year = c(2010L, 2011L),
+    n_surplus_t = c(100, 100),
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45
+  )
+  pool_tbl <- tibble::tibble(cell = "a", retained_profile_n_t = 5)
+  x_dt <- data.table::as.data.table(x_tbl)
+  pool_dt <- data.table::as.data.table(pool_tbl)
+  h_x <- rlang::hash(x_dt)
+  h_p <- rlang::hash(pool_dt)
+
+  ref <- whep::calculate_n_leaching(
+    x_tbl,
+    600,
+    carry_over_by = "cell",
+    initial_retained_pool = pool_tbl
+  )
+  got_p <- whep::calculate_n_leaching(
+    x_tbl,
+    600,
+    carry_over_by = "cell",
+    initial_retained_pool = pool_dt
+  )
+  got_x <- whep::calculate_n_leaching(
+    x_dt,
+    600,
+    carry_over_by = "cell",
+    initial_retained_pool = pool_tbl
+  )
+  got_both <- whep::calculate_n_leaching(
+    x_dt,
+    600,
+    carry_over_by = "cell",
+    initial_retained_pool = pool_dt
+  )
+
+  testthat::expect_identical(got_p, ref)
+  testthat::expect_identical(got_x, ref)
+  testthat::expect_identical(got_both, ref)
+  testthat::expect_identical(rlang::hash(x_dt), h_x)
+  testthat::expect_identical(rlang::hash(pool_dt), h_p)
+})
+
+testthat::test_that("loss functions strip .internal.selfref on data.table inputs", {
+  nh3_tbl <- tibble::tibble(
+    n_input_t = 10,
+    fert_type = "Liquid",
+    manner_fertiliser = "cattle_slurry",
+    rainfall_mm = 10,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf,
+    species = "Cattle"
+  )
+  nh3_dt <- data.table::as.data.table(nh3_tbl)
+  for (m in c("ipcc", "manner", "manner_default")) {
+    o_dt <- whep::calculate_nh3(nh3_dt, method = m)
+    o_tb <- whep::calculate_nh3(nh3_tbl, method = m)
+    testthat::expect_null(attr(o_dt, ".internal.selfref", exact = TRUE))
+    testthat::expect_identical(o_dt, o_tb)
+  }
+
+  n2o_tbl <- tibble::tibble(
+    n_input_t = 10,
+    nh3_n_t = 2.1,
+    fert_type = "Solid",
+    item_cbs_code = 2511L,
+    moisture_regime = "wet",
+    climate = "MED",
+    irrig_type = "Drip"
+  )
+  n2o_dt <- data.table::as.data.table(n2o_tbl)
+  for (m in c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")) {
+    o_dt <- whep::calculate_soil_n2o(n2o_dt, method = m)
+    o_tb <- whep::calculate_soil_n2o(n2o_tbl, method = m)
+    testthat::expect_null(attr(o_dt, ".internal.selfref", exact = TRUE))
+    testthat::expect_identical(o_dt, o_tb)
+  }
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    o_dt <- whep::calculate_indirect_n2o_nh3(n2o_dt, method = m)
+    o_tb <- whep::calculate_indirect_n2o_nh3(n2o_tbl, method = m)
+    testthat::expect_null(attr(o_dt, ".internal.selfref", exact = TRUE))
+    testthat::expect_identical(o_dt, o_tb)
+  }
+
+  leach_tbl <- tibble::tibble(
+    cell = "a",
+    year = 2010L,
+    n_surplus_t = 80,
+    n_input_for_n2o_t = 100,
+    n_input_std_t = 100,
+    nh3_n_t = 10,
+    area_ha = 100,
+    runoff_mm = 200,
+    surface_runoff_fraction = 0.2,
+    slope_m_per_km = 5,
+    moisture_regime = "wet",
+    water_regime = "rainfed",
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45,
+    temp_c_annual_mean = 15,
+    soil_field_capacity = 0.29,
+    soil_wilting_point = 0.14,
+    soil_texture_class = "medium",
+    soil_drainage_class = "moderately_well_drained",
+    soil_organic_carbon_pct = 2
+  )
+  leach_dt <- data.table::as.data.table(leach_tbl)
+  for (m in c(
+    "meisinger_drainage",
+    "ipcc_fracleach",
+    "fracleach_surplus",
+    "image_gnm"
+  )) {
+    o_dt <- whep::calculate_n_leaching(leach_dt, drainage_mm = 600, method = m)
+    o_tb <- whep::calculate_n_leaching(leach_tbl, drainage_mm = 600, method = m)
+    testthat::expect_null(attr(o_dt, ".internal.selfref", exact = TRUE))
+    testthat::expect_identical(o_dt, o_tb)
+  }
+})
+
+testthat::test_that("meisinger_drainage aborts cleanly on NA tillage for Synthetic rows", {
+  x <- tibble::tibble(
+    n_surplus_t = 100,
+    fert_type = "Synthetic",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = NA_character_,
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45
+  )
+  err <- testthat::expect_error(
+    whep::calculate_n_leaching(x, drainage_mm = 600),
+    "Tillage"
+  )
+  testthat::expect_false(
+    grepl("missing value where TRUE/FALSE needed", conditionMessage(err))
+  )
+})
+
+testthat::test_that("meisinger_drainage rejects empty or NA carry_over_by with whep_leaching_carry_key", {
+  x <- tibble::tibble(
+    year = 2010L,
+    n_surplus_t = 100,
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x, 600, carry_over_by = character(0)),
+    class = "whep_leaching_carry_key"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x, 600, carry_over_by = NA_character_),
+    class = "whep_leaching_carry_key"
+  )
+})
+
+testthat::test_that("leaching driver checks reject Inf and sub-0 K values", {
+  x_meis <- tibble::tibble(
+    n_surplus_t = 100,
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45,
+    soil_field_capacity = 0.30
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      dplyr::mutate(x_meis, root_depth_cm = Inf),
+      drainage_mm = 600
+    ),
+    class = "whep_leaching_driver_value"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      dplyr::mutate(x_meis, soil_porosity = Inf),
+      drainage_mm = 600
+    ),
+    class = "whep_leaching_driver_value"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      dplyr::mutate(x_meis, soil_field_capacity = Inf),
+      drainage_mm = 600,
+      transport = "burns"
+    ),
+    class = "whep_leaching_driver_value"
+  )
+  testthat::expect_error(
+    whep::calculate_n_leaching(x_meis, drainage_mm = Inf),
+    class = "whep_leaching_driver_value"
+  )
+
+  x_gnm <- tibble::tibble(
+    n_surplus_t = 100,
+    n_input_std_t = 120,
+    nh3_n_t = 10,
+    area_ha = 100,
+    runoff_mm = 100,
+    surface_runoff_fraction = 0.2,
+    slope_m_per_km = 5,
+    land_use = "Cropland",
+    temp_c_annual_mean = 15,
+    soil_field_capacity = 0.29,
+    soil_wilting_point = 0.14,
+    soil_texture_class = "medium",
+    soil_drainage_class = "moderately_well_drained",
+    soil_organic_carbon_pct = 2
+  )
+  for (col in c(
+    "n_surplus_t",
+    "n_input_std_t",
+    "nh3_n_t",
+    "area_ha",
+    "soil_organic_carbon_pct",
+    "slope_m_per_km"
+  )) {
+    bad_tbl <- x_gnm
+    bad_tbl[[col]] <- Inf
+    testthat::expect_error(
+      whep::calculate_n_leaching(bad_tbl, method = "image_gnm"),
+      class = "whep_leaching_driver_value"
+    )
+  }
+  for (bad_t in c(-273.15, -300)) {
+    testthat::expect_error(
+      whep::calculate_n_leaching(
+        dplyr::mutate(x_gnm, temp_c_annual_mean = bad_t),
+        method = "image_gnm"
+      ),
+      class = "whep_leaching_driver_value"
+    )
+  }
+})
+
+testthat::test_that("loss functions abort clearly on missing required columns including 0-row inputs", {
+  # calculate_indirect_n2o_nh3
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    x0 <- tibble::tibble(moisture_regime = character(), climate = character())
+    x1 <- tibble::tibble(moisture_regime = "wet", climate = "ATL")
+    testthat::expect_error(
+      whep::calculate_indirect_n2o_nh3(x0, method = m),
+      class = "whep_indirect_n2o_columns"
+    )
+    testthat::expect_error(
+      whep::calculate_indirect_n2o_nh3(x1, method = m),
+      class = "whep_indirect_n2o_columns"
+    )
+  }
+
+  # calculate_nh3
+  testthat::expect_error(
+    whep::calculate_nh3(
+      tibble::tibble(fert_type = character()),
+      method = "ipcc"
+    ),
+    class = "whep_nh3_columns"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(tibble::tibble(n_input_t = double()), method = "ipcc"),
+    class = "whep_nh3_columns"
+  )
+  x_man <- tibble::tibble(
+    manner_fertiliser = "cattle_slurry",
+    rainfall_mm = 10,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf,
+    species = "Cattle"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(x_man[0L, ], method = "manner"),
+    class = "whep_nh3_columns"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(x_man, method = "manner"),
+    class = "whep_nh3_columns"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(x_man[0L, ], method = "manner_default"),
+    class = "whep_nh3_columns"
+  )
+
+  # calculate_soil_n2o
+  x_n2o <- tibble::tibble(
+    fert_type = "Solid",
+    item_cbs_code = 2511L,
+    moisture_regime = "wet",
+    climate = "MED",
+    irrig_type = "Drip"
+  )
+  for (m in c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")) {
+    testthat::expect_error(
+      whep::calculate_soil_n2o(x_n2o[0L, ], method = m),
+      class = "whep_soil_n2o_columns"
+    )
+    testthat::expect_error(
+      whep::calculate_soil_n2o(x_n2o, method = m),
+      class = "whep_soil_n2o_columns"
+    )
+  }
+  x_n2o_full <- dplyr::mutate(x_n2o, n_input_t = 10)
+  for (col in c("fert_type", "climate", "irrig_type")) {
+    testthat::expect_error(
+      whep::calculate_soil_n2o(
+        dplyr::select(x_n2o_full, -dplyr::all_of(col)),
+        method = "aguilera"
+      ),
+      class = "whep_soil_n2o_columns"
+    )
+  }
+  for (col in c("climate", "irrig_type")) {
+    testthat::expect_error(
+      whep::calculate_soil_n2o(
+        dplyr::select(x_n2o_full, -dplyr::all_of(col)),
+        method = "ipcc2006"
+      ),
+      class = "whep_soil_n2o_columns"
+    )
+  }
+
+  # calculate_n_leaching
+  x_fl <- tibble::tibble(
+    moisture_regime = "wet",
+    n_input_for_n2o_t = 100
+  )
+  for (m in c("ipcc_fracleach", "fracleach_surplus")) {
+    testthat::expect_error(
+      whep::calculate_n_leaching(x_fl[0L, ], method = m),
+      class = "whep_leaching_columns"
+    )
+    testthat::expect_error(
+      whep::calculate_n_leaching(x_fl, method = m),
+      class = "whep_leaching_columns"
+    )
+  }
+  x_meis <- tibble::tibble(
+    n_surplus_t = 100,
+    fert_type = "Solid",
+    climate = "MED",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = NA_real_,
+    tillage = "Not_specified",
+    som_share = 0.06,
+    root_depth_cm = 100,
+    soil_porosity = 0.45
+  )
+  for (col in c(
+    "n_surplus_t",
+    "fert_type",
+    "climate",
+    "irrig_cat",
+    "land_use",
+    "cn_input",
+    "tillage",
+    "som_share"
+  )) {
+    testthat::expect_error(
+      whep::calculate_n_leaching(
+        dplyr::select(x_meis[0L, ], -dplyr::all_of(col)),
+        drainage_mm = numeric()
+      ),
+      class = "whep_leaching_columns"
+    )
+    testthat::expect_error(
+      whep::calculate_n_leaching(
+        dplyr::select(x_meis, -dplyr::all_of(col)),
+        drainage_mm = 600
+      ),
+      class = "whep_leaching_columns"
+    )
+  }
+})
+
+testthat::test_that("MANNER organic path aborts cleanly on unsupported (species, manure_stream) pairs", {
+  x <- tibble::tibble(
+    n_input_t = 100,
+    fert_type = "Liquid",
+    manner_fertiliser = "cattle_slurry",
+    rainfall_mm = 10,
+    irrigated = FALSE,
+    windspeed_ms = 3,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = Inf,
+    species = "Sheep"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(x, method = "manner"),
+    class = "whep_error_nh3_species_stream"
+  )
+  testthat::expect_error(
+    whep::calculate_nh3(
+      dplyr::select(x, -"technique", -"incorporation_delay_h"),
+      method = "manner_default"
+    ),
+    class = "whep_error_nh3_species_stream"
+  )
+})
