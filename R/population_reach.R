@@ -160,9 +160,11 @@ population_source_reach <- function(
 
   edges <- .polity_successor_edges()
   iso3 <- .polity_iso3_lookup()
+  uniq_codes <- unique(periods$polity_code[!is.na(periods$polity_code)])
+  cw_iso3 <- periods$own_iso3[match(uniq_codes, periods$polity_code)]
+  iso3[uniq_codes] <- cw_iso3
   narrower <- .ri3_reused_nodes(edges, iso3)
   descend <- reused_iso3_policy == "descend_partition"
-  uniq_codes <- unique(periods$polity_code[!is.na(periods$polity_code)])
   walk <- .reach_walk_unique(
     uniq_codes,
     edges,
@@ -176,11 +178,7 @@ population_source_reach <- function(
   n_iso3 <- walk$n_iso3[p_idx]
   iso3_reached <- walk$iso3_reached[p_idx]
   exceeds <- stats::setNames(walk$exceeds[p_idx], periods$polity_code)
-  is_direct <- if (!descend) {
-    !is.na(periods$own_iso3) & periods$own_iso3 %in% available
-  } else {
-    walk$in_stops[p_idx]
-  }
+  is_direct <- walk$in_stops[p_idx]
   reach <- rep("unreachable", n_rows)
   reach[n_iso3 > 0L] <- "successor"
   reach[is_direct] <- "direct"
@@ -215,11 +213,14 @@ population_source_reach <- function(
   }
   if (inherits(crosswalk, "sf")) {
     sf_col <- attr(crosswalk, "sf_column")
-    non_geom <- unclass(crosswalk)[setdiff(names(crosswalk), sf_col)]
+    non_geom <- tibble::new_tibble(
+      unclass(crosswalk)[setdiff(names(crosswalk), sf_col)],
+      nrow = nrow(crosswalk)
+    )
     attr(non_geom, "whep_access") <- attr(crosswalk, "whep_access")
     attr(non_geom, "data_access") <- attr(crosswalk, "data_access")
     if (inherits(crosswalk, "whep_restricted_tbl")) {
-      class(non_geom) <- c("whep_restricted_tbl", "list")
+      class(non_geom) <- unique(c("whep_restricted_tbl", class(non_geom)))
     }
     return(whep_carry_access(out, non_geom))
   }
@@ -325,7 +326,7 @@ population_source_reach <- function(
       polity_name = dplyr::first(.data$polity_name),
       own_iso3 = as.character(dplyr::first(.data$iso3_code)),
       map_year_start = as.integer(min(.data$map_year_start)),
-      map_year_end = as.integer(max(.data$map_year_end)),
+      map_year_end = .reach_max_year(.data$map_year_end),
       .by = c("area_code", "polity_code")
     )
   if (!prepared$has_area) {
@@ -338,8 +339,18 @@ population_source_reach <- function(
   .reach_carry_access(out, crosswalk)
 }
 
+.reach_max_year <- function(x) {
+  if (all(is.na(x))) {
+    return(NA_integer_)
+  }
+  as.integer(max(x, na.rm = TRUE))
+}
+
 .reach_period_frame <- function(crosswalk = NULL, legacy_col = "area_code") {
   tbl <- crosswalk %||% polity_area_crosswalk
+  if (!is.data.frame(tbl)) {
+    cli::cli_abort("{.arg crosswalk} must be a data frame.")
+  }
   nms <- names(tbl)
   start_col <- if ("map_year_start" %in% nms) {
     "map_year_start"
@@ -355,11 +366,16 @@ population_source_reach <- function(
   } else {
     "map_year_end"
   }
+  .check_columns(
+    tbl,
+    c("polity_code", "polity_name", "iso3_code", start_col, end_col),
+    "crosswalk"
+  )
   key_col <- intersect(c("polity_area_code", legacy_col), nms)
   has_area <- length(key_col) > 0L
   pol <- tbl[["polity_code"]]
-  ys <- tbl[["map_year_start"]] %||% tbl[[start_col]]
-  ye <- tbl[["map_year_end"]] %||% tbl[[end_col]]
+  ys <- tbl[[start_col]]
+  ye <- tbl[[end_col]]
   pnm <- tbl[["polity_name"]]
   iso <- tbl[["iso3_code"]]
   vals <- if (has_area) {
