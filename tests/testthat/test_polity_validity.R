@@ -191,3 +191,184 @@ testthat::test_that("keep leaves a bare table byte-identical", {
 
   testthat::expect_identical(out, bare)
 })
+
+testthat::test_that("validity helpers validate table, mode and flag args", {
+  in_span <- dplyr::filter(.pv_fixture(), area_code == 203L)
+
+  testthat::expect_error(
+    whep:::.apply_polity_validity(NULL, "keep"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.apply_polity_validity(in_span, "bogus"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.resolve_polity_validity(.pv_fixture(), c("keep", "drop")),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.apply_polity_validity(in_span, "flag", attach_flag = NA),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.emit_polity_validity(list(
+      gaps = tibble::tibble(area_code = 277L, year = 1990L),
+      n_rows = 1L,
+      polity_validity = "bogus"
+    )),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that(".mark_polity_validity is idempotent and deduplicates", {
+  first <- suppressWarnings(
+    whep:::.apply_polity_validity(.pv_fixture(), "flag", attach_flag = TRUE)
+  )
+  second <- suppressWarnings(
+    whep:::.apply_polity_validity(first, "flag", attach_flag = TRUE)
+  )
+  testthat::expect_identical(second, first)
+
+  dup_gaps <- tibble::tibble(
+    area_code = c(277L, 277L),
+    year = c(1990L, 1990L),
+    extra_col = c("a", "b")
+  )
+  marked <- whep:::.mark_polity_validity(.pv_fixture(), dup_gaps)
+  testthat::expect_equal(nrow(marked), nrow(.pv_fixture()))
+  testthat::expect_false("extra_col" %in% names(marked))
+  testthat::expect_equal(
+    marked$reporting_polity_out_of_span,
+    marked$area_code == 277L & marked$year == 1990L
+  )
+
+  rw <- dplyr::rowwise(.pv_fixture())
+  marked_rw <- whep:::.mark_polity_validity(rw, dup_gaps)
+  testthat::expect_s3_class(marked_rw, "rowwise_df")
+  testthat::expect_equal(
+    marked_rw$reporting_polity_out_of_span,
+    marked$reporting_polity_out_of_span
+  )
+})
+
+testthat::test_that("validity helpers keep data.table selfref and access", {
+  rdt <- whep::whep_carry_access(
+    data.table::data.table(
+      area_code = c(203L, 277L),
+      year = c(1990L, 1990L),
+      data_access = "restricted"
+    )
+  )
+  rdt[, data_access := NULL]
+
+  flagged <- suppressWarnings(
+    whep:::.apply_polity_validity(rdt, "flag", attach_flag = TRUE)
+  )
+  testthat::expect_equal(whep::whep_data_access(flagged), "restricted")
+  testthat::expect_false("reporting_polity_out_of_span" %in% names(rdt))
+  testthat::expect_no_warning(flagged[, extra := 1L])
+
+  dropped <- suppressWarnings(whep:::.apply_polity_validity(rdt, "drop"))
+  testthat::expect_equal(whep::whep_data_access(dropped), "restricted")
+  testthat::expect_equal(nrow(dropped), 1L)
+  testthat::expect_no_warning(dropped[, extra := 1L])
+
+  r_tbl <- whep::whep_carry_access(
+    tibble::tibble(
+      area_code = 277L,
+      year = 1990L,
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  gaps_r <- whep:::.polity_validity_gaps(r_tbl)
+  testthat::expect_equal(whep::whep_data_access(gaps_r), "restricted")
+})
+
+testthat::test_that(".polity_validity_gaps guards types and empty schema", {
+  testthat::expect_error(
+    whep:::.polity_validity_gaps(
+      tibble::tibble(area_code = 277L, year = factor("2015"))
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_validity_gaps(
+      tibble::tibble(area_code = factor("277"), year = 1990L)
+    ),
+    class = "rlang_error"
+  )
+
+  empty_lgl <- whep:::.polity_validity_gaps(
+    tibble::tibble(area_code = logical(), year = logical())
+  )
+  testthat::expect_equal(nrow(empty_lgl), 0L)
+  testthat::expect_type(empty_lgl$area_code, "integer")
+  testthat::expect_type(empty_lgl$year, "integer")
+})
+
+testthat::test_that(".emit_polity_validity formats NA gap years safely", {
+  mixed_summary <- list(
+    gaps = tibble::tibble(
+      area_code = c(277L, 277L),
+      year = c(1990L, NA_integer_)
+    ),
+    n_rows = 2L,
+    polity_validity = "keep"
+  )
+  cnd_mixed <- rlang::catch_cnd(
+    whep:::.emit_polity_validity(mixed_summary),
+    classes = "warning"
+  )
+  msg_mixed <- conditionMessage(cnd_mixed)
+  testthat::expect_match(msg_mixed, "1990-1990")
+  testthat::expect_false(grepl("NA-NA", msg_mixed, fixed = TRUE))
+
+  na_only <- list(
+    gaps = tibble::tibble(area_code = 277L, year = NA_integer_),
+    n_rows = 1L,
+    polity_validity = "keep"
+  )
+  cnd_na <- rlang::catch_cnd(
+    whep:::.emit_polity_validity(na_only),
+    classes = "warning"
+  )
+  msg_na <- conditionMessage(cnd_na)
+  testthat::expect_false(grepl("NA-NA|Inf", msg_na))
+})
+
+testthat::test_that(".combine_polity_validity handles empty, mixed, huge", {
+  empty <- whep:::.combine_polity_validity(list())
+  testthat::expect_equal(nrow(empty$gaps), 0L)
+  testthat::expect_named(empty$gaps, c("area_code", "year"))
+  testthat::expect_equal(empty$n_rows, 0L)
+
+  s1 <- list(
+    gaps = tibble::tibble(area_code = 277L, year = 1990L),
+    n_rows = 1L,
+    polity_validity = "keep"
+  )
+  s2 <- list(
+    gaps = tibble::tibble(area_code = 277L, year = 1991L),
+    n_rows = 1L,
+    polity_validity = "drop"
+  )
+  testthat::expect_error(
+    whep:::.combine_polity_validity(list(s1, s2)),
+    class = "rlang_error"
+  )
+
+  big1 <- list(
+    gaps = tibble::tibble(area_code = 277L, year = 1990L),
+    n_rows = 3e9,
+    polity_validity = "keep"
+  )
+  big2 <- list(
+    gaps = tibble::tibble(area_code = 277L, year = 1991L),
+    n_rows = 1e9,
+    polity_validity = "keep"
+  )
+  combined_big <- whep:::.combine_polity_validity(list(big1, big2))
+  testthat::expect_equal(combined_big$n_rows, 4e9)
+})

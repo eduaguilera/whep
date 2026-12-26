@@ -170,3 +170,157 @@ test_that("the answer does not depend on which present-day year is asked", {
     }
   )
 })
+
+test_that("polity_anchor_drift preserves restricted provenance", {
+  r_tbl <- whep::whep_carry_access(
+    tibble::tibble(
+      area_code = 4L,
+      year = 1850L,
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  out <- whep::polity_anchor_drift(r_tbl)
+  expect_equal(whep::whep_data_access(out), "restricted")
+  expect_true(inherits(out, "whep_restricted_tbl"))
+
+  out_zero <- whep::polity_anchor_drift(r_tbl[0L, ])
+  expect_equal(whep::whep_data_access(out_zero), "restricted")
+
+  r_nodrift <- whep::whep_carry_access(
+    tibble::tibble(
+      area_code = 11L,
+      year = 1850L,
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  expect_equal(
+    whep::whep_data_access(whep::polity_anchor_drift(r_nodrift)),
+    "restricted"
+  )
+
+  r_dt <- whep::whep_carry_access(
+    data.table::data.table(
+      area_code = 4L,
+      year = 1850L,
+      data_access = "restricted"
+    )
+  )
+  r_dt[, data_access := NULL]
+  out_dt <- whep::polity_anchor_drift(r_dt)
+  expect_equal(whep::whep_data_access(out_dt), "restricted")
+  expect_null(attr(out_dt, ".internal.selfref"))
+})
+
+test_that("swapped column names do not collide and identical ones abort", {
+  swapped <- tibble::tibble(year = 4L, area_code = 1850L)
+  out <- whep::polity_anchor_drift(
+    swapped,
+    code_column = "year",
+    year_column = "area_code"
+  )
+  expect_equal(out$area_code, 4L)
+  expect_equal(out$year, 1850L)
+
+  expect_error(
+    whep::polity_anchor_drift(
+      tibble::tibble(x = 4L),
+      code_column = "x",
+      year_column = "x"
+    ),
+    class = "rlang_error"
+  )
+})
+
+test_that("factor, bad types, fractional and non-finite inputs behave safely", {
+  expect_error(
+    whep::polity_anchor_drift(
+      tibble::tibble(area_code = factor("4"), year = 1850L)
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(
+      tibble::tibble(area_code = 4L, year = factor("1850"))
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(
+      tibble::tibble(area_code = "abc", year = 1850L)
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(
+      tibble::tibble(area_code = 4L, year = 1960.5)
+    ),
+    class = "rlang_error"
+  )
+
+  expect_no_warning(
+    out <- whep::polity_anchor_drift(
+      tibble::tibble(
+        area_code = c(4, Inf, 4, 4),
+        year = c(1850, 1850, -Inf, NaN)
+      )
+    )
+  )
+  expect_equal(nrow(out), 1L)
+  expect_equal(out$area_code, 4L)
+  expect_equal(out$year, 1850L)
+})
+
+test_that("invalid table, columns, anchor and reference_year abort cleanly", {
+  tbl <- tibble::tibble(area_code = c(4L, 4L), year = c(1850L, 1851L))
+
+  expect_error(
+    whep::polity_anchor_drift(list(area_code = 4L, year = 1850L)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, code_column = c("area_code", "year")),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, code_column = character(0)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, year_column = c("year", "area_code")),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, year_column = character(0)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, backcast_anchor = NA_integer_),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, backcast_anchor = Inf),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, backcast_anchor = c(1961L, 2000L)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, reference_year = NA_integer_),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, reference_year = Inf),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, reference_year = c(1961L, 2023L)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_anchor_drift(tbl, reference_year = 2023.5),
+    class = "rlang_error"
+  )
+})
