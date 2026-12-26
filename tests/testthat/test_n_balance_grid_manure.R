@@ -1225,17 +1225,22 @@ test_that(".n_manure_crop_layer guards 0 crops, access, NA coords, dup cells and
     class = "rlang_error"
   )
 
-  # Non-numeric crop must never phantom-join on NA == NA in weights.
+  # NA item_prod_code in weights is rejected up front by .crop_allocation_check(),
+  # and non-integer crop codes in production never phantom-join valid weights.
   prod_nonint <- dplyr::mutate(prod, item_prod_code = c("960", "not_int"))
   alloc_na_item <- alloc
   alloc_na_item$weights <- dplyr::mutate(
     alloc_na_item$weights,
     item_prod_code = NA_integer_
   )
-  joined_na <- suppressMessages(
-    whep:::.n_manure_crop_layer("grid", prod_nonint, support, alloc_na_item)
+  expect_error(
+    whep:::.n_manure_crop_layer("grid", prod_nonint, support, alloc_na_item),
+    class = "whep_crop_allocation"
   )
-  expect_equal(nrow(joined_na), 0L)
+  joined_nonint <- suppressMessages(
+    whep:::.n_manure_crop_layer("grid", prod_nonint, support, alloc)
+  )
+  expect_equal(nrow(joined_nonint), 0L)
 })
 
 test_that(".n_report_unplaced_crop_area clamps FP dust and guards non-finite", {
