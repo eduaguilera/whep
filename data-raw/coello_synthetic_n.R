@@ -43,7 +43,7 @@ if (!nzchar(coello_dir)) {
   ))
 }
 csv_file <- file.path(coello_dir, "Prediction_corrected.csv")
-if (!file.exists(csv_file)) {
+if (!file.exists(csv_file) || dir.exists(csv_file)) {
   cli::cli_abort(c(
     "Coello CSV not found at {.path {csv_file}}.",
     i = "Set {.envvar WHEP_COELLO_DIR} to the Coello2025 folder."
@@ -80,11 +80,14 @@ mapping <- readr::read_csv(
   )
 
 prod_to_cbs <- whep::items_prod_full |>
-  dplyr::transmute(
-    item_prod_code = as.integer(item_prod_code),
-    item_cbs_code = as.integer(item_cbs_code)
+  dplyr::filter(
+    grepl("^[0-9]+$", as.character(.data$item_prod_code)),
+    !is.na(.data$item_cbs_code)
   ) |>
-  dplyr::filter(!is.na(item_prod_code), !is.na(item_cbs_code)) |>
+  dplyr::transmute(
+    item_prod_code = as.integer(.data$item_prod_code),
+    item_cbs_code = as.integer(.data$item_cbs_code)
+  ) |>
   dplyr::distinct()
 
 coello_synthetic_n <- coello_group |>

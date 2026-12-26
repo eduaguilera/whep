@@ -43,21 +43,29 @@
 # just not all from the same source; re-running this script against a HYDE
 # mirror that extends past 2017 would let those years switch to HYDE too.
 
-hyde_dir <- Sys.getenv("WHEP_HYDE_DIR")
-if (!nzchar(hyde_dir)) {
-  stop(
-    "Set WHEP_HYDE_DIR to a local directory holding the HYDE ",
-    "\"{year}AD_pop.zip\" archives before running this script."
-  )
+hyde_dir <- Sys.getenv("WHEP_HYDE_DIR", unset = "")
+if (!nzchar(hyde_dir) || !dir.exists(hyde_dir)) {
+  cli::cli_abort(c(
+    "Set {.envvar WHEP_HYDE_DIR} to an existing local directory holding the
+     HYDE {.file {{year}}AD_pop.zip} archives before running this script.",
+    "x" = "Got {.path {hyde_dir}}."
+  ))
 }
-
-spain_cell_polity <- whep::build_cell_polity() |>
-  dplyr::filter(area_code == 203L)
 
 benchmark_years <- whep::human_n_reference$year
 hyde_years <- benchmark_years[
   file.exists(file.path(hyde_dir, paste0(benchmark_years, "AD_pop.zip")))
 ]
+if (length(hyde_years) == 0L) {
+  cli::cli_abort(c(
+    "No matching HYDE {.file {{year}}AD_pop.zip} archives found in
+     {.envvar WHEP_HYDE_DIR}.",
+    "x" = "Checked {.path {hyde_dir}} for years {.val {benchmark_years}}."
+  ))
+}
+
+spain_cell_polity <- whep::build_cell_polity() |>
+  dplyr::filter(area_code == 203L)
 
 spain_urban_pop <- whep::read_hyde_population(
   hyde_dir = hyde_dir,
@@ -124,15 +132,22 @@ readr::write_csv(
 # reason. The denominator is written into the table so the rebasing identity
 # (human_kgn_cap * calibration_population = human_n_gg * 1e6) is checkable
 # offline.
+calibration_polities <- unique(whep::human_n_reference$polity_code)
 calibration_total_pop <- whep::read_wpp_population(
   years = benchmark_years,
   by = "total"
 ) |>
-  dplyr::filter(area_code == 203L) |>
-  dplyr::summarise(calibration_population = sum(population), .by = "year")
+  dplyr::filter(.data$polity_code %in% calibration_polities) |>
+  dplyr::summarise(
+    calibration_population = sum(.data$population),
+    .by = c("year", "polity_code")
+  )
 
 human_kgn_cap_total_reference <- whep::human_n_reference |>
-  dplyr::inner_join(calibration_total_pop, by = "year") |>
+  dplyr::inner_join(
+    calibration_total_pop,
+    by = c("year", "polity_code")
+  ) |>
   dplyr::transmute(
     year,
     human_kgn_cap = human_n_gg * 1e6 / calibration_population,

@@ -7,6 +7,12 @@ excel_na <- c("", "NA", "#N/A", "#DIV/0!", "#REF!")
 # A non-unique key silently fans out downstream joins; duplicate rows
 # double-count. Fail loudly at build time so bad data never ships.
 .assert_unique_key <- function(table, key, name) {
+  if (!rlang::has_name(table, key)) {
+    cli::cli_abort(c(
+      "Missing key column {.field {key}} in {.val {name}}.",
+      "x" = "Available columns: {.field {names(table)}}."
+    ))
+  }
   values <- table[[key]]
   dup_keys <- unique(values[!is.na(values) & duplicated(values)])
   if (length(dup_keys) > 0) {
@@ -139,11 +145,17 @@ items_prod_full <- items_prod_full_raw |>
 # returns nothing, and the source class disappears without being counted as
 # dropped. So the codes are checked against the vocabulary they claim to be in.
 .assert_known_targets <- function(table, column, known, name) {
+  if (!rlang::has_name(table, column)) {
+    cli::cli_abort(c(
+      "Missing target column {.field {column}} in {.val {name}}.",
+      "x" = "Available columns: {.field {names(table)}}."
+    ))
+  }
   used <- unique(stats::na.omit(table[[column]]))
   unknown <- setdiff(used, known)
   if (length(unknown) > 0) {
     cli::cli_abort(c(
-      "Unknown {.field {column}} value{?s} in {.val {name}}.",
+      "Unknown {.field {column}} {cli::qty(length(unknown))}value{?s} in {.val {name}}.",
       "x" = "Not in the WHEP vocabulary: {.val {unknown}}."
     ))
   }
@@ -154,6 +166,14 @@ items_prod_full <- items_prod_full_raw |>
 # a mapped row names its target, a dropped row names none, and anything that
 # is not an exact one-to-one mapping says why.
 .assert_mapping_rows <- function(table, column, name) {
+  req <- c("class_key", "mapping_kind", "mapping_reason", column)
+  missing_cols <- setdiff(req, names(table))
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(c(
+      "{cli::qty(length(missing_cols))}Missing required column{?s} in {.val {name}}.",
+      "x" = "Missing: {.field {missing_cols}}."
+    ))
+  }
   kinds <- .mapping_kinds()
   bad_kind <- setdiff(unique(table$mapping_kind), kinds)
   if (length(bad_kind) > 0) {
@@ -172,7 +192,7 @@ items_prod_full <- items_prod_full_raw |>
   ]
   if (length(unexplained) > 0) {
     cli::cli_abort(c(
-      "Unexplained non-exact mapping{?s} in {.val {name}}.",
+      "{cli::qty(length(unexplained))}Unexplained non-exact mapping{?s} in {.val {name}}.",
       "x" = "No {.field mapping_reason}: {.val {unexplained}}."
     ))
   }
@@ -180,11 +200,19 @@ items_prod_full <- items_prod_full_raw |>
 }
 
 .assert_target_presence <- function(table, column, name) {
+  req <- c("class_key", "mapping_kind", column)
+  missing_cols <- setdiff(req, names(table))
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(c(
+      "{cli::qty(length(missing_cols))}Missing required column{?s} in {.val {name}}.",
+      "x" = "Missing: {.field {missing_cols}}."
+    ))
+  }
   needs_target <- table$mapping_kind %in% c("exact", "sum_member")
   missing_target <- table$class_key[needs_target & is.na(table[[column]])]
   if (length(missing_target) > 0) {
     cli::cli_abort(c(
-      "Mapped row{?s} with no target in {.val {name}}.",
+      "{cli::qty(length(missing_target))}Mapped row{?s} with no target in {.val {name}}.",
       "x" = "Empty {.field {column}}: {.val {missing_target}}."
     ))
   }
@@ -193,7 +221,7 @@ items_prod_full <- items_prod_full_raw |>
   ]
   if (length(stray) > 0) {
     cli::cli_abort(c(
-      "Dropped row{?s} carrying a target in {.val {name}}.",
+      "{cli::qty(length(stray))}Dropped row{?s} carrying a target in {.val {name}}.",
       "x" = "Non-empty {.field {column}}: {.val {stray}}."
     ))
   }
@@ -204,6 +232,14 @@ items_prod_full <- items_prod_full_raw |>
 # class that maps to no single WHEP group still bounds the SUM of several, and
 # only an aggregate row may claim that.
 .assert_constraint_sets <- function(table, known, name) {
+  req <- c("class_key", "mapping_kind", "constrains")
+  missing_cols <- setdiff(req, names(table))
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(c(
+      "{cli::qty(length(missing_cols))}Missing required column{?s} in {.val {name}}.",
+      "x" = "Missing: {.field {missing_cols}}."
+    ))
+  }
   misplaced <- table$class_key[
     table$mapping_kind != "aggregate" & !is.na(table$constrains)
   ]
@@ -220,7 +256,7 @@ items_prod_full <- items_prod_full_raw |>
   unknown <- setdiff(groups, known)
   if (length(unknown) > 0) {
     cli::cli_abort(c(
-      "Unknown {.field constrains} member{?s} in {.val {name}}.",
+      "{cli::qty(length(unknown))}Unknown {.field constrains} member{?s} in {.val {name}}.",
       "x" = "Not a WHEP species group: {.val {unknown}}."
     ))
   }

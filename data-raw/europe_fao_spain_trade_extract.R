@@ -23,7 +23,12 @@
 library(dplyr)
 
 source_path <- Sys.getenv("WHEP_EUROPE_FAO_XLSX", unset = NA_character_)
-if (is.na(source_path) || !file.exists(source_path)) {
+if (
+  is.na(source_path) ||
+    !nzchar(source_path) ||
+    !file.exists(source_path) ||
+    dir.exists(source_path)
+) {
   cli::cli_abort(c(
     "Set {.envvar WHEP_EUROPE_FAO_XLSX} to your copy of
      {.file Europe_FAO_completed.xlsx}.",
@@ -31,9 +36,22 @@ if (is.na(source_path) || !file.exists(source_path)) {
   ))
 }
 
-read_sheet <- function(sheet) {
-  raw <- readxl::read_excel(source_path, sheet = sheet)
+read_sheet <- function(sheet, path = source_path) {
+  raw <- readxl::read_excel(path, sheet = sheet)
+  missing_cols <- setdiff(c("Area", "Item"), names(raw))
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(c(
+      "Sheet {.val {sheet}} is missing required column{?s}.",
+      x = "Missing: {.field {missing_cols}}."
+    ))
+  }
   year_cols <- names(raw)[stringr::str_detect(names(raw), "^[0-9]{4}\\.0$")]
+  if (length(year_cols) == 0L) {
+    cli::cli_abort(c(
+      "Sheet {.val {sheet}} contains no {.code YYYY.0} year columns.",
+      i = "Check that {.path {path}} is {.file Europe_FAO_completed.xlsx}."
+    ))
+  }
 
   raw |>
     dplyr::filter(Area == "Spain", !is.na(Item)) |>
@@ -56,7 +74,14 @@ spain_trade <- c(Export = "Export", Import = "Import") |>
   dplyr::bind_rows(.id = "Element") |>
   dplyr::arrange(Element, Item, Year)
 
-readr::write_csv(spain_trade, "data-raw/europe_fao_spain_trade.csv")
+if (nrow(spain_trade) == 0L) {
+  cli::cli_abort(
+    "No Spain rows were extracted from {.path {source_path}}."
+  )
+}
+
+out_csv <- here::here("data-raw", "europe_fao_spain_trade.csv")
+readr::write_csv(spain_trade, out_csv)
 
 cli::cli_alert_success(
   "Wrote {nrow(spain_trade)} rows covering

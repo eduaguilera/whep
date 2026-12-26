@@ -50,6 +50,12 @@ clean_names <- function(names) {
     make.unique(sep = "_")
 }
 
+.as_gleam_dbl <- function(x) {
+  cleaned <- stringr::str_trim(stringr::str_remove_all(as.character(x), "\\*"))
+  cleaned[cleaned %in% c("", "-", "NA")] <- NA_character_
+  as.numeric(cleaned)
+}
+
 # GLEAM Table Parsers ----
 
 # Region abbreviation mapping used in GLEAM S.9.1
@@ -73,7 +79,10 @@ parse_dressing_percentages <- function(raw) {
   regions[is.na(regions)] <- "NA"
 
   # --- Section 1: Regional dressing percentages (rows 3-25) ---
-  data_rows <- raw[3:25, ]
+  if (nrow(raw) < 3L) {
+    cli::cli_abort("Dressing-percentage sheet must have at least 3 rows.")
+  }
+  data_rows <- raw[seq.int(3L, min(25L, nrow(raw))), , drop = FALSE]
   col1 <- data_rows[[1]]
 
   # Build species/production_system/cohort mapping by parsing
@@ -143,12 +152,10 @@ parse_dressing_percentages <- function(raw) {
 
   # --- Section 2: Country-specific pig industrial values ---
   # Rows 28-60 (indices in raw): header at row 27, data from 28
-  country_start <- which(
-    raw[[1]] == "COUNTRY" |
-      (!is.na(raw[[1]]) & raw[[1]] == "COUNTRY")
-  )
-  if (length(country_start) > 0) {
-    country_data <- raw[(country_start + 1):nrow(raw), 1:3]
+  country_start <- which(!is.na(raw[[1]]) & raw[[1]] == "COUNTRY")
+  if (length(country_start) > 0L && country_start[[1L]] < nrow(raw)) {
+    country_rows <- seq.int(country_start[[1L]] + 1L, nrow(raw))
+    country_data <- raw[country_rows, 1:3, drop = FALSE]
     names(country_data) <- c("country", "gleam_region", "dressing_percent")
     country_data <- country_data |>
       dplyr::filter(!is.na(country)) |>
@@ -309,16 +316,10 @@ parse_feed_digestibility <- function(raw) {
     ) |>
     dplyr::mutate(
       number = as.integer(number),
-      # Remove asterisks from values before converting
-      gross_energy_mj_kg = as.numeric(
-        stringr::str_remove(gross_energy_mj_kg, "\\*")
-      ),
-      n_content_g_kg = as.numeric(
-        stringr::str_remove(n_content_g_kg, "\\*")
-      ),
-      digestibility_pct = as.numeric(
-        stringr::str_remove(digestibility_pct, "\\*")
-      )
+      # Remove asterisks and missing-value placeholders before converting
+      gross_energy_mj_kg = .as_gleam_dbl(gross_energy_mj_kg),
+      n_content_g_kg = .as_gleam_dbl(n_content_g_kg),
+      digestibility_pct = .as_gleam_dbl(digestibility_pct)
     )
 }
 
@@ -412,11 +413,16 @@ parse_feed_conversion_ratios <- function(raw) {
 # GLEAM Data Extraction ----
 
 extract_gleam_tables <- function(path) {
+  if (!is.character(path) || length(path) != 1L || !file.exists(path)) {
+    cli::cli_abort("GLEAM workbook not found: {.path {path}}.")
+  }
   message("Extracting GLEAM tables from: ", path)
 
   temp_file <- tempfile(fileext = ".xlsx")
-  file.copy(path, temp_file)
-  on.exit(unlink(temp_file))
+  if (!isTRUE(file.copy(path, temp_file, overwrite = TRUE))) {
+    cli::cli_abort("Failed to copy GLEAM workbook from {.path {path}}.")
+  }
+  on.exit(unlink(temp_file), add = TRUE)
 
   tryCatch(
     {
@@ -507,7 +513,7 @@ parse_mechanization_levels <- function(raw_ruminant, raw_monogastric) {
         values_to = "mechanization_level"
       ) |>
       dplyr::mutate(
-        mechanization_level = as.numeric(mechanization_level),
+        mechanization_level = .as_gleam_dbl(mechanization_level),
         species_group = species_group
       )
   }
@@ -635,6 +641,14 @@ parse_fracremove <- function(raw) {
 # note a); dairy small ruminant direct energy is double the dairy cattle values
 # (S.7.5 note a).
 parse_energy_use_ef <- function(gleam_raw) {
+  needed <- paste0("tab_s7", seq_len(7L))
+  missing_tabs <- setdiff(needed, names(gleam_raw))
+  if (length(missing_tabs) > 0L) {
+    cli::cli_abort(c(
+      "Missing required GLEAM S.7 energy tables.",
+      "x" = "Missing: {.val {missing_tabs}}."
+    ))
+  }
   rows <- list()
 
   # S.7.1 embedded, dairy cattle (kg CO2-eq / kg LW): grouping x system x clim.
@@ -2913,90 +2927,89 @@ main <- function() {
   message("\n=== Livestock Coefficients Data Generation ===\n")
 
   # GLEAM Excel tables
-  gleam_file <- "data-raw/GLEAM_3.0_Supplement_S1.xlsx"
-  gleam_excel_tables <- list()
-  if (file.exists(gleam_file)) {
-    gleam_raw <- extract_gleam_tables(gleam_file)
-    message("\nExtracted ", length(gleam_raw), " GLEAM Excel tables")
-
-    if (!is.null(gleam_raw$tab_s31)) {
-      gleam_excel_tables$gleam_crop_residue_params <-
-        parse_crop_residue_params(gleam_raw$tab_s31)
-    }
-    if (!is.null(gleam_raw$tab_s32)) {
-      gleam_excel_tables$gleam_feed_composition <-
-        parse_feed_composition(gleam_raw$tab_s32)
-    }
-    if (!is.null(gleam_raw$tab_s33)) {
-      gleam_excel_tables$gleam_feed_digestibility <-
-        parse_feed_digestibility(gleam_raw$tab_s33)
-    }
-    if (!is.null(gleam_raw$tab_s34)) {
-      gleam_excel_tables$gleam_feed_conversion_ratios <-
-        parse_feed_conversion_ratios(gleam_raw$tab_s34)
-    }
-    if (!is.null(gleam_raw$tab_s91)) {
-      gleam_excel_tables$gleam_dressing_percentages <-
-        parse_dressing_percentages(gleam_raw$tab_s91)
-    }
-
-    if (!is.null(gleam_raw$tab_sa1sa2)) {
-      gleam_excel_tables$gleam_geographic_hierarchy <-
-        parse_geographic_hierarchy(gleam_raw$tab_sa1sa2)
-    }
-
-    # S.6 tables: feed production system parameters
-    if (
-      !is.null(gleam_raw$tab_s61) &&
-        !is.null(gleam_raw$tab_s62)
-    ) {
-      gleam_excel_tables$gleam_field_operation_ef <-
-        parse_field_operation_ef(
-          gleam_raw$tab_s61,
-          gleam_raw$tab_s62
-        )
-    }
-    if (
-      !is.null(gleam_raw$tab_s63) &&
-        !is.null(gleam_raw$tab_s64)
-    ) {
-      gleam_excel_tables$gleam_mechanization_levels <-
-        parse_mechanization_levels(
-          gleam_raw$tab_s63,
-          gleam_raw$tab_s64
-        )
-    }
-    if (
-      !is.null(gleam_raw$tab_s65) &&
-        !is.null(gleam_raw$tab_s66)
-    ) {
-      gleam_excel_tables$gleam_processing_transport_ef <-
-        parse_processing_transport_ef(
-          gleam_raw$tab_s65,
-          gleam_raw$tab_s66
-        )
-    }
-    if (
-      !is.null(gleam_raw$tab_s67) &&
-        !is.null(gleam_raw$tab_s68)
-    ) {
-      gleam_excel_tables$gleam_crop_residue_nitrogen <-
-        parse_crop_residue_nitrogen(
-          gleam_raw$tab_s67,
-          gleam_raw$tab_s68
-        )
-    }
-    if (!is.null(gleam_raw$tab_s69)) {
-      gleam_excel_tables$gleam_fracremove <-
-        parse_fracremove(gleam_raw$tab_s69)
-    }
-
-    # S.7 tables: energy use emission factors
-    gleam_excel_tables$gleam_energy_use_ef <-
-      parse_energy_use_ef(gleam_raw)
-  } else {
-    warning("GLEAM Excel file not found: ", gleam_file)
+  gleam_file <- here::here("data-raw", "GLEAM_3.0_Supplement_S1.xlsx")
+  if (!file.exists(gleam_file)) {
+    stop("GLEAM 3.0 workbook not found: ", gleam_file)
   }
+  gleam_excel_tables <- list()
+  gleam_raw <- extract_gleam_tables(gleam_file)
+  message("\nExtracted ", length(gleam_raw), " GLEAM Excel tables")
+
+  if (!is.null(gleam_raw$tab_s31)) {
+    gleam_excel_tables$gleam_crop_residue_params <-
+      parse_crop_residue_params(gleam_raw$tab_s31)
+  }
+  if (!is.null(gleam_raw$tab_s32)) {
+    gleam_excel_tables$gleam_feed_composition <-
+      parse_feed_composition(gleam_raw$tab_s32)
+  }
+  if (!is.null(gleam_raw$tab_s33)) {
+    gleam_excel_tables$gleam_feed_digestibility <-
+      parse_feed_digestibility(gleam_raw$tab_s33)
+  }
+  if (!is.null(gleam_raw$tab_s34)) {
+    gleam_excel_tables$gleam_feed_conversion_ratios <-
+      parse_feed_conversion_ratios(gleam_raw$tab_s34)
+  }
+  if (!is.null(gleam_raw$tab_s91)) {
+    gleam_excel_tables$gleam_dressing_percentages <-
+      parse_dressing_percentages(gleam_raw$tab_s91)
+  }
+
+  if (!is.null(gleam_raw$tab_sa1sa2)) {
+    gleam_excel_tables$gleam_geographic_hierarchy <-
+      parse_geographic_hierarchy(gleam_raw$tab_sa1sa2)
+  }
+
+  # S.6 tables: feed production system parameters
+  if (
+    !is.null(gleam_raw$tab_s61) &&
+      !is.null(gleam_raw$tab_s62)
+  ) {
+    gleam_excel_tables$gleam_field_operation_ef <-
+      parse_field_operation_ef(
+        gleam_raw$tab_s61,
+        gleam_raw$tab_s62
+      )
+  }
+  if (
+    !is.null(gleam_raw$tab_s63) &&
+      !is.null(gleam_raw$tab_s64)
+  ) {
+    gleam_excel_tables$gleam_mechanization_levels <-
+      parse_mechanization_levels(
+        gleam_raw$tab_s63,
+        gleam_raw$tab_s64
+      )
+  }
+  if (
+    !is.null(gleam_raw$tab_s65) &&
+      !is.null(gleam_raw$tab_s66)
+  ) {
+    gleam_excel_tables$gleam_processing_transport_ef <-
+      parse_processing_transport_ef(
+        gleam_raw$tab_s65,
+        gleam_raw$tab_s66
+      )
+  }
+  if (
+    !is.null(gleam_raw$tab_s67) &&
+      !is.null(gleam_raw$tab_s68)
+  ) {
+    gleam_excel_tables$gleam_crop_residue_nitrogen <-
+      parse_crop_residue_nitrogen(
+        gleam_raw$tab_s67,
+        gleam_raw$tab_s68
+      )
+  }
+  if (!is.null(gleam_raw$tab_s69)) {
+    gleam_excel_tables$gleam_fracremove <-
+      parse_fracremove(gleam_raw$tab_s69)
+  }
+
+  # S.7 tables: energy use emission factors
+  gleam_excel_tables$gleam_energy_use_ef <-
+    parse_energy_use_ef(gleam_raw)
 
   # GLEAM PDF tables
   message("\nGenerating GLEAM PDF tables...")
@@ -3033,7 +3046,7 @@ main <- function() {
   # placeholder it replaced, kept selectable. The workbook is required -- the
   # sourced half cannot be reconstructed without it, and a silent fall back to
   # the placeholder is exactly the provenance failure whep#921 was opened for.
-  gleam2_file <- "data-raw/GLEAM_2.0_Supplement_S1.xlsx"
+  gleam2_file <- here::here("data-raw", "GLEAM_2.0_Supplement_S1.xlsx")
   if (!file.exists(gleam2_file)) {
     stop("GLEAM 2.0 workbook not found: ", gleam2_file)
   }
@@ -3101,7 +3114,7 @@ main <- function() {
   )
   save(
     list = names(all_objects),
-    file = "data/livestock_coefs.rda",
+    file = here::here("data", "livestock_coefs.rda"),
     compress = "xz",
     envir = list2env(all_objects, envir = new.env())
   )

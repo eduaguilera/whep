@@ -30,18 +30,22 @@
 devtools::load_all(here::here(), quiet = TRUE)
 
 args <- commandArgs(trailingOnly = TRUE)
-out_path <- if (length(args) > 0L) {
-  args[[1]]
+out_path <- if (length(args) > 0L && nzchar(trimws(args[[1L]]))) {
+  args[[1L]]
 } else {
   here::here("data-raw", "historical_land_areas.parquet")
 }
 
 land <- whep::build_historical_land_areas(years = 1850:1961)
+if (nrow(land) == 0L) {
+  cli::cli_abort("build_historical_land_areas() returned zero rows.")
+}
 
 cli::cli_alert_info(
   "{nrow(land)} row{?s}, {dplyr::n_distinct(land$polity_code)} polit{?y/ies},
    {min(land$year)}-{max(land$year)}."
 )
 
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
 arrow::write_parquet(land, out_path)
 cli::cli_alert_success("Wrote {.file {out_path}}.")

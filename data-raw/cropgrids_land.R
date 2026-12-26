@@ -53,12 +53,15 @@ fao2code <- read_excel(fao_x, sheet = 1) |>
   distinct(k, .keep_all = TRUE)
 
 code2cbs <- whep::items_prod_full |>
-  transmute(
-    fao_code = as.integer(item_prod_code),
-    item_cbs_code = as.integer(item_cbs_code)
+  dplyr::filter(
+    grepl("^[0-9]+$", as.character(.data$item_prod_code)),
+    !is.na(.data$item_cbs_code)
   ) |>
-  filter(!is.na(fao_code), !is.na(item_cbs_code)) |>
-  distinct(fao_code, .keep_all = TRUE)
+  dplyr::transmute(
+    fao_code = as.integer(.data$item_prod_code),
+    item_cbs_code = as.integer(.data$item_cbs_code)
+  ) |>
+  dplyr::distinct(fao_code, .keep_all = TRUE)
 
 xwalk <- cg2fao |>
   left_join(fao2code, by = "k") |>
@@ -112,4 +115,7 @@ cropgrids_land <- read_cou("Crop (physical) area (ha)", "physical_ha") |>
   filter(harvested_ha > 0) |>
   arrange(area_code, item_cbs_code)
 
-write_csv(cropgrids_land, "inst/extdata/cropgrids_land.csv")
+readr::write_csv(
+  cropgrids_land,
+  here::here("inst", "extdata", "cropgrids_land.csv")
+)

@@ -36,7 +36,8 @@ repair_mojibake <- function(x) {
   x[needs] <- vapply(
     x[needs],
     function(value) {
-      bytes <- iconv(value, "UTF-8", "latin1", toRaw = TRUE)[[1]]
+      utf8_value <- enc2utf8(value)
+      bytes <- iconv(utf8_value, "UTF-8", "latin1", toRaw = TRUE)[[1]]
       if (is.null(bytes)) {
         return(value)
       }

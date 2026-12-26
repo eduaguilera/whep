@@ -86,11 +86,22 @@ image_gnm_runoff_factors <- .read_balance_csv("image_gnm_runoff_factors.csv")
 # 238; SDN is both 206, former Sudan, and 276), where taking whichever row
 # came first would silently date the series.
 .iso3_to_area_code <- function(iso3) {
+  if (anyNA(iso3) || any(!nzchar(trimws(iso3)))) {
+    n_bad <- sum(is.na(iso3) | !nzchar(trimws(iso3)))
+    cli::cli_abort(c(
+      "Cannot resolve an ISO3 area label to a FAOSTAT area code.",
+      "x" = "{.arg iso3} has {n_bad} missing or blank value{?s}."
+    ))
+  }
   if (!exists("polity_area_crosswalk")) {
     load(here::here("data", "polity_area_crosswalk.rda"))
   }
   codes <- polity_area_crosswalk |>
-    dplyr::filter(.data$area_iso3c %in% iso3, !is.na(.data$area_code)) |>
+    dplyr::filter(
+      !is.na(.data$area_iso3c),
+      .data$area_iso3c %in% iso3,
+      !is.na(.data$area_code)
+    ) |>
     dplyr::distinct(.data$area_iso3c, .data$area_code)
 
   unknown <- setdiff(iso3, codes$area_iso3c)
@@ -126,6 +137,18 @@ image_gnm_runoff_factors <- .read_balance_csv("image_gnm_runoff_factors.csv")
 # aborting loudly if any row fails to resolve cleanly so a re-dated or split
 # territory becomes a build error rather than shipping NA.
 .iso3_year_to_polity_code <- function(iso3, year) {
+  if (length(iso3) != length(year)) {
+    cli::cli_abort(
+      "{.arg iso3} ({length(iso3)}) and {.arg year} ({length(year)}) must have the same length."
+    )
+  }
+  if (anyNA(iso3) || anyNA(year)) {
+    n_bad <- sum(is.na(iso3) | is.na(year))
+    cli::cli_abort(c(
+      "Cannot resolve an ISO3 area label and year to a polity code.",
+      "x" = "{n_bad} row{?s} ha{?s/ve} missing {.arg iso3} or {.arg year}."
+    ))
+  }
   resolved <- whep::resolve_polity_label(iso3, year = as.integer(year))
   missing <- is.na(resolved)
   if (any(missing)) {
