@@ -263,7 +263,7 @@ polity_coverage_gaps <- function(
   )
 }
 
-.polity_as_tibble <- function(x) {
+.pol_as_tibble <- function(x) {
   if (data.table::is.data.table(x)) {
     out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
     return(whep_carry_access(out, x))
@@ -819,9 +819,9 @@ polity_coverage_gaps <- function(
   .polity_check_flag(prefer_canonical, "prefer_canonical")
   .polity_check_flag(collapse_pre_split, "collapse_pre_split")
   cw <- if (is.null(crosswalk)) {
-    .polity_as_tibble(.polity_crosswalk(include_unmapped = include_unmapped))
+    .pol_as_tibble(.polity_crosswalk(include_unmapped = include_unmapped))
   } else {
-    out <- .polity_as_tibble(crosswalk)
+    out <- .pol_as_tibble(crosswalk)
     if (!include_unmapped && rlang::has_name(out, "polity_code")) {
       out <- out[!is.na(out$polity_code), , drop = FALSE]
     }
@@ -920,7 +920,7 @@ polity_coverage_gaps <- function(
 # Keep canonical reporting areas (`area_code == polity_area_code`) for any ISO3
 # that has at least one; keep all candidates for ISO3s that have none.
 .iso3_bridge_filter_canon <- function(cand) {
-  cand <- .polity_as_tibble(cand)
+  cand <- .pol_as_tibble(cand)
   if (nrow(cand) == 0L) {
     return(cand)
   }
@@ -940,7 +940,7 @@ polity_coverage_gaps <- function(
 
 # Resolve each ISO3 to a single live/latest-reporting code, aborting on ties.
 .iso3_bridge_resolve_live <- function(cand) {
-  cand <- .polity_as_tibble(cand)
+  cand <- .pol_as_tibble(cand)
   empty <- whep_carry_access(
     tibble::tibble(iso3c = character(0), area_code = integer(0)),
     cand
@@ -988,7 +988,7 @@ polity_coverage_gaps <- function(
 # reporting in `year` (`coalesce(last_year, Inf) >= year`), pick the one that
 # stops earliest; once all have ended, pick the one that stopped latest.
 .iso3_bridge_resolve_years <- function(cand, yr_vec) {
-  cand <- .polity_as_tibble(cand)
+  cand <- .pol_as_tibble(cand)
   cand <- cand[!is.na(cand$iso3c), , drop = FALSE]
   n_yr <- length(yr_vec)
   dup_iso <- unique(cand$iso3c[duplicated(cand$iso3c)])
@@ -1059,7 +1059,7 @@ polity_coverage_gaps <- function(
   if (!is.data.frame(crosswalk) || !is.data.frame(periods)) {
     return(empty)
   }
-  cw <- .polity_as_tibble(crosswalk)
+  cw <- .pol_as_tibble(crosswalk)
   needed <- c("area_code", "polity_code", "map_year_start", "map_year_end")
   per_needed <- c("polity_code", "successor", "predecessor")
   if (
