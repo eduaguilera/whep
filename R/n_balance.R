@@ -2660,8 +2660,10 @@ build_nitrogen_balance <- function(
   area_col = "area_code",
   legacy = NULL
 ) {
+  has_only_area <- rlang::has_name(df, area_col) &&
+    !rlang::has_name(df, polity_col)
   is_legacy <- if (is.null(legacy)) {
-    rlang::has_name(df, area_col) && !rlang::has_name(df, polity_col)
+    has_only_area
   } else {
     isTRUE(legacy)
   }
@@ -2676,7 +2678,7 @@ build_nitrogen_balance <- function(
   map <- NULL
   if (rlang::has_name(out, area_col)) {
     raw_area <- out[[area_col]]
-    if (is_legacy) {
+    if (has_only_area || is_legacy) {
       miss <- is.na(out[[polity_col]]) & !is.na(raw_area)
       if (any(miss)) {
         out[[polity_col]][miss] <- paste0(
@@ -2684,6 +2686,8 @@ build_nitrogen_balance <- function(
           raw_area[miss]
         )
       }
+    }
+    if (is_legacy) {
       map <- tibble::tibble(
         year = out[[year_col]],
         polity_code = out[[polity_col]],
