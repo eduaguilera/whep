@@ -1062,3 +1062,97 @@ testthat::test_that("check_numeric_bounds covers unbounded, upper-only, single-r
     class = "whep_error_bounds_column"
   )
 })
+
+# Mechanical bug regression tests (PR #2155 catalog) ---------------------------
+
+testthat::test_that("check_numeric_bounds propagates restricted-input provenance", {
+  r_tag <- tibble::tibble(data_access = "restricted")
+  rules_one <- tibble::tibble(column = "area_kha", lower = 0, upper = 10)
+  rules_two <- tibble::tribble(
+    ~column,    ~lower, ~upper,
+    "area_kha", 0,      10,
+    "share",    0,      1
+  )
+
+  df_viol <- whep::whep_carry_access(
+    tibble::tibble(area_kha = c(-10, 5, 25), share = c(-0.2, 0.5, 1.5)),
+    r_tag
+  )
+  df_clean <- whep::whep_carry_access(
+    tibble::tibble(area_kha = c(1, 5), share = c(0.2, 0.8)),
+    r_tag
+  )
+  df_empty <- df_clean[0L, ]
+  df_col_r <- tibble::tibble(
+    area_kha = c(-5, 5),
+    data_access = "restricted"
+  )
+  dt_r <- whep::whep_carry_access(
+    data.table::data.table(area_kha = c(-5, 5)),
+    r_tag
+  )
+
+  # Single-chunk, multi-chunk, clean, 0-row data, 0-row rules, col-tagged, DT.
+  restricted_diags <- list(
+    whep::check_numeric_bounds(df_viol, rules_one),
+    whep::check_numeric_bounds(df_viol, rules_two),
+    whep::check_numeric_bounds(df_clean, rules_one),
+    whep::check_numeric_bounds(df_empty, rules_one),
+    whep::check_numeric_bounds(df_viol, rules_one[0L, ]),
+    whep::check_numeric_bounds(df_col_r, rules_one),
+    whep::check_numeric_bounds(dt_r, rules_one)
+  )
+  for (diag in restricted_diags) {
+    testthat::expect_identical(whep::whep_data_access(diag), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(diag),
+      class = "whep_restricted_publish"
+    )
+    testthat::expect_null(attr(diag, ".internal.selfref"))
+  }
+
+  # Subsequent unmarked call must stay publishable (no prototype mutation).
+  diag_pub_empty <- whep::check_numeric_bounds(
+    tibble::tibble(area_kha = numeric()),
+    rules_one
+  )
+  diag_pub_viol <- whep::check_numeric_bounds(
+    tibble::tibble(area_kha = c(-1, 2)),
+    rules_one
+  )
+  testthat::expect_identical(whep::whep_data_access(diag_pub_empty), "unknown")
+  testthat::expect_identical(whep::whep_data_access(diag_pub_viol), "unknown")
+  testthat::expect_no_error(whep::whep_assert_publishable(diag_pub_empty))
+  testthat::expect_no_error(whep::whep_assert_publishable(diag_pub_viol))
+})
+
+testthat::test_that("check_numeric_bounds strips names and attributes from diag$value consistently", {
+  df <- tibble::tibble(
+    d = c(a = -1, b = 2),
+    i = c(a = -1L, b = 2L),
+    labeled = structure(c(-1, 2), label = "area")
+  )
+  diag_d <- whep::check_numeric_bounds(
+    df,
+    tibble::tibble(column = "d", lower = 0)
+  )
+  diag_i <- whep::check_numeric_bounds(
+    df,
+    tibble::tibble(column = "i", lower = 0)
+  )
+  diag_lab <- whep::check_numeric_bounds(
+    df,
+    tibble::tibble(column = "labeled", lower = 0)
+  )
+  diag_multi <- whep::check_numeric_bounds(
+    tibble::tibble(d = c(a = -1, b = 15)),
+    tibble::tibble(column = "d", lower = 0, upper = 10)
+  )
+
+  testthat::expect_null(names(diag_d$value))
+  testthat::expect_null(attributes(diag_d$value))
+  testthat::expect_null(names(diag_i$value))
+  testthat::expect_null(attributes(diag_lab$value))
+  testthat::expect_null(names(diag_multi$value))
+  testthat::expect_identical(diag_d$value, diag_i$value)
+})
