@@ -229,8 +229,12 @@ build_carbon_inputs <- function(
     use.names = TRUE,
     fill = TRUE
   )
-  data.table::setDF(combined)
-  out <- .ci_finalise(tibble::as_tibble(combined), resolution, d$land_use)
+  out <- .ci_finalise(
+    .ci_as_tibble(combined),
+    resolution,
+    d$land_use,
+    grouped_mode = identical(cfg$method, "rotation_groups")
+  )
   .scip_carry_list(out, c(d, data))
 }
 
@@ -290,7 +294,9 @@ build_carbon_inputs <- function(
       data[[nm]] <- .cb_to_polity_only(
         tbl,
         allow_static = nm %in% c("country_grid", "crop_area")
-      )
+      ) |>
+        .ci_as_tibble() |>
+        whep_carry_access(tbl)
     }
   }
   data
@@ -345,18 +351,26 @@ build_carbon_inputs <- function(
     return(.ci_collapse_cropland(data$cropland, ctx))
   }
   .sci_check_residue_anchor(data, anchor)
-  .sci_build(
+  out <- .sci_build(
     "grid",
     data,
     years,
     reduce = \(cropland, year_layer = NULL) {
-      .ci_collapse_cropland(cropland, ctx, year_layer = year_layer)
+      res <- .ci_collapse_cropland(cropland, ctx, year_layer = year_layer)
+      if (
+        is.null(ctx$share_cache$restricted_obj) &&
+          identical(whep_data_access(res), "restricted")
+      ) {
+        ctx$share_cache$restricted_obj <- res
+      }
+      res
     },
     method = spatial$unspatialized,
     weights = spatial$weights,
     manure = spatial$manure %||% "livestock",
     residue_anchor = anchor
   )
+  whep_carry_access(out, ctx$share_cache$restricted_obj)
 }
 
 .ci_check_cropland_anchor <- function(cropland, cfg) {
@@ -391,6 +405,17 @@ build_carbon_inputs <- function(
 }
 
 .ci_collapse_cropland <- function(cropland, ctx, year_layer = NULL) {
+  if (nrow(cropland) == 0L) {
+    return(
+      .ci_empty_class_tibble() |>
+        whep_carry_access(
+          cropland,
+          ctx$crop_area,
+          ctx$data$crop_regime_share,
+          year_layer
+        )
+    )
+  }
   shares <- .ci_regime_shares(
     ctx$data,
     unique(cropland$year),
@@ -445,16 +470,31 @@ build_carbon_inputs <- function(
   anchor_stamp <- residue_anchor %||% regime$residue_anchor
   if (!is.null(anchor_stamp)) {
     joined$method_residue_anchor <- dplyr::coalesce(
-      joined$method_residue_anchor,
+      as.character(joined$method_residue_anchor),
       anchor_stamp
     )
   }
-  .ci_collapse_class_dt(joined, basis, method_input_cn)
+  .ci_collapse_class_dt(joined, basis, method_input_cn) |>
+    whep_carry_access(cropland, crop_area, shares)
 }
 
 .ci_collapse_class_dt <- function(joined, basis, method_input_cn) {
+  .check_columns(
+    joined,
+    c(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      "land_use",
+      "total_c_input_mgc_ha_yr",
+      "humified_fraction",
+      "crop_area_ha"
+    ),
+    "cropland"
+  )
   if (nrow(joined) == 0L) {
-    return(.ci_empty_class_tibble())
+    return(.ci_empty_class_tibble() |> whep_carry_access(joined))
   }
   keys <- c("lon", "lat", "polity_code", "year", "land_use")
   n_in <- nrow(joined)
@@ -462,10 +502,14 @@ build_carbon_inputs <- function(
   hf_v <- as.numeric(joined$humified_fraction)
   cn_v <- as.numeric(joined$input_cn)
   area <- as.numeric(joined$crop_area_ha)
-  c_mass <- tot_v * area
+  zero_a <- !is.na(area) & area == 0
+  c_mass <- dplyr::if_else(zero_a, 0, tot_v * area)
+  zero_c <- !is.na(c_mass) & c_mass == 0
   req_all <- identical(method_input_cn, "require_all")
   cn_keep <- !is.na(cn_v) & !is.na(c_mass)
   ys_flag <- as.numeric(joined$method_regime_split %in% "yield_ratio")
+  rs_valid <- !is.na(joined$method_regime_split) &
+    nzchar(joined$method_regime_split)
 
   dt_cols <- list(
     lon = joined$lon,
@@ -475,16 +519,20 @@ build_carbon_inputs <- function(
     land_use = joined$land_use,
     .area = area,
     .c_mass = c_mass,
-    .hf_c = hf_v * c_mass,
+    .hf_c = dplyr::if_else(zero_c, 0, hf_v * c_mass),
     .cn_k = as.integer(cn_keep),
-    .cn_w = if (req_all) c_mass else data.table::fifelse(cn_keep, c_mass, 0),
-    .cn_vw = if (req_all) {
-      cn_v * c_mass
+    .cn_w = if (req_all) {
+      c_mass
     } else {
-      data.table::fifelse(cn_keep, cn_v * c_mass, 0)
+      dplyr::if_else(cn_keep, c_mass, 0)
     },
-    .rs_non_na = as.integer(!is.na(joined$method_regime_split)),
-    .ys_c = ys_flag * c_mass
+    .cn_vw = if (req_all) {
+      dplyr::if_else(zero_c & !is.na(cn_v), 0, cn_v * c_mass)
+    } else {
+      dplyr::if_else(cn_keep & !zero_c, cn_v * c_mass, 0)
+    },
+    .rs_non_na = as.integer(rs_valid),
+    .ys_c = dplyr::if_else(ys_flag == 0 | zero_c, 0, ys_flag * c_mass)
   )
   j_exprs <- list(
     .sw_area = call("sum", as.name(".area")),
@@ -574,7 +622,8 @@ build_carbon_inputs <- function(
       n_out
     ),
     method_residue_anchor = .scip_first_val(first_const, agg, ".m_ra", n_out)
-  )
+  ) |>
+    whep_carry_access(joined)
 }
 
 .scip_const_chr <- function(x) {
@@ -835,16 +884,23 @@ build_carbon_inputs <- function(
     sub <- dt[m_keys, on = keys, nomatch = NULL]
     id_vec <- sub[[id_col]]
     sub <- unique(sub[!is.na(id_vec), c(".m_idx", id_col), with = FALSE])
-    sub[, .bit := bitwShiftL(1L, sub[[id_col]] - 1L)]
-    masks <- sub[, .(mask = sum(.bit)), by = ".m_idx"]
-    u_masks <- unique(masks$mask)
-    bits <- bitwShiftL(1L, seq_along(u) - 1L)
-    u_labs <- vapply(
-      u_masks,
-      \(m) paste(u[bitwAnd(m, bits) != 0L], collapse = "|"),
-      character(1)
-    )
-    out[multi[masks$.m_idx]] <- u_labs[match(masks$mask, u_masks)]
+    if (length(u) <= 30L) {
+      sub[, .bit := bitwShiftL(1L, sub[[id_col]] - 1L)]
+      masks <- sub[, .(mask = sum(.bit)), by = ".m_idx"]
+      u_masks <- unique(masks$mask)
+      bits <- bitwShiftL(1L, seq_along(u) - 1L)
+      u_labs <- vapply(
+        u_masks,
+        \(m) paste(u[bitwAnd(m, bits) != 0L], collapse = "|"),
+        character(1)
+      )
+      out[multi[masks$.m_idx]] <- u_labs[match(masks$mask, u_masks)]
+    } else {
+      by_m <- split(sub[[id_col]], sub[[".m_idx"]])
+      for (m_nm in names(by_m)) {
+        out[[multi[[as.integer(m_nm)]]]] <- .nb_method_stamp(u[by_m[[m_nm]]])
+      }
+    }
   }
   out
 }
@@ -865,20 +921,70 @@ build_carbon_inputs <- function(
              {.val static}."
       ))
     }
-    return(cropland)
+    return(.ci_as_tibble(cropland))
   }
+  has_year <- rlang::has_name(crop_area, "year")
   join_keys <- c("lon", "lat", "polity_code", "item_prod_code")
-  if (rlang::has_name(crop_area, "year")) {
+  if (has_year) {
     join_keys <- c(join_keys, "year")
   }
-  keep_c <- setdiff(names(cropland), "crop_area_ha")
-  c_dt <- data.table::setDT(as.list(cropland[, keep_c, drop = FALSE]))
-  ca_dt <- data.table::setDT(as.list(crop_area))
-  out <- ca_dt[c_dt, on = join_keys, nomatch = NULL, allow.cartesian = TRUE]
-  out_cols <- c(keep_c, setdiff(names(crop_area), keep_c))
-  data.table::setcolorder(out, out_cols)
-  data.table::setDF(out)
-  tibble::as_tibble(out)
+  .check_columns(cropland, join_keys, "data$cropland")
+  .check_columns(
+    crop_area,
+    c(join_keys, "crop_area_ha"),
+    "data$crop_area"
+  )
+  crop_tbl <- .ci_as_tibble(cropland)
+  keep_c <- setdiff(names(crop_tbl), "crop_area_ha")
+  c_dt <- data.table::setDT(as.list(.subset(crop_tbl, keep_c)))
+  data.table::set(
+    c_dt,
+    j = ".j_lon",
+    value = round(as.numeric(crop_tbl$lon), 2)
+  )
+  data.table::set(
+    c_dt,
+    j = ".j_lat",
+    value = round(as.numeric(crop_tbl$lat), 2)
+  )
+  data.table::set(
+    c_dt,
+    j = ".j_pol",
+    value = as.character(crop_tbl$polity_code)
+  )
+  data.table::set(
+    c_dt,
+    j = ".j_item",
+    value = as.character(crop_tbl$item_prod_code)
+  )
+  ca_list <- list(
+    .j_lon = round(as.numeric(crop_area$lon), 2),
+    .j_lat = round(as.numeric(crop_area$lat), 2),
+    .j_pol = as.character(crop_area$polity_code),
+    .j_item = as.character(crop_area$item_prod_code),
+    crop_area_ha = crop_area$crop_area_ha
+  )
+  j_keys <- c(".j_lon", ".j_lat", ".j_pol", ".j_item")
+  if (has_year) {
+    data.table::set(c_dt, j = ".j_yr", value = as.integer(crop_tbl$year))
+    ca_list[[".j_yr"]] <- as.integer(crop_area$year)
+    j_keys <- c(j_keys, ".j_yr")
+  }
+  ca_dt <- data.table::setDT(ca_list)
+  if (anyDuplicated(ca_dt, by = j_keys) > 0L) {
+    cli::cli_abort(
+      c(
+        "Duplicate keys in {.arg data$crop_area} on {.field {join_keys}}.",
+        i = "Supply at most one harvested area per cell, polity and crop
+             (after rounding coordinates to 2 decimal places)."
+      ),
+      class = "whep_ci_duplicate_crop_area"
+    )
+  }
+  out <- ca_dt[c_dt, on = j_keys, nomatch = NULL]
+  out_cols <- c(keep_c, "crop_area_ha")
+  tibble::new_tibble(.subset(out, out_cols), nrow = nrow(out)) |>
+    whep_carry_access(cropland, crop_area)
 }
 
 # Fan each crop row out into its rainfed and irrigated parts and label each
@@ -924,8 +1030,7 @@ build_carbon_inputs <- function(
     data.table::set(out, j = "land_use", value = character(0L))
     data.table::set(out, j = "method_c_input", value = character(0L))
     data.table::set(out, j = "method_regime", value = character(0L))
-    data.table::setDF(out)
-    return(tibble::as_tibble(out))
+    return(.ci_as_tibble(out) |> whep_carry_access(items, joined, shares))
   }
   irrig <- c(rep(FALSE, n_rf), rep(TRUE, n_ir))
   data.table::set(
@@ -943,8 +1048,8 @@ build_carbon_inputs <- function(
     j = "method_regime",
     value = rep(regime$method %||% "area_split", n_out)
   )
-  data.table::setDF(out)
-  tibble::as_tibble(out)
+  .ci_as_tibble(out) |>
+    whep_carry_access(items, joined, shares)
 }
 
 .scip_soc_crop_group <- function(item_prod_code, irrigated) {
@@ -958,33 +1063,39 @@ build_carbon_inputs <- function(
 }
 
 .scip_ci_regime_part <- function(items, irrigated, humification, drop_cols) {
+  items_tbl <- .ci_as_tibble(items)
   regime <- if (irrigated) "irrigated" else "rainfed"
-  share <- if (irrigated) items$irrigated_share else 1 - items$irrigated_share
-  area <- items$crop_area_ha * share
+  share <- if (irrigated) {
+    items_tbl$irrigated_share
+  } else {
+    1 - items_tbl$irrigated_share
+  }
+  area <- items_tbl$crop_area_ha * share
   keep <- !is.na(area) & area > 0
-  keep_cols <- setdiff(names(items), drop_cols)
-  res_f <- items[[paste0("residue_factor_", regime)]]
-  root_f <- items[[paste0("root_factor_", regime)]]
-  m_res <- items[[paste0("method_residue_regime_", regime)]]
+  keep_cols <- setdiff(names(items_tbl), drop_cols)
+  res_f <- items_tbl[[paste0("residue_factor_", regime)]]
+  root_f <- items_tbl[[paste0("root_factor_", regime)]]
+  m_res <- items_tbl[[paste0("method_residue_regime_", regime)]]
   if (!all(keep)) {
     k_idx <- which(keep)
-    part <- items[k_idx, keep_cols, drop = FALSE]
+    part <- items_tbl[k_idx, keep_cols, drop = FALSE]
     area <- area[k_idx]
     res_f <- res_f[k_idx]
     root_f <- root_f[k_idx]
     m_res <- m_res[k_idx]
   } else {
-    part <- items[, keep_cols, drop = FALSE]
+    part <- items_tbl[, keep_cols, drop = FALSE]
   }
   if (nrow(part) == 0L) {
     part$crop_area_ha <- numeric()
     part$method_residue_regime <- character()
     part$method_regime_cn <- character()
-    return(part)
+    return(whep_carry_access(part, items))
   }
   part$crop_area_ha <- area
   part$method_residue_regime <- m_res
-  .ci_scale_part(part, res_f, root_f, humification)
+  .ci_scale_part(part, res_f, root_f, humification) |>
+    whep_carry_access(items)
 }
 
 # The per-crop working columns of the split, dropped once the parts exist.
@@ -1028,40 +1139,53 @@ build_carbon_inputs <- function(
     c("lon", "lat", "polity_code", "item_prod_code", "year", "irrigated_share"),
     "data$crop_regime_share"
   )
+  by_cols <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  .check_columns(joined, by_cols, "cropland")
   sh_dt <- data.table::setDT(list(
-    lon = round(shares$lon, 2),
-    lat = round(shares$lat, 2),
-    polity_code = shares$polity_code,
+    lon = round(as.numeric(shares$lon), 2),
+    lat = round(as.numeric(shares$lat), 2),
+    polity_code = as.character(shares$polity_code),
     item_prod_code = as.character(shares$item_prod_code),
-    year = shares$year,
+    year = as.integer(shares$year),
     irrigated_share = as.numeric(shares$irrigated_share)
   ))
-  j_dt <- data.table::setDT(as.list(joined))
-  if ("irrigated_share" %in% names(j_dt)) {
-    j_dt[, irrigated_share := NULL]
+  if (anyDuplicated(sh_dt, by = by_cols) > 0L) {
+    cli::cli_abort(
+      c(
+        "Duplicate keys in {.arg data$crop_regime_share} on
+         {.field {by_cols}}.",
+        i = "Supply at most one irrigated share per cell, polity, crop and
+             year (after rounding coordinates to 2 decimal places)."
+      ),
+      class = "whep_ci_duplicate_regime_share"
+    )
   }
-  j_dt[, `:=`(
-    lon = round(lon, 2),
-    lat = round(lat, 2),
-    item_prod_code = as.character(item_prod_code)
-  )]
-  by_cols <- c("lon", "lat", "polity_code", "item_prod_code", "year")
-  with_share <- sh_dt[j_dt, on = by_cols, allow.cartesian = TRUE]
-  data.table::setcolorder(with_share, c(names(j_dt), "irrigated_share"))
-  n_gap <- sum(is.na(with_share$irrigated_share))
+  out <- .ci_as_tibble(joined)
+  keep_j <- setdiff(names(out), "irrigated_share")
+  out <- tibble::new_tibble(.subset(out, keep_j), nrow = nrow(out))
+  out$item_prod_code <- as.character(out$item_prod_code)
+  j_key <- data.table::setDT(list(
+    lon = round(as.numeric(out$lon), 2),
+    lat = round(as.numeric(out$lat), 2),
+    polity_code = as.character(out$polity_code),
+    item_prod_code = out$item_prod_code,
+    year = as.integer(out$year)
+  ))
+  irr <- sh_dt[j_key, on = by_cols][["irrigated_share"]]
+  n_gap <- sum(is.na(irr))
   if (n_gap > 0L) {
     cli::cli_inform(c(
       i = "{n_gap} cell-crop-year{?s} carr{?ies/y} no irrigated share and
            {?is/are} booked as rainfed."
     ))
   }
-  irr <- as.numeric(with_share$irrigated_share)
-  with_share[, `:=`(
-    has_share = !is.na(irr),
-    irrigated_share = pmin(pmax(data.table::fifelse(is.na(irr), 0, irr), 0), 1)
-  )]
-  data.table::setDF(with_share)
-  .ci_regime_factors(tibble::as_tibble(with_share), regime)
+  out$irrigated_share <- pmin(
+    pmax(dplyr::if_else(is.na(irr), 0, irr), 0),
+    1
+  )
+  out$has_share <- !is.na(irr)
+  out <- whep_carry_access(out, joined, shares)
+  .ci_regime_factors(out, regime)
 }
 
 # The rule, ratio, mean yield and part factors of every crop row.
@@ -1075,9 +1199,14 @@ build_carbon_inputs <- function(
     rows$regime_ratio[todo] <- bounded$ratio
     rows$yield_mean[todo] <- bounded$yield_mean
     rows$method_regime_split[todo] <- bounded$method_regime_split
+    rows <- whep_carry_access(rows, bounded)
   }
   .ci_inform_unsplit(rows)
-  .ci_part_factors(rows, residue_anchor = regime$residue_anchor %||% "ensemble")
+  .ci_part_factors(
+    rows,
+    residue_anchor = regime$residue_anchor %||% "ensemble"
+  ) |>
+    whep_carry_access(rows)
 }
 
 # The part yields and the residue and root factors of both parts of every
@@ -1212,14 +1341,14 @@ build_carbon_inputs <- function(
   ))
   ny_dt <- data.table::setDT(as.list(nat_yield))
   cells <- ny_dt[cells, on = c("polity_code", "item_prod_code", "year")]
-  has_yield <- !is.na(cells$yield_t_ha) & is.finite(cells$crop_area_ha)
+  has_yield <- is.finite(cells$yield_t_ha) & is.finite(cells$crop_area_ha)
   out <- list(
     ratio = rep(NA_real_, nrow(cells)),
     yield_mean = data.table::fifelse(has_yield, cells$yield_t_ha, NA_real_),
     method_regime_split = rep("area_no_production", nrow(cells))
   )
   if (!any(has_yield)) {
-    return(out)
+    return(whep_carry_access(out, nat_yield, regime$ratio))
   }
   hy <- cells[has_yield]
   irr_ha <- hy$crop_area_ha * hy$irrigated_share
@@ -1241,13 +1370,18 @@ build_carbon_inputs <- function(
     ]
   }
   data.table::setDF(split_in)
-  yr_ratio <- if (!is.null(regime$ratio_by_year) && length(row_years) == 1L) {
+  yr_ratio <- if (
+    !is.null(regime$ratio_by_year) &&
+      length(row_years) == 1L &&
+      !is.na(row_years)
+  ) {
     regime$ratio_by_year[[as.character(row_years)]] %||% regime$ratio[0L, ]
   } else if (!is.null(regime$ratio) && rlang::has_name(regime$ratio, "year")) {
     regime$ratio[regime$ratio$year %in% row_years, ]
   } else {
     regime$ratio
   }
+  yr_ratio <- .ci_norm_regime_ratio(yr_ratio)
   sp_valid <- !is.null(yr_ratio) &&
     !anyNA(split_in$production_t) &&
     !anyNA(split_in$rainfed_ha) &&
@@ -1271,6 +1405,7 @@ build_carbon_inputs <- function(
         "trivial_irrigated_only"
       )
     )
+    dual_sp <- NULL
     if (any(is_dual)) {
       dual_sp <- .ryr_item_split(
         tibble::as_tibble(split_in[is_dual, , drop = FALSE]),
@@ -1294,7 +1429,7 @@ build_carbon_inputs <- function(
       out$ratio[has_yield] <- back$ratio
       out$method_regime_split[has_yield] <- back$method_regime_split
     }
-    return(out)
+    return(whep_carry_access(out, nat_yield, yr_ratio, dual_sp))
   }
   split <- .ryr_item_split(
     tibble::as_tibble(split_in),
@@ -1314,7 +1449,7 @@ build_carbon_inputs <- function(
     out$ratio[has_yield] <- back$ratio
     out$method_regime_split[has_yield] <- back$method_regime_split
   }
-  out
+  whep_carry_access(out, nat_yield, yr_ratio, split)
 }
 
 .ci_cached_national_yield <- function(regime, row_years) {
@@ -1325,7 +1460,11 @@ build_carbon_inputs <- function(
         get_primary_production(years = regime$years)
       cache$national_yield <- .ci_national_yield(production, NULL)
     }
-    return(cache$national_yield[cache$national_yield$year %in% row_years, ])
+    ny <- cache$national_yield
+    return(
+      ny[ny$year %in% row_years, ] |>
+        whep_carry_access(ny)
+    )
   }
   production <- regime$production %||%
     get_primary_production(years = regime$years)
@@ -1333,25 +1472,34 @@ build_carbon_inputs <- function(
 }
 
 .ci_national_yield <- function(production, years = NULL) {
-  production <- .cb_to_polity_only(production)
+  prod_pol <- .cb_to_polity_only(production)
   .check_columns(
-    production,
+    prod_pol,
     c("year", "polity_code", "item_prod_code", "unit", "value"),
     "data$regime_production"
   )
-  dt <- data.table::as.data.table(production)
+  dt <- data.table::setDT(list(
+    polity_code = prod_pol$polity_code,
+    item_prod_code = prod_pol$item_prod_code,
+    year = prod_pol$year,
+    unit = prod_pol$unit,
+    value = prod_pol$value
+  ))
   keep <- dt$unit %in% c("tonnes", "ha")
   if (!is.null(years)) {
     keep <- keep & (dt$year %in% years)
   }
   dt <- dt[keep]
   if (nrow(dt) == 0L) {
-    return(tibble::tibble(
-      polity_code = character(),
-      item_prod_code = integer(),
-      year = integer(),
-      yield_t_ha = numeric()
-    ))
+    return(
+      tibble::tibble(
+        polity_code = character(),
+        item_prod_code = integer(),
+        year = integer(),
+        yield_t_ha = numeric()
+      ) |>
+        whep_carry_access(production)
+    )
   }
   dt[, `:=`(
     .tonnes = data.table::fifelse(
@@ -1369,13 +1517,20 @@ build_carbon_inputs <- function(
     .(tonnes = sum(.tonnes), ha = sum(.ha)),
     by = c("polity_code", "item_prod_code", "year")
   ]
-  agg <- agg[tonnes > 0 & ha > 0]
+  agg <- agg[
+    is.finite(tonnes) &
+      is.finite(ha) &
+      tonnes > 0 &
+      ha > 0 &
+      is.finite(tonnes / ha)
+  ]
   tibble::tibble(
     polity_code = as.character(agg$polity_code),
     item_prod_code = as.integer(agg$item_prod_code),
     year = as.integer(agg$year),
     yield_t_ha = agg$tonnes / agg$ha
-  )
+  ) |>
+    whep_carry_access(production)
 }
 
 # A crop row with both regimes whose densities could not be split by yield
@@ -1402,6 +1557,7 @@ build_carbon_inputs <- function(
 # One regime's part of every crop row: its share of the crop's area, and its
 # residue and root carbon per hectare scaled by its two factors.
 .ci_regime_part <- function(items, irrigated, humification) {
+  items <- .ci_as_tibble(items)
   regime <- if (irrigated) "irrigated" else "rainfed"
   share <- if (irrigated) items$irrigated_share else 1 - items$irrigated_share
   area <- items$crop_area_ha * share
@@ -1433,7 +1589,7 @@ build_carbon_inputs <- function(
 
 .ci_scale_part <- function(x, residue_factor, root_factor, h) {
   x <- .ci_scale_part_cn(x, residue_factor, root_factor)
-  scaled <- (residue_factor != 1 | root_factor != 1) %in% TRUE
+  scaled <- !((residue_factor == 1) %in% TRUE & (root_factor == 1) %in% TRUE)
   if (!any(scaled)) {
     return(x)
   }
@@ -1476,7 +1632,7 @@ build_carbon_inputs <- function(
     return(x)
   }
   x$method_regime_cn <- rep("part_input_cn", nrow(x))
-  scaled <- (residue_factor != 1 | root_factor != 1) %in% TRUE
+  scaled <- !((residue_factor == 1) %in% TRUE & (root_factor == 1) %in% TRUE)
   if (!any(scaled)) {
     return(x)
   }
@@ -1518,6 +1674,26 @@ build_carbon_inputs <- function(
 # their default; unknown names or values abort, so a typo cannot silently
 # select the single-class path.
 .ci_group_config <- function(crop_groups = list()) {
+  if (!is.list(crop_groups) || is.data.frame(crop_groups)) {
+    cli::cli_abort(
+      "{.arg crop_groups} must be a named list, not
+       {.obj_type_friendly {crop_groups}}.",
+      class = "whep_ci_crop_groups_invalid"
+    )
+  }
+  nms <- names(crop_groups)
+  if (length(crop_groups) > 0L && (is.null(nms) || any(!nzchar(nms)))) {
+    cli::cli_abort(
+      "Every element of {.arg crop_groups} must be named.",
+      class = "whep_ci_crop_groups_invalid"
+    )
+  }
+  if (length(nms) > 0L && anyDuplicated(nms) > 0L) {
+    cli::cli_abort(
+      "Duplicate element names in {.arg crop_groups}.",
+      class = "whep_ci_crop_groups_invalid"
+    )
+  }
   known <- c(
     "method",
     "irrigation",
@@ -1525,7 +1701,7 @@ build_carbon_inputs <- function(
     "uncovered_ratio",
     "residue_anchor"
   )
-  extra <- setdiff(names(crop_groups), known)
+  extra <- setdiff(nms, known)
   if (length(extra) > 0L) {
     cli::cli_abort(
       "Unknown {.arg crop_groups} element{?s}: {.val {extra}}."
@@ -1597,21 +1773,25 @@ build_carbon_inputs <- function(
   if (!identical(cfg$method, "rotation_groups")) {
     return(NULL)
   }
+  empty_shares <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    item_prod_code = character(),
+    year = integer(),
+    irrigated_share = numeric()
+  )
+  if (identical(cfg$irrigation, "none")) {
+    return(empty_shares)
+  }
   if (!is.null(data$crop_regime_share)) {
     return(.ci_shares_for_years(data$crop_regime_share, years))
   }
-  if (identical(cfg$irrigation, "none")) {
-    return(tibble::tibble(
-      lon = numeric(),
-      lat = numeric(),
-      polity_code = character(),
-      item_prod_code = character(),
-      year = integer(),
-      irrigated_share = numeric()
-    ))
-  }
   if (!is.null(year_layer)) {
     return(.ci_layer_regime_share(year_layer))
+  }
+  if (!is.null(years) && length(years) == 0L) {
+    return(empty_shares)
   }
   country_grid <- if (!is.null(share_cache)) {
     if (is.null(share_cache$country_grid)) {
@@ -1622,7 +1802,8 @@ build_carbon_inputs <- function(
   } else {
     data$country_grid %||% .sci_read_country_grid(geographic_key = "polity")
   }
-  .ci_spatialized_regime_share(years, country_grid)
+  .ci_spatialized_regime_share(years, country_grid) |>
+    whep_carry_access(country_grid)
 }
 
 # What the regime split needs besides the shares, resolved once per build:
@@ -1638,18 +1819,19 @@ build_carbon_inputs <- function(
 # are read by the first year that needs them and reused by the others. It is
 # only filled when a year builds a ratio.
 .ci_regime_context <- function(data, years, cfg) {
+  ratio <- .ci_norm_regime_ratio(data$regime_ratio)
   ratio_by_year <- if (
     identical(cfg$regime, "yield_split") &&
-      !is.null(data$regime_ratio) &&
-      rlang::has_name(data$regime_ratio, "year")
+      !is.null(ratio) &&
+      rlang::has_name(ratio, "year")
   ) {
-    split(data$regime_ratio, data$regime_ratio$year)
+    split(ratio, ratio$year)
   }
   list(
     method = cfg$regime,
     uncovered_ratio = cfg$uncovered_ratio %||% "area_split",
     residue_anchor = cfg$residue_anchor %||% "ensemble",
-    ratio = data$regime_ratio,
+    ratio = ratio,
     ratio_by_year = ratio_by_year,
     production = data$regime_production,
     cache = new.env(parent = emptyenv()),
@@ -1684,7 +1866,8 @@ build_carbon_inputs <- function(
       as.numeric(layer$irrigated_ha) / total,
       0
     )
-  )
+  ) |>
+    whep_carry_access(layer)
 }
 
 # Crop-specific, yearly irrigated shares from the spatialization chain on its
@@ -1728,7 +1911,7 @@ build_carbon_inputs <- function(
 # likewise conserved. Grassland/natural class areas are attached from
 # `land_use` when supplied; a class with no available area retains the plain
 # mean fallback via .ci_wmean's zero-weight guard.
-.ci_finalise <- function(x, resolution, land_use = NULL) {
+.ci_finalise <- function(x, resolution, land_use = NULL, grouped_mode = FALSE) {
   # Grassland and natural rows are not spatialized from polity-crop totals and
   # are not collapsed from crops, so they carry neither the allocation rule nor
   # the class-C:N rule nor a regime split; the columns still have to exist
@@ -1756,23 +1939,44 @@ build_carbon_inputs <- function(
     u_lu <- unique(x$land_use)
     u_grp <- .soc_is_cropland(u_lu) & u_lu != "cropland"
     grouped <- u_grp[match(x$land_use, u_lu)]
-    if (any(grouped, na.rm = TRUE)) {
-      x$group_area_ha <- data.table::fifelse(
+    if (isTRUE(grouped_mode) || any(grouped, na.rm = TRUE)) {
+      ca <- if (rlang::has_name(x, "class_area_ha")) {
+        as.numeric(x$class_area_ha)
+      } else {
+        rep(NA_real_, nrow(x))
+      }
+      x$group_area_ha <- dplyr::if_else(
         grouped,
-        as.numeric(x$class_area_ha),
-        NA_real_
+        ca,
+        NA_real_,
+        missing = NA_real_
       )
     }
     keep <- setdiff(names(x), drop_cols)
-    return(tibble::as_tibble(x[, keep, drop = FALSE]))
+    return(
+      tibble::new_tibble(.subset(x, keep), nrow = nrow(x)) |>
+        whep_carry_access(x)
+    )
   }
   if (!is.null(land_use)) {
     x <- .ci_attach_land_use_area(x, land_use)
   }
-  .scip_ci_finalise_polity(x)
+  .scip_ci_finalise_polity(x) |>
+    whep_carry_access(x, land_use)
 }
 
 .scip_ci_finalise_polity <- function(x) {
+  .check_columns(
+    x,
+    c(
+      "polity_code",
+      "year",
+      "land_use",
+      "c_input_mgc_ha_yr",
+      "humified_fraction"
+    ),
+    "x"
+  )
   pol_keys <- c("polity_code", "year", "land_use")
   method_cols <- intersect(
     c(
@@ -1802,18 +2006,20 @@ build_carbon_inputs <- function(
     for (col in method_cols) {
       res[[col]] <- x[[col]][0L]
     }
-    return(tibble::as_tibble(res))
+    return(tibble::as_tibble(res) |> whep_carry_access(x))
   }
   ca <- if (rlang::has_name(x, "class_area_ha")) {
     as.numeric(x$class_area_ha)
   } else {
     rep(NA_real_, nrow(x))
   }
-  aw <- data.table::fifelse(is.na(ca), 0, ca)
+  aw <- dplyr::if_else(is.na(ca), 0, ca)
   c_val <- as.numeric(x$c_input_mgc_ha_yr)
   hf_val <- as.numeric(x$humified_fraction)
   ys_val <- as.numeric(x$yield_split_c_share)
-  cm <- c_val * aw
+  zero_aw <- !is.na(aw) & aw == 0
+  cm <- dplyr::if_else(zero_aw, 0, c_val * aw)
+  zero_cm_row <- !is.na(cm) & cm == 0
 
   dt_cols <- list(
     polity_code = x$polity_code,
@@ -1821,8 +2027,8 @@ build_carbon_inputs <- function(
     land_use = x$land_use,
     .aw = aw,
     .cm = cm,
-    .hfc = hf_val * cm,
-    .ysc = ys_val * cm
+    .hfc = dplyr::if_else(zero_cm_row, 0, hf_val * cm),
+    .ysc = dplyr::if_else(zero_cm_row, 0, ys_val * cm)
   )
   j_exprs <- list(
     .sw = call("sum", as.name(".aw")),
@@ -1922,7 +2128,8 @@ build_carbon_inputs <- function(
   for (col in method_cols) {
     res[[col]] <- agg[[col]]
   }
-  tibble::as_tibble(res)
+  tibble::as_tibble(res) |>
+    whep_carry_access(x)
 }
 
 .scip_rule_tok_plan <- function(stamps, prefix) {
@@ -1938,7 +2145,7 @@ build_carbon_inputs <- function(
   if (n_tok == 0L) {
     return(list(mode = "empty", dt_cols = list(), j_exprs = list()))
   }
-  if (n_tok == 1L && all(non_empty)) {
+  if (n_tok == 1L && all(non_empty) && all(lengths(tok_list) > 0L)) {
     return(list(
       mode = "const",
       val = all_tok[[1L]],
@@ -2006,19 +2213,20 @@ build_carbon_inputs <- function(
 }
 
 .scip_ensure_cols <- function(x, defaults) {
+  out <- .ci_as_tibble(x)
   def_names <- names(defaults)
-  miss <- setdiff(def_names, names(x))
+  miss <- setdiff(def_names, names(out))
   if (length(miss) > 0L) {
-    n <- nrow(x)
+    n <- nrow(out)
     for (col in miss) {
-      x[[col]] <- rep(defaults[[col]], n)
+      out[[col]] <- rep(defaults[[col]], n)
     }
   }
-  want <- c(def_names, setdiff(names(x), def_names))
-  if (!identical(names(x), want)) {
-    x <- x[, want, drop = FALSE]
+  want <- c(def_names, setdiff(names(out), def_names))
+  if (!identical(names(out), want)) {
+    out <- tibble::new_tibble(.subset(out, want), nrow = nrow(out))
   }
-  x
+  whep_carry_access(out, x)
 }
 
 .scip_ci_rule_union_grp <- function(stamps, gid, n_out) {
@@ -2094,34 +2302,37 @@ build_carbon_inputs <- function(
 # unmatched classes retain the existing zero-weight/plain-mean fallback.
 .ci_attach_land_use_area <- function(x, land_use) {
   lu_keys <- c("lon", "lat", "polity_code", "year", "land_use")
+  .check_columns(x, lu_keys, "x")
+  .check_columns(land_use, c(lu_keys, "area_ha"), "data$land_use")
   lu_dt <- data.table::setDT(list(
-    lon = round(land_use$lon, 2),
-    lat = round(land_use$lat, 2),
-    polity_code = land_use$polity_code,
-    year = land_use$year,
+    lon = round(as.numeric(land_use$lon), 2),
+    lat = round(as.numeric(land_use$lat), 2),
+    polity_code = as.character(land_use$polity_code),
+    year = as.integer(land_use$year),
     land_use = .scip_tolower_fast(land_use$land_use),
     .area = land_use$area_ha
   ))
   areas <- lu_dt[, lapply(.SD, sum), by = lu_keys, .SDcols = ".area"]
-  x_dt <- data.table::setDT(as.list(x))
-  orig_cols <- names(x)
-  joined <- areas[x_dt, on = lu_keys, allow.cartesian = TRUE]
-  ca <- if (rlang::has_name(joined, "class_area_ha")) {
-    joined[["class_area_ha"]]
+  x_key <- data.table::setDT(list(
+    lon = round(as.numeric(x$lon), 2),
+    lat = round(as.numeric(x$lat), 2),
+    polity_code = as.character(x$polity_code),
+    year = as.integer(x$year),
+    land_use = .scip_tolower_fast(x$land_use)
+  ))
+  la <- areas[x_key, on = lu_keys][[".area"]]
+  out <- .ci_as_tibble(x)
+  ca <- if (rlang::has_name(out, "class_area_ha")) {
+    out[["class_area_ha"]]
   } else {
-    rep(NA_real_, nrow(joined))
+    rep(NA_real_, nrow(out))
   }
-  la <- joined[[".area"]]
-  data.table::set(
-    joined,
-    j = "class_area_ha",
-    value = data.table::fifelse(is.na(ca), as.numeric(la), as.numeric(ca))
+  out$class_area_ha <- dplyr::if_else(
+    is.na(ca),
+    as.numeric(la),
+    as.numeric(ca)
   )
-  data.table::set(joined, j = ".area", value = NULL)
-  out_cols <- c(orig_cols, setdiff("class_area_ha", orig_cols))
-  data.table::setcolorder(joined, out_cols)
-  data.table::setDF(joined)
-  tibble::as_tibble(joined)
+  whep_carry_access(out, x, land_use)
 }
 
 # -- Crop-area reader ---------------------------------------------------------
@@ -2138,19 +2349,24 @@ build_carbon_inputs <- function(
   country_grid <- data$country_grid %||%
     .sci_read_country_grid(geographic_key = "polity")
   crop_patterns <- data$crop_patterns %||% .sci_read_crop_patterns()
+  .check_columns(
+    crop_patterns,
+    c("lon", "lat", "item_prod_code", "crop_area_ha"),
+    "data$crop_patterns"
+  )
   cg <- .cb_to_polity_only(
     .normalize_carbon_support(country_grid),
     allow_static = TRUE
   )
   cg_dt <- data.table::setDT(list(
-    lon = round(cg$lon, 2),
-    lat = round(cg$lat, 2),
+    lon = round(as.numeric(cg$lon), 2),
+    lat = round(as.numeric(cg$lat), 2),
     polity_code = cg$polity_code,
     cell_area_frac = cg$cell_area_frac
   ))
   cp_dt <- data.table::setDT(list(
-    lon = round(crop_patterns$lon, 2),
-    lat = round(crop_patterns$lat, 2),
+    lon = round(as.numeric(crop_patterns$lon), 2),
+    lat = round(as.numeric(crop_patterns$lat), 2),
     item_prod_code = as.character(crop_patterns$item_prod_code),
     crop_area_ha = crop_patterns$crop_area_ha
   ))
@@ -2160,13 +2376,50 @@ build_carbon_inputs <- function(
     nomatch = NULL,
     allow.cartesian = TRUE
   ]
+  area_v <- as.numeric(out$crop_area_ha)
+  frac_v <- as.numeric(out$cell_area_frac)
+  zero_prod <- (!is.na(frac_v) & frac_v == 0) |
+    (!is.na(area_v) & area_v == 0)
   tibble::tibble(
     lon = out$lon,
     lat = out$lat,
     polity_code = out$polity_code,
     item_prod_code = out$item_prod_code,
-    crop_area_ha = out$crop_area_ha * out$cell_area_frac
-  )
+    crop_area_ha = dplyr::if_else(zero_prod, 0, area_v * frac_v)
+  ) |>
+    whep_carry_access(country_grid, crop_patterns)
+}
+
+.ci_as_tibble <- function(x) {
+  if (
+    tibble::is_tibble(x) &&
+      !data.table::is.data.table(x) &&
+      is.null(attr(x, ".internal.selfref"))
+  ) {
+    return(x)
+  }
+  tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x)) |>
+    whep_carry_access(x)
+}
+
+.ci_norm_regime_ratio <- function(ratio) {
+  if (is.null(ratio)) {
+    return(NULL)
+  }
+  out <- .ci_as_tibble(ratio)
+  if (rlang::has_name(out, "lon")) {
+    out$lon <- round(as.numeric(out$lon), 2)
+  }
+  if (rlang::has_name(out, "lat")) {
+    out$lat <- round(as.numeric(out$lat), 2)
+  }
+  if (rlang::has_name(out, "item_prod_code")) {
+    out$item_prod_code <- as.integer(out$item_prod_code)
+  }
+  if (rlang::has_name(out, "year")) {
+    out$year <- as.integer(out$year)
+  }
+  whep_carry_access(out, ratio)
 }
 
 .scip_carry_list <- function(out, inputs) {
