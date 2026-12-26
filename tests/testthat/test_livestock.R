@@ -131,3 +131,75 @@ testthat::test_that("grazing and grassland consumers request format = 'cbs' expl
 
   testthat::expect_identical(seen, c("cbs", "cbs"))
 })
+
+testthat::test_that("get_feed_intake() rejects non-boolean example argument", {
+  for (bad in list(NA, c(TRUE, FALSE), NULL, "yes", 1, 0, logical(0))) {
+    testthat::expect_error(
+      whep::get_feed_intake(example = bad),
+      class = "rlang_error"
+    )
+  }
+})
+
+testthat::test_that("get_feed_intake() validates years before branching", {
+  bad_years <- list(
+    NA,
+    NA_integer_,
+    c(2010L, NA_integer_),
+    integer(0),
+    "2010",
+    Inf,
+    NaN,
+    2010.5
+  )
+  for (yr in bad_years) {
+    testthat::expect_error(
+      whep::get_feed_intake(example = TRUE, years = yr),
+      class = "rlang_error"
+    )
+  }
+
+  prod <- .livestock_test_prod()
+  cbs <- .livestock_test_cbs()
+  residues <- whep:::.example_get_primary_residues()
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) prod,
+    get_wide_cbs = function(...) cbs,
+    get_primary_residues = function(...) residues
+  )
+  for (yr in bad_years) {
+    testthat::expect_error(
+      whep::get_feed_intake(years = yr),
+      class = "rlang_error"
+    )
+  }
+
+  # Whole numeric double years stay accepted identically to integer years.
+  dbl_out <- suppressWarnings(
+    whep::get_feed_intake(years = 2010, format = "redistribute")
+  )
+  int_out <- suppressWarnings(
+    whep::get_feed_intake(years = 2010L, format = "redistribute")
+  )
+  testthat::expect_identical(dbl_out, int_out)
+})
+
+testthat::test_that("get_feed_intake() preserves restricted provenance and clean tibbles", {
+  ex_red <- whep::get_feed_intake(example = TRUE, format = "redistribute")
+  ex_cbs <- whep::get_feed_intake(example = TRUE, format = "cbs")
+  testthat::expect_true(tibble::is_tibble(ex_red))
+  testthat::expect_true(tibble::is_tibble(ex_cbs))
+  testthat::expect_null(attr(ex_red, ".internal.selfref"))
+  testthat::expect_null(attr(ex_cbs, ".internal.selfref"))
+
+  rest_mock <- whep::whep_carry_access(
+    dplyr::mutate(ex_red, data_access = "restricted")
+  )
+  testthat::local_mocked_bindings(
+    .build_redistribute_intake = function(...) rest_mock,
+    .package = "whep"
+  )
+  got <- whep::get_feed_intake(years = 2010L)
+  testthat::expect_identical(whep::whep_data_access(got), "restricted")
+  testthat::expect_null(attr(got, ".internal.selfref"))
+})

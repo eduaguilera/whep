@@ -48,6 +48,12 @@
 # is infinite, naming the quantity and the counts. Returns the diagnostic from
 # `.bound_violations()` invisibly; `x` itself is never modified.
 .warn_out_of_bounds <- function(x, what, lower = -Inf, upper = Inf) {
+  if (missing(what) || !rlang::is_string(what) || !nzchar(what)) {
+    cli::cli_abort(
+      "{.arg what} must be a single non-empty character string.",
+      class = "whep_bound_rule_error"
+    )
+  }
   diagnostic <- .bound_violations(x, lower, upper)
   bad <- diagnostic$n_non_finite + diagnostic$n_below + diagnostic$n_above
   if (bad > 0L) {
@@ -73,10 +79,17 @@
       class = "whep_bound_rule_error"
     )
   }
-  if (!.is_single_number(lower) || !.is_single_number(upper) || lower > upper) {
+  if (
+    !.is_single_number(lower) ||
+      !.is_single_number(upper) ||
+      lower > upper ||
+      lower == Inf ||
+      upper == -Inf
+  ) {
     cli::cli_abort(
       "{.arg lower} and {.arg upper} must be single non-missing numbers with
-       {.arg lower} <= {.arg upper}.",
+       {.arg lower} <= {.arg upper}, {.arg lower} < Inf, and
+       {.arg upper} > -Inf.",
       class = "whep_bound_rule_error"
     )
   }
