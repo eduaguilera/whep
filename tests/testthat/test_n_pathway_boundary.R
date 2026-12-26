@@ -1046,3 +1046,166 @@ testthat::test_that("polity aggregation aligns multi-method stamps across shuffl
   testthat::expect_equal(esp$actual_air_n_t, 2.5, tolerance = 1e-12)
   testthat::expect_equal(arm$actual_air_n_t, 3.0, tolerance = 1e-12)
 })
+
+testthat::test_that("pathway exceedance accepts native polity_code data.table balance and manure", {
+  loads <- .npb_loads_fixture()
+  bal_tbl <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~water_regime, ~year, ~area_ha, ~nh3_n_t, ~no3_n_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          "rainfed",     2010L, 60,       2.4,      1.2,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          "irrigated",   2010L, 40,       1.6,      0.8,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          "rainfed",     2010L, 200,      2.0,      8.0
+  )
+  man_tbl <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~manure_mgmt_nh3_n_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2010L, 1.5,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2010L, 0.5
+  )
+  bal_dt <- data.table::as.data.table(bal_tbl)
+  man_dt <- data.table::as.data.table(man_tbl)
+  bal_snap <- data.table::copy(bal_dt)
+  man_snap <- data.table::copy(man_dt)
+
+  for (res_mode in c("grid", "polity", "country")) {
+    out_dt <- whep::build_n_pathway_exceedance(
+      bal_dt,
+      loads,
+      nh3_source = "total_agricultural",
+      resolution = res_mode,
+      data = list(manure_mgmt_nh3_n_t = man_dt)
+    )
+    out_ref <- whep::build_n_pathway_exceedance(
+      bal_tbl,
+      loads,
+      nh3_source = "total_agricultural",
+      resolution = res_mode,
+      data = list(manure_mgmt_nh3_n_t = man_tbl)
+    )
+    testthat::expect_identical(out_dt, out_ref)
+    testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  }
+  testthat::expect_identical(bal_dt, bal_snap)
+  testthat::expect_identical(man_dt, man_snap)
+})
+
+testthat::test_that("pathway exceedance carries restricted provenance across resolutions and inputs", {
+  loads <- .npb_loads_fixture()
+  bal_tbl <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~nh3_n_t, ~no3_n_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2010L, 100,      4.0,      2.0,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2010L, 200,      2.0,      8.0
+  )
+  man_tbl <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~manure_mgmt_nh3_n_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2010L, 1.5
+  )
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  bal_area <- .npb_balance_fixture()
+  for (res_mode in c("grid", "polity", "country")) {
+    out_b <- whep::build_n_pathway_exceedance(
+      mark_res(bal_tbl),
+      loads,
+      resolution = res_mode
+    )
+    testthat::expect_identical(whep::whep_data_access(out_b), "restricted")
+
+    out_a <- whep::build_n_pathway_exceedance(
+      mark_res(bal_area),
+      loads,
+      resolution = res_mode
+    )
+    testthat::expect_identical(whep::whep_data_access(out_a), "restricted")
+
+    loads_r <- loads
+    loads_r$crit_load_sw <- mark_res(loads_r$crit_load_sw)
+    out_l <- whep::build_n_pathway_exceedance(
+      bal_tbl,
+      loads_r,
+      resolution = res_mode
+    )
+    testthat::expect_identical(whep::whep_data_access(out_l), "restricted")
+
+    out_m <- whep::build_n_pathway_exceedance(
+      bal_tbl,
+      loads,
+      nh3_source = "total_agricultural",
+      resolution = res_mode,
+      data = list(manure_mgmt_nh3_n_t = mark_res(man_tbl))
+    )
+    testthat::expect_identical(whep::whep_data_access(out_m), "restricted")
+  }
+  out_e0 <- whep::build_n_pathway_exceedance(
+    mark_res(bal_tbl[0L, ]),
+    loads,
+    resolution = "polity"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_e0), "restricted")
+})
+
+testthat::test_that("pathway exceedance handles Inf losses and Inf area_ha without NaN", {
+  loads <- .npb_loads_fixture()
+  bal_air <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~nh3_n_t, ~no3_n_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2010L, 100,      Inf,      2.0,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2010L, Inf,      2.0,      8.0,
+    0.25, 0.75, "ESP-1800-2025", 2513L,          2015L, 50,       -Inf,     1.0
+  )
+  testthat::expect_warning(
+    out_air <- whep::build_n_pathway_exceedance(
+      bal_air,
+      loads,
+      resolution = "grid"
+    ),
+    class = "whep_out_of_bounds_warning"
+  )
+  num_cols <- vapply(out_air, is.numeric, logical(1L))
+  for (col in names(out_air)[num_cols]) {
+    testthat::expect_false(any(is.nan(out_air[[col]])))
+  }
+
+  r1 <- out_air[1L, ]
+  testthat::expect_identical(r1$exceed_share_air, 1)
+  testthat::expect_identical(r1$exceedance_air_kgn_ha, Inf)
+  testthat::expect_equal(r1$within_air_kgn_ha, 25, tolerance = 1e-12)
+  testthat::expect_identical(r1$exceedance_air_n_t, Inf)
+  testthat::expect_equal(r1$within_air_n_t, 2.5, tolerance = 1e-12)
+  testthat::expect_identical(r1$actual_air_n_t, Inf)
+  testthat::expect_identical(r1$binding_boundary, "air")
+
+  r2 <- out_air[2L, ]
+  testthat::expect_true(is.na(r2$actual_air_kgn_ha))
+  testthat::expect_true(is.na(r2$exceed_share_air))
+  testthat::expect_true(is.na(r2$exceedance_air_n_t))
+  testthat::expect_true(is.na(r2$within_air_n_t))
+  testthat::expect_true(is.na(r2$actual_air_n_t))
+  testthat::expect_true(is.na(r2$actual_water_n_t))
+  testthat::expect_true(is.na(r2$binding_boundary))
+
+  r3 <- out_air[3L, ]
+  testthat::expect_identical(r3$exceed_share_air, 0)
+  testthat::expect_identical(r3$exceedance_air_n_t, 0)
+  testthat::expect_identical(r3$within_air_n_t, -Inf)
+
+  bal_w <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~nh3_n_t, ~no3_n_t,
+    0.25, 0.75, "ESP-1800-2025", 2513L,          2015L, 50,       1.0,      Inf
+  )
+  testthat::expect_warning(
+    out_w <- whep::build_n_pathway_exceedance(
+      bal_w,
+      loads,
+      resolution = "grid"
+    ),
+    class = "whep_out_of_bounds_warning"
+  )
+  testthat::expect_identical(out_w$exceed_share_water, 1)
+  testthat::expect_identical(out_w$exceedance_water_n_t, Inf)
+  testthat::expect_equal(
+    out_w$within_water_n_t,
+    out_w$critical_water_kgn_ha * 50 / 1000,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(out_w$binding_boundary, "water")
+})

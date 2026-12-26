@@ -341,8 +341,8 @@ testthat::test_that("shifted or vacuous cell_polity cannot zero-fill polity wate
     )
   )
 
-  # All-NA polity_frac turned positive depths into literal 0 m3 through
-  # sum(depth_mm * NA * 10, na.rm = TRUE) in .cwc_volume().
+  # All-NA polity_frac produces NA volumes (never silent 0 m3) even when the
+  # supplied guard is bypassed, and the guard still aborts.
   na_frac <- inputs
   na_frac$cell_polity <- dplyr::mutate(
     inputs$cell_polity,
@@ -354,8 +354,8 @@ testthat::test_that("shifted or vacuous cell_polity cannot zero-fill polity wate
   )
   expect_supplied_guard(
     identity = nrow(unguarded_na) > 0L &&
-      all(unguarded_na$blue_consump_m3 == 0) &&
-      all(unguarded_na$green_consump_m3 == 0),
+      all(is.na(unguarded_na$blue_consump_m3)) &&
+      all(is.na(unguarded_na$green_consump_m3)),
     guard = whep::build_crop_water_consumption(
       resolution = "polity",
       data = na_frac
@@ -912,5 +912,175 @@ testthat::test_that("edge cases: 0-row, single-row, multi-year, warnings, aborts
     dplyr::arrange(out_dt, .data$year, .data$area_code, .data$band),
     dplyr::arrange(ref_sub, .data$year, .data$area_code, .data$band),
     tolerance = 1e-12
+  )
+})
+
+testthat::test_that("restricted provenance propagates on crop water paths", {
+  inp <- whep:::.example_cft_water_inputs()
+
+  # Aligned grid path from restricted blue cube.
+  res_b <- inp
+  res_b$cft_consump_water_b <- whep::whep_carry_access(
+    dplyr::mutate(inp$cft_consump_water_b, data_access = "restricted")
+  )
+  g_al <- whep::build_crop_water_consumption(resolution = "grid", data = res_b)
+  testthat::expect_identical(whep::whep_data_access(g_al), "restricted")
+  testthat::expect_s3_class(g_al, "whep_restricted_tbl")
+  testthat::expect_null(attr(g_al, ".internal.selfref"))
+
+  # Unaligned/joined grid path from restricted green cube (class-only mark).
+  res_g <- inp
+  res_g$cft_consump_water_g <- whep::whep_carry_access(
+    dplyr::mutate(inp$cft_consump_water_g, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  res_g$cft_consump_water_g <- res_g$cft_consump_water_g[
+    rev(seq_len(nrow(res_g$cft_consump_water_g))),
+  ]
+  g_jn <- whep::build_crop_water_consumption(resolution = "grid", data = res_g)
+  testthat::expect_identical(whep::whep_data_access(g_jn), "restricted")
+  testthat::expect_s3_class(g_jn, "whep_restricted_tbl")
+  testthat::expect_null(attr(g_jn, ".internal.selfref"))
+
+  # Native and legacy polity paths from restricted stand_frac.
+  res_sf <- inp
+  res_sf$stand_frac <- whep::whep_carry_access(
+    dplyr::mutate(inp$stand_frac, data_access = "restricted")
+  )
+  p_nat <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = res_sf
+  )
+  testthat::expect_identical(whep::whep_data_access(p_nat), "restricted")
+  testthat::expect_s3_class(p_nat, "whep_restricted_tbl")
+
+  res_leg <- .cwc_inputs()
+  res_leg$stand_frac <- whep::whep_carry_access(
+    dplyr::mutate(res_leg$stand_frac, data_access = "restricted")
+  )
+  p_leg <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = res_leg
+  )
+  testthat::expect_identical(whep::whep_data_access(p_leg), "restricted")
+  testthat::expect_s3_class(p_leg, "whep_restricted_tbl")
+
+  # Restricted cell_polity marks polity output (including 0-row) but not grid.
+  res_cp <- inp
+  res_cp$cell_polity <- whep::whep_carry_access(
+    dplyr::mutate(inp$cell_polity, data_access = "restricted")
+  )
+  g_cp <- whep::build_crop_water_consumption(resolution = "grid", data = res_cp)
+  p_cp <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = res_cp
+  )
+  testthat::expect_identical(whep::whep_data_access(g_cp), "unknown")
+  testthat::expect_identical(whep::whep_data_access(p_cp), "restricted")
+  testthat::expect_s3_class(p_cp, "whep_restricted_tbl")
+
+  res_cp0 <- res_cp
+  for (nm in c(
+    "cft_consump_water_b",
+    "cft_consump_water_g",
+    "cft_nir",
+    "stand_frac"
+  )) {
+    res_cp0[[nm]] <- res_cp[[nm]][0L, ]
+  }
+  p_cp0 <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = res_cp0
+  )
+  testthat::expect_identical(nrow(p_cp0), 0L)
+  testthat::expect_identical(whep::whep_data_access(p_cp0), "restricted")
+})
+
+testthat::test_that("factor band_name works on grid and polity paths", {
+  inp <- whep:::.example_cft_water_inputs()
+  ref_g <- whep::build_crop_water_consumption(resolution = "grid", data = inp)
+  ref_p <- whep::build_crop_water_consumption(resolution = "polity", data = inp)
+
+  fac_all <- inp
+  cube_nms <- c(
+    "cft_consump_water_b",
+    "cft_consump_water_g",
+    "cft_nir",
+    "stand_frac"
+  )
+  for (nm in cube_nms) {
+    fac_all[[nm]]$band_name <- factor(fac_all[[nm]]$band_name)
+  }
+  out_g <- whep::build_crop_water_consumption(
+    resolution = "grid",
+    data = fac_all
+  )
+  out_p <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = fac_all
+  )
+  testthat::expect_type(out_g$band_name, "character")
+  testthat::expect_identical(out_g, ref_g)
+  testthat::expect_identical(out_p, ref_p)
+
+  # Mixed factor/character band_name on unaligned joined path.
+  fac_mix <- inp
+  fac_mix$cft_consump_water_b$band_name <- factor(
+    fac_mix$cft_consump_water_b$band_name
+  )
+  fac_mix$cft_consump_water_g <- fac_mix$cft_consump_water_g[
+    rev(seq_len(nrow(fac_mix$cft_consump_water_g))),
+  ]
+  out_mix <- whep::build_crop_water_consumption(
+    resolution = "grid",
+    data = fac_mix
+  ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$band)
+  testthat::expect_identical(
+    out_mix,
+    dplyr::arrange(ref_g, .data$lon, .data$lat, .data$year, .data$band)
+  )
+})
+
+testthat::test_that("partial NA cell_polity weights yield NA volumes", {
+  inp <- whep:::.example_cft_water_inputs()
+  inp$cell_polity$polity_frac[2L] <- NA_real_
+  out <- whep::build_crop_water_consumption(resolution = "polity", data = inp)
+
+  na_pol <- dplyr::filter(out, .data$polity_code == "ESP-1800-2025")
+  ok_pol <- dplyr::filter(out, .data$polity_code != "ESP-1800-2025")
+  testthat::expect_gt(nrow(na_pol), 0L)
+  testthat::expect_true(all(is.na(na_pol$stand_area_ha)))
+  testthat::expect_true(all(is.na(na_pol$blue_consump_m3)))
+  testthat::expect_true(all(is.na(na_pol$green_consump_m3)))
+  testthat::expect_true(all(is.na(na_pol$cft_nir_m3)))
+  testthat::expect_true(all(ok_pol$green_consump_m3 > 0))
+
+  # Multi-cell polity with one valid cell and one NA cell_area_ha yields NA.
+  multi <- .cwc_inputs()
+  multi$cell_polity$area_code <- c(203L, 203L)
+  multi$cell_polity$cell_area_ha[2L] <- NA_real_
+  out_m <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = multi
+  )
+  testthat::expect_true(all(is.na(out_m$stand_area_ha)))
+  testthat::expect_true(all(is.na(out_m$blue_consump_m3)))
+  testthat::expect_true(all(is.na(out_m$green_consump_m3)))
+  testthat::expect_true(all(is.na(out_m$cft_nir_m3)))
+})
+
+testthat::test_that("disjoint band keys across cubes abort cleanly", {
+  inp <- whep:::.example_cft_water_inputs()
+  inp$cft_consump_water_b <- dplyr::select(
+    inp$cft_consump_water_b,
+    -"band_name"
+  )
+  inp$cft_consump_water_g <- dplyr::select(inp$cft_consump_water_g, -"band")
+  inp$cft_nir <- dplyr::select(inp$cft_nir, -"band")
+
+  testthat::expect_error(
+    whep::build_crop_water_consumption(data = inp),
+    class = "whep_cwc_band_key"
   )
 })

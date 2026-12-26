@@ -456,26 +456,58 @@ soc_reference_band <- function(d) {
   )
 }
 
+.soc_add_fail <- function(fail, cond, msg) {
+  if (isTRUE(cond)) c(fail, msg) else fail
+}
+
 soc_invariants <- function(d, classes, band) {
   fail <- character()
-  add <- function(cond, msg) if (isTRUE(cond)) fail <<- c(fail, msg)
-
-  add(
-    any(d$lpjml_topsoil <= 0),
+  fail <- .soc_add_fail(
+    fail,
+    nrow(d) == 0L,
+    "assembled SOC cell table has 0 rows"
+  )
+  fail <- .soc_add_fail(
+    fail,
+    nrow(classes) == 0L,
+    "no land-use classes survived into class summary"
+  )
+  fail <- .soc_add_fail(
+    fail,
+    band$n == 0L || !is.finite(band$median_factor),
+    "reference band has no valid overlapping cells"
+  )
+  fail <- .soc_add_fail(
+    fail,
+    any(d$lpjml_topsoil <= 0, na.rm = TRUE),
     "LPJmL topsoil carbon is non-positive somewhere"
   )
-  add(
+  fail <- .soc_add_fail(
+    fail,
     any(d$topsoil_share < 0.2 | d$topsoil_share > 0.9, na.rm = TRUE),
     "0-30 cm holds an implausible share of the 0-3 m profile in some cell"
   )
-  add(any(d$response_nv <= 0), "LPJmL decomposition response is non-positive")
+  fail <- .soc_add_fail(
+    fail,
+    any(d$response_nv <= 0, na.rm = TRUE),
+    "LPJmL decomposition response is non-positive"
+  )
+  fail <- .soc_add_fail(
+    fail,
+    any(!is.finite(classes$lpjml_stock)) ||
+      any(!is.finite(classes$lpjml_equilibrium)),
+    "a class mean for LPJmL stock or equilibrium is non-finite"
+  )
   # No soil ever measured holds this in 30 cm; a class MEAN above it means a
   # unit error or a diverging equilibrium, not a real soil.
-  add(
-    any(classes$lpjml_stock > 500) || any(classes$lpjml_equilibrium > 2000),
+  fail <- .soc_add_fail(
+    fail,
+    any(classes$lpjml_stock > 500, na.rm = TRUE) ||
+      any(classes$lpjml_equilibrium > 2000, na.rm = TRUE),
     "a class mean exceeds any plausible 0-30 cm stock"
   )
-  add(
+  fail <- .soc_add_fail(
+    fail,
     any(
       c(classes$soilgrids, classes$gsocmap, classes$hwsd) > 300,
       na.rm = TRUE
@@ -484,14 +516,14 @@ soc_invariants <- function(d, classes, band) {
   )
   # The two products have disagreed by a median factor near 1.32 since they
   # were first compared here. Well outside that means one of them changed.
-  add(
-    band$median_factor > 2,
+  .soc_add_fail(
+    fail,
+    is.finite(band$median_factor) && band$median_factor > 2,
     sprintf(
       "the two references now disagree by a median factor of %.2f (was ~1.32)",
       band$median_factor
     )
   )
-  fail
 }
 
 soc_emit_metric <- function(classes, band, convexity) {
@@ -552,7 +584,7 @@ soc_cached_assembly <- function(run_dir, products_dir, refresh = FALSE) {
 
 # rlang is already a hard dependency; avoid pulling digest in for one hash.
 .soc_key_hash <- function(x) {
-  paste(sprintf("%02x", as.integer(charToRaw(x)) %% 256L), collapse = "")
+  rlang::hash(x)
 }
 soc_run <- function(record = FALSE, refresh = FALSE) {
   rlang::check_installed(c("terra", "ncdf4", "jsonlite"))
@@ -623,10 +655,15 @@ soc_compare_baseline <- function(current) {
   cat("\n=== against the recorded baseline (5% tolerance) ===\n")
   b <- tibble::as_tibble(base$classes)
   moved <- 0L
+  dropped <- setdiff(b$class, current$classes$class)
+  for (cl in dropped) {
+    cat(sprintf("  %-10s MISSING (was in baseline)\n", cl))
+    moved <- moved + 1L
+  }
   for (cl in current$classes$class) {
     now <- current$classes[current$classes$class == cl, ]
     was <- b[b$class == cl, ]
-    if (nrow(was) == 0) {
+    if (nrow(was) == 0L) {
       cat(sprintf("  %-10s NEW\n", cl))
       moved <- moved + 1L
       next
@@ -634,7 +671,18 @@ soc_compare_baseline <- function(current) {
     for (col in c("lpjml_stock", "lpjml_equilibrium", "soilgrids", "gsocmap")) {
       a <- now[[col]]
       z <- was[[col]]
+      if (!is.finite(a) && !is.finite(z)) {
+        next
+      }
       if (!is.finite(a) || !is.finite(z)) {
+        cat(sprintf(
+          "  %-10s %-18s %8s -> %8s\n",
+          cl,
+          col,
+          format(z),
+          format(a)
+        ))
+        moved <- moved + 1L
         next
       }
       if (abs(a - z) > 0.05 * max(abs(z), 1e-9)) {
@@ -659,6 +707,7 @@ soc_compare_baseline <- function(current) {
       if (moved == 1L) "" else "s"
     ))
   }
+  invisible(moved)
 }
 
 if (sys.nframe() == 0L) {

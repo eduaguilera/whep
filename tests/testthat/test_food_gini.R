@@ -159,3 +159,184 @@ testthat::test_that("disaggregate_ussr emits polity_code and guards missing keys
     "ussr_polity_code"
   )
 })
+
+# ---- Mechanical invariants & edge-case guards ------------------------------
+
+testthat::test_that("calculate_food_gini stays within [0, 1] without FP negativity", {
+  for (n in c(5L, 10L, 13L, 50L)) {
+    eq <- tibble::tibble(
+      year = 2000L,
+      protein_g_cap_day = rep(40, n),
+      population = rep(1, n)
+    )
+    out <- whep::calculate_food_gini(eq)
+    testthat::expect_gte(out$gini, 0)
+    testthat::expect_lte(out$gini, 1)
+    testthat::expect_identical(out$gini, 0)
+  }
+})
+
+testthat::test_that("calculate_food_gini cleans grouped_df/data.table and carries access", {
+  marker <- tibble::tibble(data_access = "restricted")
+  expected <- whep::calculate_food_gini(.gini_fixture())
+
+  out_grp <- whep::calculate_food_gini(
+    dplyr::group_by(.gini_fixture(), .data$polity_code)
+  )
+  testthat::expect_false(dplyr::is_grouped_df(out_grp))
+  testthat::expect_identical(out_grp, expected)
+
+  out_dt <- whep::calculate_food_gini(
+    data.table::as.data.table(.gini_fixture())
+  )
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(out_dt, expected)
+
+  out_r <- whep::calculate_food_gini(
+    whep::whep_carry_access(.gini_fixture(), marker)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+})
+
+testthat::test_that("calculate_food_gini validates negatives, non-finites, zero pop, and zero supply", {
+  testthat::expect_error(
+    whep::calculate_food_gini(tibble::tibble(
+      year = 2000L,
+      protein_g_cap_day = c(-10, 20),
+      population = c(100, 100)
+    )),
+    class = "whep_food_gini_negative"
+  )
+  testthat::expect_error(
+    whep::calculate_food_gini(tibble::tibble(
+      year = 2000L,
+      protein_g_cap_day = c(10, 20),
+      population = c(-100, 100)
+    )),
+    class = "whep_food_gini_negative"
+  )
+  testthat::expect_error(
+    whep::calculate_food_gini(tibble::tibble(
+      year = 2000L,
+      protein_g_cap_day = c(Inf, 20),
+      population = c(100, 100)
+    )),
+    class = "whep_food_gini_nonfinite"
+  )
+  testthat::expect_error(
+    whep::calculate_food_gini(tibble::tibble(
+      year = 2000L,
+      protein_g_cap_day = c(10, 20),
+      population = c(0, 0)
+    )),
+    class = "whep_food_gini_zero_population"
+  )
+  testthat::expect_error(
+    whep::calculate_food_gini(tibble::tibble(
+      year = NA_integer_,
+      protein_g_cap_day = 10,
+      population = 100
+    )),
+    class = "whep_food_gini_invalid_year"
+  )
+
+  # All-zero supply yields NA_real_ rather than NaN.
+  out_zero <- whep::calculate_food_gini(tibble::tibble(
+    year = 2000L,
+    protein_g_cap_day = c(0, 0),
+    population = c(100, 100)
+  ))
+  testthat::expect_true(is.na(out_zero$gini))
+  testthat::expect_false(is.nan(out_zero$gini))
+})
+
+testthat::test_that("disaggregate_ussr keeps NA-year rows and validates cutoff_year and shares", {
+  x_na <- tibble::tribble(
+    ~year, ~polity_code,     ~protein_g_cap_day, ~population,
+    NA_integer_, "F228-1945-1991", 50, 100,
+    1990L, "ROW-1850-2025", 40, 30
+  )
+  out_na <- whep::disaggregate_ussr(x_na, .ussr_shares_fixture())
+  testthat::expect_equal(nrow(out_na), 2L)
+  testthat::expect_equal(sum(is.na(out_na$year)), 1L)
+
+  # Invalid cutoff_year
+  for (bad_cut in list(NA_integer_, Inf, c(1990L, 1992L), "1992")) {
+    testthat::expect_error(
+      whep::disaggregate_ussr(
+        .ussr_supply_fixture(),
+        .ussr_shares_fixture(),
+        cutoff_year = bad_cut
+      ),
+      class = "whep_ussr_invalid_cutoff"
+    )
+  }
+
+  # Shares not summing to 1, negative/non-finite shares, duplicate pairs
+  bad_sum <- tibble::tribble(
+    ~ussr_polity_code, ~successor_polity_code, ~pop_share,
+    "F228-1945-1991",  "ARM-1991-2025",        0.6,
+    "F228-1945-1991",  "RUS-1991-2014",        0.6
+  )
+  testthat::expect_error(
+    whep::disaggregate_ussr(.ussr_supply_fixture(), bad_sum),
+    class = "whep_ussr_invalid_shares"
+  )
+
+  bad_neg <- tibble::tribble(
+    ~ussr_polity_code, ~successor_polity_code, ~pop_share,
+    "F228-1945-1991",  "ARM-1991-2025",        -0.2,
+    "F228-1945-1991",  "RUS-1991-2014",        1.2
+  )
+  testthat::expect_error(
+    whep::disaggregate_ussr(.ussr_supply_fixture(), bad_neg),
+    class = "whep_ussr_invalid_shares"
+  )
+
+  bad_dup <- tibble::tribble(
+    ~ussr_polity_code, ~successor_polity_code, ~pop_share,
+    "F228-1945-1991",  "ARM-1991-2025",        0.5,
+    "F228-1945-1991",  "ARM-1991-2025",        0.5
+  )
+  testthat::expect_error(
+    whep::disaggregate_ussr(.ussr_supply_fixture(), bad_dup),
+    class = "whep_ussr_duplicate_shares"
+  )
+})
+
+testthat::test_that("disaggregate_ussr avoids column collisions, cleans DT/grouped, and carries access", {
+  # Existing pop_share column on x must not collide with join helper columns.
+  x_col <- dplyr::mutate(.ussr_supply_fixture(), pop_share = 999)
+  out_col <- whep::disaggregate_ussr(x_col, .ussr_shares_fixture())
+  testthat::expect_true("pop_share" %in% names(out_col))
+  testthat::expect_true(all(out_col$pop_share == 999))
+
+  # Restricted provenance carried from ussr_shares as well as x.
+  marker <- tibble::tibble(data_access = "restricted")
+  sh_r <- whep::whep_carry_access(.ussr_shares_fixture(), marker)
+  out_r <- whep::disaggregate_ussr(.ussr_supply_fixture(), sh_r)
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+
+  # data.table and grouped_df inputs return clean ungrouped tibbles.
+  expected <- whep::disaggregate_ussr(
+    .ussr_supply_fixture(),
+    .ussr_shares_fixture()
+  )
+  out_dt <- whep::disaggregate_ussr(
+    data.table::as.data.table(.ussr_supply_fixture()),
+    data.table::as.data.table(.ussr_shares_fixture())
+  )
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(out_dt, expected)
+
+  out_grp <- whep::disaggregate_ussr(
+    dplyr::group_by(.ussr_supply_fixture(), .data$year),
+    dplyr::group_by(.ussr_shares_fixture(), .data$ussr_polity_code)
+  )
+  testthat::expect_false(dplyr::is_grouped_df(out_grp))
+  testthat::expect_identical(out_grp, expected)
+})

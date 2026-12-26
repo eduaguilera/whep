@@ -903,3 +903,140 @@ testthat::test_that("align_extension and .project_fp_to_fabio handle data.table,
     "numeric"
   )
 })
+
+testthat::test_that("build_footprint carries restricted provenance from extension and outer io (Bug 13)", {
+  io <- .fp_io()
+  ext_pub <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = c(10L, 20L),
+    impact_u = c(50, 30)
+  )
+  ext_res <- whep::whep_carry_access(
+    dplyr::mutate(ext_pub, data_access = "restricted")
+  )
+  io_res <- whep::whep_carry_access(
+    dplyr::mutate(io, data_access = "restricted")
+  )
+
+  for (pf in c(FALSE, TRUE)) {
+    fp_ext <- suppressMessages(
+      whep::build_footprint(ext_res, io = io, project_fabio = pf)
+    )
+    testthat::expect_identical(whep::whep_data_access(fp_ext), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(fp_ext),
+      class = "whep_restricted_publish"
+    )
+
+    fp_io <- suppressMessages(
+      whep::build_footprint(ext_pub, io = io_res, project_fabio = pf)
+    )
+    testthat::expect_identical(whep::whep_data_access(fp_io), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(fp_io),
+      class = "whep_restricted_publish"
+    )
+  }
+})
+
+testthat::test_that("build_footprint returns typed empty schema on 0-row io with and without FABIO projection (Bug 14)", {
+  io_empty <- .fp_io()[0L, ]
+  ext_res <- whep::whep_carry_access(tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 10L,
+    impact_u = 10,
+    data_access = "restricted"
+  ))
+
+  out_nat <- whep::build_footprint(ext_res, io = io_empty)
+  testthat::expect_identical(nrow(out_nat), 0L)
+  testthat::expect_named(
+    out_nat,
+    c(
+      "origin_polity_code",
+      "origin_polity_name",
+      "origin_polity_has_geometry",
+      "origin_item",
+      "target_polity_code",
+      "target_polity_name",
+      "target_polity_has_geometry",
+      "target_item",
+      "target_fd",
+      "value",
+      "method_a_denominator",
+      "year"
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(out_nat), "restricted")
+
+  out_fab <- whep::build_footprint(
+    ext_res,
+    io = io_empty,
+    project_fabio = TRUE
+  )
+  testthat::expect_identical(nrow(out_fab), 0L)
+  testthat::expect_named(
+    out_fab,
+    c(
+      "year",
+      "origin_polity_area_code",
+      "origin_item",
+      "target_polity_area_code",
+      "target_item",
+      "target_fd",
+      "value",
+      "method_a_denominator"
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(out_fab), "restricted")
+})
+
+testthat::test_that("align_extension aborts cleanly via cli on invalid year (Bug 15)", {
+  ext <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 10L,
+    impact_u = 5
+  )
+  labs <- .fp_labels()
+  for (bad_yr in list(
+    NA_integer_,
+    NA_real_,
+    NaN,
+    Inf,
+    -Inf,
+    integer(0),
+    c(2000L, 2001L),
+    "2000"
+  )) {
+    testthat::expect_error(
+      whep::align_extension(ext, labs, bad_yr),
+      class = "whep_error_invalid_year"
+    )
+  }
+})
+
+testthat::test_that(".project_fp_to_fabio drops pre-existing polity_area_code columns without duplicates (Bug 16)", {
+  fp <- tibble::tibble(
+    year = 2000L,
+    origin_polity_code = "ESP-1800-2025",
+    origin_polity_area_code = 999L,
+    origin_item = 10L,
+    target_polity_code = "ESP-1800-2025",
+    target_polity_area_code = 999L,
+    target_item = 20L,
+    target_fd = "food",
+    value = 10
+  )
+  out <- whep:::.project_fp_to_fabio(fp)
+  testthat::expect_false(any(grepl("\\.1$", names(out))))
+  testthat::expect_identical(names(out), unique(names(out)))
+  testthat::expect_identical(out$origin_polity_area_code, 203L)
+  testthat::expect_identical(out$target_polity_area_code, 203L)
+
+  out0 <- whep:::.project_fp_to_fabio(fp[0L, ])
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_identical(names(out0), names(out))
+})

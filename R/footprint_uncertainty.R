@@ -125,15 +125,34 @@ combine_cov <- function(...) {
 footprint_sensitivity <- function(run_fn, extensions, options = list()) {
   .validate_run_fn(run_fn)
   opt <- .sensitivity_options(options)
-  base <- .total_output(run_fn, extensions)
+  base_eval <- .eval_total_output(run_fn, extensions)
+  base <- base_eval$total
+  restricted_src <- if (.has_restricted_access(extensions)) {
+    extensions
+  } else if (.has_restricted_access(base_eval$result)) {
+    base_eval$result
+  } else {
+    NULL
+  }
   test <- if (is.null(opt$which)) which(extensions != 0) else opt$which
-  elasticity <- purrr::map_dbl(test, function(i) {
+  n_test <- length(test)
+  elasticity <- numeric(n_test)
+  for (j in seq_len(n_test)) {
     bumped <- extensions
+    i <- test[[j]]
     bumped[i] <- bumped[i] * (1 + opt$delta)
-    .elasticity(base, .total_output(run_fn, bumped), opt$delta)
-  })
-  tibble::tibble(sector = test, elasticity = elasticity) |>
-    dplyr::arrange(dplyr::desc(abs(elasticity)))
+    bumped_eval <- .eval_total_output(run_fn, bumped)
+    if (
+      is.null(restricted_src) &&
+        .has_restricted_access(bumped_eval$result)
+    ) {
+      restricted_src <- bumped_eval$result
+    }
+    elasticity[j] <- .elasticity(base, bumped_eval$total, opt$delta)
+  }
+  out <- tibble::tibble(sector = test, elasticity = elasticity) |>
+    dplyr::arrange(dplyr::desc(abs(.data$elasticity)))
+  whep_carry_access(out, restricted_src)
 }
 
 # --- Helpers ---
@@ -159,6 +178,13 @@ footprint_sensitivity <- function(run_fn, extensions, options = list()) {
     }
     if (!is.data.frame(result) || !all(req_cols %in% names(result))) {
       .require_cols(result, req_cols, "run_fn output")
+    }
+    if (data.table::is.data.table(result)) {
+      result <- tibble::new_tibble(
+        .subset(result, seq_along(result)),
+        nrow = nrow(result)
+      ) |>
+        whep_carry_access(result)
     }
     if (nrow(result) == 0L) {
       if (is.null(template)) {
@@ -298,11 +324,21 @@ footprint_sensitivity <- function(run_fn, extensions, options = list()) {
   hi3 <- hi[3L]
   for (j in seq_len(n_row)) {
     s <- sort.int(t_mat[, j], partial = need)
-    q1[j] <- (1 - f1) * s[lo1] + f1 * s[hi1]
-    q2[j] <- (1 - f2) * s[lo2] + f2 * s[hi2]
-    q3[j] <- (1 - f3) * s[lo3] + f3 * s[hi3]
+    q1[j] <- .fep_interp_q(s, lo1, hi1, f1)
+    q2[j] <- .fep_interp_q(s, lo2, hi2, f2)
+    q3[j] <- .fep_interp_q(s, lo3, hi3, f3)
   }
   list(q_low = q1, q_med = q2, q_high = q3)
+}
+
+.fep_interp_q <- function(s, lo, hi, f) {
+  if (f == 0) {
+    return(s[lo])
+  }
+  if (f == 1) {
+    return(s[hi])
+  }
+  (1 - f) * s[lo] + f * s[hi]
 }
 
 .fep_summarise_mat <- function(key_tbl, mat, probs) {
@@ -322,7 +358,13 @@ footprint_sensitivity <- function(run_fn, extensions, options = list()) {
   } else {
     m_vec <- rowMeans(mat)
     # Two-pass compensated mean matching base R's mean.default() to <= 1 ULP.
-    m_vec <- m_vec + rowMeans(mat - m_vec)
+    fin_m <- is.finite(m_vec)
+    if (all(fin_m)) {
+      m_vec <- m_vec + rowMeans(mat - m_vec)
+    } else if (any(fin_m)) {
+      m_vec[fin_m] <- m_vec[fin_m] +
+        rowMeans(mat[fin_m, , drop = FALSE] - m_vec[fin_m])
+    }
     sd_vec <- if (n_col <= 1L) {
       rep(NA_real_, n_row)
     } else {
@@ -346,37 +388,43 @@ footprint_sensitivity <- function(run_fn, extensions, options = list()) {
 }
 
 .lognormal_factors <- function(cov, n_sector, n_draw) {
-  cov <- if (length(cov) == 1) rep(cov, n_sector) else cov
+  if (!is.numeric(cov) || any(!is.finite(cov))) {
+    cli::cli_abort(
+      "{.arg cov} must be one finite non-negative number or one per sector."
+    )
+  }
+  cov <- if (length(cov) == 1L) rep(cov, n_sector) else cov
   if (length(cov) != n_sector || any(cov < 0)) {
     cli::cli_abort(
-      "{.arg cov} must be one non-negative number or one per sector."
+      "{.arg cov} must be one finite non-negative number or one per sector."
     )
   }
   sdlog <- sqrt(log(1 + cov^2))
   meanlog <- -sdlog^2 / 2
   matrix(
     stats::rlnorm(n_sector * n_draw, meanlog, sdlog),
-    nrow = n_sector
+    nrow = n_sector,
+    ncol = n_draw
   )
 }
 
-.total_output <- function(run_fn, extensions) {
+.eval_total_output <- function(run_fn, extensions) {
   result <- run_fn(extensions)
   if (!is.data.frame(result) || !rlang::has_name(result, "value")) {
     .require_cols(result, "value", "run_fn output")
   }
-  sum(result$value)
+  list(total = sum(result$value), result = result)
 }
 
 .elasticity <- function(base, bumped, delta) {
-  if (base == 0) {
+  if (is.na(base) || base == 0) {
     return(NA_real_)
   }
   ((bumped - base) / base) / delta
 }
 
 .uncertainty_options <- function(options) {
-  .merge_options(
+  opt <- .merge_options(
     options,
     list(
       n = 200L,
@@ -385,14 +433,21 @@ footprint_sensitivity <- function(run_fn, extensions, options = list()) {
       seed = NULL
     )
   )
+  .validate_n_draws(opt$n)
+  opt
 }
 
 .sensitivity_options <- function(options) {
-  .merge_options(options, list(delta = 0.05, which = NULL))
+  opt <- .merge_options(options, list(delta = 0.05, which = NULL))
+  .validate_delta(opt$delta)
+  opt
 }
 
 .merge_options <- function(options, defaults) {
-  if (!is.list(options)) {
+  if (
+    !is.list(options) ||
+      (length(options) > 0L && !rlang::is_named(options))
+  ) {
     cli::cli_abort("{.arg options} must be a named list.")
   }
   unknown <- setdiff(names(options), names(defaults))
@@ -400,6 +455,30 @@ footprint_sensitivity <- function(run_fn, extensions, options = list()) {
     cli::cli_abort("Unknown option{?s}: {.field {unknown}}.")
   }
   utils::modifyList(defaults, options)
+}
+
+.validate_n_draws <- function(n) {
+  ok <- is.numeric(n) &&
+    length(n) == 1L &&
+    !is.na(n) &&
+    is.finite(n) &&
+    n >= 1 &&
+    n == trunc(n) &&
+    n <= .Machine$integer.max
+  if (!ok) {
+    cli::cli_abort("{.field n} must be a positive whole number.")
+  }
+}
+
+.validate_delta <- function(delta) {
+  ok <- is.numeric(delta) &&
+    length(delta) == 1L &&
+    !is.na(delta) &&
+    is.finite(delta) &&
+    delta != 0
+  if (!ok) {
+    cli::cli_abort("{.field delta} must be a non-zero finite number.")
+  }
 }
 
 .validate_run_fn <- function(run_fn) {

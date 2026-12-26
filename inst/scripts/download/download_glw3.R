@@ -33,11 +33,28 @@
 # -----------------------------------------------------------------------
 
 download_glw3 <- function(dest_dir, variants = c("Da", "Aw")) {
-  variants <- match.arg(variants, c("Da", "Aw"), several.ok = TRUE)
-  target_dir <- file.path(dest_dir, "GLW3")
-  if (!dir.exists(target_dir)) {
-    dir.create(target_dir, recursive = TRUE)
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
   }
+  variants <- match.arg(variants, c("Da", "Aw"), several.ok = TRUE)
+  old_timeout <- getOption("timeout")
+  on.exit(options(timeout = old_timeout), add = TRUE)
+  if (
+    !is.numeric(old_timeout) ||
+      length(old_timeout) != 1L ||
+      is.na(old_timeout) ||
+      (old_timeout > 0 && old_timeout < 3600)
+  ) {
+    options(timeout = 3600)
+  }
+
+  target_dir <- file.path(dest_dir, "GLW3")
+  dir.create(target_dir, recursive = TRUE, showWarnings = FALSE)
 
   species <- .glw3_species()
   for (i in seq_len(nrow(species))) {
@@ -176,17 +193,32 @@ download_glw3 <- function(dest_dir, variants = c("Da", "Aw")) {
 
   size_mb <- round(expected$bytes[[1]] / 1e6)
   cli::cli_alert("Downloading {file_name} (~{size_mb} MB)...")
-  utils::download.file(
+  tmp_path <- paste0(out_path, ".tmp")
+  on.exit(unlink(tmp_path), add = TRUE)
+  status <- utils::download.file(
     .glw3_access_url(entry$file_id[[1]]),
-    out_path,
+    tmp_path,
     mode = "wb"
   )
-  if (!.glw3_file_ok(out_path, expected$md5[[1]])) {
-    unlink(out_path)
+  if (
+    !identical(as.integer(status), 0L) ||
+      !file.exists(tmp_path) ||
+      file.size(tmp_path) <= 0
+  ) {
+    cli::cli_abort(
+      "GLW3 {.file {file_name}} download failed (status {.val {status}})."
+    )
+  }
+  if (!.glw3_file_ok(tmp_path, expected$md5[[1]])) {
     cli::cli_abort(c(
       "{.file {file_name}} failed MD5 verification and was deleted.",
       "i" = "Expected {.val {expected$md5[[1]]}}."
     ))
+  }
+  if (!isTRUE(file.rename(tmp_path, out_path))) {
+    cli::cli_abort(
+      "Could not move GLW3 {.file {file_name}} into {.path {out_path}}."
+    )
   }
   cli::cli_alert_success("GLW3 {file_name}: saved")
   invisible()

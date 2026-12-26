@@ -75,23 +75,34 @@
   basis = c("eu28_territory", "eu27_territory", "eu28_states", "eu27_states")
 ) {
   basis <- rlang::arg_match(basis)
-  if (rlang::has_name(data, "polity_code")) {
-    keep <- .eu_aggregate_polities(basis)
-    return(data[data$polity_code %in% keep, , drop = FALSE])
+  if (!is.data.frame(data)) {
+    cli::cli_abort("{.arg data} must be a data frame.")
   }
-  if (rlang::has_name(data, "reporting_polity_code")) {
-    keep <- .eu_aggregate_polities(basis)
-    return(data[data$reporting_polity_code %in% keep, , drop = FALSE])
+  col <- if (rlang::has_name(data, "polity_code")) {
+    "polity_code"
+  } else if (rlang::has_name(data, "reporting_polity_code")) {
+    "reporting_polity_code"
+  } else if (rlang::has_name(data, "iso3c")) {
+    "iso3c"
+  } else {
+    cli::cli_abort(
+      "{.arg data} must carry {.field polity_code},
+       {.field reporting_polity_code}, or {.field iso3c} to filter
+       to an EU aggregate.",
+      class = "whep_missing_column"
+    )
   }
-  if (rlang::has_name(data, "iso3c")) {
-    keep <- .eu_aggregate_iso3(basis)
-    return(data[data$iso3c %in% keep, , drop = FALSE])
+  keep <- if (col == "iso3c") {
+    .eu_aggregate_iso3(basis)
+  } else {
+    .eu_aggregate_polities(basis)
   }
-  cli::cli_abort(
-    "{.arg data} must carry {.field polity_code}, {.field reporting_polity_code},
-     or {.field iso3c} to filter to an EU aggregate.",
-    class = "whep_missing_column"
-  )
+  idx <- which(.subset2(data, col) %in% keep)
+  if (data.table::is.data.table(data)) {
+    out <- data.table::copy(vctrs::vec_slice(data, idx))
+    return(whep_carry_access(out, data))
+  }
+  whep_carry_access(data[idx, , drop = FALSE], data)
 }
 
 # The polity codes the published `polity_regions$eu27` flag marks.
@@ -123,9 +134,15 @@
 
 # Members of `iso3c` that the polities database still has open at its last year.
 .extant_iso3 <- function(iso3c) {
+  if (!is.character(iso3c)) {
+    cli::cli_abort("{.arg iso3c} must be a character vector.")
+  }
+  if (length(iso3c) == 0L) {
+    return(character())
+  }
   last_open <- .iso3_last_polity_year()
   unknown <- setdiff(iso3c, last_open$iso3_code)
-  if (length(unknown) > 0) {
+  if (length(unknown) > 0L) {
     cli::cli_abort(
       "{.val {unknown}} {?is/are} not {?an ISO3 code/ISO3 codes} the polities
        database knows."
@@ -139,20 +156,51 @@
 # before dplyr will group it. Filter out dead (retired/superseded) polities so
 # a retired row carrying an open end_year cannot mark a dissolved ISO3 extant.
 .iso3_last_polity_year <- function(polities_tbl = whep::polities) {
-  tibble::tibble(
-    iso3_code = polities_tbl$iso3_code,
-    end_year = polities_tbl$end_year,
-    wiki_status = polities_tbl$wiki_status
+  if (!is.data.frame(polities_tbl)) {
+    cli::cli_abort("{.arg polities_tbl} must be a data frame.")
+  }
+  missing_cols <- setdiff(c("iso3_code", "end_year"), names(polities_tbl))
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(
+      "{.arg polities_tbl} is missing required column{?s}:
+       {.field {missing_cols}}.",
+      class = "whep_missing_column"
+    )
+  }
+  end_yr <- .subset2(polities_tbl, "end_year")
+  if (!is.numeric(end_yr)) {
+    cli::cli_abort(
+      "{.field end_year} in {.arg polities_tbl} must be numeric."
+    )
+  }
+  wiki_st <- if (rlang::has_name(polities_tbl, "wiki_status")) {
+    .subset2(polities_tbl, "wiki_status")
+  } else {
+    rep(NA_character_, nrow(polities_tbl))
+  }
+  live <- tibble::tibble(
+    iso3_code = .subset2(polities_tbl, "iso3_code"),
+    end_year = end_yr,
+    wiki_status = wiki_st
   ) |>
     dplyr::filter(
       .polity_is_live(.data$wiki_status),
       !is.na(.data$iso3_code),
-      !is.na(.data$end_year)
-    ) |>
-    dplyr::summarise(
-      last_year = max(.data$end_year),
-      .by = "iso3_code"
+      is.finite(.data$end_year)
     )
+  if (nrow(live) == 0L) {
+    empty <- tibble::tibble(
+      iso3_code = character(),
+      last_year = end_yr[0L]
+    )
+    return(whep_carry_access(empty, polities_tbl))
+  }
+  out <- dplyr::summarise(
+    live,
+    last_year = max(.data$end_year),
+    .by = "iso3_code"
+  )
+  whep_carry_access(out, polities_tbl)
 }
 
 # The single membership fact no published table in this package states: the

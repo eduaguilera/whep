@@ -41,6 +41,14 @@ HYDE_FILES <- list(
 )
 
 download_hyde <- function(dest_dir, years = NULL, timeout = 7200) {
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
+  }
   hyde_dir <- file.path(dest_dir, "HYDE")
   dir.create(hyde_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -103,19 +111,43 @@ download_hyde <- function(dest_dir, years = NULL, timeout = 7200) {
 
 .hyde_download_file <- function(entry, hyde_dir, timeout) {
   out_path <- file.path(hyde_dir, entry$name)
-  if (file.exists(out_path)) {
+  if (file.exists(out_path) && file.size(out_path) > 0) {
     cli::cli_alert_info("HYDE {entry$name}: already exists")
     return(invisible(out_path))
   }
   cli::cli_alert("Downloading {entry$name}...")
-  old <- options(timeout = timeout)
-  on.exit(options(old), add = TRUE)
-  utils::download.file(
+  old_timeout <- getOption("timeout")
+  on.exit(options(timeout = old_timeout), add = TRUE)
+  if (
+    !is.numeric(old_timeout) ||
+      length(old_timeout) != 1L ||
+      is.na(old_timeout) ||
+      (old_timeout > 0 && old_timeout < timeout)
+  ) {
+    options(timeout = timeout)
+  }
+  tmp_path <- paste0(out_path, ".tmp")
+  on.exit(unlink(tmp_path), add = TRUE)
+  status <- utils::download.file(
     paste0(HYDE_BASE, "/", entry$id),
-    out_path,
+    tmp_path,
     mode = "wb",
     quiet = TRUE
   )
+  if (
+    !identical(as.integer(status), 0L) ||
+      !file.exists(tmp_path) ||
+      file.size(tmp_path) <= 0
+  ) {
+    cli::cli_abort(
+      "HYDE {.file {entry$name}} download failed (status {.val {status}})."
+    )
+  }
+  if (!isTRUE(file.rename(tmp_path, out_path))) {
+    cli::cli_abort(
+      "Could not move HYDE {.file {entry$name}} into {.path {out_path}}."
+    )
+  }
   cli::cli_alert_success("HYDE {entry$name}: saved")
   invisible(out_path)
 }
@@ -177,7 +209,20 @@ HYDE_COUNTS <- c("popc", "urbc", "rurc")
 # the three is an abort, not a partial archive: the reader would fail on it
 # later, far from the cause.
 .hyde_count_members <- function(archive, unzip_bin, years) {
-  listing <- system2(unzip_bin, c("-Z1", shQuote(archive)), stdout = TRUE)
+  listing <- suppressWarnings(
+    system2(
+      unzip_bin,
+      c("-Z1", shQuote(archive)),
+      stdout = TRUE,
+      stderr = FALSE
+    )
+  )
+  status <- attr(listing, "status")
+  if (!is.null(status) && !identical(as.integer(status), 0L)) {
+    cli::cli_abort(
+      "Failed to list HYDE archive {.path {archive}} (unzip status {.val {status}})."
+    )
+  }
   pattern <- paste0(
     "(",
     paste(HYDE_COUNTS, collapse = "|"),
@@ -205,10 +250,14 @@ HYDE_COUNTS <- c("popc", "urbc", "rurc")
 # versions of this script packed urbc alone, and such a ZIP must be rebuilt
 # rather than kept, or the total-population default fails on it.
 .hyde_zip_complete <- function(out_zip, year) {
-  if (!file.exists(out_zip)) {
+  if (!file.exists(out_zip) || file.size(out_zip) <= 0) {
     return(FALSE)
   }
-  held <- utils::unzip(out_zip, list = TRUE)$Name
+  held <- tryCatch(
+    utils::unzip(out_zip, list = TRUE)$Name,
+    error = function(e) character(),
+    warning = function(w) character()
+  )
   all(paste0(HYDE_COUNTS, "_", year, "AD.asc") %in% held)
 }
 
@@ -217,11 +266,12 @@ HYDE_COUNTS <- c("popc", "urbc", "rurc")
   if (.hyde_zip_complete(out_zip, year)) {
     return(invisible(out_zip))
   }
-  unlink(out_zip)
-  staging <- file.path(tempdir(), paste0("hyde_", year))
+  staging <- tempfile(paste0("hyde_", year, "_"))
   dir.create(staging, recursive = TRUE, showWarnings = FALSE)
+  tmp_zip <- paste0(out_zip, ".tmp")
   on.exit(unlink(staging, recursive = TRUE), add = TRUE)
-  system2(
+  on.exit(unlink(tmp_zip), add = TRUE)
+  unzip_status <- system2(
     unzip_bin,
     c(
       "-o",
@@ -233,10 +283,27 @@ HYDE_COUNTS <- c("popc", "urbc", "rurc")
       shQuote(staging)
     )
   )
-  utils::zip(
-    zipfile = out_zip,
-    files = file.path(staging, basename(members)),
+  if (!identical(as.integer(unzip_status), 0L)) {
+    cli::cli_abort(
+      "Failed to extract HYDE year {year} (unzip status {.val {unzip_status}})."
+    )
+  }
+  staged_files <- file.path(staging, basename(members))
+  zip_status <- utils::zip(
+    zipfile = tmp_zip,
+    files = staged_files,
     flags = "-q -j"
   )
+  if (
+    !identical(as.integer(zip_status), 0L) ||
+      !.hyde_zip_complete(tmp_zip, year)
+  ) {
+    cli::cli_abort(
+      "Failed to repackage HYDE year {year} into {.path {out_zip}}."
+    )
+  }
+  if (!isTRUE(file.rename(tmp_zip, out_zip))) {
+    cli::cli_abort("Could not move HYDE archive into {.path {out_zip}}.")
+  }
   invisible(out_zip)
 }

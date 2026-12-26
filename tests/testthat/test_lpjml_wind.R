@@ -222,3 +222,243 @@ testthat::test_that("an explicit directory bypasses the pin", {
     0
   )
 })
+
+# ---- mechanical invariant regressions ---------------------------------------
+
+testthat::test_that("read_lpjml_wind never leaks .internal.selfref", {
+  cube <- .lpjml_wind_fixture_cube()
+  out <- whep::read_lpjml_wind(wind_dir = cube$dir)
+  testthat::expect_false(".internal.selfref" %in% names(attributes(out)))
+
+  empty <- whep::read_lpjml_wind(years = 1800L, wind_dir = cube$dir)
+  testthat::expect_false(".internal.selfref" %in% names(attributes(empty)))
+})
+
+testthat::test_that("absent _FillValue preserves zero m/s wind cells", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  path <- file.path(dir, "wind_gswp3-w5e5_1901_2019_monthly.nc")
+  dim_lon <- ncdf4::ncdim_def("longitude", "degrees_east", c(-179.75, -179.25))
+  dim_lat <- ncdf4::ncdim_def("latitude", "degrees_north", c(89.75, 89.25))
+  dim_time <- ncdf4::ncdim_def(
+    "time",
+    "days since 1970-1-1",
+    as.numeric(as.Date("1902-01-01"))
+  )
+  var <- ncdf4::ncvar_def(
+    "wind",
+    "",
+    list(dim_lon, dim_lat, dim_time),
+    missval = NULL,
+    prec = "float"
+  )
+  nc <- ncdf4::nc_create(path, list(var))
+  ncdf4::ncvar_put(nc, var, array(c(0, 1.5, 2.5, 3.5), c(2L, 2L, 1L)))
+  ncdf4::nc_close(nc)
+
+  out <- whep::read_lpjml_wind(years = 1902L, wind_dir = dir)
+  testthat::expect_identical(nrow(out), 4L)
+  testthat::expect_true(0 %in% out$windspeed_ms)
+})
+
+testthat::test_that("non-finite windspeed values (Inf/-Inf/NaN) drop", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  path <- file.path(dir, "wind_gswp3-w5e5_1901_2019_monthly.nc")
+  dim_lon <- ncdf4::ncdim_def("longitude", "degrees_east", c(-179.75, -179.25))
+  dim_lat <- ncdf4::ncdim_def("latitude", "degrees_north", c(89.75, 89.25))
+  dim_time <- ncdf4::ncdim_def(
+    "time",
+    "days since 1970-1-1",
+    as.numeric(as.Date("1902-01-01"))
+  )
+  var <- ncdf4::ncvar_def(
+    "wind",
+    "",
+    list(dim_lon, dim_lat, dim_time),
+    missval = -9999,
+    prec = "double"
+  )
+  nc <- ncdf4::nc_create(path, list(var), force_v4 = TRUE)
+  ncdf4::ncvar_put(nc, var, array(c(1.25, NaN, Inf, -Inf), c(2L, 2L, 1L)))
+  ncdf4::nc_close(nc)
+
+  out <- whep::read_lpjml_wind(years = 1902L, wind_dir = dir)
+  testthat::expect_identical(nrow(out), 1L)
+  testthat::expect_identical(out$windspeed_ms, 1.25)
+  testthat::expect_true(all(is.finite(out$windspeed_ms)))
+})
+
+testthat::test_that("wind reader rejects transposed axes and missing var", {
+  testthat::skip_if_not_installed("ncdf4")
+  dim_lon <- ncdf4::ncdim_def("longitude", "degrees_east", c(-179.75, -179.25))
+  dim_lat <- ncdf4::ncdim_def("latitude", "degrees_north", c(89.75, 89.25))
+  dim_time <- ncdf4::ncdim_def(
+    "time",
+    "days since 1970-1-1",
+    as.numeric(as.Date("1902-01-01"))
+  )
+
+  p_tr <- withr::local_tempfile(fileext = ".nc")
+  v_tr <- ncdf4::ncvar_def(
+    "wind",
+    "",
+    list(dim_lat, dim_lon, dim_time),
+    missval = -9999,
+    prec = "float"
+  )
+  nc <- ncdf4::nc_create(p_tr, list(v_tr))
+  ncdf4::ncvar_put(nc, v_tr, array(1:4, c(2L, 2L, 1L)))
+  ncdf4::nc_close(nc)
+  testthat::expect_error(
+    whep:::.read_wind_nc(p_tr, years = 1902L),
+    "longitude|dimension"
+  )
+
+  p_miss <- withr::local_tempfile(fileext = ".nc")
+  v_other <- ncdf4::ncvar_def(
+    "tas",
+    "",
+    list(dim_lon, dim_lat, dim_time),
+    missval = -9999,
+    prec = "float"
+  )
+  nc2 <- ncdf4::nc_create(p_miss, list(v_other))
+  ncdf4::ncvar_put(nc2, v_other, array(1:4, c(2L, 2L, 1L)))
+  ncdf4::nc_close(nc2)
+  testthat::expect_error(
+    whep:::.read_wind_nc(p_miss, years = 1902L),
+    "wind"
+  )
+})
+
+testthat::test_that("wind time axis honours origin and rejects non-day units", {
+  testthat::skip_if_not_installed("ncdf4")
+  dim_lon <- ncdf4::ncdim_def("longitude", "degrees_east", c(-179.75, -179.25))
+  dim_lat <- ncdf4::ncdim_def("latitude", "degrees_north", c(89.75, 89.25))
+
+  p_1901 <- withr::local_tempfile(fileext = ".nc")
+  d_1901 <- ncdf4::ncdim_def("time", "days since 1901-01-01", c(0, 31))
+  v1 <- ncdf4::ncvar_def(
+    "wind",
+    "",
+    list(dim_lon, dim_lat, d_1901),
+    missval = -9999,
+    prec = "float"
+  )
+  nc <- ncdf4::nc_create(p_1901, list(v1))
+  ncdf4::ncvar_put(nc, v1, array(1:8, c(2L, 2L, 2L)))
+  ncdf4::nc_close(nc)
+  out <- whep:::.read_wind_nc(p_1901, years = NULL)
+  testthat::expect_identical(sort(unique(out$year)), 1901L)
+  testthat::expect_identical(sort(unique(out$month)), c(1L, 2L))
+
+  for (bad_unit in c("hours since 1970-01-01", "", "days since 1970-02-30")) {
+    p_bad <- withr::local_tempfile(fileext = ".nc")
+    d_bad <- ncdf4::ncdim_def("time", bad_unit, 0)
+    vb <- ncdf4::ncvar_def(
+      "wind",
+      "",
+      list(dim_lon, dim_lat, d_bad),
+      missval = -9999,
+      prec = "float"
+    )
+    ncb <- ncdf4::nc_create(p_bad, list(vb))
+    ncdf4::ncvar_put(ncb, vb, array(1:4, c(2L, 2L, 1L)))
+    ncdf4::nc_close(ncb)
+    testthat::expect_error(
+      whep:::.read_wind_nc(p_bad, years = NULL),
+      "time|unit|days since"
+    )
+  }
+})
+
+testthat::test_that("restricted wind pin path provenance survives read", {
+  cube <- .lpjml_wind_fixture_cube()
+  nc_path <- file.path(cube$dir, list.files(cube$dir, pattern = "\\.nc$"))
+  attr(nc_path, "whep_access") <- "restricted"
+  attr(nc_path, "data_access") <- "restricted"
+
+  withr::local_envvar(WHEP_WIND_DIR = "")
+  testthat::local_mocked_bindings(
+    whep_read_file = function(file_alias, type = "parquet", ...) nc_path
+  )
+
+  pop <- whep::read_lpjml_wind(years = 1902L)
+  testthat::expect_s3_class(pop, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(pop), "restricted")
+
+  empty <- whep::read_lpjml_wind(years = 1800L)
+  testthat::expect_identical(nrow(empty), 0L)
+  testthat::expect_s3_class(empty, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(empty), "restricted")
+})
+
+testthat::test_that("wind rejects bad wind_dir, dir-as-file, bad years", {
+  cube <- .lpjml_wind_fixture_cube()
+
+  # NA / non-scalar / non-character wind_dir must abort, never fall back to pin.
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) stop("pin must not be called")
+  )
+  for (bad_dir in list(NA_character_, c("a", "b"), character(0L), 123)) {
+    testthat::expect_error(
+      whep::read_lpjml_wind(wind_dir = bad_dir)
+    )
+  }
+
+  # Non-existent directory and regular file as wind_dir.
+  missing_dir <- file.path(withr::local_tempdir(), "does_not_exist")
+  testthat::expect_error(
+    whep::read_lpjml_wind(wind_dir = missing_dir),
+    "exist|directory"
+  )
+  reg_file <- withr::local_tempfile()
+  file.create(reg_file)
+  testthat::expect_error(
+    whep::read_lpjml_wind(wind_dir = reg_file),
+    "directory"
+  )
+
+  # Subdirectory matching the wind pattern must not be opened as a file.
+  dir_sub <- withr::local_tempdir()
+  dir.create(file.path(dir_sub, "wind_gswp3-w5e5_1901_2019_monthly.nc"))
+  testthat::expect_error(
+    whep::read_lpjml_wind(wind_dir = dir_sub),
+    "No LPJmL wind"
+  )
+  testthat::expect_error(
+    whep:::.read_wind_nc(dir_sub, years = NULL),
+    "directory|file"
+  )
+
+  for (bad_y in list(
+    NA,
+    NaN,
+    Inf,
+    1902.5,
+    1e12,
+    "1902",
+    c(1902L, NA_integer_)
+  )) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_lpjml_wind(years = bad_y, wind_dir = cube$dir)
+      )
+    )
+  }
+})
+
+testthat::test_that(".read_wind_nc guards ncdf4 while example stays light", {
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      cli::cli_abort("Stubbed missing Suggests.", class = "whep_wind_sg_stub")
+    },
+    .package = "rlang"
+  )
+  testthat::expect_s3_class(whep::read_lpjml_wind(example = TRUE), "tbl_df")
+  testthat::expect_error(
+    whep:::.read_wind_nc("/nonexistent.nc", years = 1902L),
+    class = "whep_wind_sg_stub"
+  )
+})

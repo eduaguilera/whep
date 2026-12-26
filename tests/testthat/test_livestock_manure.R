@@ -3826,3 +3826,438 @@ testthat::test_that("whep_restricted_tbl provenance propagates through manure", 
   testthat::expect_s3_class(out_na, "whep_restricted_tbl")
   testthat::expect_identical(whep::whep_data_access(out_na), "restricted")
 })
+
+# Regression tests for mechanical bugs cataloged in #2174 ----------------------
+
+testthat::test_that("Missing keys and pair length mismatches abort cleanly", {
+  testthat::expect_error(
+    whep:::.calc_indirect_n2o(
+      tibble::tibble(species_gen = "Cattle", heads = 10, n_excretion = 50)
+    ),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep:::.calc_direct_n2o(
+      tibble::tibble(species = "Dairy Cattle", heads = 10, n_excretion = 50)
+    ),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep:::.calc_weighted_mcf(tibble::tibble(species = "Dairy Cattle")),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep:::.join_manure_ch4_ef_tier1(
+      tibble::tibble(species = "Dairy Cattle", heads = 10)
+    ),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep:::.join_manure_ch4_ef_tier1(
+      tibble::tibble(species_gen = "Cattle", heads = 10)
+    ),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep:::.lve_key_index(tibble::tibble(a = seq_len(3L)), c("a", "missing")),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep:::.lve_key_index(tibble::tibble(a = integer()), c("a", "missing")),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep:::.lve_key_index(list(a = seq_len(3L)), "a"),
+    class = "whep_invalid_data"
+  )
+  testthat::expect_error(
+    whep:::.lve_map_pair(c("a", "b"), character(), function(x, y) {
+      paste0(x, y)
+    }),
+    class = "whep_invalid_pair_length"
+  )
+  testthat::expect_error(
+    whep:::.lve_map_pair(NULL, "a", function(x, y) paste0(x, y)),
+    class = "whep_invalid_pair_length"
+  )
+  testthat::expect_error(
+    whep:::.lve_map_pair("a", NULL, function(x, y) paste0(x, y)),
+    class = "whep_invalid_pair_length"
+  )
+})
+
+testthat::test_that("Tier 1 manure CH4 keeps NA species on regional inputs", {
+  df_iso <- tibble::tibble(
+    id = seq_len(3L),
+    species = c("Sheep", NA_character_, "Dairy Cattle"),
+    iso3 = "DEU",
+    heads = c(10, 20, 30)
+  )
+  out_iso <- whep:::.calc_manure_ch4_tier1(df_iso)
+  testthat::expect_identical(nrow(out_iso), 3L)
+  testthat::expect_true(2L %in% out_iso$id)
+  na_row <- out_iso[out_iso$id == 2L, ]
+  testthat::expect_identical(na_row$heads, 20)
+  testthat::expect_true(is.na(na_row$manure_ef_kgch4))
+  testthat::expect_true(is.na(na_row$manure_ch4_tier1))
+
+  df_pol <- tibble::tibble(
+    id = seq_len(2L),
+    species = c(NA_character_, NA_character_),
+    polity_code = "DEU-1990-2025",
+    heads = c(10, 20)
+  )
+  out_pol <- whep:::.calc_manure_ch4_tier1(df_pol)
+  testthat::expect_identical(nrow(out_pol), 2L)
+  testthat::expect_true(all(is.na(out_pol$manure_ch4_tier1)))
+
+  df_reg <- tibble::tibble(
+    id = seq_len(3L),
+    species = c("Sheep", NA_character_, "Dairy Cattle"),
+    region = "Western Europe",
+    heads = c(10, 20, 30)
+  )
+  out_reg <- whep:::.calc_manure_ch4_tier1(df_reg)
+  testthat::expect_identical(nrow(out_reg), 3L)
+  testthat::expect_true(is.na(out_reg$manure_ch4_tier1[out_reg$id == 2L]))
+})
+
+testthat::test_that(".lve_dt_to_tibble preserves restricted provenance", {
+  rdt <- data.table::data.table(
+    a = c(1L, 2L),
+    b = c("x", "y"),
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access()
+  data.table::set(rdt, j = "data_access", value = NULL)
+  testthat::expect_s3_class(rdt, "whep_restricted_dt")
+  testthat::expect_identical(whep::whep_data_access(rdt), "restricted")
+
+  tbl <- whep:::.lve_dt_to_tibble(rdt)
+  testthat::expect_s3_class(tbl, "tbl_df")
+  testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+  testthat::expect_false(data.table::is.data.table(tbl))
+  testthat::expect_null(attr(tbl, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+
+  agg <- dplyr::summarise(tbl, s = sum(.data$a))
+  testthat::expect_identical(whep::whep_data_access(agg), "restricted")
+
+  tbl0 <- whep:::.lve_dt_to_tibble(rdt[0])
+  testthat::expect_identical(nrow(tbl0), 0L)
+  testthat::expect_s3_class(tbl0, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(tbl0), "restricted")
+
+  plain <- whep:::.lve_dt_to_tibble(data.table::data.table(a = 1L))
+  testthat::expect_identical(whep::whep_data_access(plain), "unknown")
+  testthat::expect_false(inherits(plain, "whep_restricted_tbl"))
+})
+
+testthat::test_that("Tier 2 manure handles absent subcategory and de_percent", {
+  df <- tibble::tibble(
+    species = "Dairy Cattle",
+    gross_energy = 200,
+    de_percent = 65,
+    diet_quality = "High",
+    heads = 10
+  )
+  df_with_sub <- dplyr::mutate(df, subcategory = "Dairy")
+
+  out_ch4 <- whep:::.calc_manure_ch4_tier2(df)
+  ref_ch4 <- whep:::.calc_manure_ch4_tier2(df_with_sub)
+  testthat::expect_identical(out_ch4$subcategory, "Dairy")
+  testthat::expect_equal(out_ch4$manure_ch4_tier2, ref_ch4$manure_ch4_tier2)
+
+  out_n2o <- whep:::.calc_manure_n2o(df)
+  ref_n2o <- whep:::.calc_manure_n2o(df_with_sub)
+  testthat::expect_identical(out_n2o$subcategory, "Dairy")
+  testthat::expect_equal(out_n2o$manure_n2o_total, ref_n2o$manure_n2o_total)
+
+  no_de <- tibble::tibble(
+    species = "Dairy Cattle",
+    species_gen = "Cattle",
+    gross_energy = 200,
+    heads = 10
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.calc_volatile_solids(no_de),
+      class = "whep_missing_column"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.calc_manure_ch4_tier2(no_de),
+      class = "whep_missing_column"
+    )
+  )
+})
+
+testthat::test_that(".calc_weighted_mcf honours mms_region resolve", {
+  usa_iso <- tibble::tibble(species_gen = "Cattle", iso3 = "USA")
+  res_iso <- whep:::.calc_weighted_mcf(
+    usa_iso,
+    options = list(mms_region = "resolve")
+  )
+  testthat::expect_identical(res_iso$region, "North America")
+  testthat::expect_equal(res_iso$weighted_mcf, 0.1709675)
+  testthat::expect_identical(res_iso$method_mms, "gleam_2_0/region_specific")
+
+  usa_pol <- tibble::tibble(
+    species_gen = "Cattle",
+    polity_code = "USA-1959-2025"
+  )
+  res_pol <- whep:::.calc_weighted_mcf(
+    usa_pol,
+    options = list(mms_region = "resolve")
+  )
+  testthat::expect_equal(res_pol$weighted_mcf, 0.1709675)
+
+  no_key <- tibble::tibble(species_gen = "Cattle")
+  testthat::expect_warning(
+    res_nk <- whep:::.calc_weighted_mcf(
+      no_key,
+      options = list(mms_region = "resolve")
+    ),
+    class = "whep_no_region_key"
+  )
+  testthat::expect_equal(
+    res_nk$weighted_mcf,
+    0.064894367234,
+    tolerance = 1e-9
+  )
+  testthat::expect_identical(res_nk$method_mms, "gleam_2_0/regional_default")
+})
+
+testthat::test_that(".calc_n_excretion fills partial NA cp_percent from diet", {
+  df_full <- tibble::tibble(
+    species = c("Dairy Cattle", "Dairy Cattle"),
+    species_gen = c("Cattle", "Cattle"),
+    gross_energy = c(200, 200),
+    diet_quality = c("High", "High"),
+    cp_percent = c(18, NA_real_),
+    method_manure_n2o = c("IPCC_2019_Tier2", "IPCC_2019_Tier2")
+  )
+  testthat::expect_no_warning(out_full <- whep:::.calc_n_excretion(df_full))
+  testthat::expect_equal(out_full$cp_percent, c(18, 16))
+  testthat::expect_identical(
+    out_full$method_manure_n2o,
+    c("IPCC_2019_Tier2", "IPCC_2019_Tier2")
+  )
+
+  df_mix <- tibble::tibble(
+    species = rep("Dairy Cattle", 3L),
+    species_gen = rep("Cattle", 3L),
+    gross_energy = rep(200, 3L),
+    diet_quality = c("High", "High", NA_character_),
+    cp_percent = c(18, NA_real_, NA_real_),
+    method_manure_n2o = rep("IPCC_2019_Tier2", 3L)
+  )
+  testthat::expect_warning(
+    out_mix <- whep:::.calc_n_excretion(df_mix),
+    "1 row has no diet"
+  )
+  testthat::expect_equal(out_mix$cp_percent, c(18, 16, 12))
+  testthat::expect_identical(
+    grepl("cp_assumed_medium_diet", out_mix$method_manure_n2o),
+    c(FALSE, FALSE, TRUE)
+  )
+})
+
+testthat::test_that(".manure_options rejects non-lists and unnamed entries", {
+  testthat::expect_error(
+    whep:::.manure_options(list("ipcc_2006")),
+    class = "whep_manure_options"
+  )
+  testthat::expect_error(
+    whep:::.manure_options(list(mcf_source = "ipcc_2006", "extra")),
+    class = "whep_manure_options"
+  )
+  testthat::expect_error(
+    whep:::.manure_options(NULL),
+    class = "whep_manure_options"
+  )
+  testthat::expect_error(
+    whep:::.manure_options("ipcc_2006"),
+    class = "whep_manure_options"
+  )
+  testthat::expect_error(
+    whep:::.manure_options(tibble::tibble(mcf_source = "ipcc_2006")),
+    class = "whep_manure_options"
+  )
+})
+
+testthat::test_that(".fill_climate_zone coerces factor climate_zone cleanly", {
+  df <- tibble::tibble(
+    species_gen = c("Cattle", "Cattle"),
+    climate_zone = factor(c("Warm", NA), levels = "Warm")
+  )
+  warns <- testthat::capture_warnings(
+    res <- whep:::.calc_weighted_mcf(df)
+  )
+  testthat::expect_false(any(grepl("invalid factor level", warns)))
+  testthat::expect_true(any(grepl("climate_zone", warns)))
+  testthat::expect_identical(res$climate_zone, c("Warm", "Temperate"))
+  testthat::expect_true(all(is.finite(res$weighted_mcf)))
+  testthat::expect_match(res$method_manure_ch4[1L], "climate_from_data")
+  testthat::expect_match(
+    res$method_manure_ch4[2L],
+    "climate_assumed_temperate"
+  )
+})
+
+testthat::test_that(".check_mms_matched handles missing fraction explicitly", {
+  bad <- tibble::tibble(
+    species_gen = "Cattle",
+    mms_type = "Solid Storage",
+    fraction = NA_real_
+  )
+  err <- NULL
+  testthat::expect_no_warning(
+    err <- rlang::catch_cnd(
+      whep:::.check_mms_matched(bad, "fraction"),
+      classes = "error"
+    )
+  )
+  testthat::expect_s3_class(err, "whep_missing_mms_fraction")
+  testthat::expect_match(conditionMessage(err), "Solid Storage")
+  testthat::expect_match(conditionMessage(err), "fraction")
+})
+
+testthat::test_that("nex_source as_shipped aborts on unsupported species", {
+  bad <- tibble::tibble(
+    species = "Unknown animal",
+    species_gen = "Unknown animal",
+    region = "Asia",
+    heads = 10
+  )
+  err <- rlang::catch_cnd(
+    whep:::.join_n_excretion_tier1(bad, nex_source = "as_shipped"),
+    classes = "error"
+  )
+  testthat::expect_s3_class(err, "whep_missing_nex")
+  testthat::expect_identical(nrow(err$missing_coefficients), 1L)
+  testthat::expect_identical(
+    err$missing_coefficients$species,
+    "Unknown animal"
+  )
+
+  testthat::expect_error(
+    whep::calculate_manure_emissions(
+      tibble::tibble(species = "Unknown animal", heads = 10),
+      tier = 1,
+      options = list(nex_source = "as_shipped")
+    ),
+    class = "whep_missing_nex"
+  )
+})
+
+testthat::test_that(".stamp_assumption handles 0-row, factors, and NA tags", {
+  empty_n2o <- tibble::tibble(
+    species = character(),
+    species_gen = character(),
+    n_excretion = numeric(),
+    heads = numeric()
+  )
+  testthat::expect_true(
+    "method_manure_n2o" %in% names(whep:::.calc_direct_n2o(empty_n2o))
+  )
+  testthat::expect_true(
+    "method_manure_n2o" %in% names(whep:::.calc_indirect_n2o(empty_n2o))
+  )
+  testthat::expect_true(
+    "method_manure_ch4" %in% names(whep:::.calc_weighted_mcf(empty_n2o))
+  )
+  empty_nex <- tibble::tibble(
+    species = character(),
+    species_gen = character(),
+    region = character(),
+    heads = numeric()
+  )
+  testthat::expect_true(
+    "method_manure_n2o" %in% names(whep:::.join_n_excretion_tier1(empty_nex))
+  )
+
+  f_in <- tibble::tibble(m = factor(c("base", "other")))
+  testthat::expect_no_warning(
+    f_out <- whep:::.stamp_assumption(f_in, "m", "tag1", c(TRUE, FALSE))
+  )
+  testthat::expect_identical(f_out$m, c("base; tag1", "other"))
+
+  na_scalar <- whep:::.stamp_assumption(
+    tibble::tibble(m = c("x", NA_character_)),
+    "m",
+    NA_character_,
+    TRUE
+  )
+  testthat::expect_identical(na_scalar$m, c("x", NA_character_))
+
+  na_vec <- whep:::.stamp_assumption(
+    tibble::tibble(m = c("x", "y")),
+    "m",
+    c("t1", NA_character_),
+    c(TRUE, TRUE)
+  )
+  testthat::expect_identical(na_vec$m, c("x; t1", "y"))
+})
+
+testthat::test_that("leave_na leaves NA for uncovered species outside MMS", {
+  cam_only <- tibble::tibble(
+    polity_code = "PER-1942-2025",
+    species = "Camelids, other",
+    cohort = NA_character_,
+    weight = NA_real_,
+    diet_quality = "Medium",
+    heads = 100
+  )
+  opts <- list(tier2_uncovered = "leave_na", camelid_mapping = "distinct")
+  testthat::expect_warning(
+    out_cam <- whep::calculate_manure_emissions(
+      cam_only,
+      tier = 2,
+      options = opts
+    ),
+    class = "whep_tier2_uncovered"
+  )
+  testthat::expect_identical(nrow(out_cam), 1L)
+  testthat::expect_true(is.na(out_cam$manure_ch4_tier2))
+  testthat::expect_true(is.na(out_cam$manure_n2o_direct))
+  testthat::expect_true(is.na(out_cam$manure_n2o_indirect))
+  testthat::expect_true(is.na(out_cam$manure_n2o_total))
+
+  mixed <- tibble::tibble(
+    polity_code = c("PER-1942-2025", "DEU-1990-2025", "PER-1942-2025"),
+    species = c("Camelids, other", "Dairy Cattle", "Llamas"),
+    cohort = c(NA_character_, "Adult Female", NA_character_),
+    weight = c(NA_real_, 600, NA_real_),
+    milk_yield_kg_day = c(NA_real_, 20.0, NA_real_),
+    diet_quality = c("Medium", "High", "Medium"),
+    heads = c(100, 200, 50)
+  )
+  rt_mix <- .inv_mark_restricted(mixed)
+  out_mix <- suppressWarnings(
+    whep::calculate_manure_emissions(rt_mix, tier = 2, options = opts)
+  )
+  testthat::expect_identical(
+    out_mix$species,
+    c("Camelids, other", "Dairy Cattle", "Llamas")
+  )
+  testthat::expect_true(is.na(out_mix$manure_ch4_tier2[1L]))
+  testthat::expect_true(is.finite(out_mix$manure_ch4_tier2[2L]))
+  testthat::expect_gt(out_mix$manure_ch4_tier2[2L], 0)
+  testthat::expect_true(is.na(out_mix$manure_ch4_tier2[3L]))
+  testthat::expect_true(is.na(out_mix$manure_n2o_total[1L]))
+  testthat::expect_true(is.finite(out_mix$manure_n2o_total[2L]))
+  testthat::expect_gt(out_mix$manure_n2o_total[2L], 0)
+  testthat::expect_true(is.na(out_mix$manure_n2o_total[3L]))
+  testthat::expect_s3_class(out_mix, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_mix), "restricted")
+
+  out_full <- suppressWarnings(
+    whep::calculate_livestock_emissions(mixed, tier = 2, options = opts)
+  )
+  testthat::expect_identical(nrow(out_full), 3L)
+  testthat::expect_true(all(is.na(out_full$manure_ch4_tier2[c(1L, 3L)])))
+  testthat::expect_true(all(is.na(out_full$manure_n2o_total[c(1L, 3L)])))
+  testthat::expect_true(is.finite(out_full$manure_ch4_tier2[2L]))
+})

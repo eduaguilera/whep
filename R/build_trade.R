@@ -280,9 +280,16 @@ build_detailed_trade <- function(
   head_method <- rlang::arg_match(method_head_units)
   coverage_method <- rlang::arg_match(method_time_coverage)
   ext_method <- rlang::arg_match(extend_method)
+  if (!rlang::is_bool(extend_time)) {
+    cli::cli_abort("{.arg extend_time} must be `TRUE` or `FALSE`.")
+  }
   if (!rlang::is_bool(reconcile_mirror)) {
     cli::cli_abort("{.arg reconcile_mirror} must be `TRUE` or `FALSE`.")
   }
+  if (!rlang::is_bool(example)) {
+    cli::cli_abort("{.arg example} must be `TRUE` or `FALSE`.")
+  }
+  .validate_trade_min_share(min_share)
   closure_method <- rlang::arg_match(reconcile_closure)
 
   if (example) {
@@ -321,7 +328,7 @@ build_detailed_trade <- function(
   dtm <- .add_trade_polity_columns(dtm)
 
   n_out <- nrow(dtm)
-  out_cols <- unclass(dtm)
+  out_cols <- .subset(dtm, seq_along(dtm))
   out_cols[["year"]] <- as.integer(out_cols[["year"]])
   out_cols[["method_unbacked_quantity"]] <- rep.int(method, n_out)
   out_cols[["method_head_units"]] <- rep.int(head_method, n_out)
@@ -410,12 +417,31 @@ build_detailed_trade <- function(
   dt
 }
 
+.validate_trade_min_share <- function(min_share) {
+  if (
+    !is.numeric(min_share) ||
+      is.object(min_share) ||
+      !is.null(dim(min_share)) ||
+      length(min_share) != 1L ||
+      !is.finite(min_share) ||
+      min_share < 0
+  ) {
+    cli::cli_abort(
+      "{.arg min_share} must be a single finite non-negative number."
+    )
+  }
+  invisible(min_share)
+}
+
 # Extract only the needed columns from a tibble/data.frame/data.table BEFORE
 # calling setDT(), so unused Arrow ALTREP string columns (e.g. Reporter/Partner
 # names, Item names when item codes are present, Flag, M49/CPC codes) are never
 # materialized into R's string pool.
 .extract_dtm_columns <- function(raw, keep_flag = FALSE) {
-  raw_list <- unclass(raw)
+  if (!is.data.frame(raw)) {
+    cli::cli_abort("{.arg raw_trade} must be a data frame or tibble.")
+  }
+  raw_list <- .subset(raw, seq_along(raw))
   nm <- tolower(names(raw_list))
   fao_cols <- c(
     "reporter country code",
@@ -440,7 +466,27 @@ build_detailed_trade <- function(
   nm[matched[present]] <- internal_cols[present]
 
   has_polity <- all(c("polity_code", "partner_polity_code") %in% nm)
+  has_area <- all(c("area_code", "area_code_p") %in% nm)
+  if (!has_polity && !has_area) {
+    cli::cli_abort(
+      "{.arg raw_trade} must have either {.field polity_code}/\\
+       {.field partner_polity_code} or {.field area_code}/\\
+       {.field area_code_p} columns."
+    )
+  }
   has_code <- "item_code_trade" %in% nm
+  if (!has_code && !"item" %in% nm) {
+    cli::cli_abort(
+      "{.arg raw_trade} must have either an {.field item_code_trade} (or \\
+       {.field Item Code}) or {.field item} column."
+    )
+  }
+  missing_req <- setdiff(c("element", "year", "unit", "value"), nm)
+  if (length(missing_req) > 0L) {
+    cli::cli_abort(
+      "{.arg raw_trade} is missing required column{?s}: {.field {missing_req}}."
+    )
+  }
   flag_src <- if (keep_flag) {
     if ("fao_flag" %in% nm) {
       "fao_flag"
@@ -604,7 +650,7 @@ build_detailed_trade <- function(
   if (length(hit_pos) == 0L) {
     return(invisible(NULL))
   }
-  units <- sort(unique(unit_vec[hit_pos]))
+  units <- sort(unique(unit_vec[hit_pos]), na.last = TRUE)
   total <- sum(value_vec[hit_pos], na.rm = TRUE)
 
   report <- c(
@@ -747,7 +793,14 @@ build_detailed_trade <- function(
   screened <- sum(dt[["value"]][hit_pos], na.rm = TRUE)
   mass <- sum(dt[["value"]][dt[["unit"]] == "tonnes"], na.rm = TRUE)
   share <- if (mass > 0) 100 * screened / mass else 0
-  years <- range(dt[["year"]][hit_pos], na.rm = TRUE)
+  hit_years <- dt[["year"]][hit_pos]
+  hit_years <- hit_years[!is.na(hit_years)]
+  year_span <- if (length(hit_years) > 0L) {
+    years <- range(hit_years)
+    paste0(years[1L], "-", years[2L])
+  } else {
+    "unknown years"
+  }
 
   report <- c(
     "{length(hit_pos)} bilateral trade row{?s} report{?s/} a {.field tonnes} \\
@@ -755,7 +808,7 @@ build_detailed_trade <- function(
     "i" = "Trade item {cli::qty(length(codes))}code{?s}: {.val {codes}}.",
     "i" = "{signif(screened, 4)} of {signif(mass, 4)} tonnes, \\
            {round(share, 1)} percent of the reported mass, over \\
-           {years[1]}-{years[2]}.",
+           {year_span}.",
     "i" = "The true unit is unverified and not constant across cells, so no \\
            conversion to mass is derivable (whep#1023).",
     "i" = "{.arg method_unbacked_quantity} is {.val {method}}."
@@ -2258,8 +2311,32 @@ build_detailed_trade <- function(
   }
   code_col <- if ("polity_area_code" %in% names(cbs)) {
     "polity_area_code"
-  } else {
+  } else if ("area_code" %in% names(cbs)) {
     "area_code"
+  } else {
+    NULL
+  }
+  if (is.null(code_col)) {
+    if ("polity_code" %in% names(cbs)) {
+      data.table::set(
+        cbs,
+        j = "polity_code",
+        value = as.character(cbs[["polity_code"]])
+      )
+      return(cbs)
+    }
+    if ("reporting_polity_code" %in% names(cbs)) {
+      data.table::set(
+        cbs,
+        j = "polity_code",
+        value = as.character(cbs[["reporting_polity_code"]])
+      )
+      return(cbs)
+    }
+    cli::cli_abort(
+      "CBS must have a {.field polity_code}, {.field reporting_polity_code}, \\
+       {.field polity_area_code}, or {.field area_code} column."
+    )
   }
   key_dt <- data.table::data.table(
     ..whep_code = cbs[[code_col]],
@@ -2292,13 +2369,29 @@ build_detailed_trade <- function(
        format) or an {.field element} column (long format)."
     )
   }
+  missing_keys <- setdiff(c("year", "item_cbs_code"), names(cbs))
+  if (length(missing_keys) > 0L) {
+    cli::cli_abort(
+      "CBS is missing required column{?s}: {.field {missing_keys}}."
+    )
+  }
 
   cbs <- .resolve_cbs_polity_code(cbs)
   keys <- c("year", "polity_code", "item_cbs_code")
 
   if (length(flows) > 0L) {
+    flow_dt <- cbs[, c(keys, flows), with = FALSE]
+    for (f_col in flows) {
+      if (!is.double(flow_dt[[f_col]])) {
+        data.table::set(
+          flow_dt,
+          j = f_col,
+          value = as.numeric(flow_dt[[f_col]])
+        )
+      }
+    }
     cells <- data.table::melt(
-      cbs[, c(keys, flows), with = FALSE],
+      flow_dt,
       id.vars = keys,
       measure.vars = flows,
       variable.name = "element",

@@ -278,3 +278,276 @@ testthat::test_that("the supply keeps sub_territory when the input has one", {
   testthat::expect_true(rlang::has_name(out, "sub_territory"))
   testthat::expect_identical(out$sub_territory, "0.25_51.75")
 })
+
+# ---- Audit regression tests (RB1-RB9) ----
+
+.mk_rb_restricted <- function(df) {
+  marker <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  whep::whep_carry_access(df, marker)
+}
+
+testthat::test_that("build_residue_bedding_supply handles grouped_df and DT", {
+  base_in <- .bedding_destiny()
+  ref <- whep::build_residue_bedding_supply(base_in)
+
+  grp_out <- whep::build_residue_bedding_supply(
+    dplyr::group_by(base_in, .data$territory)
+  )
+  testthat::expect_identical(grp_out, ref)
+  testthat::expect_false(dplyr::is_grouped_df(grp_out))
+
+  dt_in <- data.table::as.data.table(base_in)
+  dt_out <- whep::build_residue_bedding_supply(dt_in)
+  testthat::expect_true(tibble::is_tibble(dt_out))
+  testthat::expect_null(attr(dt_out, ".internal.selfref"))
+  testthat::expect_identical(dt_out, ref)
+})
+
+testthat::test_that("bedding functions preserve restricted provenance", {
+  r_in <- .mk_rb_restricted(.bedding_destiny())
+  out_sup <- whep::build_residue_bedding_supply(r_in)
+  out_sup0 <- whep::build_residue_bedding_supply(r_in[0L, ])
+  out_sup_dt <- whep::build_residue_bedding_supply(
+    .mk_rb_restricted(data.table::as.data.table(.bedding_destiny()))
+  )
+  testthat::expect_identical(whep::whep_data_access(out_sup), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_sup0), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_sup_dt), "restricted")
+  testthat::expect_null(attr(out_sup_dt, ".internal.selfref"))
+
+  split <- .bedding_intake() |>
+    whep::estimate_n_excretion() |>
+    whep::split_manure_management()
+  bed <- .bedding_supply()
+
+  out_r_sp <- whep::add_manure_bedding(.mk_rb_restricted(split), bed)
+  out_r_bed <- whep::add_manure_bedding(split, .mk_rb_restricted(bed))
+  out_r_bed0 <- whep::add_manure_bedding(split, .mk_rb_restricted(bed[0L, ]))
+  out_dt_sp <- whep::add_manure_bedding(
+    .mk_rb_restricted(data.table::as.data.table(split)),
+    bed
+  )
+  testthat::expect_identical(whep::whep_data_access(out_r_sp), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_r_bed), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_r_bed0), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_dt_sp), "restricted")
+  testthat::expect_null(attr(out_dt_sp, ".internal.selfref"))
+})
+
+testthat::test_that("build_residue_bedding_supply guards collisions", {
+  base_in <- .bedding_destiny()
+  ref <- whep::build_residue_bedding_supply(base_in)
+  with_cols <- dplyr::mutate(
+    base_in,
+    residue_c_kgdm = 99,
+    residue_n_kgdm = 99
+  )
+  testthat::expect_identical(
+    whep::build_residue_bedding_supply(with_cols),
+    ref
+  )
+
+  na_item <- dplyr::mutate(base_in, item_prod_code = NA_character_)
+  testthat::expect_warning(
+    out_na <- whep::build_residue_bedding_supply(na_item),
+    "NA"
+  )
+  testthat::expect_identical(nrow(out_na), 0L)
+
+  glue_item <- dplyr::mutate(base_in, item_prod_code = "{1+1}")
+  testthat::expect_warning(
+    whep::build_residue_bedding_supply(glue_item),
+    "\\{1\\+1\\}"
+  )
+
+  # NA item_prod_code in bio_coefs must never join NA == NA, and duplicate
+  # item_prod_code in bio_coefs must not double supply mass.
+  fake_coefs <- tibble::tribble(
+    ~item_prod_code, ~residue_c_kgdm, ~residue_n_kgdm,
+    NA_character_,   0.50,            0.05,
+    "15",            0.44,            0.005,
+    "15",            0.44,            0.005
+  )
+  testthat::local_mocked_bindings(
+    whep_coef_table = function(name) fake_coefs,
+    .package = "whep"
+  )
+  out_dedup <- whep::build_residue_bedding_supply(base_in)
+  testthat::expect_equal(out_dedup$bedding_dm_t, base_in$residue_bedding_dm_t)
+  testthat::expect_warning(
+    out_no_na <- whep::build_residue_bedding_supply(na_item),
+    "NA"
+  )
+  testthat::expect_identical(nrow(out_no_na), 0L)
+})
+
+testthat::test_that("build_residue_bedding_supply rejects bad mass values", {
+  base_in <- .bedding_destiny()
+  neg_in <- dplyr::bind_rows(
+    base_in,
+    dplyr::mutate(base_in, residue_bedding_dm_t = -10)
+  )
+  testthat::expect_error(
+    whep::build_residue_bedding_supply(neg_in),
+    "residue_bedding_dm_t"
+  )
+  for (bad_val in list(Inf, -Inf, NaN)) {
+    bad_in <- dplyr::bind_rows(
+      base_in,
+      dplyr::mutate(base_in, residue_bedding_dm_t = bad_val)
+    )
+    testthat::expect_error(
+      whep::build_residue_bedding_supply(bad_in),
+      "residue_bedding_dm_t"
+    )
+  }
+  chr_in <- dplyr::mutate(base_in, residue_bedding_dm_t = "100")
+  testthat::expect_error(
+    whep::build_residue_bedding_supply(chr_in),
+    "residue_bedding_dm_t"
+  )
+  testthat::expect_error(
+    whep::build_residue_bedding_supply(list(a = 1)),
+    "x"
+  )
+
+  # Plain NA_real_ alongside positive rows stays allowed (sparse crops)
+  sparse_in <- dplyr::bind_rows(
+    base_in,
+    dplyr::mutate(base_in, residue_bedding_dm_t = NA_real_)
+  )
+  testthat::expect_identical(
+    whep::build_residue_bedding_supply(sparse_in),
+    whep::build_residue_bedding_supply(base_in)
+  )
+})
+
+testthat::test_that("add_manure_bedding rejects duplicate bedding keys", {
+  split <- .bedding_intake() |>
+    whep::estimate_n_excretion() |>
+    whep::split_manure_management()
+  bed_dup <- dplyr::bind_rows(.bedding_supply(), .bedding_supply())
+  testthat::expect_error(
+    whep::add_manure_bedding(split, bed_dup),
+    class = "whep_bedding_duplicate_keys"
+  )
+})
+
+testthat::test_that("add_manure_bedding avoids col collisions", {
+  split <- .bedding_intake() |>
+    whep::estimate_n_excretion() |>
+    whep::split_manure_management()
+  ref <- whep::add_manure_bedding(split, .bedding_supply())
+
+  bed_extra <- dplyr::mutate(
+    .bedding_supply(),
+    stream = "collide",
+    extra_note = "drop_me"
+  )
+  out_extra <- whep::add_manure_bedding(split, bed_extra)
+  testthat::expect_identical(out_extra, ref)
+  testthat::expect_false("extra_note" %in% names(out_extra))
+  testthat::expect_false("stream.x" %in% names(out_extra))
+
+  split_col <- dplyr::mutate(split, bedding_dm_t = 999, .bedding_weight = 123)
+  out_col <- whep::add_manure_bedding(split_col, .bedding_supply())
+  testthat::expect_identical(out_col$bedding_dm_t, split_col$bedding_dm_t)
+  testthat::expect_identical(out_col$.bedding_weight, split_col$.bedding_weight)
+  testthat::expect_equal(sum(out_col$dm_bedding), 1000)
+})
+
+testthat::test_that("add_manure_bedding handles DT, grouped, keys", {
+  split <- .bedding_intake() |>
+    whep::estimate_n_excretion() |>
+    whep::split_manure_management()
+  bed <- .bedding_supply()
+  ref <- whep::add_manure_bedding(split, bed)
+
+  out_dt <- whep::add_manure_bedding(
+    data.table::as.data.table(split),
+    data.table::as.data.table(bed)
+  )
+  testthat::expect_identical(out_dt, ref)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  out_grp <- whep::add_manure_bedding(
+    dplyr::group_by(split, .data$territory),
+    dplyr::group_by(bed, .data$territory)
+  )
+  testthat::expect_identical(out_grp, ref)
+  testthat::expect_false(dplyr::is_grouped_df(out_grp))
+
+  bed_int <- dplyr::mutate(bed, territory = 203L)
+  testthat::expect_identical(whep::add_manure_bedding(split, bed_int), ref)
+
+  bed_sub <- dplyr::mutate(bed, sub_territory = NA_character_)
+  testthat::expect_identical(whep::add_manure_bedding(split, bed_sub), ref)
+
+  testthat::expect_error(
+    whep::add_manure_bedding(
+      split,
+      dplyr::mutate(bed, territory = NA_character_)
+    ),
+    "territory"
+  )
+  testthat::expect_error(
+    whep::add_manure_bedding(
+      split,
+      dplyr::mutate(bed, year = NA_integer_)
+    ),
+    "year"
+  )
+})
+
+testthat::test_that("add_manure_bedding rejects bad numeric values", {
+  split <- .bedding_intake() |>
+    whep::estimate_n_excretion() |>
+    whep::split_manure_management()
+  bed <- .bedding_supply()
+
+  for (bad_val in list(NA_real_, NaN, Inf, -Inf, -5)) {
+    sp_bad <- split
+    sp_bad$n_stream[1L] <- bad_val
+    testthat::expect_error(
+      whep::add_manure_bedding(sp_bad, bed),
+      "n_stream"
+    )
+    for (col in c("bedding_dm_t", "bedding_c_t", "bedding_n_t")) {
+      b_bad <- bed
+      b_bad[[col]] <- bad_val
+      testthat::expect_error(
+        whep::add_manure_bedding(split, b_bad),
+        col
+      )
+    }
+  }
+  testthat::expect_error(
+    whep::add_manure_bedding(split, bed, options = NULL),
+    "options"
+  )
+  testthat::expect_error(
+    whep::add_manure_bedding(split, bed, options = "ipcc_2019"),
+    "options"
+  )
+})
+
+testthat::test_that("zero-mass stranded bedding does not falsely warn", {
+  split_past <- .bedding_intake() |>
+    whep::estimate_n_excretion() |>
+    whep::split_manure_management() |>
+    dplyr::filter(.data$mms_type == "Pasture/Range/Paddock")
+  zero_bed <- .bedding_supply(0, 0, 0)
+  testthat::expect_no_warning(
+    out <- whep::add_manure_bedding(split_past, zero_bed)
+  )
+  testthat::expect_equal(sum(out$dm_bedding), 0)
+
+  # Positive N stranded even with 0 DM still warns
+  n_only <- .bedding_supply(0, 0, 1)
+  testthat::expect_warning(
+    whep::add_manure_bedding(split_past, n_only),
+    "no litter-using manure stream"
+  )
+})

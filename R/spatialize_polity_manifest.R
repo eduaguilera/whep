@@ -2,12 +2,12 @@
 # A checksum is an integrity check; territorial evidence remains the source
 # adapter's responsibility and its revisions travel with the output.
 .check_polity_run_mode <- function(config, components) {
-  if (!identical(config$geographic_key, "polity")) {
+  if (!is.list(config) || !identical(config$geographic_key, "polity")) {
     return(invisible(NULL))
   }
   valid <- identical(components, "landuse") &&
-    config$level == 0L &&
-    config$output_level == 0L &&
+    .spm_is_scalar_zero(config$level) &&
+    .spm_is_scalar_zero(config$output_level) &&
     identical(config$area_key, "grid") &&
     identical(config$country_grid, "polycell") &&
     identical(config$grid_vintage, "year_aware")
@@ -22,8 +22,9 @@
 
 .check_polity_run_dir <- function(config, input_dir) {
   if (
-    identical(config$geographic_key, "polity") &&
-      (is.null(input_dir) || !dir.exists(input_dir))
+    is.list(config) &&
+      identical(config$geographic_key, "polity") &&
+      !.spm_is_existing_dir(input_dir)
   ) {
     cli::cli_abort(
       "Polity mode requires a prepared native input directory.",
@@ -44,8 +45,14 @@
 
 .read_polity_input_manifest <- function(input_dir) {
   rlang::check_installed("jsonlite")
+  if (!.spm_is_existing_dir(input_dir)) {
+    cli::cli_abort(
+      "Native prepared inputs require polity_input_manifest.json.",
+      class = "whep_polity_input_manifest"
+    )
+  }
   path <- file.path(input_dir, "polity_input_manifest.json")
-  if (is.null(input_dir) || !file.exists(path)) {
+  if (!file.exists(path) || dir.exists(path)) {
     cli::cli_abort(
       "Native prepared inputs require polity_input_manifest.json.",
       class = "whep_polity_input_manifest"
@@ -77,8 +84,7 @@
 }
 
 .polity_manifest_strings <- function(values, required) {
-  is.list(values) &&
-    !anyDuplicated(names(values)) &&
+  .spm_is_named_list(values) &&
     all(required %in% names(values)) &&
     all(vapply(
       values[required],
@@ -91,11 +97,13 @@
 
 .check_polity_manifest <- function(manifest) {
   revisions <- c("production", "mapping", "support", "luh2", "crop_patterns")
-  if (is.list(manifest) && identical(manifest$method_irrigation, "mirca")) {
+  if (
+    .spm_is_named_list(manifest) &&
+      identical(manifest$method_irrigation, "mirca")
+  ) {
     revisions <- c(revisions, "mirca")
   }
-  valid <- is.list(manifest) &&
-    !anyDuplicated(names(manifest)) &&
+  valid <- .spm_is_named_list(manifest) &&
     identical(manifest$schema_version, 1L) &&
     identical(manifest$geographic_key, "polity") &&
     identical(manifest$territorial_basis, "source_reported") &&
@@ -149,7 +157,13 @@
 }
 
 .check_native_prepared_tables <- function(inputs, manifest) {
-  targets <- inputs$country_areas
+  targets <- .spm_as_tibble(inputs$country_areas)
+  grid_in <- .spm_as_tibble(inputs$country_grid)
+  patterns <- .spm_as_tibble(inputs$crop_patterns)
+  inputs$country_areas <- targets
+  inputs$country_grid <- grid_in
+  inputs$crop_patterns <- patterns
+  inputs$gridded_cropland <- .spm_as_tibble(inputs$gridded_cropland)
   .check_columns(
     targets,
     c(
@@ -174,10 +188,12 @@
     c("polity_code", "source", "source_area_code", "luh2_type")
   )
   if (
-    anyNA(targets$territorial_basis) ||
+    !.spm_is_whole_num(targets$item_prod_code) ||
+      !is.character(targets$territorial_basis) ||
+      anyNA(targets$territorial_basis) ||
       any(targets$territorial_basis != "source_reported") ||
       "area_code" %in% names(targets) ||
-      "area_code" %in% names(inputs$country_grid) ||
+      "area_code" %in% names(grid_in) ||
       anyDuplicated(targets[c("year", "polity_code", "item_prod_code")])
   ) {
     cli::cli_abort(
@@ -185,19 +201,27 @@
       class = "whep_polity_input_schema"
     )
   }
-  grid <- .polity_grid_year_aware(inputs$country_grid)
-  if (!identical(grid$cell_area_frac, inputs$country_grid$cell_area_frac)) {
+  grid <- .polity_grid_year_aware(grid_in)
+  if (!identical(grid$cell_area_frac, grid_in$cell_area_frac)) {
     cli::cli_abort(
       "Native grid fractions disagree with its complete partition areas.",
       class = "whep_polity_input_schema"
     )
   }
-  .check_polity_pattern_coverage(targets, grid, inputs$crop_patterns)
+  .check_polity_pattern_coverage(targets, grid, patterns)
   .check_polity_prepared_water(inputs)
 }
 
 .attach_polity_input_source <- function(out, targets) {
+  orig_out <- out
+  orig_targets <- targets
+  if (data.table::is.data.table(out)) {
+    out <- .spm_as_tibble(out)
+  }
+  targets <- .spm_as_tibble(targets)
   keys <- c("year", "polity_code", "item_prod_code")
+  .check_columns(out, keys, "out")
+  .check_columns(targets, keys, "targets")
   metadata <- setdiff(
     names(targets),
     c(names(out), "harvested_area_ha", "irrigated_area_ha")
@@ -206,11 +230,20 @@
     out,
     dplyr::select(targets, dplyr::all_of(c(keys, metadata))),
     by = c("year", "polity_code", "item_prod_code"),
-    relationship = "many-to-one"
-  )
+    relationship = "many-to-one",
+    na_matches = "never"
+  ) |>
+    whep_carry_access(orig_out, orig_targets)
 }
 
 .write_polity_run_manifest <- function(manifest, out_dir) {
+  rlang::check_installed("jsonlite")
+  if (!.spm_is_existing_dir(out_dir)) {
+    cli::cli_abort(
+      "Writing a native run manifest requires an existing output directory.",
+      class = "whep_polity_input_manifest"
+    )
+  }
   jsonlite::write_json(
     manifest,
     file.path(out_dir, "polity_input_manifest.json"),
@@ -219,11 +252,22 @@
   )
 }
 
-
 .check_polity_prepared_water <- function(inputs, years = NULL) {
-  cells <- inputs$gridded_cropland
-  areas <- inputs$country_areas
+  cells <- .spm_as_tibble(inputs$gridded_cropland)
+  areas <- .spm_as_tibble(inputs$country_areas)
+  grid <- .spm_as_tibble(inputs$country_grid)
+  .check_columns(
+    areas,
+    c("year", "polity_code", "irrigated_area_ha"),
+    "country_areas"
+  )
+  .check_columns(
+    grid,
+    c("lon", "lat", "polity_code", "cell_area_frac"),
+    "country_grid"
+  )
   if (!is.null(years)) {
+    .check_polity_input_years(years)
     years <- sort(unique(as.integer(years)))
     cells <- dplyr::filter(cells, .data$year %in% years)
     areas <- dplyr::filter(areas, .data$year %in% years)
@@ -250,15 +294,18 @@
     )
   } else {
     purrr::map(target_years, function(yr) {
-      live <- .filter_country_grid_year(inputs$country_grid, yr)
+      live <- .filter_country_grid_year(grid, yr)
       dplyr::filter(cells, .data$year == yr) |>
         dplyr::inner_join(
           dplyr::select(live, "lon", "lat", "polity_code", "cell_area_frac"),
           by = c("lon", "lat"),
-          relationship = "many-to-many"
+          relationship = "many-to-many",
+          na_matches = "never"
         ) |>
         dplyr::summarise(
-          .irrig_capacity = sum(.data$irrigated_ha * .data$cell_area_frac),
+          .irrig_capacity = sum(
+            .data$irrigated_ha * .data$cell_area_frac
+          ),
           .by = c("year", "polity_code")
         )
     }) |>
@@ -268,7 +315,8 @@
     dplyr::left_join(
       capacity,
       by = c("year", "polity_code"),
-      relationship = "many-to-one"
+      relationship = "many-to-one",
+      na_matches = "never"
     )
   if (anyNA(positive$.irrig_capacity) || any(positive$.irrig_capacity <= 0)) {
     cli::cli_abort(
@@ -280,11 +328,17 @@
   invisible(NULL)
 }
 
-
 .check_polity_target_amounts <- function(targets) {
   columns <- c("harvested_area_ha", "irrigated_area_ha")
+  if (!all(rlang::has_name(targets, columns))) {
+    cli::cli_abort(
+      "Native targets require harvested and irrigated hectare columns.",
+      class = "whep_polity_input_schema"
+    )
+  }
+  cols <- lapply(columns, function(col) targets[[col]])
   valid <- vapply(
-    targets[columns],
+    cols,
     function(x) {
       is.numeric(x) && all(is.finite(x)) && all(x >= 0)
     },
@@ -292,7 +346,7 @@
   )
   if (
     !all(valid) ||
-      any(targets$irrigated_area_ha > targets$harvested_area_ha)
+      any(targets[["irrigated_area_ha"]] > targets[["harvested_area_ha"]])
   ) {
     cli::cli_abort(
       "Native targets require finite nonnegative harvested and irrigated
@@ -310,24 +364,37 @@
       class = "whep_polity_input_schema"
     )
   }
+  if (!all(rlang::has_name(targets, c("year", "method_irrigation")))) {
+    cli::cli_abort(
+      "Native targets require year and method_irrigation columns.",
+      class = "whep_polity_input_schema"
+    )
+  }
   valid <- vapply(
-    targets[columns],
-    function(x) {
-      is.numeric(x) && all(is.finite(x)) && all(x == trunc(x))
-    },
+    lapply(c("year", columns), function(col) targets[[col]]),
+    .spm_is_whole_num,
     logical(1)
   )
-  method <- switch(
-    manifest$method_irrigation,
-    luh2 = "luh2_proportional",
-    mirca = "mirca_scaled_luh2"
-  )
+  raw_method <- if (is.list(manifest)) manifest$method_irrigation else NULL
+  method <- if (identical(raw_method, "luh2")) {
+    "luh2_proportional"
+  } else if (identical(raw_method, "mirca")) {
+    "mirca_scaled_luh2"
+  } else {
+    NULL
+  }
+  target_method <- targets[["method_irrigation"]]
   if (
-    !all(valid) ||
-      any(targets$start_year >= targets$end_year) ||
-      anyNA(targets$method_irrigation) ||
-      any(targets$method_irrigation != method) ||
-      any(targets$year < targets$start_year | targets$year >= targets$end_year)
+    is.null(method) ||
+      !all(valid) ||
+      !is.character(target_method) ||
+      any(targets[["start_year"]] >= targets[["end_year"]]) ||
+      anyNA(target_method) ||
+      any(target_method != method) ||
+      any(
+        targets[["year"]] < targets[["start_year"]] |
+          targets[["year"]] >= targets[["end_year"]]
+      )
   ) {
     cli::cli_abort(
       "Native targets must agree with the manifest irrigation method and
@@ -335,4 +402,43 @@
       class = "whep_polity_input_schema"
     )
   }
+}
+
+.spm_is_scalar_zero <- function(x) {
+  is.numeric(x) && length(x) == 1L && isTRUE(x == 0)
+}
+
+.spm_is_existing_dir <- function(path) {
+  is.character(path) &&
+    length(path) == 1L &&
+    !is.na(path) &&
+    nzchar(path) &&
+    dir.exists(path)
+}
+
+.spm_is_named_list <- function(x) {
+  if (!is.list(x) || is.data.frame(x)) {
+    return(FALSE)
+  }
+  if (length(x) == 0L) {
+    return(TRUE)
+  }
+  nms <- names(x)
+  !is.null(nms) && !anyNA(nms) && all(nzchar(nms)) && !anyDuplicated(nms)
+}
+
+.spm_is_whole_num <- function(x) {
+  is.numeric(x) && all(is.finite(x)) && all(x == trunc(x))
+}
+
+.spm_as_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    dt <- data.table::copy(x)
+    return(
+      tibble::new_tibble(.subset(dt, seq_along(dt)), nrow = nrow(dt)) |>
+        whep_carry_access(x)
+    )
+  }
+  dplyr::ungroup(tibble::as_tibble(x)) |>
+    whep_carry_access(x)
 }

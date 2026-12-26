@@ -103,7 +103,6 @@ supports:
 \item Automatic factor detection from identity string.
 \item Support for ratio calculations (implicit division).
 \item Sectoral aggregation with \verb{[]} notation.
-\item Sectoral grouping with \code{{}} notation.
 }
 
 \strong{Period analysis:}
@@ -317,26 +316,24 @@ calculate_lmdi(
 
 # --- 6. Structural (sectoral) decomposition with [] notation ---
 # Decomposes emissions into:
-#   total_activity * sector_structure * sector_intensity
+#   activity * sector_structure * sector_intensity
 # [] sums the bracketed variable across sector before forming ratios,
-# enabling proper structural decomposition.
+# enabling proper structural decomposition. Pass `activity` directly
+# (not a pre-summed column) so unbracketed terms sum once per period.
 data_sectors <- tibble::tribble(
   ~year, ~sector, ~activity, ~emissions,
   2010, "industry", 600, 60,
   2010, "transport", 400, 40,
   2011, "industry", 700, 63,
   2011, "transport", 500, 55
-) |>
-  dplyr::group_by(year) |>
-  dplyr::mutate(total_activity = sum(activity)) |>
-  dplyr::ungroup()
+)
 
 calculate_lmdi(
   data_sectors,
   identity = paste0(
     "emissions:",
-    "total_activity*",
-    "(activity[sector]/total_activity)*",
+    "activity*",
+    "(activity[sector]/activity)*",
     "(emissions[sector]/activity[sector])"
   ),
   time_var = year,

@@ -1171,6 +1171,18 @@ read_soil_texture_fao <- function(
   )
 }
 
+.hwsd_count_matrix <- function(counts, ncols) {
+  m <- as.matrix(as.data.frame(counts)[, ncols, drop = FALSE])
+  if (any(is.infinite(m) | is.nan(m) | (!is.na(m) & m < 0))) {
+    cli::cli_abort(
+      "HWSD class pixel counts must be finite and non-negative.",
+      class = "whep_hwsd_value"
+    )
+  }
+  m[is.na(m)] <- 0
+  m
+}
+
 # The class with the most pixels in each cell of a per-class counts grid, with
 # its method stamp. `method` is one string or a string per class. A tie goes to
 # the first class of `classes`, and the stamp then ends in
@@ -1184,8 +1196,7 @@ read_soil_texture_fao <- function(
 ) {
   ncols <- paste0("n_", classes)
   .check_columns(counts, c("lon", "lat", ncols), "class counts")
-  m <- as.matrix(counts[, ncols])
-  m[is.na(m)] <- 0
+  m <- .hwsd_count_matrix(counts, ncols)
   if (any(rowSums(m) <= 0)) {
     cli::cli_abort(
       "{sum(rowSums(m) <= 0)} cell{?s} carry no classified HWSD pixel."
@@ -1198,7 +1209,7 @@ read_soil_texture_fao <- function(
   } else {
     unname(method[classes[top]])
   }
-  tibble::tibble(
+  out <- tibble::tibble(
     lon = counts$lon,
     lat = counts$lat,
     "{class_col}" := classes[top],
@@ -1207,6 +1218,7 @@ read_soil_texture_fao <- function(
       dplyr::if_else(tied, ";tied_dominant_class", "")
     )
   )
+  whep_carry_access(out, counts)
 }
 
 # ---- Pinned derived grids ---------------------------------------------------
@@ -1269,18 +1281,32 @@ read_soil_texture_fao <- function(
   if (is.null(target_grid)) {
     return(grid)
   }
-  # An NA coordinate aborts the LOCAL route at `terra::ext()`. Tolerating it
-  # here (with na.rm) made the two routes disagree in the worst direction:
-  # the pin route kept the NA rows, `.gapfill_soil()` found no neighbour for a
-  # coordinate that does not exist, and stamped them with its loam CONSTANT --
-  # plausible soil at a place that is not on the map. Refuse it on both routes.
-  bad <- is.na(target_grid$lon) | is.na(target_grid$lat)
-  if (any(bad)) {
+  # An NA or non-finite coordinate aborts the LOCAL route at `terra::ext()`.
+  # Tolerating it here (with na.rm) made the two routes disagree in the worst
+  # direction: the pin route kept the NA rows, `.gapfill_soil()` found no
+  # neighbour for a coordinate that does not exist, and stamped them with its
+  # loam CONSTANT -- plausible soil at a place that is not on the map. Refuse
+  # it on both routes.
+  bad_na <- is.na(target_grid$lon) | is.na(target_grid$lat)
+  if (any(bad_na)) {
     cli::cli_abort(c(
-      "{sum(bad)} target cell{?s} ha{?s/ve} a missing coordinate.",
+      "{sum(bad_na)} target cell{?s} ha{?s/ve} a missing coordinate.",
       i = "A cell with no {.field lon}/{.field lat} cannot be gap-filled from
            its neighbours and would take the fallback constant instead."
     ))
+  }
+  bad_inf <- !is.finite(target_grid$lon) | !is.finite(target_grid$lat)
+  if (any(bad_inf)) {
+    cli::cli_abort(c(
+      "{sum(bad_inf)} target cell{?s} ha{?s/ve} a non-finite coordinate.",
+      i = "Every target cell must carry finite {.field lon} and {.field lat}
+           values."
+    ))
+  }
+  if (nrow(target_grid) == 0L) {
+    out <- tibble::as_tibble(grid)[0L, , drop = FALSE]
+    attr(out, ".internal.selfref") <- NULL
+    return(whep_carry_access(out, grid, target_grid))
   }
   pad <- target_res / 2
   dplyr::filter(
@@ -1301,12 +1327,24 @@ read_soil_texture_fao <- function(
       "{.val {source_label}} carries no cells."
     )
   }
+  bad_coord <- !is.finite(grid$lon) | !is.finite(grid$lat)
+  if (any(bad_coord)) {
+    cli::cli_abort(c(
+      "{.val {source_label}} has {sum(bad_coord)} cell{?s} with non-finite
+       coordinates.",
+      i = "Every cell must carry finite {.field lon} and {.field lat} values."
+    ))
+  }
   # A repeated cell multiplies through `.gapfill_soil_hydraulic()`, whose three
   # per-property results are recombined with an inner join: two duplicate rows
   # become eight, each mixing t_field, t_wilt and porosity taken from DIFFERENT
   # source cells. That produced t_wilt above t_field -- physically impossible
   # soil -- from a grid that passed every other check.
-  n_dup <- nrow(grid) - vctrs::vec_unique_count(grid[c("lon", "lat")])
+  xy <- tibble::new_tibble(
+    list(lon = grid$lon, lat = grid$lat),
+    nrow = nrow(grid)
+  )
+  n_dup <- nrow(grid) - vctrs::vec_unique_count(xy)
   if (n_dup > 0L) {
     cli::cli_abort(c(
       "{.val {source_label}} repeats {n_dup} cell{?s}.",
@@ -1314,8 +1352,10 @@ read_soil_texture_fao <- function(
            properties and can yield t_wilt above t_field."
     ))
   }
-  off <- abs((grid$lon - target_res / 2) %% target_res) > 1e-6 |
-    abs((grid$lat - target_res / 2) %% target_res) > 1e-6
+  d_lon <- grid$lon - target_res / 2
+  d_lat <- grid$lat - target_res / 2
+  off <- abs(d_lon - round(d_lon / target_res) * target_res) > 1e-6 |
+    abs(d_lat - round(d_lat / target_res) * target_res) > 1e-6
   if (any(off)) {
     cli::cli_abort(c(
       "{.val {source_label}} is not on {.val {target_res}}-degree centres.",
@@ -1323,7 +1363,9 @@ read_soil_texture_fao <- function(
            lat {.val {grid$lat[off][1]}}."
     ))
   }
-  tibble::as_tibble(grid)
+  out <- tibble::as_tibble(grid)
+  attr(out, ".internal.selfref") <- NULL
+  whep_carry_access(out, grid)
 }
 
 # One resolution point for both grids, so they cannot drift apart.
@@ -1473,21 +1515,21 @@ read_soil_texture_fao <- function(
   ncols <- paste0("n_", classes)
   .check_columns(counts, c("lon", "lat", ncols), "texture class counts")
   at <- match(classes, coef$usda_texture_class)
-  m <- as.matrix(counts[, ncols])
-  m[is.na(m)] <- 0
+  m <- .hwsd_count_matrix(counts, ncols)
   total <- rowSums(m)
   if (any(total <= 0)) {
     cli::cli_abort(
       "{sum(total <= 0)} cell{?s} carry no classified HWSD pixel."
     )
   }
-  tibble::tibble(
+  out <- tibble::tibble(
     lon = counts$lon,
     lat = counts$lat,
     t_field = round(as.vector(m %*% coef$field_capacity[at]) / total, 2),
     t_wilt = round(as.vector(m %*% coef$wilting_point[at]) / total, 2),
     porosity = round(as.vector(m %*% coef$porosity[at]) / total, 2)
   )
+  whep_carry_access(out, counts)
 }
 
 # RETAINED AS THE ORACLE, not as live code. `read_soil_hydraulic()` no longer
@@ -1527,10 +1569,12 @@ read_soil_texture_fao <- function(
     porosity = loam$porosity
   )
   cols <- names(fallbacks)
-  missing <- .hwsd_missing_cells(country_grid, grid)
+  grid_tbl <- tibble::as_tibble(grid)
+  attr(grid_tbl, ".internal.selfref") <- NULL
+  missing <- .hwsd_missing_cells(country_grid, grid_tbl)
   if (nrow(missing) == 0L) {
     return(whep_carry_access(
-      dplyr::select(grid, "lon", "lat", dplyr::all_of(cols)),
+      dplyr::select(grid_tbl, "lon", "lat", dplyr::all_of(cols)),
       grid,
       country_grid
     ))
@@ -1539,9 +1583,9 @@ read_soil_texture_fao <- function(
   filled_vals <- .fill_soil_cells_multi(
     missing$lon,
     missing$lat,
-    grid$lon,
-    grid$lat,
-    as.list(grid[, cols, drop = FALSE]),
+    grid_tbl$lon,
+    grid_tbl$lat,
+    as.list(unclass(grid_tbl)[cols]),
     max_search = 100L,
     fallbacks = fallbacks
   )
@@ -1556,15 +1600,23 @@ read_soil_texture_fao <- function(
     nrow = nrow(missing)
   )
   out <- dplyr::bind_rows(
-    dplyr::select(grid, "lon", "lat", dplyr::all_of(cols)),
+    dplyr::select(grid_tbl, "lon", "lat", dplyr::all_of(cols)),
     filled
   )
   whep_carry_access(out, grid, country_grid)
 }
 
 .hwsd_missing_cells <- function(country_grid, grid) {
-  target_xy <- vctrs::vec_unique(country_grid[c("lon", "lat")])
-  in_grid <- vctrs::vec_in(target_xy, grid[c("lon", "lat")])
+  c_xy <- tibble::new_tibble(
+    list(lon = country_grid$lon, lat = country_grid$lat),
+    nrow = nrow(country_grid)
+  )
+  g_xy <- tibble::new_tibble(
+    list(lon = grid$lon, lat = grid$lat),
+    nrow = nrow(grid)
+  )
+  target_xy <- vctrs::vec_unique(c_xy)
+  in_grid <- vctrs::vec_in(target_xy, g_xy)
   target_xy[!in_grid, , drop = FALSE]
 }
 
@@ -1644,10 +1696,13 @@ read_soil_texture_fao <- function(
   # For counts every output column shares ONE reclassification -- map unit to
   # class index -- so the band is classified once and then counted per class,
   # rather than classified once per column.
+  mu_df <- as.data.frame(mu_soils)
   rcls <- if (reduce == "counts") {
-    list(as.matrix(mu_soils[, c("mu_global", "class_index")]))
+    list(as.matrix(mu_df[, c("mu_global", "class_index"), drop = FALSE]))
   } else {
-    purrr::map(cols, \(col) as.matrix(mu_soils[, c("mu_global", col)]))
+    purrr::map(cols, \(col) {
+      as.matrix(mu_df[, c("mu_global", col), drop = FALSE])
+    })
   }
   out <- purrr::map(
     .hwsd_band_extents(extent, target_res),
@@ -1745,8 +1800,12 @@ read_soil_texture_fao <- function(
     grid = if (is.null(target_grid)) {
       NULL
     } else {
+      xy <- tibble::new_tibble(
+        list(lon = target_grid$lon, lat = target_grid$lat),
+        nrow = nrow(target_grid)
+      )
       dplyr::arrange(
-        dplyr::distinct(target_grid[c("lon", "lat")]),
+        dplyr::distinct(xy),
         .data$lon,
         .data$lat
       )
@@ -1835,10 +1894,30 @@ read_soil_texture_fao <- function(
 # while the smallest genuine mismatch -- a factor out by one source pixel --
 # moves it by 1/factor, which is 1.7e-2 at HWSD's factor of 60.
 .hwsd_agg_factor <- function(target_res, src_res) {
+  ok <- is.numeric(target_res) &&
+    length(target_res) == 1L &&
+    is.finite(target_res) &&
+    target_res > 0 &&
+    is.numeric(src_res) &&
+    length(src_res) == 1L &&
+    is.finite(src_res) &&
+    src_res > 0
+  if (!ok) {
+    cli::cli_abort(c(
+      "HWSD target and source resolutions must be single finite positive
+       numbers.",
+      "i" = "Got target {.val {target_res}} and source {.val {src_res}}."
+    ))
+  }
   ratio <- target_res / src_res
   whole <- round(ratio)
   residue <- ratio - whole
-  if (whole < 1 || abs(residue) > .hwsd_agg_tolerance() * whole) {
+  if (
+    !is.finite(ratio) ||
+      whole < 1 ||
+      whole > .Machine$integer.max ||
+      abs(residue) > .hwsd_agg_tolerance() * whole
+  ) {
     cli::cli_abort(c(
       "Target resolution is not a whole multiple of the source resolution.",
       "i" = "Target {.val {target_res}} over source {.val {src_res}} is
@@ -2115,22 +2194,24 @@ read_soil_texture_fao <- function(
   fallback = 7.0,
   label = "soil pH"
 ) {
-  missing <- .hwsd_missing_cells(country_grid, soil_grid)
+  soil_tbl <- tibble::as_tibble(soil_grid)
+  attr(soil_tbl, ".internal.selfref") <- NULL
+  missing <- .hwsd_missing_cells(country_grid, soil_tbl)
   if (nrow(missing) == 0L) {
-    return(whep_carry_access(soil_grid, soil_grid, country_grid))
+    return(whep_carry_access(soil_tbl, soil_grid, country_grid))
   }
   cli::cli_alert_info("Gap-filling {nrow(missing)} {label} cells...")
   vals <- .fill_soil_cells_multi(
     missing$lon,
     missing$lat,
-    soil_grid$lon,
-    soil_grid$lat,
-    list(soil_ph = soil_grid$soil_ph),
+    soil_tbl$lon,
+    soil_tbl$lat,
+    list(soil_ph = soil_tbl$soil_ph),
     max_search = max_search,
     fallbacks = c(soil_ph = fallback)
   )$soil_ph
   out <- dplyr::bind_rows(
-    soil_grid,
+    soil_tbl,
     tibble::new_tibble(
       list(lon = missing$lon, lat = missing$lat, soil_ph = vals),
       nrow = nrow(missing)
@@ -2148,6 +2229,15 @@ read_soil_texture_fao <- function(
   max_search,
   fallbacks
 ) {
+  if (
+    !is.numeric(max_search) ||
+      length(max_search) != 1L ||
+      !is.finite(max_search)
+  ) {
+    cli::cli_abort(
+      "{.arg max_search} must be a single finite number."
+    )
+  }
   n_miss <- length(m_lon)
   col_names <- names(val_list)
   out <- lapply(col_names, function(nm) {
@@ -2165,6 +2255,25 @@ read_soil_texture_fao <- function(
   }
   m_idx <- which(is.finite(m_lon) & is.finite(m_lat))
   if (length(m_idx) == 0L) {
+    return(out)
+  }
+  all_fin <- all(vapply(val_list, \(v) all(is.finite(v)), logical(1L)))
+  if (!all_fin) {
+    for (nm in col_names) {
+      ok_v <- is.finite(val_list[[nm]])
+      if (any(ok_v)) {
+        sub <- .fill_soil_cells_multi(
+          m_lon,
+          m_lat,
+          s_lon[ok_v],
+          s_lat[ok_v],
+          stats::setNames(list(val_list[[nm]][ok_v]), nm),
+          max_search = max_search,
+          fallbacks = fallbacks[nm]
+        )
+        out[[nm]] <- sub[[nm]]
+      }
+    }
     return(out)
   }
 
@@ -2239,7 +2348,7 @@ read_soil_texture_fao <- function(
   grid_idx[s_pos] <- seq_along(s_pos)
 
   n_cols <- length(val_list)
-  max_ring <- min(as.integer(max_search), 12L)
+  max_ring <- as.integer(min(max_search, 12))
   rem <- seq_along(m_idx)
   mx_int <- as.integer(mx)
   my_int <- as.integer(my)

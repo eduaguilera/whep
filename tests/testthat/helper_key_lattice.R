@@ -38,8 +38,11 @@ expect_lattice_guard <- function(
     lat = 0.25
   )
   full <- tidyr::expand_grid(cells, year = 2000L, month = 1:12)
-  dplyr::mutate(full, value = month) |>
-    dplyr::filter(!(lon == cells$lon[[1L]] & month %in% drop))
+  out <- dplyr::mutate(full, value = month)
+  if (nrow(cells) == 0L || length(drop) == 0L) {
+    return(out)
+  }
+  dplyr::filter(out, !(lon == cells$lon[[1L]] & month %in% drop))
 }
 
 # The lattice condition out of `expr`, unwrapped from any chain a purrr::map()

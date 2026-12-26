@@ -308,3 +308,71 @@ test_that("the territory-key vocabulary matches no item or grouping code", {
   )))
   expect_true(all(whep:::.is_territory_key(c("area_code", "ISO", "iso3c"))))
 })
+
+test_that("polity_identity_conventions() rejects non-character kind inputs", {
+  bad_kinds <- list(
+    list("package_data"),
+    factor("package_data"),
+    numeric(0),
+    logical(0),
+    list(),
+    1L,
+    TRUE,
+    matrix("package_data", nrow = 1L, ncol = 1L)
+  )
+  purrr::walk(bad_kinds, function(bad) {
+    testthat::expect_error(
+      whep::polity_identity_conventions(kind = bad),
+      class = "whep_invalid_kind"
+    )
+  })
+  empty <- whep::polity_identity_conventions(kind = character(0))
+  testthat::expect_s3_class(empty, "tbl_df")
+  testthat::expect_identical(nrow(empty), 0L)
+  testthat::expect_identical(
+    names(empty),
+    names(whep::polity_identity_conventions())
+  )
+})
+
+test_that(".yearless_territorial_datasets() ignores objects in .GlobalEnv", {
+  had_obj <- exists("livestock_coefs", envir = .GlobalEnv, inherits = FALSE)
+  if (had_obj) {
+    old_obj <- get("livestock_coefs", envir = .GlobalEnv, inherits = FALSE)
+  }
+  withr::defer({
+    if (had_obj) {
+      assign("livestock_coefs", old_obj, envir = .GlobalEnv)
+    } else if (
+      exists("livestock_coefs", envir = .GlobalEnv, inherits = FALSE)
+    ) {
+      rm(list = "livestock_coefs", envir = .GlobalEnv)
+    }
+  })
+  assign(
+    "livestock_coefs",
+    tibble::tibble(area_code = 1L),
+    envir = .GlobalEnv
+  )
+  found <- names(whep:::.yearless_territorial_datasets())
+  testthat::expect_false("livestock_coefs" %in% found)
+  testthat::expect_setequal(
+    found,
+    .registered_of_kind("package_data")$object
+  )
+})
+
+test_that(".present_day_polity_year() aborts when end_year has no finite values", {
+  bad_polities <- list(
+    tibble::tibble(end_year = NA_integer_),
+    tibble::tibble(end_year = integer(0)),
+    tibble::tibble(end_year = c(Inf, -Inf, NaN))
+  )
+  purrr::walk(bad_polities, function(tbl) {
+    testthat::local_mocked_bindings(polities = tbl, .package = "whep")
+    testthat::expect_error(
+      whep:::.present_day_polity_year(),
+      class = "whep_polities_invalid"
+    )
+  })
+})

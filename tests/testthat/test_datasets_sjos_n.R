@@ -100,3 +100,65 @@ testthat::test_that("sjos/nourish level tables are ordered and coloured", {
   testthat::expect_true(all(nzchar(s$colour)))
   testthat::expect_true(all(nzchar(nl$colour)))
 })
+
+testthat::test_that("SJOS-N datasets satisfy schema, domain, and access invariants", {
+  params <- whep::n_boundary_params
+  thresh <- whep::nourishment_thresholds
+  sjos <- whep::sjos_levels
+  nour <- whep::nourish_levels
+
+  for (tbl in list(params, thresh, sjos, nour)) {
+    testthat::expect_s3_class(tbl, "tbl_df")
+    testthat::expect_gt(nrow(tbl), 0L)
+    testthat::expect_false(anyNA(tbl))
+    testthat::expect_identical(whep::whep_data_access(tbl), "unknown")
+    testthat::expect_null(attr(tbl, ".internal.selfref", exact = TRUE))
+  }
+
+  # n_boundary_params: unique keys, finite positive values, ordered bounds
+  testthat::expect_identical(anyDuplicated(params$parameter), 0L)
+  testthat::expect_true(all(is.finite(params$value) & params$value > 0))
+  testthat::expect_true(all(nzchar(params$unit) & nzchar(params$description)))
+  pval <- function(nm) params$value[params$parameter == nm]
+  testthat::expect_lt(pval("boundary_low"), pval("boundary_high"))
+  testthat::expect_lt(pval("boundary_high"), pval("boundary_top"))
+  testthat::expect_gt(pval("food_agri_share"), 0)
+  testthat::expect_lte(pval("food_agri_share"), 1)
+  testthat::expect_gt(pval("syn_tot_agri_ratio"), 1)
+
+  # nourishment_thresholds: unique (metric, bound), ordered floor < ceiling
+  keys <- paste(thresh$metric, thresh$bound, sep = "|")
+  testthat::expect_identical(anyDuplicated(keys), 0L)
+  testthat::expect_true(all(is.finite(thresh$value) & thresh$value > 0))
+  testthat::expect_true(all(nzchar(thresh$unit) & nzchar(thresh$provenance)))
+  tval <- function(m, b) thresh$value[thresh$metric == m & thresh$bound == b]
+  factor_wi <- tval("waste_inequality", "factor")
+  for (m in c("protein_raw", "protein", "energy")) {
+    testthat::expect_lt(tval(m, "floor"), tval(m, "ceiling"))
+  }
+  testthat::expect_equal(
+    tval("protein", "floor"),
+    tval("protein_raw", "floor") * factor_wi
+  )
+  testthat::expect_equal(
+    tval("protein", "ceiling"),
+    tval("protein_raw", "ceiling") * factor_wi
+  )
+  testthat::expect_lt(tval("class", "under"), tval("class", "over"))
+
+  # sjos_levels & nourish_levels: Cartesian bijection, valid R colours, 1..n
+  testthat::expect_identical(sjos$order, seq_len(nrow(sjos)))
+  testthat::expect_identical(nour$order, seq_len(nrow(nour)))
+  testthat::expect_identical(anyDuplicated(sjos$level), 0L)
+  testthat::expect_identical(anyDuplicated(nour$level), 0L)
+  testthat::expect_identical(anyDuplicated(sjos$colour), 0L)
+  testthat::expect_identical(anyDuplicated(nour$colour), 0L)
+  testthat::expect_true(all(sjos$colour %in% grDevices::colors()))
+  testthat::expect_true(all(nour$colour %in% grDevices::colors()))
+  expected_grid <- as.vector(outer(
+    c("Exceedance", "Within_boundary"),
+    nour$level,
+    paste
+  ))
+  testthat::expect_setequal(sjos$level, expected_grid)
+})

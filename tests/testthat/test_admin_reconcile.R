@@ -2465,3 +2465,195 @@ testthat::test_that("reconcile_admin_allocation validates duplicates, missing co
     class = "whep_restricted_publish"
   )
 })
+
+testthat::test_that("unit_cropland_extent preserves 5-column schema on empty or NA-year cropland (#2162)", {
+  layer <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    level_polity_code = "ES-1",
+    cell_area_frac = 1
+  )
+  crop0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer(),
+    cropland_ha = numeric()
+  )
+  crop_na <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = NA_integer_,
+    cropland_ha = 100
+  )
+  expected_cols <- c(
+    "year",
+    "polity_code",
+    "level_polity_code",
+    "cropland_ha",
+    "n_cells"
+  )
+  ext0 <- whep::unit_cropland_extent(layer, crop0)
+  ext_na <- whep::unit_cropland_extent(layer, crop_na)
+  testthat::expect_named(ext0, expected_cols)
+  testthat::expect_named(ext_na, expected_cols)
+  testthat::expect_identical(nrow(ext0), 0L)
+  testthat::expect_identical(ext0, ext_na)
+  testthat::expect_identical(
+    ext0,
+    whep::unit_cropland_extent(layer[0L, ], crop_na)
+  )
+
+  alloc <- list(
+    coverage = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 15L,
+      n_units = 1L,
+      n_units_reporting = 1L,
+      coverage = 1,
+      basis = "admin_sum",
+      national_total_ha = 100,
+      admin_sum = 100
+    ),
+    targets = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      level_polity_code = "ES-1",
+      item_prod_code = 15L,
+      share = 1,
+      target_ha = 100,
+      irrigation_clipped_ha = 0,
+      method_crop_alloc = "admin_area_shares"
+    ),
+    breach = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      item_prod_code = integer(),
+      mc_basis = character(),
+      in_force = logical(),
+      over_ha = numeric()
+    )
+  )
+  rec0 <- whep::reconcile_admin_allocation(
+    alloc,
+    intensity = list(unit_cropland = ext0)
+  )
+  testthat::expect_true(is.na(rec0$units$cropland_ha))
+})
+
+testthat::test_that("reconcile_admin_allocation rejects NULL or non-data.frame tables (#2162)", {
+  alloc <- list(
+    coverage = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 15L,
+      n_units = 1L,
+      n_units_reporting = 1L,
+      coverage = 1,
+      basis = "admin_sum",
+      national_total_ha = 100,
+      admin_sum = 100
+    ),
+    targets = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      level_polity_code = "ES-1",
+      item_prod_code = 15L,
+      share = 1,
+      target_ha = 100,
+      irrigation_clipped_ha = 0,
+      method_crop_alloc = "admin_area_shares"
+    ),
+    breach = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      item_prod_code = integer(),
+      mc_basis = character(),
+      in_force = logical(),
+      over_ha = numeric()
+    )
+  )
+  for (bad_el in list(NULL, "bad", 1:3)) {
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(list(
+        coverage = alloc$coverage,
+        targets = alloc$targets,
+        breach = bad_el
+      )),
+      class = "whep_recon_missing_table"
+    )
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(list(
+        coverage = bad_el,
+        targets = alloc$targets,
+        breach = alloc$breach
+      )),
+      class = "whep_recon_missing_table"
+    )
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(list(
+        coverage = alloc$coverage,
+        targets = bad_el,
+        breach = alloc$breach
+      )),
+      class = "whep_recon_missing_table"
+    )
+  }
+})
+
+testthat::test_that("reconcile_admin_allocation validates tolerance_relative and tolerance_absolute (#2162)", {
+  alloc_bad <- list(
+    coverage = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 15L,
+      n_units = 1L,
+      n_units_reporting = 1L,
+      coverage = 1,
+      basis = "admin_sum",
+      national_total_ha = 1e6,
+      admin_sum = 100
+    ),
+    targets = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      level_polity_code = "ES-1",
+      item_prod_code = 15L,
+      share = 1,
+      target_ha = 1e6,
+      irrigation_clipped_ha = 0,
+      method_crop_alloc = "admin_area_shares"
+    ),
+    breach = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      item_prod_code = integer(),
+      mc_basis = character(),
+      in_force = logical(),
+      over_ha = numeric()
+    )
+  )
+  for (bad_tol in list(
+    NA_real_,
+    NA,
+    NaN,
+    -0.1,
+    Inf,
+    NULL,
+    "0.1",
+    c(0.1, 0.2)
+  )) {
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(alloc_bad, tolerance_relative = bad_tol),
+      class = "whep_recon_bad_tolerance"
+    )
+    testthat::expect_error(
+      whep::reconcile_admin_allocation(alloc_bad, tolerance_absolute = bad_tol),
+      class = "whep_recon_bad_tolerance"
+    )
+  }
+})

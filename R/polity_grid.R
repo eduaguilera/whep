@@ -64,7 +64,11 @@
   active <- .check_active_polities(active_polities)
   .check_polity_grid_input(support, allow_overlap_role = !is.null(active))
   if (!is.null(reference_year)) {
-    ref_yr <- as.integer(reference_year)
+    ref_yr <- .check_polity_grid_year(
+      reference_year,
+      arg = "reference_year",
+      scalar = TRUE
+    )
     if (!is.null(active)) {
       .assert_no_containment_overlap(active, year = ref_yr)
     }
@@ -74,6 +78,17 @@
     }
     if (nrow(support) == 0L) {
       return(whep_carry_access(.polity_grid_empty(), orig_support))
+    }
+    dt_slice <- data.table::data.table(
+      lon = support[["lon"]],
+      lat = support[["lat"]],
+      polity_code = support[["polity_code"]]
+    )
+    if (anyDuplicated(dt_slice) > 0L) {
+      cli::cli_abort(
+        "Support repeats a polity within a cell at {.arg reference_year} ({ref_yr}).",
+        class = "whep_polity_grid_duplicate"
+      )
     }
     by_cols <- c("lon", "lat")
   } else {
@@ -283,6 +298,32 @@
   whep::polity_containment
 }
 
+.check_polity_grid_year <- function(x, arg = "year", scalar = TRUE) {
+  if (is.null(x)) {
+    return(NULL)
+  }
+  max_i <- .Machine$integer.max
+  ok_len <- if (isTRUE(scalar)) length(x) == 1L else length(x) >= 1L
+  ok <- is.numeric(x) &&
+    ok_len &&
+    all(is.finite(x)) &&
+    all(x == trunc(x)) &&
+    all(abs(x) <= max_i)
+  if (!ok) {
+    if (isTRUE(scalar)) {
+      cli::cli_abort(
+        "{.arg {arg}} must be a single finite whole integer, or {.code NULL}.",
+        class = "whep_polity_grid_year"
+      )
+    }
+    cli::cli_abort(
+      "{.arg {arg}} must be finite whole integer(s), or {.code NULL}.",
+      class = "whep_polity_grid_year"
+    )
+  }
+  as.integer(x)
+}
+
 .check_active_polities <- function(active_polities, arg = "active_polities") {
   if (is.null(active_polities)) {
     return(NULL)
@@ -334,6 +375,7 @@
   year = NULL,
   containment = .containment_edges()
 ) {
+  yr <- .check_polity_grid_year(year, arg = "year", scalar = TRUE)
   active <- unique(polity_codes[!is.na(polity_codes)])
   if (length(active) < 2L) {
     return(invisible(NULL))
@@ -346,9 +388,10 @@
   if (is.null(edges) || !any(active %in% edges[["container_code"]])) {
     return(invisible(NULL))
   }
-  if (!is.null(year) && !is.null(edges[["start_year"]])) {
-    yr <- as.integer(year)
-    keep <- edges[["start_year"]] <= yr & yr < edges[["end_year"]]
+  if (!is.null(yr) && !is.null(edges[["start_year"]])) {
+    s <- edges[["start_year"]]
+    e <- edges[["end_year"]]
+    keep <- (is.na(s) | s <= yr) & (is.na(e) | yr < e)
     if (!any(keep)) {
       return(invisible(NULL))
     }
@@ -363,7 +406,7 @@
   }
   pairs <- paste0(clashes$container_code, " > ", clashes$member_code)
   shown <- utils::head(pairs, 10L)
-  when <- if (is.null(year)) "" else paste0(" in ", as.integer(year))
+  when <- if (is.null(yr)) "" else paste0(" in ", yr)
   cli::cli_abort(
     c(
       "Active polity set contains both a container and a contained
@@ -411,11 +454,32 @@
   tibble::tibble(container_code = out_c, member_code = out_m)
 }
 
+.reachable_containment_edges <- function(pols, edges) {
+  roots <- intersect(pols, edges[["container_code"]])
+  if (length(roots) == 0L) {
+    return(integer())
+  }
+  children <- split(edges[["member_code"]], edges[["container_code"]])
+  visited <- roots
+  frontier <- roots
+  while (length(frontier) > 0L) {
+    nxt <- unique(unlist(children[frontier], use.names = FALSE))
+    nxt <- setdiff(nxt, visited)
+    if (length(nxt) == 0L) {
+      break
+    }
+    visited <- c(visited, nxt)
+    frontier <- nxt
+  }
+  which(edges[["container_code"]] %in% visited)
+}
+
 .assert_support_containment <- function(
   support,
   year = NULL,
   containment = .containment_edges()
 ) {
+  year <- .check_polity_grid_year(year, arg = "year", scalar = TRUE)
   if (nrow(support) == 0L || !rlang::has_name(support, "polity_code")) {
     return(invisible(NULL))
   }
@@ -461,19 +525,48 @@
     sp_start <- spans[["start_year"]]
     sp_end <- spans[["end_year"]]
     sp_pol <- spans[["polity_code"]]
-    lo <- min(sp_start, na.rm = TRUE)
-    hi <- max(sp_end, na.rm = TRUE)
-    edge_starts <- if (!is.null(edges[["start_year"]])) {
-      edges[["start_year"]][
-        edges[["container_code"]] %in% pols | edges[["member_code"]] %in% pols
-      ]
+    fin_s <- sp_start[is.finite(sp_start)]
+    fin_e <- sp_end[is.finite(sp_end)]
+    has_open_s <- any(is.na(sp_start))
+    has_open_e <- any(is.na(sp_end))
+    lo <- if (has_open_s || length(fin_s) == 0L) -Inf else min(fin_s)
+    hi <- if (has_open_e || length(fin_e) == 0L) Inf else max(fin_e)
+    reach_idx <- .reachable_containment_edges(pols, edges)
+    edge_starts <- if (
+      !is.null(edges[["start_year"]]) && length(reach_idx) > 0L
+    ) {
+      edges[["start_year"]][reach_idx]
     } else {
       integer()
     }
-    yrs <- sort(unique(c(sp_start, edge_starts)))
-    yrs <- yrs[!is.na(yrs) & yrs >= lo & yrs < hi]
+    edge_ends <- if (!is.null(edges[["end_year"]]) && length(reach_idx) > 0L) {
+      edges[["end_year"]][reach_idx]
+    } else {
+      integer()
+    }
+    yrs <- sort(unique(c(fin_s, edge_starts[is.finite(edge_starts)])))
+    yrs <- yrs[yrs >= lo & yrs < hi]
+    if (has_open_s) {
+      all_fin <- c(
+        fin_s,
+        fin_e,
+        edge_starts[is.finite(edge_starts)],
+        edge_ends[is.finite(edge_ends)]
+      )
+      probe <- if (length(all_fin) > 0L) {
+        min_pt <- trunc(min(all_fin))
+        if (min_pt > -.Machine$integer.max) min_pt - 1L else min_pt
+      } else {
+        0L
+      }
+      if (probe >= lo && probe < hi) {
+        yrs <- sort(unique(c(probe, yrs)))
+      }
+    }
     for (yr in yrs) {
-      act <- sp_pol[sp_start <= yr & yr < sp_end]
+      keep_sp <- (is.na(sp_start) | sp_start <= yr) &
+        (is.na(sp_end) | yr < sp_end)
+      act <- sp_pol[keep_sp]
       .assert_no_containment_overlap(act, year = yr, containment = edges)
     }
     return(invisible(NULL))
@@ -491,18 +584,19 @@
   year = NULL,
   containment = .containment_edges()
 ) {
+  yrs <- .check_polity_grid_year(year, arg = "year", scalar = FALSE)
   active <- .check_active_polities(active_polities)
   if (is.null(active)) {
     return(support)
   }
-  if (!is.null(year)) {
+  if (!is.null(yrs)) {
     edges <- .clean_containment_edges(containment)
     if (
       !is.null(edges) &&
         length(active) >= 2L &&
         any(active %in% edges[["container_code"]])
     ) {
-      for (yr in sort(unique(as.integer(year)))) {
+      for (yr in sort(unique(yrs))) {
         .assert_no_containment_overlap(
           active,
           year = yr,
@@ -514,7 +608,7 @@
   if (rlang::has_name(support, "polity_code")) {
     support <- support[support[["polity_code"]] %in% active, , drop = FALSE]
   }
-  if (is.null(year)) {
+  if (is.null(yrs)) {
     .assert_support_containment(support, year = NULL, containment = containment)
   }
   support

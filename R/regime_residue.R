@@ -52,6 +52,15 @@
   residue_anchor <- rlang::arg_match(residue_anchor)
   .rr_check_model_labels()
   base <- .rr_model_rows(parts)
+  if (nrow(base) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        residue_factor = double(0L),
+        root_factor = double(0L)
+      ),
+      parts
+    ))
+  }
   mean <- .rr_model_at(
     base,
     "yield_mean",
@@ -64,10 +73,97 @@
     with_regime = TRUE,
     residue_anchor = residue_anchor
   )
-  tibble::tibble(
+  out <- tibble::tibble(
     residue_factor = .rr_ratio(part$residue_dm_t, mean$residue_dm_t),
     root_factor = .rr_ratio(part$root_dm_t, mean$root_dm_t)
   )
+  whep_carry_access(out, parts)
+}
+
+.rr_as_tibble <- function(df, arg) {
+  if (!is.data.frame(df)) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a data frame.",
+      class = "whep_regime_schema"
+    )
+  }
+  if (anyDuplicated(names(df)) > 0L) {
+    cli::cli_abort(
+      "{.arg {arg}} must not have duplicate column names.",
+      class = "whep_regime_schema"
+    )
+  }
+  out <- tibble::new_tibble(.subset(df, seq_along(df)), nrow = nrow(df))
+  whep_carry_access(out, df)
+}
+
+.rr_assert_yield_vec <- function(vals, col) {
+  ok <- is.numeric(vals) &&
+    is.null(dim(vals)) &&
+    !anyNA(vals) &&
+    all(is.finite(vals)) &&
+    all(vals >= 0)
+  if (!ok) {
+    cli::cli_abort(
+      "A regime part reached the residue model with an invalid {.field {col}}.",
+      class = "whep_regime_part_yield"
+    )
+  }
+  as.double(vals)
+}
+
+.rr_assert_item_vec <- function(vals) {
+  ok <- is.null(dim(vals)) &&
+    (is.character(vals) || is.numeric(vals) || is.factor(vals))
+  if (!ok) {
+    cli::cli_abort(
+      "{.field item_prod_code} must be a character or numeric vector.",
+      class = "whep_regime_schema"
+    )
+  }
+  chr <- as.character(vals)
+  if (anyNA(vals) || any(!nzchar(trimws(chr)))) {
+    cli::cli_abort(
+      "{.field item_prod_code} must not contain missing or blank values.",
+      class = "whep_regime_schema"
+    )
+  }
+  chr
+}
+
+.rr_assert_year_vec <- function(vals) {
+  ok <- is.numeric(vals) &&
+    is.null(dim(vals)) &&
+    !anyNA(vals) &&
+    all(is.finite(vals)) &&
+    all(vals == floor(vals)) &&
+    all(abs(vals) <= .Machine$integer.max)
+  if (!ok) {
+    cli::cli_abort(
+      "{.field year} must contain non-NA 32-bit integers.",
+      class = "whep_regime_schema"
+    )
+  }
+  as.integer(vals)
+}
+
+.rr_check_num_vec <- function(vals, arg) {
+  if (is.logical(vals) && is.null(dim(vals)) && all(is.na(vals))) {
+    return(as.double(vals))
+  }
+  if (!is.numeric(vals) || !is.null(dim(vals))) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a numeric vector.",
+      class = "whep_regime_schema"
+    )
+  }
+  if (any(is.infinite(vals) | is.nan(vals))) {
+    cli::cli_abort(
+      "{.arg {arg}} must not contain {.val Inf}, {.val -Inf}, or {.val NaN}.",
+      class = "whep_regime_schema"
+    )
+  }
+  as.double(vals)
 }
 
 # The model's covariates for each part: the item as the coefficient tables
@@ -75,25 +171,50 @@
 # (the crop-NPP chain attaches the same region, .sci_crop_regions()), and
 # the part's regime in the model's vocabulary.
 .rr_model_rows <- function(parts) {
-  # The model books a missing production as zero, which would hand a part
-  # the residue intercept of a zero yield: a part reaches here only with
-  # both yields known.
-  if (anyNA(parts$yield_mean) || anyNA(parts$yield_part)) {
+  tbl <- .rr_as_tibble(parts, "parts")
+  req <- c("item_prod_code", "year", "yield_mean", "yield_part", "water_regime")
+  missing <- setdiff(req, names(tbl))
+  if (length(missing) > 0L) {
     cli::cli_abort(
-      "A regime part reached the residue model without a yield.",
-      class = "whep_regime_part_yield"
+      "{cli::qty(length(missing))}{.arg parts} is missing required \\
+       column{?s}: {.field {missing}}.",
+      class = "whep_regime_schema"
     )
   }
-  .ensure_polity_key(parts) |>
-    dplyr::transmute(
-      item_prod_code = as.character(.data$item_prod_code),
-      polity_code = as.character(.data$polity_code),
-      year = as.integer(.data$year),
-      yield_mean = as.numeric(.data$yield_mean),
-      yield_part = as.numeric(.data$yield_part),
-      water_regime = .rr_model_regime(.data$water_regime)
-    ) |>
+  # The model books a missing production as zero, which would hand a part
+  # the residue intercept of a zero yield: a part reaches here only with
+  # both yields known, finite, and non-negative.
+  item_code <- .rr_assert_item_vec(tbl[["item_prod_code"]])
+  yield_mean <- .rr_assert_yield_vec(tbl[["yield_mean"]], "yield_mean")
+  yield_part <- .rr_assert_yield_vec(tbl[["yield_part"]], "yield_part")
+  year <- .rr_assert_year_vec(tbl[["year"]])
+  water_regime <- .rr_model_regime(tbl[["water_regime"]])
+  keyed <- .rr_as_tibble(.ensure_polity_key(tbl), "parts")
+  out <- tibble::tibble(
+    item_prod_code = item_code,
+    polity_code = as.character(keyed[["polity_code"]]),
+    year = year,
+    yield_mean = yield_mean,
+    yield_part = yield_part,
+    water_regime = water_regime
+  ) |>
     add_polity_region(cols = "region_hanpp", polity_col = "polity_code")
+  whep_carry_access(out, parts)
+}
+
+.rr_empty_model_at <- function(with_regime) {
+  cols <- list(
+    item_prod_code = character(0L),
+    year = integer(0L),
+    region_hanpp = character(0L)
+  )
+  if (with_regime) {
+    cols$water_regime <- character(0L)
+  }
+  cols$yield_t_ha <- double(0L)
+  cols$residue_dm_t <- double(0L)
+  cols$root_dm_t <- double(0L)
+  tibble::new_tibble(cols, nrow = 0L)
 }
 
 # Residue and root dry matter on one hectare at the yield in `yield_col`,
@@ -110,36 +231,106 @@
   residue_anchor = c("ensemble", "cbs_anchored")
 ) {
   residue_anchor <- rlang::arg_match(residue_anchor)
+  tbl <- .rr_as_tibble(base, "base")
+  if (!rlang::is_bool(with_regime)) {
+    cli::cli_abort(
+      "{.arg with_regime} must be {.code TRUE} or {.code FALSE}.",
+      class = "whep_regime_schema"
+    )
+  }
+  if (!rlang::is_string(yield_col) || !nzchar(yield_col)) {
+    cli::cli_abort(
+      "{.arg yield_col} must be a single column name.",
+      class = "whep_regime_schema"
+    )
+  }
   covariates <- c("item_prod_code", "year", "region_hanpp")
   if (with_regime) {
     covariates <- c(covariates, "water_regime")
   }
-  join_cols <- c(covariates, "yield_t_ha")
-  rows_dt <- data.table::as.data.table(base[, covariates, drop = FALSE])
-  rows_dt[, yield_t_ha := base[[yield_col]]]
+  missing <- setdiff(c(covariates, yield_col), names(tbl))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "{cli::qty(length(missing))}{.arg base} is missing required \\
+       column{?s}: {.field {missing}}.",
+      class = "whep_regime_schema"
+    )
+  }
+  item_vals <- .rr_assert_item_vec(tbl[["item_prod_code"]])
+  yield_vals <- .rr_assert_yield_vec(tbl[[yield_col]], yield_col)
+  year_vals <- .rr_assert_year_vec(tbl[["year"]])
+  if (nrow(tbl) == 0L) {
+    return(whep_carry_access(.rr_empty_model_at(with_regime), base))
+  }
+
+  rows_list <- list(
+    item_prod_code = item_vals,
+    year = year_vals,
+    region_hanpp = as.character(tbl[["region_hanpp"]])
+  )
+  if (with_regime) {
+    rows_list$water_regime <- as.character(tbl[["water_regime"]])
+  }
+  rows_list$yield_t_ha <- yield_vals
+  join_cols <- names(rows_list)
+
+  old_nr <- data.table::getNumericRounding()
+  if (!identical(old_nr, 0L)) {
+    data.table::setNumericRounding(0L)
+    on.exit(data.table::setNumericRounding(old_nr), add = TRUE)
+  }
+  rows_dt <- data.table::as.data.table(rows_list)
   distinct_dt <- unique(rows_dt)
-  distinct_dt[, `:=`(production_t = yield_t_ha, area_ha = 1)]
-  data.table::setDF(distinct_dt)
-  evaluated <- .sci_crop_npp(
-    tibble::as_tibble(distinct_dt),
-    residue_anchor = residue_anchor
+  data.table::set(
+    distinct_dt,
+    j = ".rr_key",
+    value = seq_len(nrow(distinct_dt))
   )
-  ev_dt <- data.table::as.data.table(
-    evaluated[, c(join_cols, "residue_dm_t", "root_dm_t"), drop = FALSE]
+  key_map <- distinct_dt[rows_dt, on = join_cols][[".rr_key"]]
+  data.table::set(
+    distinct_dt,
+    j = "production_t",
+    value = distinct_dt[["yield_t_ha"]]
   )
-  out <- ev_dt[rows_dt, on = join_cols]
-  data.table::setDF(out)
-  tibble::as_tibble(out)
+  data.table::set(distinct_dt, j = "area_ha", value = rep(1, nrow(distinct_dt)))
+  distinct_tbl <- tibble::new_tibble(
+    .subset(distinct_dt, seq_along(distinct_dt)),
+    nrow = nrow(distinct_dt)
+  )
+  evaluated <- .sci_crop_npp(distinct_tbl, residue_anchor = residue_anchor)
+  pos <- match(key_map, evaluated[[".rr_key"]])
+  out_cols <- c(
+    rows_list,
+    list(
+      residue_dm_t = as.double(evaluated[["residue_dm_t"]][pos]),
+      root_dm_t = as.double(evaluated[["root_dm_t"]][pos])
+    )
+  )
+  out <- tibble::new_tibble(out_cols, nrow = nrow(tbl))
+  whep_carry_access(out, base)
 }
 
 .rr_ratio <- function(part, mean) {
-  dplyr::if_else(mean > 0 & !is.na(mean), part / mean, 1)
+  part <- .rr_check_num_vec(part, "part")
+  mean <- .rr_check_num_vec(mean, "mean")
+  args <- vctrs::vec_recycle_common(part = part, mean = mean)
+  dplyr::if_else(!is.na(args$mean) & args$mean > 0, args$part / args$mean, 1)
 }
 
 # The split labels its parts "rainfed" and "irrigated"; the model's
 # irrigation table keys `water_regime` on "Rainfed" and "Irrigated". Mapped
 # explicitly, so any other label aborts rather than joining nothing.
 .rr_model_regime <- function(water_regime) {
+  if (is.factor(water_regime)) {
+    water_regime <- as.character(water_regime)
+  }
+  if (!is.character(water_regime) || !is.null(dim(water_regime))) {
+    cli::cli_abort(
+      "{.arg water_regime} must be a character vector of {.val rainfed} or \\
+       {.val irrigated}.",
+      class = "whep_regime_label"
+    )
+  }
   labels <- c(rainfed = "Rainfed", irrigated = "Irrigated")
   out <- unname(labels[water_regime])
   unknown <- unique(water_regime[is.na(out)])
@@ -160,8 +351,19 @@
 # calculate_crop_roots() then take a factor of 1, and the irrigated part
 # silently loses its irrigation terms.
 .rr_check_model_labels <- function() {
+  tbl <- whep::whep_coef_table("irrigation_adj")
+  if (!is.data.frame(tbl) || nrow(tbl) == 0L) {
+    cli::cli_abort(
+      c(
+        "{.code whep_coef_table(\"irrigation_adj\")} is empty and supplies no \\
+         {.field water_regime} labels.",
+        i = "Expected labels {.val Rainfed} and {.val Irrigated}."
+      ),
+      class = "whep_absent_label"
+    )
+  }
   check_labels_supplied(
-    whep::whep_coef_table("irrigation_adj"),
+    tbl,
     "water_regime",
     c("Rainfed", "Irrigated"),
     details = c(
@@ -178,18 +380,71 @@
 # yield Y, irrigated share s and bounded ratio R so that R = 1 returns the
 # mean yield exactly.
 .rr_part_yields <- function(yield_mean, irrigated_share, ratio) {
-  rainfed <- yield_mean / (1 + irrigated_share * (ratio - 1))
-  list(rainfed = rainfed, irrigated = ratio * rainfed)
+  y <- .rr_check_num_vec(yield_mean, "yield_mean")
+  s <- .rr_check_num_vec(irrigated_share, "irrigated_share")
+  r <- .rr_check_num_vec(ratio, "ratio")
+  args <- vctrs::vec_recycle_common(
+    yield_mean = y,
+    irrigated_share = s,
+    ratio = r
+  )
+  if (any(!is.na(args$yield_mean) & args$yield_mean < 0)) {
+    cli::cli_abort(
+      "{.arg yield_mean} must be non-negative.",
+      class = "whep_regime_part_yield"
+    )
+  }
+  if (
+    any(
+      !is.na(args$irrigated_share) &
+        (args$irrigated_share < 0 | args$irrigated_share > 1)
+    )
+  ) {
+    cli::cli_abort(
+      "{.arg irrigated_share} must lie in [0, 1].",
+      class = "whep_regime_part_yield"
+    )
+  }
+  if (any(!is.na(args$ratio) & args$ratio <= 0)) {
+    cli::cli_abort(
+      "{.arg ratio} must be strictly positive.",
+      class = "whep_regime_part_yield"
+    )
+  }
+  rainfed <- args$yield_mean / (1 + args$irrigated_share * (args$ratio - 1))
+  list(rainfed = rainfed, irrigated = args$ratio * rainfed)
 }
 
 # How a part's residue and root were set, in the vocabulary of
 # `method_residue_regime`: re-evaluated at the part's yield, with the
 # irrigation terms on an irrigated part, or the crop's own density.
 .rr_residue_stamp <- function(reevaluated, irrigated) {
-  dplyr::case_when(
-    !reevaluated ~ "crop_density",
-    irrigated ~ "part_yield_irrigation_terms",
-    .default = "part_yield"
+  if (
+    !is.logical(reevaluated) || !is.null(dim(reevaluated)) || anyNA(reevaluated)
+  ) {
+    cli::cli_abort(
+      "{.arg reevaluated} must be a non-NA logical vector.",
+      class = "whep_regime_schema"
+    )
+  }
+  if (!is.logical(irrigated) || !is.null(dim(irrigated)) || anyNA(irrigated)) {
+    cli::cli_abort(
+      "{.arg irrigated} must be a non-NA logical vector.",
+      class = "whep_regime_schema"
+    )
+  }
+  args <- vctrs::vec_recycle_common(
+    reevaluated = reevaluated,
+    irrigated = irrigated
+  )
+  dplyr::if_else(
+    !args$reevaluated,
+    "crop_density",
+    dplyr::if_else(
+      args$irrigated,
+      "part_yield_irrigation_terms",
+      "part_yield"
+    )
   )
 }
 

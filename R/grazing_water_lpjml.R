@@ -322,7 +322,8 @@ build_grazing_water_lpjml <- function(
   water_mm[green_pos] <- g_val
   stand_frac <- rep(sf, each = 2L)
 
-  bad <- !is.na(water_mm) & (!is.finite(water_mm) | water_mm < 0)
+  bad <- is.nan(water_mm) |
+    (!is.na(water_mm) & (!is.finite(water_mm) | water_mm < 0))
   if (any(bad)) {
     .gwlp_abort("Supplied ET depths must be finite and nonnegative.")
   }
@@ -630,7 +631,11 @@ build_grazing_water_lpjml <- function(
 
 .gwlp_spatial_basis <- function(data) {
   .gwlp_require(data, c("spatial_basis", "source_basis"))
-  expected <- ifelse(data$input == "stand_frac", "cell_fraction", "stand")
+  expected <- dplyr::if_else(
+    data$input == "stand_frac",
+    "cell_fraction",
+    "stand"
+  )
   if (
     anyNA(data$spatial_basis) ||
       any(data$spatial_basis != expected) ||

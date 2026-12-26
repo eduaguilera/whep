@@ -248,7 +248,7 @@ check_numeric_bounds <- function(data, rules) {
   .validate_bounds_columns(data, parsed_rules$column, call)
 
   if (nrow(parsed_rules) == 0L || nrow(data) == 0L) {
-    return(.bounds_diag_prototype())
+    return(whep_carry_access(.bounds_diag_prototype(), data, rules))
   }
 
   parts <- lapply(
@@ -257,7 +257,7 @@ check_numeric_bounds <- function(data, rules) {
     rules = parsed_rules,
     data = data
   )
-  .bounds_rbind_diags(parts)
+  whep_carry_access(.bounds_rbind_diags(parts), data, rules)
 }
 
 # --- Unit tables ---
@@ -803,7 +803,11 @@ check_numeric_bounds <- function(data, rules) {
 .check_one_bound_rule <- function(idx, rules, data) {
   rule <- as.list(vctrs::vec_slice(rules, idx))
   raw <- .subset2(data, rule$column)
-  values <- if (is.double(raw)) raw else as.double(raw)
+  values <- if (is.double(raw) && is.null(attributes(raw))) {
+    raw
+  } else {
+    as.double(raw)
+  }
 
   has_na <- anyNA(values)
   if (has_na) {
@@ -880,7 +884,7 @@ check_numeric_bounds <- function(data, rules) {
     return(parts[[1L]])
   }
   dt <- data.table::rbindlist(parts)
-  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  tibble::new_tibble(.subset(dt, seq_along(dt)), nrow = nrow(dt))
 }
 
 .bounds_inf_rows <- function(values, rule) {

@@ -69,8 +69,12 @@
 #'   )
 #' )
 classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
+  level_sym <- rlang::ensym(level_col)
+  .sjos_n_check_level_col(level_sym)
+  exc_tbl <- .sjos_n_as_tibble(exceedance, "exceedance")
+  nour_tbl <- .sjos_n_as_tibble(nourishment, "nourishment")
   .check_columns(
-    exceedance,
+    exc_tbl,
     c(
       "year",
       "item_cbs_code",
@@ -80,14 +84,15 @@ classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
     ),
     "exceedance"
   )
-  .check_columns(nourishment, c("year", "nourish"), "nourishment")
-  exc <- .nb_enter_polity(exceedance)
-  nour <- .nb_enter_polity(nourishment, legacy = FALSE)
-  exc$data |>
+  .check_columns(nour_tbl, c("year", "nourish"), "nourishment")
+  .sjos_n_check_mass(exc_tbl)
+  exc <- .nb_enter_polity(exc_tbl)
+  nour <- .nb_enter_polity(nour_tbl, legacy = FALSE)
+  out <- exc$data |>
     .sjos_n_boundary_side() |>
     .sjos_n_join_nourish(nour$data) |>
     dplyr::mutate(
-      {{ level_col }} := factor(
+      !!level_sym := factor(
         paste(.data$boundary_side, .data$nourish),
         levels = whep::sjos_levels$level
       )
@@ -101,24 +106,79 @@ classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
       "actual_n_t",
       "nourish",
       "boundary_side",
-      {{ level_col }}
+      !!level_sym
     ) |>
     .nb_exit_polity(exc)
+  whep_carry_access(out, exceedance, nourishment)
 }
 
 # ---- Private helpers -------------------------------------------------------
 
+.sjos_n_as_tibble <- function(x, arg) {
+  if (!is.data.frame(x)) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a data frame.",
+      class = "whep_sjos_class_input_error"
+    )
+  }
+  out <- if (data.table::is.data.table(x)) {
+    tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+  } else if (dplyr::is_grouped_df(x)) {
+    dplyr::ungroup(x)
+  } else {
+    x
+  }
+  whep_carry_access(out, x)
+}
+
+.sjos_n_check_level_col <- function(level_sym) {
+  reserved <- c(
+    "year",
+    "polity_code",
+    "area_code",
+    "item_cbs_code",
+    "exceedance_n_t",
+    "within_boundary_n_t",
+    "actual_n_t",
+    "nourish",
+    "boundary_side"
+  )
+  nm <- rlang::as_string(level_sym)
+  if (nm %in% reserved) {
+    cli::cli_abort(
+      "{.arg level_col} ({.field {nm}}) collides with a fixed output column.",
+      class = "whep_sjos_class_input_error"
+    )
+  }
+  invisible(level_sym)
+}
+
+.sjos_n_check_mass <- function(exceedance) {
+  mass_cols <- c("exceedance_n_t", "within_boundary_n_t", "actual_n_t")
+  for (col in mass_cols) {
+    v <- exceedance[[col]]
+    ok <- is.numeric(v) || (is.logical(v) && all(is.na(v)))
+    if (!ok) {
+      cli::cli_abort(
+        "{.field exceedance${col}} must be numeric.",
+        class = "whep_sjos_class_input_error"
+      )
+    }
+  }
+  invisible(exceedance)
+}
+
 # Boundary side per crop: "Exceedance" when the crop's exceedance mass is
 # positive and "Within_boundary" when a complete, known decomposition has no
-# exceedance. Missing boundary evidence remains missing; it is never converted
-# into a valid safe classification.
+# exceedance. Missing or non-finite boundary evidence remains missing; it is
+# never converted into a valid safe classification.
 .sjos_n_boundary_side <- function(exceedance) {
   dplyr::mutate(
     exceedance,
     boundary_side = dplyr::case_when(
-      is.na(.data$exceedance_n_t) |
-        is.na(.data$within_boundary_n_t) |
-        is.na(.data$actual_n_t) ~ NA_character_,
+      !is.finite(.data$exceedance_n_t) |
+        !is.finite(.data$within_boundary_n_t) |
+        !is.finite(.data$actual_n_t) ~ NA_character_,
       .data$exceedance_n_t > 0 ~ "Exceedance",
       .default = "Within_boundary"
     )
@@ -128,11 +188,28 @@ classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
 # Broadcast the country-year nourishment class to each crop, joining the single
 # nourish class per (year, polity_code) onto every crop row.
 .sjos_n_join_nourish <- function(x, nourishment) {
-  nourish <- dplyr::distinct(
-    nourishment,
-    .data$year,
-    .data$polity_code,
-    .data$nourish
+  nour_in <- if (dplyr::is_grouped_df(nourishment)) {
+    dplyr::ungroup(nourishment)
+  } else {
+    nourishment
+  }
+  nourish <- nour_in |>
+    dplyr::filter(!is.na(.data$year) & !is.na(.data$polity_code)) |>
+    dplyr::distinct(.data$year, .data$polity_code, .data$nourish)
+  if (dplyr::n_distinct(nourish$year, nourish$polity_code) < nrow(nourish)) {
+    cli::cli_abort(
+      "{.arg nourishment} must have a single {.field nourish} value per
+       {.field year} and {.field polity_code}.",
+      class = "whep_sjos_duplicate_nourishment"
+    )
+  }
+  x_clean <- dplyr::select(x, -dplyr::any_of("nourish"))
+  out <- dplyr::left_join(
+    x_clean,
+    nourish,
+    by = c("year", "polity_code"),
+    na_matches = "never",
+    relationship = "many-to-one"
   )
-  dplyr::left_join(x, nourish, by = c("year", "polity_code"))
+  whep_carry_access(out, x, nourishment)
 }

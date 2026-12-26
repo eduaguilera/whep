@@ -167,12 +167,20 @@ cell_differences <- function(a, b) {
   # "0.56000000000000005" against "0.56" as a difference. Those are exactly
   # the phantom differences #524's own caveat warns about, and left alone they
   # would sit in the baseline forever pretending to be real drift.
-  numeric_pair <- !is.na(a_num) & !is.na(b_num)
+  numeric_pair <- is.finite(a_num) & is.finite(b_num)
   same_number <- numeric_pair &
     abs(a_num - b_num) <= CELL_TOL * pmax(1, abs(a_num), abs(b_num))
-  same_text <- !numeric_pair & !is.na(a_chr) & !is.na(b_chr) & a_chr == b_chr
+  same_inf <- is.infinite(a_num) &
+    is.infinite(b_num) &
+    sign(a_num) == sign(b_num)
+  same_text <- !numeric_pair &
+    !is.infinite(a_num) &
+    !is.infinite(b_num) &
+    !is.na(a_chr) &
+    !is.na(b_chr) &
+    a_chr == b_chr
 
-  sum(!((is.na(a_chr) & is.na(b_chr)) | same_number | same_text))
+  sum(!((is.na(a_chr) & is.na(b_chr)) | same_number | same_inf | same_text))
 }
 
 # ---- Baseline --------------------------------------------------------------
@@ -298,24 +306,31 @@ check_one <- function(observed, expected) {
 # A changed row count invalidates the row-aligned comparison entirely, so it is
 # reported on its own rather than as a pile of column diffs.
 row_problem <- function(observed) {
-  if (
-    identical(as.integer(observed$upstream_rows), observed$expected_rows) &&
-      identical(as.integer(observed$packaged_rows), observed$expected_rows)
-  ) {
+  up <- as.integer(observed$upstream_rows)
+  pk <- as.integer(observed$packaged_rows)
+  ex <- as.integer(observed$expected_rows)
+  if (identical(up, ex) && identical(pk, ex)) {
     return(character())
   }
   sprintf(
     "ROW COUNT: upstream %d, packaged %d, expected %d -- the row-aligned
      comparison below is meaningless until this is resolved",
-    observed$upstream_rows,
-    observed$packaged_rows,
-    observed$expected_rows
+    up,
+    pk,
+    ex
   )
 }
 
 schema_problem <- function(observed, expected) {
-  gained <- setdiff(observed$only_upstream, unlist(expected$only_upstream))
-  lost <- setdiff(observed$only_packaged, unlist(expected$only_packaged))
+  exp_up <- as.character(unlist(expected$only_upstream))
+  exp_pk <- as.character(unlist(expected$only_packaged))
+  obs_up <- as.character(observed$only_upstream)
+  obs_pk <- as.character(observed$only_packaged)
+
+  gained <- setdiff(obs_up, exp_up)
+  vanished_up <- setdiff(exp_up, obs_up)
+  lost <- setdiff(obs_pk, exp_pk)
+  vanished_pk <- setdiff(exp_pk, obs_pk)
   out <- character()
   if (length(gained) > 0L) {
     out <- c(
@@ -323,10 +338,28 @@ schema_problem <- function(observed, expected) {
       sprintf("upstream-only columns: %s", paste(gained, collapse = ", "))
     )
   }
+  if (length(vanished_up) > 0L) {
+    out <- c(
+      out,
+      sprintf(
+        "upstream-only columns no longer absent: %s",
+        paste(vanished_up, collapse = ", ")
+      )
+    )
+  }
   if (length(lost) > 0L) {
     out <- c(
       out,
       sprintf("packaged-only columns: %s", paste(lost, collapse = ", "))
+    )
+  }
+  if (length(vanished_pk) > 0L) {
+    out <- c(
+      out,
+      sprintf(
+        "packaged-only columns vanished: %s",
+        paste(vanished_pk, collapse = ", ")
+      )
     )
   }
   out
@@ -348,7 +381,12 @@ column_problem <- function(observed, expected) {
     vapply(
       names(seen),
       function(nm) {
-        !identical(as.integer(recorded[[nm]]), as.integer(seen[[nm]]))
+        rec_val <- if (nm %in% names(recorded)) {
+          as.integer(recorded[[nm]])
+        } else {
+          NA_integer_
+        }
+        !identical(rec_val, as.integer(seen[[nm]]))
       },
       logical(1)
     )

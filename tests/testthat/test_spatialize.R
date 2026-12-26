@@ -4014,3 +4014,1146 @@ testthat::test_that("n_workers > 1 matches sequential multi-year output on Unix"
 
   testthat::expect_equal(par_out, seq_out, tolerance = 1e-12)
 })
+
+# Mechanical bugfix regression tests (audit #2183) -----------------------------
+
+testthat::test_that("M1: zero cell capacity conserves crop target and warns", {
+  ca <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 1000
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 500,
+    irrigated_ha = 0
+  )
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  mc <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    mc_rainfed = 0,
+    mc_irrigated = 1
+  )
+
+  res <- NULL
+  testthat::expect_warning(
+    res <- suppressMessages(whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(multicropping = mc)
+    )),
+    class = "whep_spatialize_capacity_breach"
+  )
+  testthat::expect_equal(sum(res$rainfed_ha), 1000, tolerance = 1e-9)
+
+  # Same zero-capacity cell paired with a second headroom cell under
+  # expand_after_threshold expands instead of wiping mass on iteration 1.
+  cl2 <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = c(500, 1200),
+    irrigated_ha = c(0, 0)
+  )
+  cg2 <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  mc2 <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    mc_rainfed = c(0, 1),
+    mc_irrigated = c(1, 1)
+  )
+  exp_res <- testthat::expect_no_warning(
+    suppressMessages(whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl2,
+      cg2,
+      config = list(
+        multicropping = mc2,
+        max_iterations = 10L,
+        expansion_threshold = 3L
+      ),
+      expansion_mode = "expand_after_threshold"
+    ))
+  )
+  testthat::expect_equal(sum(exp_res$rainfed_ha), 1000, tolerance = 1e-9)
+  testthat::expect_equal(
+    exp_res$rainfed_ha[exp_res$lon == 0.75],
+    1000,
+    tolerance = 1e-9
+  )
+
+  # Two crops in zero-capacity cell: crop 15 stuck preserves 1000 ha, while
+  # crop 44 with a second positive-capacity pattern cell shifts to cell 0.75.
+  ca_two <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha,
+    2000L, "ARM-1991-2025", 15L,             1000,
+    2000L, "ARM-1991-2025", 44L,             400
+  )
+  cp_two <- tibble::tribble(
+    ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25, 50.25, 15L,             1.0,
+    0.25, 50.25, 44L,             0.5,
+    0.75, 50.25, 44L,             0.5
+  )
+  res_two <- NULL
+  testthat::expect_warning(
+    res_two <- suppressMessages(whep::build_gridded_landuse(
+      ca_two,
+      cp_two,
+      cl2,
+      cg2,
+      config = list(multicropping = mc2)
+    )),
+    class = "whep_spatialize_capacity_breach"
+  )
+  by_crop <- dplyr::summarise(
+    res_two,
+    total = sum(rainfed_ha),
+    .by = "item_prod_code"
+  ) |>
+    dplyr::arrange(item_prod_code)
+  testthat::expect_equal(by_crop$total, c(1000, 400), tolerance = 1e-6)
+  testthat::expect_equal(
+    res_two$rainfed_ha[res_two$item_prod_code == 44L & res_two$lon == 0.75],
+    400,
+    tolerance = 1e-6
+  )
+})
+
+testthat::test_that("M3: .country_mean_yield excludes weights of NA yields", {
+  cy <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    yield_t_ha = c(4.0, NA_real_),
+    harvest_fraction = c(0.25, 0.75)
+  )
+  out <- whep:::.country_mean_yield(cy)
+  testthat::expect_equal(out$country_mean, 4.0, tolerance = 1e-12)
+
+  # When all positive-weight rows have NA yield, fall back to unweighted valid.
+  cy_fb <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    yield_t_ha = c(NA_real_, 6.0),
+    harvest_fraction = c(0.8, 0.0)
+  )
+  out_fb <- whep:::.country_mean_yield(cy_fb)
+  testthat::expect_equal(out_fb$country_mean, 6.0, tolerance = 1e-12)
+})
+
+testthat::test_that("M4: .warn_unallocated_crops catches partial drops", {
+  ca <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 1000,
+    irrigated_area_ha = 400
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 1000,
+    irrigated_ha = 1000
+  )
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  testthat::expect_warning(
+    suppressMessages(whep::build_gridded_landuse(ca, cp, cl, cg)),
+    "600 ha dropped"
+  )
+
+  # Legacy mode with missing irrigated_ha drops irrigated target and warns.
+  ca_leg <- tibble::tibble(
+    year = 2000L,
+    area_code = 1L,
+    item_prod_code = 15L,
+    harvested_area_ha = 1000,
+    irrigated_area_ha = 400
+  )
+  cl_leg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 1000
+  )
+  cg_leg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+  testthat::expect_warning(
+    suppressMessages(whep::build_gridded_landuse(ca_leg, cp, cl_leg, cg_leg)),
+    "400 ha dropped"
+  )
+})
+
+testthat::test_that("M5: empty country_areas and unmatched years keep schema", {
+  ca0 <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    harvested_area_ha = numeric()
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 500
+  )
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  cft <- tibble::tibble(item_prod_code = 15L, cft_name = "wheat")
+
+  nat_empty <- whep::build_gridded_landuse(ca0, cp, cl, cg)
+  testthat::expect_s3_class(nat_empty, "tbl_df")
+  testthat::expect_identical(nrow(nat_empty), 0L)
+  testthat::expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "lon",
+      "lat",
+      "item_prod_code",
+      "rainfed_ha",
+      "irrigated_ha",
+      "method_weight_rainfed",
+      "method_weight_irrigated"
+    ) %in%
+      names(nat_empty)
+  ))
+
+  nat_cft <- whep::build_gridded_landuse(
+    ca0,
+    cp,
+    cl,
+    cg,
+    config = list(cft_mapping = cft)
+  )
+  testthat::expect_s3_class(nat_cft, "tbl_df")
+  testthat::expect_identical(nrow(nat_cft), 0L)
+  testthat::expect_true(all(
+    c("year", "polity_code", "lon", "lat", "cft_name", "rainfed_ha") %in%
+      names(nat_cft)
+  ))
+
+  ca_leg0 <- tibble::tibble(
+    year = integer(),
+    area_code = integer(),
+    item_prod_code = integer(),
+    harvested_area_ha = numeric()
+  )
+  cg_leg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+  leg_empty <- whep::build_gridded_landuse(ca_leg0, cp, cl, cg_leg)
+  testthat::expect_s3_class(leg_empty, "tbl_df")
+  testthat::expect_identical(nrow(leg_empty), 0L)
+  testthat::expect_true(all(
+    c("year", "area_code", "lon", "lat", "item_prod_code", "rainfed_ha") %in%
+      names(leg_empty)
+  ))
+
+  leg_bkt <- whep::build_gridded_landuse(
+    ca_leg0,
+    cp,
+    cl,
+    cg_leg,
+    config = list(area_key = "polity_area", cft_mapping = cft)
+  )
+  testthat::expect_s3_class(leg_bkt, "tbl_df")
+  testthat::expect_identical(nrow(leg_bkt), 0L)
+  testthat::expect_true(all(
+    c("area_code", "grid_area_code", "cft_name") %in% names(leg_bkt)
+  ))
+
+  # Non-overlapping config$years matches the same empty-schema path.
+  ca1 <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 100
+  )
+  unmatched <- suppressWarnings(whep::build_gridded_landuse(
+    ca1,
+    cp,
+    cl,
+    cg,
+    config = list(years = 1999L, cft_mapping = cft)
+  ))
+  testthat::expect_identical(nrow(unmatched), 0L)
+  testthat::expect_true("cft_name" %in% names(unmatched))
+})
+
+testthat::test_that("M6: n_workers > 1 aborts on worker failure", {
+  testthat::skip_if(.Platform$OS.type == "windows")
+  ca <- tibble::tibble(
+    year = c(2000L, 2001L),
+    area_code = 1L,
+    item_prod_code = 15L,
+    harvested_area_ha = c(100, 200)
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = c(2000L, 2001L),
+    cropland_ha = 500
+  )
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    area_code = 1L,
+    cell_area_frac = 1,
+    year = 2000L
+  )
+  testthat::expect_error(
+    suppressWarnings(suppressMessages(whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(n_workers = 2L)
+    ))),
+    class = "whep_spatialize_worker_error"
+  )
+})
+
+testthat::test_that("M7: data.table inputs work across spatialize paths", {
+  ca_dt <- data.table::data.table(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 500,
+    irrigated_area_ha = 100
+  )
+  cp_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 600,
+    irrigated_ha = 200
+  )
+  cg_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  mc_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    mc_rainfed = 2,
+    mc_irrigated = 2
+  )
+
+  res <- suppressMessages(whep::build_gridded_landuse(
+    ca_dt,
+    cp_dt,
+    cl_dt,
+    cg_dt,
+    config = list(multicropping = mc_dt)
+  ))
+  testthat::expect_s3_class(res, "tbl_df")
+  testthat::expect_equal(res$rainfed_ha, 400, tolerance = 1e-12)
+  testthat::expect_equal(res$irrigated_ha, 100, tolerance = 1e-12)
+
+  rekey_dt <- data.table::data.table(
+    year = c(2000L, 2000L),
+    polity_code = c("206", "206"),
+    item_prod_code = c(15L, 15L),
+    harvested_area_ha = c(300, 200),
+    irrigated_area_ha = c(50, 25)
+  )
+  summed <- whep:::.sum_rekeyed_national(rekey_dt)
+  testthat::expect_s3_class(summed, "tbl_df")
+  testthat::expect_equal(summed$harvested_area_ha, 500, tolerance = 1e-12)
+  testthat::expect_equal(summed$irrigated_area_ha, 75, tolerance = 1e-12)
+  testthat::expect_true(data.table::is.data.table(rekey_dt))
+})
+
+testthat::test_that("M8: integer multicropping factors avoid truncation", {
+  ca <- tibble::tibble(
+    year = 2000L,
+    area_code = 1L,
+    level_polity_code = c("U1", "U2"),
+    item_prod_code = 15L,
+    harvested_area_ha = c(150, 100)
+  )
+  cp <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 0.5
+  )
+  cl <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = c(100, 1000)
+  )
+  cg <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    area_code = 1L,
+    level_polity_code = c("U1", "U2"),
+    level = 1L,
+    cell_area_frac = 1
+  )
+  mc_int <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    mc_rainfed = c(1L, 1L),
+    mc_irrigated = c(1L, 1L)
+  )
+  parts <- testthat::expect_no_warning(
+    suppressMessages(whep:::.gridded_landuse_parts(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(multicropping = mc_int, mc_factor = "unit")
+    ))
+  )
+  testthat::expect_identical(nrow(dplyr::filter(parts$breach, in_force)), 0L)
+})
+
+testthat::test_that("M9: helpers keep data.table immutable and clean", {
+  dt_dec <- data.table::data.table(polity_code = "1", rainfed_ha = 10)
+  out_dec <- whep:::.spatial_decode_legacy(dt_dec)
+  testthat::expect_true(data.table::is.data.table(dt_dec))
+  testthat::expect_s3_class(out_dec, "tbl_df")
+  testthat::expect_null(attr(out_dec, ".internal.selfref"))
+
+  alloc_dt <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    item_prod_code = 15L,
+    rainfed_ha = c(800, 200),
+    irrigated_ha = c(0, 0)
+  )
+  cap_dt <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    rf_capacity = c(600, 400),
+    ir_capacity = c(0, 0)
+  )
+  opts <- list(
+    alloc_cols = c("polity_code", "item_prod_code"),
+    max_iterations = 100L,
+    mc_factor = "unit",
+    native = TRUE
+  )
+  invisible(whep:::.redistribute_countries_dt(
+    alloc_dt,
+    cap_dt,
+    "ARM-1991-2025",
+    opts
+  ))
+  testthat::expect_null(data.table::indices(alloc_dt))
+  testthat::expect_null(data.table::indices(cap_dt))
+
+  work_dt <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    item_prod_code = 15L,
+    rainfed_ha = c(800, 200),
+    irrigated_ha = c(0, 0),
+    rf_capacity = c(600, 400),
+    ir_capacity = c(0, 0)
+  )
+  work_orig <- data.table::copy(work_dt)
+  invisible(whep:::.redistribute_country_dt(work_dt, opts))
+  testthat::expect_equal(work_dt$rainfed_ha, work_orig$rainfed_ha)
+
+  gcp_dt <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1,
+    cell_area_frac = 1,
+    cropland_ha = 500,
+    irrigated_ha = 0,
+    rainfed_ha = 500,
+    luh2_type = "c3ann"
+  )
+  gcp_names <- names(gcp_dt)
+  tc <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    luh2_type = "c3ann",
+    type_ha = 500,
+    type_irrig_ha = 0
+  )
+  invisible(whep:::.spatialize_type_cropland(
+    gcp_dt,
+    tc,
+    c("polity_code", "item_prod_code")
+  ))
+  testthat::expect_identical(names(gcp_dt), gcp_names)
+
+  cl <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = c(600, 400),
+    irrigated_ha = 0
+  )
+  cg <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  cap_res <- whep:::.apply_capacity_constraint(
+    tibble::as_tibble(alloc_dt),
+    cl,
+    cg,
+    NULL,
+    opts
+  )
+  testthat::expect_null(attr(cap_res$allocated, ".internal.selfref"))
+  testthat::expect_null(attr(cap_res$breach, ".internal.selfref"))
+
+  pat_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 0.5
+  )
+  xw_na <- tibble::tibble(
+    item_prod_code = 15L,
+    pattern_group = NA_character_
+  )
+  sp_early <- whep:::.share_pattern_groups(pat_dt, xw_na)
+  testthat::expect_s3_class(sp_early, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(sp_early))
+  testthat::expect_null(attr(sp_early, ".internal.selfref"))
+
+  cy_dt <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    yield_t_ha = 4.0,
+    harvest_fraction = 0.5
+  )
+  cy_out <- whep:::.country_mean_yield(cy_dt)
+  testthat::expect_s3_class(cy_out, "tbl_df")
+  testthat::expect_null(attr(cy_out, ".internal.selfref"))
+})
+
+testthat::test_that("M10: restricted provenance propagates on all inputs", {
+  mk_r <- function(df) {
+    whep::whep_carry_access(
+      df,
+      tibble::tibble(data_access = "restricted")
+    )
+  }
+  ca <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 500
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 600,
+    irrigated_ha = 0
+  )
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  tc <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    luh2_type = "c3ann",
+    type_ha = 600,
+    type_irrig_ha = 0
+  )
+  tm_r <- mk_r(tibble::tibble(item_prod_code = 15L, luh2_type = "c3ann"))
+  parts_tm <- suppressMessages(whep:::.gridded_landuse_parts(
+    ca,
+    cp,
+    cl,
+    cg,
+    config = list(type_cropland = tc, type_mapping = tm_r)
+  ))
+  testthat::expect_identical(
+    whep::whep_data_access(parts_tm$allocation),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(parts_tm$breach),
+    "restricted"
+  )
+
+  # Restricted polity_support in legacy mode propagates to allocation & breach.
+  ca_l <- tibble::tibble(
+    year = 2000L,
+    area_code = 1L,
+    item_prod_code = 15L,
+    harvested_area_ha = 500
+  )
+  cg_l <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+  ps_r <- mk_r(tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    start_year = 1991L,
+    end_year = 2025L
+  ))
+  parts_ps <- suppressMessages(whep:::.gridded_landuse_parts(
+    ca_l,
+    cp,
+    cl,
+    cg_l,
+    config = list(polity_support = ps_r)
+  ))
+  testthat::expect_identical(
+    whep::whep_data_access(parts_ps$allocation),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(parts_ps$breach),
+    "restricted"
+  )
+
+  # .share_pattern_groups() early return carries restricted xwalk provenance.
+  pat <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 0.5
+  )
+  xw_r <- mk_r(tibble::tibble(
+    item_prod_code = 15L,
+    pattern_group = NA_character_
+  ))
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.share_pattern_groups(pat, xw_r)),
+    "restricted"
+  )
+
+  # .apply_capacity_constraint() carries restricted cropland/grid/mc provenance.
+  alloc <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    item_prod_code = 15L,
+    rainfed_ha = c(800, 200),
+    irrigated_ha = 0
+  )
+  cl_cap <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = c(600, 400),
+    irrigated_ha = 0
+  )
+  cg_cap <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  opts <- list(
+    alloc_cols = c("polity_code", "item_prod_code"),
+    max_iterations = 100L,
+    mc_factor = "unit",
+    native = TRUE
+  )
+  cap_r <- whep:::.apply_capacity_constraint(
+    alloc,
+    mk_r(cl_cap),
+    cg_cap,
+    NULL,
+    opts
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(cap_r$allocated),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(cap_r$breach),
+    "restricted"
+  )
+})
+
+testthat::test_that("M11: .warn_unallocated_crops keeps NA codes", {
+  dat <- data.table::data.table(
+    polity_code = NA_character_,
+    item_prod_code = 15L,
+    harvested_area_ha = 9999,
+    allocated_rf = 0,
+    allocated_ir = 0
+  )
+  testthat::expect_warning(
+    whep:::.warn_unallocated_crops(
+      dat,
+      2000L,
+      c("polity_code", "item_prod_code"),
+      native = FALSE
+    ),
+    "1 area_code:"
+  )
+})
+
+testthat::test_that("M12: missing columns and bad config abort cleanly", {
+  ca <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 500
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 600
+  )
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+
+  # cft_mapping missing cft_name or item_prod_code
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(cft_mapping = tibble::tibble(item_prod_code = 15L))
+    ),
+    "cft_name"
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(cft_mapping = tibble::tibble(cft_name = "wheat"))
+    ),
+    "item_prod_code"
+  )
+
+  # multicropping missing mc_rainfed or mc_irrigated
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(multicropping = tibble::tibble(lon = 0.25, lat = 50.25))
+    ),
+    "mc_rainfed"
+  )
+
+  # Invalid max_iterations and n_workers (including NULL)
+  for (bad_it in list(NULL, -1L, NA_integer_, 1.5, "10", Inf)) {
+    testthat::expect_error(
+      whep::build_gridded_landuse(
+        ca,
+        cp,
+        cl,
+        cg,
+        config = list(max_iterations = bad_it)
+      ),
+      "max_iterations"
+    )
+  }
+  for (bad_w in list(NULL, 0L, -2L, NA_integer_, 1.5, "2", Inf)) {
+    testthat::expect_error(
+      whep::build_gridded_landuse(
+        ca,
+        cp,
+        cl,
+        cg,
+        config = list(n_workers = bad_w)
+      ),
+      "n_workers"
+    )
+  }
+
+  # config$years = NA and legacy country_areas$year = NA abort cleanly
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(years = NA_integer_)
+    ),
+    "years"
+  )
+  ca_leg_na <- tibble::tibble(
+    year = c(2000L, NA_integer_),
+    area_code = 1L,
+    item_prod_code = 15L,
+    harvested_area_ha = c(100, 200)
+  )
+  cg_leg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(ca_leg_na, cp, cl, cg_leg),
+    "year"
+  )
+})
+
+testthat::test_that("M13: duplicate keys in gridded inputs abort loudly", {
+  ca <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 500
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 600
+  )
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+
+  mc_dup <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = 50.25,
+    mc_rainfed = 1,
+    mc_irrigated = 1
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(multicropping = mc_dup)
+    ),
+    class = "whep_spatialize_duplicate_key"
+  )
+
+  cl_dup <- dplyr::bind_rows(cl, cl)
+  testthat::expect_error(
+    whep::build_gridded_landuse(ca, cp, cl_dup, cg),
+    class = "whep_spatialize_duplicate_key"
+  )
+
+  cp_dup <- dplyr::bind_rows(cp, cp)
+  testthat::expect_error(
+    whep::build_gridded_landuse(ca, cp_dup, cl, cg),
+    class = "whep_spatialize_duplicate_key"
+  )
+
+  tc_dup <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = 50.25,
+    year = 2000L,
+    luh2_type = "c3ann",
+    type_ha = c(300, 300),
+    type_irrig_ha = c(0, 0)
+  )
+  tm <- tibble::tibble(item_prod_code = 15L, luh2_type = "c3ann")
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(type_cropland = tc_dup, type_mapping = tm)
+    ),
+    class = "whep_spatialize_duplicate_key"
+  )
+})
+
+testthat::test_that("M14: irrigated > cropland and negative inputs abort", {
+  ca <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 1000
+  )
+  cp <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = c(0.6, 0.4)
+  )
+  cl_over <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = c(300, 600),
+    irrigated_ha = c(500, 100)
+  )
+  cg <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(ca, cp, cl_over, cg),
+    class = "whep_spatialize_invalid_cropland"
+  )
+
+  cl_neg <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = c(-10, 600),
+    irrigated_ha = c(0, 0)
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(ca, cp, cl_neg, cg),
+    class = "whep_spatialize_invalid_cropland"
+  )
+
+  cl_ok <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = c(500, 600),
+    irrigated_ha = c(0, 0)
+  )
+  mc_neg <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    mc_rainfed = c(-1, 1),
+    mc_irrigated = c(1, 1)
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl_ok,
+      cg,
+      config = list(multicropping = mc_neg)
+    ),
+    class = "whep_spatialize_invalid_mc"
+  )
+
+  tc_over <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    year = 2000L,
+    luh2_type = "c3ann",
+    type_ha = c(100, 500),
+    type_irrig_ha = c(200, 0)
+  )
+  tm <- tibble::tibble(item_prod_code = 15L, luh2_type = "c3ann")
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl_ok,
+      cg,
+      config = list(type_cropland = tc_over, type_mapping = tm)
+    ),
+    class = "whep_spatialize_invalid_cropland"
+  )
+})
+
+testthat::test_that("M15: .share_pattern_groups ignores NA members", {
+  pat <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = c(15L, 44L),
+    harvest_fraction = c(0.4, NA_real_)
+  )
+  xw <- tibble::tibble(
+    item_prod_code = c(15L, 44L),
+    pattern_group = "g1"
+  )
+  out <- whep:::.share_pattern_groups(pat, xw)
+  testthat::expect_equal(out$harvest_fraction, c(0.4, 0.4), tolerance = 1e-12)
+})
+
+testthat::test_that("M16: 0-row breach keeps full 9-column schema", {
+  ca <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 200
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 600
+  )
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  parts <- suppressMessages(whep:::.gridded_landuse_parts(ca, cp, cl, cg))
+  testthat::expect_identical(nrow(parts$breach), 0L)
+  testthat::expect_identical(
+    names(parts$breach),
+    c(
+      "year",
+      "polity_code",
+      "lon",
+      "lat",
+      "item_prod_code",
+      "rf_over",
+      "ir_over",
+      "mc_basis",
+      "in_force"
+    )
+  )
+})
+
+testthat::test_that("M17: .max_positive_diff is silent on all-NA", {
+  val <- testthat::expect_no_warning(
+    whep:::.max_positive_diff(c(-Inf, NA_real_), c(NA_real_))
+  )
+  testthat::expect_identical(val, 0)
+  val2 <- testthat::expect_no_warning(
+    whep:::.max_positive_diff(c(NA_real_, NA_real_), numeric(0))
+  )
+  testthat::expect_identical(val2, 0)
+})
+
+testthat::test_that("S1 mech: native irrigated_area_ha rejects <0/non-finite", {
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    harvest_fraction = 1
+  )
+  cl <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = 1000,
+    irrigated_ha = 500
+  )
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  for (bad_ir in c(-100, NA_real_, NaN, Inf, -Inf)) {
+    ca_bad <- tibble::tibble(
+      year = 2000L,
+      polity_code = "ARM-1991-2025",
+      item_prod_code = 15L,
+      harvested_area_ha = 1000,
+      irrigated_area_ha = bad_ir
+    )
+    testthat::expect_error(
+      whep::build_gridded_landuse(ca_bad, cp, cl, cg),
+      class = "whep_polity_key"
+    )
+  }
+})

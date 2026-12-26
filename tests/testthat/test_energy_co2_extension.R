@@ -1046,7 +1046,7 @@ testthat::test_that("build_energy_co2_extension handles empty meat rows and part
       data = list(primary_prod = partial)
     )
   )
-  testthat::expect_true(any(grepl("lack slaughtered-head counts", res_warned)))
+  testthat::expect_true(any(grepl("lacks slaughtered-head counts", res_warned)))
   bov <- res2$impact_u[res2$item_cbs_code == 961L] /
     res2$impact_u[res2$item_cbs_code == 946L]
   testthat::expect_equal(bov, 3, tolerance = 1e-12)
@@ -1404,4 +1404,210 @@ testthat::test_that("energy helper formatting, override schemas, and empty-gap b
     hierarchy
   )
   testthat::expect_equal(joined_d$dressing, global_bov)
+})
+
+# ---- Regression tests for verified mechanical bugs (W669) -----------------
+
+testthat::test_that("polities with NA iso3c or unknown code report under drop and price under global_mean", {
+  # Bug 1: 304 polities in whep::polity_regions carry iso3c = NA (e.g.
+  # ADC-1937-1967) and unknown polities also resolve to NA iso3. They must
+  # reach .energy_price_unclassified() and .report_unpriced_meat() instead of
+  # vanishing silently.
+  base <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes",            1000,
+    2000L, "USA-1959-2025", 961L,           "slaughtered_heads", 100
+  )
+  prod <- dplyr::bind_rows(
+    base,
+    tibble::tribble(
+      ~year, ~polity_code,        ~item_cbs_code, ~unit,               ~value,
+      2000L, "ADC-1937-1967",     2731L,          "tonnes",            5000,
+      2000L, "ADC-1937-1967",     961L,           "slaughtered_heads", 500,
+      2000L, "UNKNOWN-2000-2025", 2731L,          "tonnes",            2000,
+      2000L, "UNKNOWN-2000-2025", 961L,           "slaughtered_heads", 200
+    )
+  )
+
+  # Default drop keeps USA numeric output bit-identical and warns on unpriced.
+  usa_only <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = base))
+  )
+  warns_drop <- testthat::capture_warnings(
+    out_drop <- whep::build_energy_co2_extension(
+      data = list(primary_prod = prod)
+    )
+  )
+  unpriced_w <- warns_drop[grepl("has no row for", warns_drop)]
+  testthat::expect_length(unpriced_w, 1L)
+  testthat::expect_match(unpriced_w, "2 reporting areas", fixed = TRUE)
+  testthat::expect_identical(out_drop, usa_only)
+
+  # Opt-in global_mean prices both polities at world-mean intensity & dressing.
+  out_gm <- suppressMessages(
+    .muffle_gleam_gap_warn(
+      whep::build_energy_co2_extension(
+        data = list(primary_prod = prod),
+        unclassified = "global_mean"
+      )
+    )
+  )
+  testthat::expect_true("ADC-1937-1967" %in% out_gm$polity_code)
+  testthat::expect_true("UNKNOWN-2000-2025" %in% out_gm$polity_code)
+  gm_rows <- dplyr::filter(out_gm, .data$polity_code != "USA-1959-2025")
+  testthat::expect_true(all(
+    gm_rows$method_energy == "GLEAM_3.0_energy_meat_global_mean"
+  ))
+  testthat::expect_true(all(is.finite(gm_rows$impact_u) & gm_rows$impact_u > 0))
+  # Exact analytical global-mean check: 5000 t * 1000 / global_d * global_ef.
+  global_d <- mean(
+    whep:::.energy_dressing_by_group()$dressing[
+      whep:::.energy_dressing_by_group()$grp == "bovine"
+    ]
+  )
+  global_ef <- whep:::.energy_global_intensity()$ef_global[
+    whep:::.energy_global_intensity()$grp == "bovine"
+  ]
+  adc_imp <- sum(out_gm$impact_u[out_gm$polity_code == "ADC-1937-1967"])
+  testthat::expect_equal(
+    adc_imp,
+    5000 * 1000 / global_d * global_ef,
+    tolerance = 1e-10
+  )
+})
+
+testthat::test_that("negative or non-finite slaughtered_heads abort cleanly", {
+  # Bug 2: mixed +20 / -10 heads inflated CO2e to 200%, and Inf heads dropped
+  # 100% of group CO2e via Inf / Inf = NaN.
+  p_mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes",            1000,
+    2000L, "USA-1959-2025", 961L,           "slaughtered_heads", 20,
+    2000L, "USA-1959-2025", 946L,           "slaughtered_heads", -10
+  )
+  p_inf <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes",            1000,
+    2000L, "USA-1959-2025", 961L,           "slaughtered_heads", Inf,
+    2000L, "USA-1959-2025", 946L,           "slaughtered_heads", 100
+  )
+  p_ninf <- dplyr::mutate(
+    p_inf,
+    value = dplyr::if_else(is.infinite(.data$value), -Inf, .data$value)
+  )
+
+  for (bad in list(p_mixed, p_inf, p_ninf)) {
+    .muffle_gleam_gap_warn(
+      testthat::expect_error(
+        whep::build_energy_co2_extension(data = list(primary_prod = bad)),
+        class = "whep_energy_invalid_values"
+      )
+    )
+  }
+})
+
+testthat::test_that("non-positive dressing and non-finite carcass or impact_u abort cleanly", {
+  # Bug 3: dressing_percent == 0 passed .energy_check_coef_mean() -> Inf CO2e,
+  # and Inf carcass tonnes survived .energy_finalise_extension().
+  pct_zero <- tibble::tribble(
+    ~species, ~production_system, ~gleam_region, ~dressing_percent,
+    "Pigs",   "Industrial",       "WE",          0,
+    "Pigs",   "Industrial",       "NA",          71
+  )
+  pct_neg <- dplyr::mutate(
+    pct_zero,
+    dressing_percent = dplyr::if_else(.data$gleam_region == "WE", -5, 71)
+  )
+  testthat::expect_error(
+    whep:::.energy_dressing_by_group(pct_zero),
+    class = "whep_energy_missing_coef"
+  )
+  testthat::expect_error(
+    whep:::.energy_dressing_by_group(pct_neg),
+    class = "whep_energy_missing_coef"
+  )
+
+  p_inf <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes",            Inf,
+    2000L, "USA-1959-2025", 961L,           "slaughtered_heads", 100
+  )
+  .muffle_gleam_gap_warn(
+    testthat::expect_error(
+      whep::build_energy_co2_extension(data = list(primary_prod = p_inf)),
+      class = "whep_energy_invalid_values"
+    )
+  )
+
+  ext_inf <- tibble::tibble(
+    year = 2000L,
+    polity_code = "USA-1959-2025",
+    item_cbs_code = 961L,
+    ef_scope = "country",
+    impact_u = Inf
+  )
+  testthat::expect_error(
+    whep:::.energy_finalise_extension(ext_inf, "gleam"),
+    class = "whep_energy_invalid_values"
+  )
+})
+
+testthat::test_that("missing required columns in primary_prod abort cleanly", {
+  # Bug 4: omitting item_cbs_code returned 0 rows silently; omitting year or
+  # value crashed with raw object-not-found errors.
+  valid <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes", 100
+  )
+  for (col in c("item_cbs_code", "year", "value")) {
+    bad <- dplyr::select(valid, -dplyr::all_of(col))
+    .muffle_gleam_gap_warn(
+      testthat::expect_error(
+        whep::build_energy_co2_extension(data = list(primary_prod = bad)),
+        paste0("Missing columns.*", col)
+      )
+    )
+  }
+})
+
+testthat::test_that("dropped unpriced polities do not emit missing-head warnings and grammar pluralises", {
+  # Bug 5: unpriced rows with NA co2e_kg used to trigger a spurious
+  # "lack slaughtered-head counts" warning under unclassified = "drop", and
+  # singular n_miss == 1 printed "1 country-year meat group lack".
+  p_drop <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes",            1000,
+    2000L, "USA-1959-2025", 961L,           "slaughtered_heads", 100,
+    2000L, "ROW-1850-2025", 2731L,          "tonnes",            500,
+    2000L, "ADC-1937-1967", 2731L,          "tonnes",            250
+  )
+  w_drop <- testthat::capture_warnings(
+    whep::build_energy_co2_extension(data = list(primary_prod = p_drop))
+  )
+  testthat::expect_false(any(grepl("slaughtered-head", w_drop)))
+
+  p_one <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes", 1000
+  )
+  w_one <- testthat::capture_warnings(
+    whep::build_energy_co2_extension(data = list(primary_prod = p_one))
+  )
+  testthat::expect_true(any(grepl(
+    "1 country-year meat group lacks slaughtered-head counts\\.",
+    w_one
+  )))
+
+  p_two <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes", 1000,
+    2000L, "USA-1959-2025", 2732L,          "tonnes", 500
+  )
+  w_two <- testthat::capture_warnings(
+    whep::build_energy_co2_extension(data = list(primary_prod = p_two))
+  )
+  testthat::expect_true(any(grepl(
+    "2 country-year meat groups lack slaughtered-head counts\\.",
+    w_two
+  )))
 })

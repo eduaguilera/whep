@@ -2415,3 +2415,163 @@ testthat::test_that("food supply preserves data.table immutability and restricte
   )
   testthat::expect_identical(whep::whep_data_access(out_sup_r), "restricted")
 })
+
+testthat::test_that("NA item_cbs_code does not match Ethanol in items_full (FS-1)", {
+  out <- NULL
+  testthat::expect_warning(
+    out <- whep::build_food_supply(
+      data = list(
+        cbs_food = tibble::tibble(
+          year = 2010L,
+          polity_code = "ESP-1800-2025",
+          item_cbs_code = NA_integer_,
+          food_t = 1000
+        ),
+        population = tibble::tibble(
+          year = 2010L,
+          polity_code = "ESP-1800-2025",
+          population = 10000
+        )
+      )
+    ),
+    "Excluding 1 food item"
+  )
+  testthat::expect_identical(nrow(out), 0L)
+
+  nut_na <- tibble::tibble(
+    item_cbs_code = c(NA_integer_, 2511L),
+    protein_frac_kgfm = c(0.5, 0.1),
+    energy_mj_kgfm = c(26.8, 14)
+  )
+  attached <- whep:::.food_attach_lookup(
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = NA_integer_,
+      food_t = 100
+    ),
+    nut_na
+  )
+  testthat::expect_true(is.na(attached$protein_frac_kgfm))
+  testthat::expect_true(is.na(attached$energy_mj_kgfm))
+})
+
+testthat::test_that("build_food_supply rejects non-positive, non-finite, and duplicate population keys (FS-2)", {
+  cbs <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    food_t = 1000
+  )
+  for (bad_pop in c(0, -1000, NA_real_, Inf, -Inf)) {
+    testthat::expect_error(
+      whep::build_food_supply(
+        data = list(
+          cbs_food = cbs,
+          population = tibble::tibble(
+            year = 2010L,
+            polity_code = "ESP-1800-2025",
+            population = bad_pop
+          )
+        )
+      ),
+      class = "whep_food_invalid_population"
+    )
+  }
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = list(
+        cbs_food = cbs,
+        population = tibble::tibble(
+          year = c(2010L, 2010L),
+          polity_code = "ESP-1800-2025",
+          population = c(10000, 10000)
+        )
+      )
+    ),
+    class = "whep_food_invalid_population"
+  )
+})
+
+testthat::test_that("restricted provenance propagates from fbs_supply column and duplicate nutrition lookup (FS-3)", {
+  fbs_col <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    protein_g_cap_day = 90,
+    energy_kcal_cap_day = 3000,
+    population = 1e6,
+    data_access = "restricted"
+  )
+  out_fbs <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_supply = fbs_col)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_fbs), "restricted")
+
+  cbs <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    food_t = 1000
+  )
+  nut_dup <- whep::whep_carry_access(
+    tibble::tibble(
+      item_cbs_code = c(2511L, 2511L),
+      protein_frac_kgfm = c(0.1, 0.1),
+      energy_mj_kgfm = c(14, 14),
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  out_att <- whep:::.food_attach_lookup(cbs, nut_dup)
+  testthat::expect_identical(whep::whep_data_access(out_att), "restricted")
+})
+
+testthat::test_that(".fbs_supply_resolve drops non-finite and negative protein_g_cap_day (FS-4b)", {
+  raw_bad <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    203L,         2501L,        511L,            2000L, 40000,
+    203L,         2901L,        674L,            2000L, -10,
+    203L,         2501L,        511L,            2001L, 40000,
+    203L,         2901L,        674L,            2001L, Inf,
+    203L,         2501L,        511L,            2002L, 40000,
+    203L,         2901L,        674L,            2002L, 95
+  )
+  out <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_old = raw_bad, fbs_new = raw_bad)
+  )
+  testthat::expect_identical(out$year, 2002L)
+  testthat::expect_equal(out$protein_g_cap_day, 95)
+})
+
+testthat::test_that("faostat_fbs accepts a valid-schema 0-row vintage while rejecting missing elements on non-empty input (FS-5)", {
+  raw_ok <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    203L,         2501L,        511L,            2000L, 40000,
+    203L,         2901L,        674L,            2000L, 100
+  )
+  out_new0 <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_old = raw_ok, fbs_new = raw_ok[0L, ])
+  )
+  testthat::expect_identical(nrow(out_new0), 1L)
+  testthat::expect_equal(out_new0$protein_g_cap_day, 100)
+
+  out_old0 <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_old = raw_ok[0L, ], fbs_new = raw_ok)
+  )
+  testthat::expect_identical(nrow(out_old0), 1L)
+  testthat::expect_equal(out_old0$protein_g_cap_day, 100)
+
+  res_parent <- whep::whep_carry_access(
+    dplyr::mutate(raw_ok, data_access = "restricted")
+  )
+  raw_res0 <- whep::whep_carry_access(raw_ok[0L, ], res_parent)
+  out_res0 <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_old = raw_ok, fbs_new = raw_res0)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_res0), "restricted")
+})

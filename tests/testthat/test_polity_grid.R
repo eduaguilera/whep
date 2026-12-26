@@ -982,3 +982,270 @@ testthat::test_that("containment graph, temporal edges, and active-support filte
     no_pcol
   )
 })
+
+testthat::test_that("PG-1: .assert_no_containment_overlap handles NA bounds cleanly", {
+  c_na_start <- tibble::tibble(
+    member_code = "B",
+    container_code = "A",
+    start_year = NA_integer_,
+    end_year = 2000L
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("A", "B"),
+      year = 1950L,
+      containment = c_na_start
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      c("A", "B"),
+      year = 2000L,
+      containment = c_na_start
+    )
+  )
+
+  c_na_end <- tibble::tibble(
+    member_code = "B",
+    container_code = "A",
+    start_year = 1950L,
+    end_year = NA_integer_
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("A", "B"),
+      year = 1950L,
+      containment = c_na_end
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      c("A", "B"),
+      year = 1949L,
+      containment = c_na_end
+    )
+  )
+
+  c_na_both <- tibble::tibble(
+    member_code = "B",
+    container_code = "A",
+    start_year = NA_integer_,
+    end_year = NA_integer_
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("A", "B"),
+      year = 1950L,
+      containment = c_na_both
+    ),
+    class = "whep_error_containment_overlap"
+  )
+
+  c_mix <- tibble::tribble(
+    ~container_code, ~member_code, ~start_year, ~end_year,
+    "X",             "Y",          1900L,       2000L,
+    "A",             "B",          NA_integer_, 1940L
+  )
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      c("A", "B"),
+      year = 1950L,
+      containment = c_mix
+    )
+  )
+})
+
+testthat::test_that("PG-2: reference_year and year arguments validate finite whole int32", {
+  sup <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    10.25, 51.25, "DEU-1949-1990", 1949L,       1990L,     100,           60,
+    10.25, 51.25, "F78-1949-1990", 1949L,       1990L,     100,           40
+  )
+  edges <- tibble::tibble(
+    container_code = "P",
+    member_code = "C",
+    start_year = 1900L,
+    end_year = 2000L
+  )
+  bad_scalars <- list(
+    NA_integer_,
+    NA_real_,
+    c(1940L, 1945L),
+    integer(0L),
+    Inf,
+    -Inf,
+    NaN,
+    1940.5,
+    1e12,
+    "1940"
+  )
+
+  for (bad_yr in bad_scalars) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_level_country_grid(
+          support = sup,
+          reference_year = bad_yr,
+          active_polities = c("DEU-1949-1990", "F78-1949-1990")
+        ),
+        class = "whep_polity_grid_year"
+      )
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_level_country_grid(
+          support = sup,
+          reference_year = bad_yr
+        ),
+        class = "whep_polity_grid_year"
+      )
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.assert_no_containment_overlap(
+          c("P", "C"),
+          year = bad_yr,
+          containment = edges
+        ),
+        class = "whep_polity_grid_year"
+      )
+    )
+  }
+
+  bad_vecs <- list(
+    NA_integer_,
+    c(1950L, NA_integer_),
+    integer(0L),
+    Inf,
+    1950.5,
+    1e12
+  )
+  for (bad_v in bad_vecs) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.filter_active_support(
+          sup,
+          active_polities = c("P", "C"),
+          year = bad_v,
+          containment = edges
+        ),
+        class = "whep_polity_grid_year"
+      )
+    )
+  }
+})
+
+testthat::test_that("PG-3: .assert_support_containment catches 3+-hop delayed transitive edges", {
+  edges_3hop <- tibble::tribble(
+    ~container_code, ~member_code, ~start_year, ~end_year,
+    "A",             "B",          1900L,       2000L,
+    "B",             "C",          1950L,       2000L,
+    "C",             "D",          1900L,       2000L
+  )
+  sup_ad <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    0.25, 0.25, "A",          1900L,       2000L,     100,           50,
+    0.25, 0.25, "D",          1900L,       2000L,     100,           50
+  )
+  testthat::expect_error(
+    whep:::.assert_support_containment(
+      sup_ad,
+      year = NULL,
+      containment = edges_3hop
+    ),
+    class = "whep_error_containment_overlap"
+  )
+
+  # Non-overlapping intermediate edge outside support window still passes
+  edges_disj <- tibble::tribble(
+    ~container_code, ~member_code, ~start_year, ~end_year,
+    "A",             "B",          1900L,       2000L,
+    "B",             "C",          2000L,       2020L,
+    "C",             "D",          1900L,       2000L
+  )
+  testthat::expect_no_error(
+    whep:::.assert_support_containment(
+      sup_ad,
+      year = NULL,
+      containment = edges_disj
+    )
+  )
+})
+
+testthat::test_that("PG-4: .polity_grid_year_aware aborts on duplicate polity under reference_year", {
+  sup_dup <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    0.25, 0.25, "AAA",        1900L,       1980L,     100,           30,
+    0.25, 0.25, "AAA",        1950L,       2000L,     100,           30
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(support = sup_dup, reference_year = 1970L),
+    class = "whep_polity_grid_duplicate"
+  )
+
+  # Non-overlapping slice year and distinct polities with staggered epochs pass
+  ok_early <- whep::read_level_country_grid(
+    support = sup_dup,
+    reference_year = 1920L
+  )
+  testthat::expect_identical(nrow(ok_early), 1L)
+  testthat::expect_equal(ok_early$cell_area_frac, 1)
+
+  sup_distinct <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    0.25, 0.25, "AAA",        1900L,       1980L,     100,           30,
+    0.25, 0.25, "BBB",        1950L,       2000L,     100,           70
+  )
+  ok_dist <- whep::read_level_country_grid(
+    support = sup_distinct,
+    reference_year = 1970L
+  )
+  testthat::expect_identical(nrow(ok_dist), 2L)
+  testthat::expect_equal(ok_dist$cell_area_frac, c(0.3, 0.7))
+})
+
+testthat::test_that("PG-5: .assert_support_containment handles all-NA spans with zero warnings", {
+  sup_na <- tibble::tibble(
+    polity_code = c("A", "B"),
+    start_year = c(NA_integer_, NA_integer_),
+    end_year = c(NA_integer_, NA_integer_)
+  )
+  edges_rel <- tibble::tibble(
+    container_code = "A",
+    member_code = "B",
+    start_year = 1950L,
+    end_year = 2000L
+  )
+  edges_unrel <- tibble::tibble(
+    container_code = "A",
+    member_code = "Z",
+    start_year = 1950L,
+    end_year = 2000L
+  )
+  edges_open <- tibble::tibble(
+    container_code = "A",
+    member_code = "B",
+    start_year = NA_integer_,
+    end_year = NA_integer_
+  )
+
+  testthat::expect_no_warning(
+    testthat::expect_no_error(
+      whep:::.assert_support_containment(sup_na, containment = edges_unrel)
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.assert_support_containment(sup_na, containment = edges_rel),
+      class = "whep_error_containment_overlap"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.assert_support_containment(sup_na, containment = edges_open),
+      class = "whep_error_containment_overlap"
+    )
+  )
+})

@@ -157,3 +157,168 @@ testthat::test_that("no package file tests land_use against the literal cropland
     unlist()
   testthat::expect_identical(hits, character())
 })
+
+# ---- mechanical invariant & edge-case regressions ---------------------------
+
+testthat::test_that("zero-length inputs and recycling behave strictly", {
+  # Default irrigated = FALSE (length 1) with empty codes returns character(0).
+  testthat::expect_identical(
+    whep::soc_crop_group(integer(0), vocabulary = .voc()),
+    character(0)
+  )
+  # 0-row vocabulary with 0-length inputs returns character(0) (no ifelse bug).
+  testthat::expect_identical(
+    whep::soc_crop_group(
+      integer(0),
+      irrigated = logical(0),
+      vocabulary = .voc()[0L, ]
+    ),
+    character(0)
+  )
+  # Scalar code recycled over vector or empty irrigated.
+  testthat::expect_identical(
+    whep::soc_crop_group(260L, irrigated = c(FALSE, TRUE), vocabulary = .voc()),
+    c("cropland_rainfed_olives", "cropland_irrigated_olives")
+  )
+  testthat::expect_identical(
+    whep::soc_crop_group(260L, irrigated = logical(0), vocabulary = .voc()),
+    character(0)
+  )
+
+  # Incompatible lengths abort instead of silently recycling.
+  testthat::expect_error(
+    whep::soc_crop_group(
+      c(15L, 56L),
+      irrigated = c(TRUE, FALSE, TRUE),
+      vocabulary = .voc()
+    ),
+    "length|recycle"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(
+      c(15L, 56L),
+      irrigated = logical(0),
+      vocabulary = .voc()
+    ),
+    "length|recycle"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(
+      integer(0),
+      irrigated = c(TRUE, FALSE),
+      vocabulary = .voc()
+    ),
+    "length|recycle"
+  )
+})
+
+testthat::test_that("irrigated and item_prod_code reject invalid values", {
+  testthat::expect_error(
+    whep::soc_crop_group(15L, irrigated = NA, vocabulary = .voc()),
+    "irrigated"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(
+      c(15L, 56L),
+      irrigated = c(FALSE, NA),
+      vocabulary = .voc()
+    ),
+    "irrigated"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(15L, irrigated = "yes", vocabulary = .voc()),
+    "irrigated"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(integer(0), irrigated = NA, vocabulary = .voc()),
+    "irrigated"
+  )
+
+  # Fractional, non-finite, logical, and non-integer string codes abort cleanly.
+  testthat::expect_error(
+    whep::soc_crop_group(15.5, vocabulary = .voc()),
+    "item_prod_code"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(Inf, vocabulary = .voc()),
+    "item_prod_code"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(NaN, vocabulary = .voc()),
+    "item_prod_code"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group("abc", vocabulary = .voc()),
+    "item_prod_code"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(TRUE, vocabulary = .voc()),
+    "item_prod_code"
+  )
+
+  # Whole double and integer string codes still resolve cleanly.
+  testthat::expect_identical(
+    whep::soc_crop_group(c("15", "260"), vocabulary = .voc()),
+    c("cropland_rainfed_herbaceous", "cropland_rainfed_olives")
+  )
+  testthat::expect_identical(
+    whep::soc_crop_group(c(15, 260), vocabulary = .voc()),
+    c("cropland_rainfed_herbaceous", "cropland_rainfed_olives")
+  )
+})
+
+testthat::test_that("vocabulary validates class, woody slugs, and table types", {
+  testthat::expect_error(
+    whep::soc_crop_group(15L, vocabulary = list(item_prod_code = 15L)),
+    "vocabulary"
+  )
+
+  # Unrecognized Herb_Woody value must abort, never silently pool as herbaceous.
+  voc_bad <- tibble::tribble(
+    ~item_prod_code, ~Herb_Woody,  ~Name_biomass,
+    15L,             "Herbaceous", "Wheat",
+    260L,            "Woody",      NA_character_,
+    261L,            "Woody",      "---",
+    262L,            "woody",      "Olive"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(262L, vocabulary = voc_bad),
+    "Herb_Woody|262"
+  )
+  # Woody crop with missing or punctuation-only Name_biomass must abort.
+  testthat::expect_error(
+    whep::soc_crop_group(260L, vocabulary = voc_bad),
+    "Name_biomass|260"
+  )
+  testthat::expect_error(
+    whep::soc_crop_group(261L, vocabulary = voc_bad),
+    "Name_biomass|261"
+  )
+  # Unrequested bad rows in vocabulary do not break valid lookups.
+  testthat::expect_identical(
+    whep::soc_crop_group(15L, vocabulary = voc_bad),
+    "cropland_rainfed_herbaceous"
+  )
+
+  # grouped_df and data.table vocabularies work identically to plain tibbles.
+  voc_grp <- dplyr::group_by(
+    tibble::tribble(
+      ~item_prod_code, ~Herb_Woody,  ~Name_biomass,
+      15L,             "Herbaceous", "Wheat",
+      15L,             "Woody",      "Olive",
+      260L,            "Woody",      "Olives"
+    ),
+    Herb_Woody
+  )
+  testthat::expect_identical(
+    whep::soc_crop_group(c(15L, 260L), vocabulary = voc_grp),
+    c("cropland_rainfed_herbaceous", "cropland_rainfed_olives")
+  )
+  testthat::expect_identical(
+    whep::soc_crop_group(
+      c(15L, 260L),
+      vocabulary = data.table::as.data.table(.voc())
+    ),
+    c("cropland_rainfed_herbaceous", "cropland_rainfed_olives")
+  )
+})

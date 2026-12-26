@@ -56,10 +56,22 @@ soc_rate_modifier_rothc <- function(
   soil_cover,
   soil_depth_m = .soc_topsoil_depth_m()
 ) {
+  .check_soc_depth(soil_depth_m)
+  scalar_clay <- is.numeric(clay_pct) && length(clay_pct) == 1L
+  args <- .soc_recycle_inputs(
+    temp_c = temp_c,
+    water_minus_pet_mm = water_minus_pet_mm,
+    clay_pct = clay_pct,
+    soil_cover = soil_cover
+  )
+  temp_c <- args$temp_c
+  water_minus_pet_mm <- args$water_minus_pet_mm
+  clay_eff <- if (scalar_clay) clay_pct else args$clay_pct
+  soil_cover <- args$soil_cover
   # The RothC response is undefined at -18.27 C and only applies above that
   # lower bound. Evaluating the expression below the vertical asymptote wraps
   # it back to values near 47.91 instead of zero decomposition.
-  a <- ifelse(
+  a <- dplyr::if_else(
     temp_c <= -18.27,
     0,
     47.91 / (1 + exp(106.06 / (temp_c + 18.27)))
@@ -70,7 +82,7 @@ soc_rate_modifier_rothc <- function(
   # omits it and folds cover into the c factor below, so we match it.
   max_tsmd <- soil_depth_m *
     100 *
-    (-(20 + 1.3 * clay_pct - 0.01 * clay_pct^2)) /
+    (-(20 + 1.3 * clay_eff - 0.01 * clay_eff^2)) /
     23
   b <- .rothc_moisture_factor(water_minus_pet_mm, max_tsmd)
   cover_factor <- 0.6 + 0.4 * (1 - soil_cover)
@@ -106,11 +118,28 @@ soc_rate_modifier_rothc <- function(
 #'   porosity = 0.45
 #' )
 soc_rate_modifier_icbm <- function(temp_c, theta, t_field, t_wilt, porosity) {
+  args <- .soc_recycle_inputs(
+    temp_c = temp_c,
+    theta = theta,
+    t_field = t_field,
+    t_wilt = t_wilt,
+    porosity = porosity
+  )
+  temp_c <- args$temp_c
   # Flag: the (T - Tmin)^2 / (30 - Tmin)^2 normalization (=1 at 30 C) is taken
   # from the reclim implementation, not the printed Katterer (1998) equation;
   # the test asserts re_temp == 1 at temp_c == 30.
-  re_temp <- ifelse(temp_c < -3.78, 0, (temp_c - (-3.78))^2 / (30 - (-3.78))^2)
-  re_wat <- .icbm_moisture_factor(theta, t_field, t_wilt, porosity)
+  re_temp <- dplyr::if_else(
+    temp_c < -3.78,
+    0,
+    (temp_c - (-3.78))^2 / (30 - (-3.78))^2
+  )
+  re_wat <- .icbm_moisture_factor(
+    args$theta,
+    args$t_field,
+    args$t_wilt,
+    args$porosity
+  )
   mean(re_temp * re_wat / 0.1056855, na.rm = TRUE)
 }
 
@@ -138,8 +167,12 @@ soc_rate_modifier_icbm <- function(temp_c, theta, t_field, t_wilt, porosity) {
 #'   water_balance_mm = c(-100, 0, 200)
 #' )
 soc_rate_modifier_amg <- function(temp_c, water_balance_mm) {
-  f_t <- .amg_temperature_factor(temp_c)
-  f_h <- .amg_moisture_factor(water_balance_mm)
+  args <- .soc_recycle_inputs(
+    temp_c = temp_c,
+    water_balance_mm = water_balance_mm
+  )
+  f_t <- .amg_temperature_factor(args$temp_c)
+  f_h <- .amg_moisture_factor(args$water_balance_mm)
   mean(f_t * f_h, na.rm = TRUE)
 }
 
@@ -195,8 +228,13 @@ soc_rate_modifier_amg <- function(temp_c, water_balance_mm) {
 #'   pet_mm = c(50, 70, 90)
 #' )
 soc_rate_modifier_century <- function(temp_c, precip_mm, pet_mm) {
-  t_factor <- .century_temperature_factor(temp_c)
-  w_factor <- 1 / (1 + 30 * exp(-8.5 * (precip_mm / pet_mm)))
+  args <- .soc_recycle_inputs(
+    temp_c = temp_c,
+    precip_mm = precip_mm,
+    pet_mm = pet_mm
+  )
+  t_factor <- .century_temperature_factor(args$temp_c)
+  w_factor <- 1 / (1 + 30 * exp(-8.5 * (args$precip_mm / args$pet_mm)))
   mean(t_factor * w_factor, na.rm = TRUE)
 }
 
@@ -239,37 +277,134 @@ soc_rate_modifier_century <- function(temp_c, precip_mm, pet_mm) {
 #'   theta = c(0.3, 0.5, 0.6)
 #' )
 soc_rate_modifier_lpjml <- function(temp_soil_c, theta) {
-  g <- .lpjml_temperature_factor(temp_soil_c)
-  f <- .lpjml_moisture_factor(theta)
+  args <- .soc_recycle_inputs(
+    temp_soil_c = temp_soil_c,
+    theta = theta
+  )
+  g <- .lpjml_temperature_factor(args$temp_soil_c)
+  f <- .lpjml_moisture_factor(args$theta)
   mean(pmin(pmax(g * f, 0), 1), na.rm = TRUE)
 }
 
 # -- Private helpers ----------------------------------------------------------
 
+.soc_recycle_inputs <- function(...) {
+  args <- list(...)
+  bad <- !vapply(args, is.numeric, logical(1L))
+  if (any(bad)) {
+    cli::cli_abort(
+      "SOC climate inputs must be numeric: {.arg {names(args)[bad]}}.",
+      class = "whep_soc_climate_input"
+    )
+  }
+  tryCatch(
+    do.call(vctrs::vec_recycle_common, args),
+    error = function(err) {
+      cli::cli_abort(
+        "SOC climate inputs must have equal length or length 1.",
+        class = "whep_soc_climate_input",
+        parent = err
+      )
+    }
+  )
+}
+
+.check_soc_depth <- function(soil_depth_m) {
+  valid <- is.numeric(soil_depth_m) &&
+    length(soil_depth_m) == 1L &&
+    is.finite(soil_depth_m) &&
+    soil_depth_m > 0
+  if (!isTRUE(valid)) {
+    cli::cli_abort(
+      "{.arg soil_depth_m} must be a single finite positive number.",
+      class = "whep_soc_climate_input"
+    )
+  }
+}
+
+.check_max_tsmd <- function(max_tsmd) {
+  if (!is.numeric(max_tsmd)) {
+    cli::cli_abort(
+      "{.arg max_tsmd} must be numeric.",
+      class = "whep_soc_climate_input"
+    )
+  }
+  present <- max_tsmd[!is.na(max_tsmd)]
+  if (any(!is.finite(present) | present >= 0)) {
+    cli::cli_abort(
+      "{.arg max_tsmd} must be finite and strictly negative.",
+      class = "whep_soc_climate_input"
+    )
+  }
+}
+
 .rothc_moisture_factor <- function(water_minus_pet_mm, max_tsmd) {
-  tsmd <- .rothc_accumulate_tsmd(water_minus_pet_mm, max_tsmd)
-  threshold <- 0.444 * max_tsmd
-  b <- ifelse(
+  .check_max_tsmd(max_tsmd)
+  scalar_floor <- is.numeric(max_tsmd) && length(max_tsmd) == 1L
+  args <- .soc_recycle_inputs(
+    water_minus_pet_mm = water_minus_pet_mm,
+    max_tsmd = max_tsmd
+  )
+  wmp <- args$water_minus_pet_mm
+  floor_eff <- if (scalar_floor) max_tsmd else args$max_tsmd
+  if (length(wmp) == 0L) {
+    return(numeric(0L))
+  }
+  tsmd <- .rothc_accumulate_tsmd(wmp, floor_eff)
+  threshold <- 0.444 * floor_eff
+  b <- dplyr::if_else(
     tsmd > threshold,
     1,
-    0.2 + 0.8 * (max_tsmd - tsmd) / (max_tsmd - threshold)
+    0.2 + 0.8 * (floor_eff - tsmd) / (floor_eff - threshold)
   )
   pmax(b, 0.2)
 }
 
 .rothc_accumulate_tsmd <- function(water_minus_pet_mm, max_tsmd) {
+  scalar_floor <- is.numeric(max_tsmd) && length(max_tsmd) == 1L
+  args <- .soc_recycle_inputs(
+    water_minus_pet_mm = water_minus_pet_mm,
+    max_tsmd = max_tsmd
+  )
+  wmp <- args$water_minus_pet_mm
+  if (length(wmp) == 0L) {
+    return(numeric(0L))
+  }
   # Running monthly topsoil moisture deficit (mm, <= 0): start at min(P-PET, 0)
   # then carry the previous month's deficit forward, floored at max_tsmd (the
   # most negative attainable deficit).
-  init <- min(water_minus_pet_mm[1], 0)
-  purrr::accumulate(
-    water_minus_pet_mm[-1],
-    \(prev, balance) max(min(prev + balance, 0), max_tsmd),
-    .init = max(init, max_tsmd)
+  if (scalar_floor) {
+    init <- min(wmp[[1L]], 0)
+    return(purrr::accumulate(
+      wmp[-1L],
+      \(prev, balance) max(min(prev + balance, 0), max_tsmd),
+      .init = max(init, max_tsmd)
+    ))
+  }
+  floors <- args$max_tsmd
+  init <- max(min(wmp[[1L]], 0), floors[[1L]])
+  purrr::accumulate2(
+    wmp[-1L],
+    floors[-1L],
+    \(prev, balance, floor_i) max(min(prev + balance, 0), floor_i),
+    .init = init
   )
 }
 
 .icbm_moisture_factor <- function(theta, t_field, t_wilt, porosity) {
+  args <- .soc_recycle_inputs(
+    theta = theta,
+    t_field = t_field,
+    t_wilt = t_wilt,
+    porosity = porosity
+  )
+  theta <- args$theta
+  t_field <- args$t_field
+  t_wilt <- args$t_wilt
+  porosity <- args$porosity
+  if (length(theta) == 0L) {
+    return(numeric(0L))
+  }
   rs <- 0.5
   topt <- 0.2 + 1.26 * t_field^2.03
   tth <- 0.0965 * log(t_wilt) + 0.3
@@ -292,7 +427,7 @@ soc_rate_modifier_lpjml <- function(temp_soil_c, theta) {
   c_t <- 0.120
   t_ref <- 15
   b_t <- (a_t - 1) * exp(c_t * t_ref)
-  ifelse(temp_c < 0, 0, a_t / (1 + b_t * exp(-c_t * temp_c)))
+  dplyr::if_else(temp_c < 0, 0, a_t / (1 + b_t * exp(-c_t * temp_c)))
 }
 
 .amg_moisture_factor <- function(water_balance_mm) {
@@ -313,7 +448,8 @@ soc_rate_modifier_lpjml <- function(temp_soil_c, theta) {
   # temperatures above 45 C raise a negative ratio to a fractional power and
   # produce NaN.
   ratio <- pmax((t_max - temp_c) / (t_max - t_opt), 0)
-  ratio^0.2 * exp((0.2 / 2.63) * (1 - ratio^2.63))
+  out <- ratio^0.2 * exp((0.2 / 2.63) * (1 - ratio^2.63))
+  dplyr::if_else(is.infinite(temp_c) & temp_c < 0, 0, out)
 }
 
 # LPJmL's modified Arrhenius temperature response (Schaphoff et al. 2018 Eq. 45,
@@ -322,7 +458,7 @@ soc_rate_modifier_lpjml <- function(temp_soil_c, theta) {
 # zero, both as the source does; the expression itself is unbounded above and
 # reaches 4.26 at 30 degrees.
 .lpjml_temperature_factor <- function(temp_soil_c) {
-  ifelse(
+  dplyr::if_else(
     temp_soil_c < -15,
     0,
     exp(308.56 * (1 / 56.02 - 1 / (pmin(temp_soil_c, 40) + 46.02)))

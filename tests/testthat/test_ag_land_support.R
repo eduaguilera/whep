@@ -1643,3 +1643,169 @@ testthat::test_that("check_crop_area_coverage handles data.table, negative area_
     class = "whep_missing_polity_key"
   )
 })
+
+# ---- Mechanical bug regressions (W672 bugs 7-12) ---------------------------
+
+testthat::test_that("check_crop_area_coverage preserves restricted provenance when nrow(crop_n) == 0", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  sup <- tibble::tibble(
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    land_use = "cropland",
+    area_ha = 500
+  )
+  n_grass <- mark_res(tibble::tibble(
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 3000L,
+    year = 2010L,
+    n_input_t = 100
+  ))
+  res_grass <- testthat::expect_no_warning(
+    whep::check_crop_area_coverage(n_grass, sup)
+  )
+  testthat::expect_equal(nrow(res_grass), 0L)
+  testthat::expect_identical(whep::whep_data_access(res_grass), "restricted")
+
+  # Restricted provenance also propagates from ag_land_support on empty n_inputs.
+  n_empty <- tibble::tibble(
+    polity_code = character(),
+    item_cbs_code = integer(),
+    year = integer(),
+    n_input_t = double()
+  )
+  res_sup <- testthat::expect_no_warning(
+    whep::check_crop_area_coverage(n_empty, mark_res(sup))
+  )
+  testthat::expect_equal(nrow(res_sup), 0L)
+  testthat::expect_identical(whep::whep_data_access(res_sup), "restricted")
+})
+
+testthat::test_that("build_ag_land_support preserves restricted provenance on 0-row type_cropland and grassland_ha", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  base <- .alsf_data()
+
+  gh0 <- mark_res(tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    year = 2010L,
+    area_ha = 500
+  ))[0L, , drop = FALSE]
+  d_gh0 <- base
+  d_gh0$grassland_ha <- gh0
+  out_gh0 <- whep::build_ag_land_support(data = d_gh0)
+  testthat::expect_identical(whep::whep_data_access(out_gh0), "restricted")
+
+  tc0 <- mark_res(base$type_cropland)[0L, , drop = FALSE]
+  d_tc0 <- base
+  d_tc0$type_cropland <- tc0
+  out_tc0 <- whep::build_ag_land_support(
+    years = 2010L,
+    grassland = "none",
+    data = d_tc0
+  )
+  testthat::expect_equal(nrow(out_tc0), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_tc0), "restricted")
+
+  # Non-empty restricted type_cropland filtered to 0 rows by years keeps access.
+  d_tc_miss <- base
+  d_tc_miss$type_cropland <- mark_res(base$type_cropland)
+  out_tc_miss <- whep::build_ag_land_support(
+    years = 1995L,
+    grassland = "none",
+    data = d_tc_miss
+  )
+  testthat::expect_equal(nrow(out_tc_miss), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_tc_miss), "restricted")
+})
+
+testthat::test_that("explicitly requested years preserve grassland when cropland is empty", {
+  base <- .alsf_data()
+  d_empty_crop <- base
+  d_empty_crop$type_cropland <- base$type_cropland[0L, , drop = FALSE]
+  out_gp <- whep::build_ag_land_support(years = 2010L, data = d_empty_crop)
+  testthat::expect_gt(nrow(out_gp), 0L)
+  testthat::expect_setequal(out_gp$land_use, "grassland")
+  testthat::expect_setequal(out_gp$year, 2010L)
+  testthat::expect_equal(sum(out_gp$area_ha), 2000, tolerance = 1e-12)
+
+  out_luh2 <- whep::build_ag_land_support(
+    years = 2010L,
+    grassland = "luh2",
+    data = d_empty_crop
+  )
+  testthat::expect_gt(nrow(out_luh2), 0L)
+  testthat::expect_setequal(out_luh2$land_use, "grassland")
+  testthat::expect_equal(
+    sum(out_luh2$area_ha),
+    0.03 * whep:::.cell_area_ha_lat(50.25),
+    tolerance = 1e-8
+  )
+})
+
+testthat::test_that("grassland year-gap warning fires when a year has only zero, negative, or NA grassland rows", {
+  base <- .alsf_data()
+  base$type_cropland <- dplyr::bind_rows(
+    base$type_cropland,
+    tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      year = 2011L,
+      luh2_type = "c3ann",
+      type_ha = 500
+    )
+  )
+  for (bad_val in list(0, -10, NA_real_)) {
+    d <- base
+    d$grassland_ha <- tibble::tribble(
+      ~lon, ~lat,  ~polity_code,    ~year, ~area_ha,
+      0.25, 50.25, "AUS-1901-2025", 2010L, 500,
+      0.25, 50.25, "AUS-1901-2025", 2011L, bad_val
+    )
+    testthat::expect_warning(
+      out <- whep::build_ag_land_support(data = d),
+      "2011"
+    )
+    grass_yrs <- unique(out$year[out$land_use == "grassland"])
+    testthat::expect_identical(grass_yrs, 2010L)
+  }
+})
+
+testthat::test_that(".als_type_cropland filters negative and non-finite type_ha before cell summation", {
+  for (bad_val in c(-100, Inf, -Inf)) {
+    d <- .alsf_data()
+    d$type_cropland$type_ha[2L] <- bad_val
+    out <- whep::build_ag_land_support(grassland = "none", data = d)
+    cell_one <- dplyr::filter(
+      out,
+      .data$lon == 0.25,
+      .data$land_use == "cropland"
+    )
+    testthat::expect_equal(sum(cell_one$area_ha), 600, tolerance = 1e-12)
+    testthat::expect_equal(sum(out$area_ha), 1100, tolerance = 1e-12)
+  }
+})
+
+testthat::test_that(".als_read_gridded_pasture aborts on NA, non-finite, or negative pasture or rangeland", {
+  cases <- list(
+    list(col = "rangeland_ha", val = NA_real_),
+    list(col = "pasture_ha", val = NA_real_),
+    list(col = "pasture_ha", val = -10),
+    list(col = "rangeland_ha", val = Inf)
+  )
+  for (cs in cases) {
+    d <- .alsf_data()
+    d$gridded_pasture[[cs$col]][1L] <- cs$val
+    testthat::expect_error(
+      whep::build_ag_land_support(data = d),
+      class = "whep_error_ag_land_input"
+    )
+  }
+})

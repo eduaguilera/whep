@@ -362,16 +362,18 @@ NULL
   if (!rlang::has_name(data, "region") && .has_gleam_region_key(data)) {
     data <- .add_ipcc_region(data)
   }
-  if (nex_source == "as_shipped") {
-    data$n_excretion <- .lookup_nex_as_shipped(data)
-    return(.stamp_assumption(data, "method_manure_n2o", "nex_as_shipped", TRUE))
-  }
-
   region <- if (rlang::has_name(data, "region")) {
     as.character(data$region)
   } else {
     rep(NA_character_, nrow(data))
   }
+  if (nex_source == "as_shipped") {
+    selected <- .lookup_nex_as_shipped(data)
+    .check_nex_supplied(data, selected, region, data$manure_category)
+    data$n_excretion <- selected
+    return(.stamp_assumption(data, "method_manure_n2o", "nex_as_shipped", TRUE))
+  }
+
   nex <- .nex_tier1_table(nex_source)
   cat_tier1 <- .nex_category_ipcc_2019(data$species, data$species_gen)
   nex_edition <- .lve_map_pair(region, cat_tier1, function(r, c) {
@@ -384,6 +386,9 @@ NULL
   }
   .check_nex_supplied(data, selected, region, cat_tier1)
   data$n_excretion <- selected
+  if (nrow(data) == 0L && !rlang::has_name(data, "method_manure_n2o")) {
+    data$method_manure_n2o <- character(0L)
+  }
   data |>
     .stamp_assumption(
       "method_manure_n2o",
@@ -542,20 +547,23 @@ NULL
        Run {.fun estimate_energy_demand} first."
     )
   }
+  .check_lve_cols(data, "de_percent", ".calc_manure_ch4_tier2")
   opt <- .manure_options(options)
 
   data <- data |>
     .resolve_species_gen(opt$camelid_mapping) |>
-    dplyr::mutate(
-      subcategory = dplyr::coalesce(
-        subcategory,
-        .get_subcategory(species)
-      ),
-      method_manure_ch4 = "IPCC_2019_Tier2"
-    ) |>
+    .resolve_subcategory() |>
+    dplyr::mutate(method_manure_ch4 = "IPCC_2019_Tier2") |>
     .stamp_camelid_borrow("method_manure_ch4", opt$camelid_mapping) |>
     .resolve_manure_region(opt$mms_region, opt$mms_shares)
 
+  skip_na <- .lve_leave_na_mask(data, opt)
+  .lve_apply_skip_na(data, skip_na, .manure_ch4_tier2_body, options)
+}
+
+#' Tier 2 manure CH4 calculation body for rows with active manure shares.
+#' @noRd
+.manure_ch4_tier2_body <- function(data, options) {
   data <- .calc_volatile_solids(data)
   data <- .join_bo(data)
   data <- .calc_weighted_mcf(data, options)
@@ -589,15 +597,17 @@ NULL
   opt <- .manure_options(options)
   data <- data |>
     .resolve_species_gen(opt$camelid_mapping) |>
-    dplyr::mutate(
-      subcategory = dplyr::coalesce(
-        subcategory,
-        .get_subcategory(species)
-      ),
-      method_manure_n2o = "IPCC_2019_Tier2"
-    ) |>
+    .resolve_subcategory() |>
+    dplyr::mutate(method_manure_n2o = "IPCC_2019_Tier2") |>
     .stamp_camelid_borrow("method_manure_n2o", opt$camelid_mapping)
 
+  skip_na <- .lve_leave_na_mask(data, opt)
+  .lve_apply_skip_na(data, skip_na, .manure_n2o_tier2_body, options)
+}
+
+#' Tier 2 manure N2O calculation body for rows with active manure shares.
+#' @noRd
+.manure_n2o_tier2_body <- function(data, options) {
   data <- .calc_n_excretion(data)
   data <- .calc_direct_n2o(data, options)
   data <- .calc_indirect_n2o(data, options)
@@ -609,11 +619,83 @@ NULL
     )
 }
 
+#' Fill `subcategory` when absent or partially missing.
+#' @noRd
+.resolve_subcategory <- function(data) {
+  if (!rlang::has_name(data, "subcategory")) {
+    return(dplyr::mutate(data, subcategory = .get_subcategory(species)))
+  }
+  dplyr::mutate(
+    data,
+    subcategory = dplyr::coalesce(
+      as.character(subcategory),
+      .get_subcategory(species)
+    )
+  )
+}
+
+#' Abort cleanly when required columns are missing from a livestock table.
+#' @noRd
+.check_lve_cols <- function(data, cols, fn_name) {
+  miss <- cols[!rlang::has_name(data, cols)]
+  if (length(miss) > 0L) {
+    cli::cli_abort(
+      "{.fun {fn_name}} requires column{?s} {.var {miss}}.",
+      class = "whep_missing_column"
+    )
+  }
+  invisible(NULL)
+}
+
+#' Identify `tier2_uncovered = "leave_na"` rows absent from MMS tables.
+#' @noRd
+.lve_leave_na_mask <- function(data, opt) {
+  if (!identical(opt$tier2_uncovered, "leave_na") || nrow(data) == 0L) {
+    return(rep(FALSE, nrow(data)))
+  }
+  known_mms <- unique(c(
+    .mms_global_shares(opt$mms_shares)$species,
+    .assumed_species_neighbours()$species_gen
+  ))
+  !.has_tier2_method(data$species, opt$camelid_mapping) &
+    is.na(data$gross_energy) &
+    !(data$species_gen %in% known_mms)
+}
+
+#' Run a Tier 2 manure leg on active rows and leave skipped rows typed `NA`.
+#' @noRd
+.lve_apply_skip_na <- function(data, skip, fn, options) {
+  if (!any(skip)) {
+    return(fn(data, options))
+  }
+  keep_idx <- which(!skip)
+  skip_idx <- which(skip)
+  kept <- fn(vctrs::vec_slice(data, keep_idx), options)
+  skipped <- vctrs::vec_slice(data, skip_idx)
+  extra <- setdiff(names(kept), names(skipped))
+  if (length(extra) > 0L) {
+    skipped[extra] <- lapply(
+      kept[extra],
+      vctrs::vec_init,
+      n = length(skip_idx)
+    )
+  }
+  skipped <- skipped[names(kept)]
+  ord <- order(c(keep_idx, skip_idx))
+  out <- vctrs::vec_slice(dplyr::bind_rows(kept, skipped), ord)
+  whep_carry_access(out, data, kept)
+}
+
 # Private helpers ----
 
 #' Join Tier 1 manure CH4 emission factors.
 #' @noRd
 .join_manure_ch4_ef_tier1 <- function(data) {
+  .check_lve_cols(
+    data,
+    c("species", "species_gen"),
+    ".join_manure_ch4_ef_tier1"
+  )
   n <- nrow(data)
   all_categories <- unique(c(
     # nolint: object_usage_linter.
@@ -659,7 +741,7 @@ NULL
   data$manure_ef_kgch4 <- ef_u[km$idx]
 
   if (use_regional && n > 1L) {
-    is_cattle <- data$species_gen == "Cattle"
+    is_cattle <- !is.na(data$species_gen) & data$species_gen == "Cattle"
     keep_c <- which(is_cattle)
     keep_o <- which(!is_cattle)
     ord <- c(keep_c, keep_o)
@@ -733,6 +815,11 @@ NULL
 #' Calculate Volatile Solids (VS) - IPCC Eq 10.24.
 #' @noRd
 .calc_volatile_solids <- function(data) {
+  .check_lve_cols(
+    data,
+    c("species_gen", "gross_energy", "de_percent"),
+    ".calc_volatile_solids"
+  )
   ue_factor <- livestock_constants$default_ue_fraction
   ge_content <- livestock_constants$vs_energy_content_mj_kg
 
@@ -936,6 +1023,18 @@ NULL
 .stamp_assumption <- function(data, col, tag, where) {
   n <- nrow(data)
   if (n == 0L) {
+    has_tag <- length(tag) > 0L && !(length(tag) == 1L && is.na(tag))
+    if (
+      length(where) == 1L &&
+        isTRUE(where) &&
+        has_tag &&
+        !rlang::has_name(data, col)
+    ) {
+      data[[col]] <- character(0L)
+    }
+    return(data)
+  }
+  if (length(tag) == 0L) {
     return(data)
   }
   if (length(where) == 1L) {
@@ -953,14 +1052,18 @@ NULL
     }
     all_where <- all(where)
   }
-  if (!rlang::has_name(data, col)) {
-    data[[col]] <- rep(NA_character_, n)
-  }
-  current <- data[[col]]
   if (length(tag) == 1L) {
+    if (is.na(tag)) {
+      return(data)
+    }
+    tag_chr <- as.character(tag)
+    if (!rlang::has_name(data, col)) {
+      data[[col]] <- rep(NA_character_, n)
+    }
+    current <- as.character(data[[col]])
     sub <- if (all_where) current else current[where]
     u <- unique(sub)
-    u_stamped <- ifelse(is.na(u), tag, paste0(u, "; ", tag))
+    u_stamped <- dplyr::if_else(is.na(u), tag_chr, paste0(u, "; ", tag_chr))
     if (all_where) {
       data[[col]] <- u_stamped[match(current, u)]
     } else {
@@ -971,12 +1074,33 @@ NULL
     if (length(tag) != n) {
       tag <- rep_len(tag, n)
     }
+    tag_chr <- as.character(tag)
     if (all_where) {
-      data[[col]] <- ifelse(is.na(current), tag, paste0(current, "; ", tag))
+      where <- rep(TRUE, n)
+    }
+    where <- where & !is.na(tag_chr)
+    if (!any(where)) {
+      return(data)
+    }
+    all_where <- all(where)
+    if (!rlang::has_name(data, col)) {
+      data[[col]] <- rep(NA_character_, n)
+    }
+    current <- as.character(data[[col]])
+    if (all_where) {
+      data[[col]] <- dplyr::if_else(
+        is.na(current),
+        tag_chr,
+        paste0(current, "; ", tag_chr)
+      )
     } else {
       sub_c <- current[where]
-      sub_t <- tag[where]
-      current[where] <- ifelse(is.na(sub_c), sub_t, paste0(sub_c, "; ", sub_t))
+      sub_t <- tag_chr[where]
+      current[where] <- dplyr::if_else(
+        is.na(sub_c),
+        sub_t,
+        paste0(sub_c, "; ", sub_t)
+      )
       data[[col]] <- current
     }
   }
@@ -986,14 +1110,29 @@ NULL
 #' Deduplicate key columns and return unique rows plus row-to-key indices.
 #' @noRd
 .lve_key_index <- function(data, cols) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort(
+      "{.arg data} must be a data frame, not {.obj_type_friendly {data}}.",
+      class = "whep_invalid_data"
+    )
+  }
+  .check_lve_cols(data, cols, ".lve_key_index")
   n <- nrow(data)
+  key_cols <- unclass(data)[cols]
+  bad_len <- vapply(key_cols, vctrs::vec_size, integer(1L)) != n
+  if (any(bad_len)) {
+    cli::cli_abort(
+      "Key column{?s} {.val {cols[bad_len]}} must have length {n}.",
+      class = "whep_invalid_key_length"
+    )
+  }
   if (n == 0L) {
     return(list(
-      keys = tibble::as_tibble(as.list(data)[cols]),
+      keys = tibble::new_tibble(key_cols, nrow = 0L),
       idx = integer()
     ))
   }
-  key_df <- tibble::new_tibble(unclass(data)[cols], nrow = n)
+  key_df <- tibble::new_tibble(key_cols, nrow = n)
   grp <- vctrs::vec_group_id(key_df)
   n_groups <- attr(grp, "n")
   first_pos <- match(seq_len(n_groups), grp)
@@ -1006,12 +1145,26 @@ NULL
 #' Evaluate a two-vector classifier on unique `(x, y)` pairs only.
 #' @noRd
 .lve_map_pair <- function(x, y, fn) {
-  n <- length(x)
-  if (n == 0L) {
+  if (is.null(x) || is.null(y)) {
+    cli::cli_abort(
+      "{.arg x} and {.arg y} must be non-NULL vectors of equal length.",
+      class = "whep_invalid_pair_length"
+    )
+  }
+  nx <- vctrs::vec_size(x)
+  ny <- vctrs::vec_size(y)
+  if (nx != ny) {
+    cli::cli_abort(
+      "{.arg x} (length {nx}) and {.arg y} (length {ny}) must have equal \\
+       length.",
+      class = "whep_invalid_pair_length"
+    )
+  }
+  if (nx == 0L) {
     return(fn(x, y))
   }
   km <- .lve_key_index(
-    tibble::new_tibble(list(x = x, y = y), nrow = n),
+    tibble::new_tibble(list(x = x, y = y), nrow = nx),
     c("x", "y")
   )
   fn(km$keys$x, km$keys$y)[km$idx]
@@ -1022,7 +1175,9 @@ NULL
 .lve_dt_to_tibble <- function(dt) {
   lst <- as.list(dt)
   attr(lst, ".internal.selfref") <- NULL
-  tibble::new_tibble(lst, nrow = nrow(dt))
+  out <- tibble::new_tibble(lst, nrow = nrow(dt))
+  attr(out, ".internal.selfref") <- NULL
+  whep_carry_access(out, dt)
 }
 
 #' The manure-management split assumed for a species with no shipped one.
@@ -1141,6 +1296,8 @@ NULL
 #' @noRd
 .calc_weighted_mcf <- function(data, options = list()) {
   opt <- .manure_options(options)
+  .check_lve_cols(data, "species_gen", ".calc_weighted_mcf")
+  data <- .resolve_manure_region(data, opt$mms_region, opt$mms_shares)
   data <- .apply_climate_zone(data, opt)
   data <- .stamp_assumption(
     data,
@@ -1286,8 +1443,8 @@ NULL
 .calc_n_excretion <- function(data) {
   ge_content <- livestock_constants$vs_energy_content_mj_kg
 
-  # Get CP% from feed_characteristics (not hardcoded)
-  if (!rlang::has_name(data, "cp_percent")) {
+  # Get CP% from feed_characteristics where missing (not hardcoded)
+  if (!rlang::has_name(data, "cp_percent") || anyNA(data$cp_percent)) {
     data <- .join_diet_cp(data)
   }
 
@@ -1307,12 +1464,19 @@ NULL
 #' @noRd
 .join_diet_cp <- function(data) {
   if (!rlang::has_name(data, "diet_quality")) {
-    data$cp_percent <- rep(NA_real_, nrow(data))
+    if (!rlang::has_name(data, "cp_percent")) {
+      data$cp_percent <- rep(NA_real_, nrow(data))
+    }
     return(data)
   }
-  data$cp_percent <- feed_characteristics$cp_percent[
+  diet_cp <- feed_characteristics$cp_percent[
     match(data$diet_quality, feed_characteristics$diet_quality)
   ]
+  if (rlang::has_name(data, "cp_percent")) {
+    data$cp_percent <- dplyr::coalesce(as.numeric(data$cp_percent), diet_cp)
+  } else {
+    data$cp_percent <- diet_cp
+  }
   data
 }
 
@@ -1611,6 +1775,7 @@ NULL
 #' stay reproducible; `frac_gasms` 0.20 is assumed, unverified.
 #' @noRd
 .indirect_n2o_fractions <- function(data, opt) {
+  .check_lve_cols(data, c("species", "species_gen"), ".indirect_n2o_fractions")
   reg_col <- .mms_region_col(opt$mms_region)
   region_vec <- if (is.null(reg_col)) {
     NULL
@@ -1924,6 +2089,22 @@ NULL
     nex_missing = "error",
     camelid_mapping = "legacy_camels"
   )
+  if (!is.list(options) || is.data.frame(options)) {
+    cli::cli_abort(
+      "Manure {.arg options} must be a named list, not \\
+       {.obj_type_friendly {options}}.",
+      class = "whep_manure_options"
+    )
+  }
+  if (length(options) > 0L) {
+    nms <- names(options)
+    if (is.null(nms) || anyNA(nms) || any(!nzchar(nms))) {
+      cli::cli_abort(
+        "Every entry in manure {.arg options} must be named.",
+        class = "whep_manure_options"
+      )
+    }
+  }
   unknown <- setdiff(names(options), names(defaults))
   if (length(unknown) > 0) {
     cli::cli_abort(
@@ -2292,6 +2473,9 @@ NULL
            resolve it upstream and pass it in {.field climate_zone}."
     ))
   }
+  if (!is.character(data$climate_zone)) {
+    data$climate_zone <- as.character(data$climate_zone)
+  }
   data$climate_zone[gap] <- zone
   .stamp_assumption(
     data,
@@ -2336,6 +2520,16 @@ NULL
              use."
       ),
       class = "whep_missing_ef3"
+    )
+  }
+  if (identical(coef_col, "fraction")) {
+    cli::cli_abort(
+      c(
+        "No MMS fraction for system{?s} {.val {bad$mms_type}}.",
+        i = "Every row in {.var regional_mms_distribution} needs a \\
+             non-missing {.field fraction}."
+      ),
+      class = "whep_missing_mms_fraction"
     )
   }
   pairs <- paste(bad$mms_type, bad$climate_zone, sep = " / ")

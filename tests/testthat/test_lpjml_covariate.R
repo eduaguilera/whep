@@ -587,3 +587,224 @@ testthat::test_that("covariate aborts cleanly on invalid args, missing inputs, a
     "at least two longitude and latitude"
   )
 })
+
+testthat::test_that("NA surface coords never leak to out-of-bounds points", {
+  testthat::skip_if_not_installed("sf")
+  surf <- tibble::tribble(
+    ~lon,     ~lat,    ~year, ~cropland_ha,
+    0.25,     50.25,   2000L,          100,
+    0.75,     50.25,   2000L,          200,
+    0.25,     50.75,   2000L,           50,
+    0.75,     50.75,   2000L,           50,
+    NA_real_, 50.25,   2000L,          999,
+    0.25,     NA_real_, 2000L,         888
+  )
+  cov <- whep:::.lpjml_surface_covariate(surf, "cropland_ha")
+  pts <- sf::st_as_sf(
+    tibble::tibble(lon = c(0.25, 9, 0.25), lat = c(50.25, 50.25, 89)),
+    coords = c("lon", "lat"),
+    crs = 4326
+  )
+  vals <- cov(pts, 2000L)
+  testthat::expect_gt(vals[[1L]], 0)
+  testthat::expect_identical(vals[[2L]], 0)
+  testthat::expect_identical(vals[[3L]], 0)
+})
+
+testthat::test_that("0-row centroids_sf returns numeric(0)", {
+  testthat::skip_if_not_installed("sf")
+  surf <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~cropland_ha,
+    0.25, 50.25, 2000L,          100,
+    0.75, 50.25, 2000L,          200,
+    0.25, 50.75, 2000L,           50,
+    0.75, 50.75, 2000L,           50
+  )
+  cov <- whep:::.lpjml_surface_covariate(surf, "cropland_ha")
+  pts <- .lpjml_covariate_points()
+
+  testthat::expect_identical(cov(pts[0L, ], 2000L), numeric(0L))
+})
+
+testthat::test_that("invalid scalar year in covariate eval aborts", {
+  testthat::skip_if_not_installed("sf")
+  surf <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~cropland_ha,
+    0.25, 50.25, 2000L,          100,
+    0.75, 50.25, 2000L,          200,
+    0.25, 50.75, 2000L,           50,
+    0.75, 50.75, 2000L,           50
+  )
+  cov <- whep:::.lpjml_surface_covariate(surf, "cropland_ha")
+  pts <- .lpjml_covariate_points()
+
+  for (bad_yr in list(
+    NA_integer_,
+    NA_real_,
+    Inf,
+    integer(0L),
+    c(2000L, 2001L)
+  )) {
+    testthat::expect_error(
+      cov(pts, bad_yr),
+      class = "whep_lpjml_covariate_year"
+    )
+  }
+})
+
+testthat::test_that("grid_index handles Inf and extreme coords cleanly", {
+  idx <- testthat::expect_no_warning(
+    whep:::.lpjml_grid_index(
+      c(0.25, 1e20, Inf, -Inf, NA_real_),
+      0.25,
+      0.75,
+      0.5
+    )
+  )
+  testthat::expect_identical(
+    idx,
+    c(0L, NA_integer_, NA_integer_, NA_integer_, NA_integer_)
+  )
+})
+
+testthat::test_that("cft_mapping NA item_prod_code row does not break lookup", {
+  testthat::skip_if_not_installed("sf")
+  tmp <- withr::local_tempdir()
+  .write_lpjml_covariate_inputs(tmp)
+  pts <- .lpjml_covariate_points()
+
+  cft_clean <- tibble::tibble(
+    item_prod_code = 15L,
+    item_prod_name = "Wheat",
+    luh2_type = "c3ann"
+  )
+  cft_na <- tibble::tribble(
+    ~item_prod_code, ~item_prod_name, ~luh2_type,
+    15L,             "Wheat",         "c3ann",
+    NA_integer_,     "Unmapped",      "c3ann"
+  )
+  cov_ref <- whep::make_lpjml_covariate(
+    input_dir = tmp,
+    years = 2000L,
+    weighting = "crop_pattern",
+    item_prod_code = 15L,
+    cft_mapping = cft_clean
+  )
+  cov_na <- whep::make_lpjml_covariate(
+    input_dir = tmp,
+    years = 2000L,
+    weighting = "crop_pattern",
+    item_prod_code = 15L,
+    cft_mapping = cft_na
+  )
+  testthat::expect_identical(cov_na(pts, 2000L), cov_ref(pts, 2000L))
+})
+
+testthat::test_that("duplicate (lon, lat) in crop_patterns aborts cleanly", {
+  testthat::skip_if_not_installed("sf")
+  tmp_dup <- withr::local_tempdir()
+  .write_lpjml_covariate_inputs(tmp_dup)
+  dup_pat <- tibble::tribble(
+    ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25, 50.25,             15L,              0.20,
+    0.25, 50.25,             15L,              0.30,
+    0.75, 50.25,             15L,              0.75,
+    0.25, 50.75,             15L,              0.10,
+    0.75, 50.75,             15L,              0.10
+  )
+  nanoparquet::write_parquet(
+    dup_pat,
+    file.path(tmp_dup, "crop_patterns.parquet")
+  )
+  cft_clean <- tibble::tibble(
+    item_prod_code = 15L,
+    item_prod_name = "Wheat",
+    luh2_type = "c3ann"
+  )
+  testthat::expect_error(
+    whep::make_lpjml_covariate(
+      input_dir = tmp_dup,
+      years = 2000L,
+      weighting = "crop_pattern",
+      item_prod_code = 15L,
+      cft_mapping = cft_clean
+    ),
+    class = "whep_lpjml_covariate_dups"
+  )
+})
+
+testthat::test_that("Inf or NaN surface values abort cleanly", {
+  testthat::skip_if_not_installed("sf")
+  for (bad_v in c(Inf, -Inf, NaN)) {
+    surf_bad <- tibble::tribble(
+      ~lon, ~lat,  ~year, ~cropland_ha,
+      0.25, 50.25, 2000L,        bad_v,
+      0.75, 50.25, 2000L,          200,
+      0.25, 50.75, 2000L,           50,
+      0.75, 50.75, 2000L,           50
+    )
+    testthat::expect_error(
+      whep:::.lpjml_surface_covariate(surf_bad, "cropland_ha"),
+      class = "whep_lpjml_covariate_input"
+    )
+  }
+})
+
+testthat::test_that("restricted provenance propagates to covariate", {
+  testthat::skip_if_not_installed("sf")
+  cft_clean <- tibble::tibble(
+    item_prod_code = 15L,
+    item_prod_name = "Wheat",
+    luh2_type = "c3ann"
+  )
+  grid_res <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~cropland_ha,
+    0.25, 50.25, 2000L,          100,
+    0.75, 50.25, 2000L,          200,
+    0.25, 50.75, 2000L,           50,
+    0.75, 50.75, 2000L,           50
+  ) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  type_pub <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~luh2_type, ~type_ha,
+    0.25, 50.25, 2000L, "c3ann",         100,
+    0.75, 50.25, 2000L, "c3ann",         100,
+    0.25, 50.75, 2000L, "c3ann",          50,
+    0.75, 50.75, 2000L, "c3ann",          50
+  )
+  pat_res <- tibble::tribble(
+    ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25, 50.25,             15L,              0.25,
+    0.75, 50.25,             15L,              0.75,
+    0.25, 50.75,             15L,              0.10,
+    0.75, 50.75,             15L,              0.10
+  ) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  pins <- list(
+    "spatialize-gridded-cropland" = grid_res,
+    "spatialize-type-cropland" = type_pub,
+    "spatialize-crop-patterns" = pat_res
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(file_alias, ...) pins[[file_alias]],
+    .package = "whep"
+  )
+  cov_tot_res <- whep::make_lpjml_covariate(
+    years = 2000L,
+    weighting = "total_cropland"
+  )
+  cov_cp_res <- whep::make_lpjml_covariate(
+    years = 2000L,
+    weighting = "crop_pattern",
+    item_prod_code = 15L,
+    cft_mapping = cft_clean
+  )
+  testthat::expect_identical(whep::whep_data_access(cov_tot_res), "restricted")
+  testthat::expect_identical(whep::whep_data_access(cov_cp_res), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(cov_cp_res),
+    class = "whep_restricted_publish"
+  )
+})

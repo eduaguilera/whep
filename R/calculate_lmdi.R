@@ -15,7 +15,6 @@
 #'   - Automatic factor detection from identity string.
 #'   - Support for ratio calculations (implicit division).
 #'   - Sectoral aggregation with `[]` notation.
-#'   - Sectoral grouping with `{}` notation.
 #'
 #'   **Period analysis:**
 #'   The function can decompose changes over single or multiple periods.
@@ -281,26 +280,24 @@
 #'
 #' # --- 6. Structural (sectoral) decomposition with [] notation ---
 #' # Decomposes emissions into:
-#' #   total_activity * sector_structure * sector_intensity
+#' #   activity * sector_structure * sector_intensity
 #' # [] sums the bracketed variable across sector before forming ratios,
-#' # enabling proper structural decomposition.
+#' # enabling proper structural decomposition. Pass `activity` directly
+#' # (not a pre-summed column) so unbracketed terms sum once per period.
 #' data_sectors <- tibble::tribble(
 #'   ~year, ~sector, ~activity, ~emissions,
 #'   2010, "industry", 600, 60,
 #'   2010, "transport", 400, 40,
 #'   2011, "industry", 700, 63,
 #'   2011, "transport", 500, 55
-#' ) |>
-#'   dplyr::group_by(year) |>
-#'   dplyr::mutate(total_activity = sum(activity)) |>
-#'   dplyr::ungroup()
+#' )
 #'
 #' calculate_lmdi(
 #'   data_sectors,
 #'   identity = paste0(
 #'     "emissions:",
-#'     "total_activity*",
-#'     "(activity[sector]/total_activity)*",
+#'     "activity*",
+#'     "(activity[sector]/activity)*",
 #'     "(emissions[sector]/activity[sector])"
 #'   ),
 #'   time_var = year,
@@ -374,12 +371,30 @@ calculate_lmdi <- function(
   verbose = TRUE,
   zero_method = c("limit", "small_value")
 ) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort("{.arg data} must be a data frame.")
+  }
   zero_method <- rlang::arg_match(zero_method)
+  rolling_mean <- .lmdi_validate_rolling_mean(rolling_mean)
   orig_data <- data
   data <- .lmdi_as_tibble(data)
   id <- .parse_identity(identity)
   target_var <- id$target
   factors <- id$factors
+  time_var_str <- rlang::as_name(rlang::enquo(time_var))
+  raw_group_vars <- .extract_selectors(identity)
+  if (length(raw_group_vars) == 0L) {
+    raw_group_vars <- NULL
+  }
+  validation <- .lmdi_validate_schema(
+    data,
+    time_var_str,
+    target_var,
+    factors,
+    raw_group_vars,
+    .by
+  )
+  .by <- validation$.by
 
   data <- .lmdi_prepare_data(
     data,
@@ -395,10 +410,6 @@ calculate_lmdi <- function(
   labels <- .lmdi_handle_identity_labels(identity_labels, factors, target_var)
   group_vars <- .lmdi_detect_group_vars(identity, verbose)
   periods <- .lmdi_setup_periods(data, {{ time_var }}, periods, periods_2)
-
-  validation <- .lmdi_validate_inputs(data, group_vars, .by)
-  group_vars <- validation$group_vars
-  .by <- validation$.by
 
   output_format <- match.arg(tolower(output_format), c("clean", "total"))
   analysis_cols <- if (is.null(.by)) character(0) else .by
@@ -465,6 +476,19 @@ calculate_lmdi <- function(
   # Parse factors from identity
   factors <- .parse_identity(identity)$factors
 
+  # Drop rows with missing time_var before balancing or rolling-mean smoothing
+  # so stray NA-year rows cannot expand the panel or blend into the final year.
+  time_var_str <- rlang::as_name(rlang::enquo(time_var))
+  na_time <- is.na(data[[time_var_str]])
+  if (any(na_time)) {
+    if (verbose) {
+      cli::cli_inform(
+        "Dropping {sum(na_time)} row{?s} with missing {.col {time_var_str}}."
+      )
+    }
+    data <- whep_carry_access(data[!na_time, , drop = FALSE], data)
+  }
+
   # Balance the panel first, independent of rolling mean, so groups that
   # appear or disappear between periods do not break additive closure (#155).
   data <- data |>
@@ -487,18 +511,19 @@ calculate_lmdi <- function(
       verbose
     )
 
-    data <- data |>
-      .lmdi_apply_rolling_mean(
-        target_var,
-        {{ time_var }},
-        group_cols,
-        numeric_vars,
-        k_eff,
-        verbose
-      ) |>
-      # Smoothing each series independently breaks the identity; re-derive the
-      # target from its (now smoothed) factors so closure holds (#246).
-      .lmdi_recompute_target(target_var, factors, verbose)
+    if (k_eff > 1L) {
+      data <- data |>
+        .lmdi_apply_rolling_mean(
+          {{ time_var }},
+          group_cols,
+          numeric_vars,
+          k_eff,
+          verbose
+        ) |>
+        # Smoothing each series independently breaks the identity; re-derive the
+        # target from its (now smoothed) factors so closure holds (#246).
+        .lmdi_recompute_target(target_var, factors, verbose)
+    }
   }
 
   data
@@ -521,6 +546,46 @@ calculate_lmdi <- function(
   list(target_label_final = target_label_final, factor_labels = factor_labels)
 }
 
+.lmdi_is_period_vec <- function(x) {
+  (is.atomic(x) && is.null(dim(x))) || inherits(x, c("Date", "POSIXt"))
+}
+
+.lmdi_normalize_periods <- function(x, arg_name, allow_multi) {
+  shape_msg <- if (allow_multi) {
+    "periods must be a 2-column matrix/data.frame or a vector of years"
+  } else {
+    "periods_2 must be a 2-column matrix/data.frame or a vector of length 2"
+  }
+  if (is.matrix(x) || is.data.frame(x)) {
+    if (ncol(x) != 2L) {
+      cli::cli_abort(shape_msg)
+    }
+    out <- tibble::as_tibble(as.data.frame(x), .name_repair = "minimal")
+    names(out) <- c("t0", "t_t")
+  } else if (.lmdi_is_period_vec(x)) {
+    n <- length(x)
+    if (allow_multi && n < 2L) {
+      cli::cli_abort("periods must be a vector of at least 2 years")
+    }
+    if (!allow_multi && n != 2L) {
+      cli::cli_abort(shape_msg)
+    }
+    out <- if (n == 2L) {
+      tibble::tibble(t0 = x[1L], t_t = x[2L])
+    } else {
+      tibble::tibble(t0 = x[-n], t_t = x[-1L])
+    }
+  } else {
+    cli::cli_abort(shape_msg)
+  }
+  if (anyNA(out$t0) || anyNA(out$t_t)) {
+    cli::cli_abort(
+      "{.arg {arg_name}} must not contain missing ({.val NA}) values."
+    )
+  }
+  out
+}
+
 .lmdi_setup_periods <- function(data, time_var, periods, periods_2) {
   if (is.null(periods)) {
     years <- data |>
@@ -532,37 +597,14 @@ calculate_lmdi <- function(
     }
     periods <- tibble::tibble(t0 = years[-length(years)], t_t = years[-1])
   } else {
-    if (is.matrix(periods) || is.data.frame(periods)) {
-      periods <- as.data.frame(periods)
-      names(periods) <- c("t0", "t_t")
-    } else if (is.vector(periods)) {
-      if (length(periods) == 2) {
-        periods <- tibble::tibble(t0 = periods[1], t_t = periods[2])
-      } else if (length(periods) > 2) {
-        periods <- tibble::tibble(
-          t0 = periods[-length(periods)],
-          t_t = periods[-1]
-        )
-      } else {
-        cli::cli_abort("periods must be a vector of at least 2 years")
-      }
-    } else {
-      cli::cli_abort(
-        "periods must be a 2-column matrix/data.frame or a vector of years"
-      )
-    }
+    periods <- .lmdi_normalize_periods(periods, "periods", allow_multi = TRUE)
   }
   if (!is.null(periods_2)) {
-    if (is.matrix(periods_2) || is.data.frame(periods_2)) {
-      periods_2 <- as.data.frame(periods_2)
-      names(periods_2) <- c("t0", "t_t")
-    } else if (is.vector(periods_2) && length(periods_2) == 2) {
-      periods_2 <- tibble::tibble(t0 = periods_2[1], t_t = periods_2[2])
-    } else {
-      cli::cli_abort(
-        "periods_2 must be a 2-column matrix/data.frame or a vector of length 2"
-      )
-    }
+    periods_2 <- .lmdi_normalize_periods(
+      periods_2,
+      "periods_2",
+      allow_multi = FALSE
+    )
     periods <- rbind(periods, periods_2)
   }
   periods
@@ -585,7 +627,7 @@ calculate_lmdi <- function(
     return(NULL)
   }
 
-  group_info <- .lmdi_setup_groups(d0, group_vars)
+  group_info <- .lmdi_setup_groups(d0, group_vars, d_final = d_final)
   period_data <- list(d0 = d0, d_final = d_final, t0 = t0, t_final = t_final)
 
   target_var <- identity_info$target_var
@@ -620,15 +662,49 @@ calculate_lmdi <- function(
   tolerance_add,
   tolerance_mult
 ) {
+  if (nrow(analysis_result) == 0L) {
+    return(invisible(NULL))
+  }
   closure_group_cols <- c("period", analysis_cols)
-  closure_summary <- analysis_result |>
-    dplyr::group_by(dplyr::across(dplyr::all_of(closure_group_cols))) |>
+  is_target <- analysis_result$component_type == "target"
+  has_dup <- any(duplicated(
+    analysis_result[is_target, closure_group_cols, drop = FALSE]
+  ))
+  group_cols <- closure_group_cols
+  work_res <- analysis_result
+  if (has_dup) {
+    work_res$.lmdi_block <- cumsum(c(TRUE, is_target[-length(is_target)]))
+    group_cols <- c(".lmdi_block", closure_group_cols)
+  }
+  has_targets <- rlang::has_name(work_res, "target_initial") &&
+    rlang::has_name(work_res, "target_final")
+  closure_summary <- work_res |>
+    dplyr::group_by(dplyr::across(dplyr::all_of(group_cols))) |>
     dplyr::summarise(
       target_add = dplyr::first(
         .data$additive[.data$component_type == "target"]
       ),
       # NA contributions are already reported by the limit path (#69).
       sum_factors_add = sum(.data$additive[.data$component_type == "factor"]),
+      add_scale = if (has_targets) {
+        max(
+          1,
+          abs(dplyr::first(
+            .data$target_initial[.data$component_type == "target"]
+          )),
+          abs(dplyr::first(
+            .data$target_final[.data$component_type == "target"]
+          )),
+          na.rm = TRUE
+        )
+      } else {
+        max(
+          1,
+          abs(dplyr::first(.data$additive[.data$component_type == "target"])),
+          sum(abs(.data$additive[.data$component_type == "factor"])),
+          na.rm = TRUE
+        )
+      },
       target_mult = dplyr::first(
         .data$multiplicative[.data$component_type == "target"]
       ),
@@ -657,7 +733,17 @@ calculate_lmdi <- function(
     return(invisible(NULL))
   }
   add_diff <- closure_summary$target_add - closure_summary$sum_factors_add
-  bad_add <- !is.na(add_diff) & abs(add_diff) > tolerance_add
+  add_scale <- if (rlang::has_name(closure_summary, "add_scale")) {
+    closure_summary$add_scale
+  } else {
+    pmax(
+      1,
+      abs(closure_summary$target_add),
+      abs(closure_summary$sum_factors_add),
+      na.rm = TRUE
+    )
+  }
+  bad_add <- !is.na(add_diff) & abs(add_diff) > tolerance_add * add_scale
 
   tm <- closure_summary$target_mult
   pm <- closure_summary$prod_factors_mult
@@ -671,10 +757,12 @@ calculate_lmdi <- function(
     return(invisible(NULL))
   }
   purrr::walk(bad_rows, function(row_idx) {
-    context <- paste(
-      closure_summary[row_idx, closure_group_cols, drop = TRUE],
-      collapse = ", "
+    ctx_parts <- vapply(
+      closure_group_cols,
+      \(nm) as.character(closure_summary[[nm]][row_idx]),
+      character(1)
     )
+    context <- paste(ctx_parts, collapse = ", ")
     if (bad_add[row_idx]) {
       cli::cli_warn(
         "[{context}] Additive contributions differ from target change by {round(add_diff[row_idx], 4)}"
@@ -702,16 +790,21 @@ calculate_lmdi <- function(
 # Non-positive or missing inputs keep the previous behaviour: an exactly
 # equal pair returns its common value, anything else returns 0.
 .log_mean <- function(a, b) {
+  if (length(a) == 0L || length(b) == 0L) {
+    return(numeric(0))
+  }
   size <- max(length(a), length(b))
   a <- rep_len(a, size)
   b <- rep_len(b, size)
-  difference <- a - b
-  equal <- !is.na(difference) & difference == 0
-  changed <- !is.na(difference) & a > 0 & b > 0 & !equal
+  missing_ab <- is.na(a) | is.na(b)
+  equal <- !missing_ab & a == b
+  changed <- !missing_ab & a > 0 & b > 0 & !equal
   result <- rep(0, size)
-  result[is.na(difference)] <- NA_real_
+  result[missing_ab] <- NA_real_
   result[equal] <- a[equal]
-  result[changed] <- .log_mean_positive(a[changed], b[changed])
+  if (any(changed)) {
+    result[changed] <- .log_mean_positive(a[changed], b[changed])
+  }
   result
 }
 
@@ -730,29 +823,51 @@ calculate_lmdi <- function(
 .log_mean_positive <- function(a, b) {
   difference <- abs(a - b)
   lower <- pmin(a, b)
+  upper <- pmax(a, b)
   log_ratio <- log1p(difference / lower)
   overflow <- !is.finite(log_ratio)
-  log_ratio[overflow] <- log(pmax(a, b)[overflow]) - log(lower[overflow])
-  difference / log_ratio
+  if (any(overflow)) {
+    log_ratio[overflow] <- log(upper[overflow]) - log(lower[overflow])
+  }
+  out <- difference / log_ratio
+  inf_upper <- is.infinite(upper)
+  if (any(inf_upper)) {
+    out[inf_upper] <- Inf
+  }
+  out
 }
 
 .parse_identity <- function(identity_expr) {
-  identity_expr <- stringr::str_replace_all(identity_expr, " ", "")
-  parts <- stringr::str_split_1(identity_expr, ":")
-  if (length(parts) != 2) {
+  if (
+    !is.character(identity_expr) ||
+      length(identity_expr) != 1L ||
+      is.na(identity_expr)
+  ) {
     cli::cli_abort(
       "identity must follow the pattern 'target:factor1*factor2*...'"
     )
   }
-  factors <- parts[2] |>
+  identity_expr <- stringr::str_replace_all(identity_expr, " ", "")
+  parts <- stringr::str_split_1(identity_expr, ":")
+  if (length(parts) != 2L || !nzchar(parts[1L]) || !nzchar(parts[2L])) {
+    cli::cli_abort(
+      "identity must follow the pattern 'target:factor1*factor2*...'"
+    )
+  }
+  factors <- parts[2L] |>
     stringr::str_split_1("\\*") |>
     stringr::str_replace("^\\((.*)\\)$", "\\1")
-  list(target = parts[1], factors = factors)
+  if (any(!nzchar(factors))) {
+    cli::cli_abort(
+      "identity must follow the pattern 'target:factor1*factor2*...'"
+    )
+  }
+  list(target = parts[1L], factors = factors)
 }
 
 .extract_selectors <- function(identity_expr) {
   identity_expr |>
-    stringr::str_extract_all("\\[([a-zA-Z0-9_+]+)\\]") |>
+    stringr::str_extract_all("\\[([a-zA-Z0-9_.+]+)\\]") |>
     purrr::pluck(1) |>
     stringr::str_replace_all("\\[|\\]", "") |>
     stringr::str_split("\\+") |>
@@ -769,10 +884,12 @@ calculate_lmdi <- function(
     purrr::reduce(
       \(acc, idx) {
         val <- group_vals[[idx]]
-        if (!is.null(val) && !is.na(val)) {
-          acc |> dplyr::filter(.data[[idx]] == val)
-        } else {
+        if (is.null(val)) {
           acc
+        } else if (is.na(val)) {
+          acc |> dplyr::filter(is.na(.data[[idx]]))
+        } else {
+          acc |> dplyr::filter(.data[[idx]] == val)
         }
       },
       .init = df
@@ -798,9 +915,13 @@ calculate_lmdi <- function(
 # Split a factor expression into the numerator and (optional) denominator
 # variable and the bracket selector each is summed over. `NA` means "no
 # denominator" or "sum over the whole period frame".
+.lmdi_factor_regex <- function() {
+  side <- "([a-zA-Z0-9_.]+)(?:\\[([a-zA-Z0-9_.+]+)\\])?"
+  paste0("^", side, "(?:\\/", side, ")?$")
+}
+
 .lmdi_factor_spec <- function(factor) {
-  side <- "([a-zA-Z0-9_]+)(?:\\[([a-zA-Z0-9_+]+)\\])?"
-  m <- stringr::str_match(factor, paste0("^", side, "(?:\\/", side, ")?$"))
+  m <- stringr::str_match(factor, .lmdi_factor_regex())
   if (is.na(m[1])) {
     return(list(
       num_var = factor,
@@ -810,6 +931,71 @@ calculate_lmdi <- function(
     ))
   }
   list(num_var = m[2], num_group = m[3], den_var = m[4], den_group = m[5])
+}
+
+.lmdi_validate_rolling_mean <- function(rolling_mean) {
+  valid <- is.numeric(rolling_mean) &&
+    length(rolling_mean) == 1L &&
+    is.finite(rolling_mean) &&
+    rolling_mean >= 1 &&
+    rolling_mean <= .Machine$integer.max &&
+    rolling_mean == trunc(rolling_mean)
+  if (!valid) {
+    cli::cli_abort(
+      "{.arg rolling_mean} must be a single finite whole number >= 1."
+    )
+  }
+  as.integer(rolling_mean)
+}
+
+.lmdi_validate_schema <- function(
+  data,
+  time_var_str,
+  target_var,
+  factors,
+  group_vars,
+  .by
+) {
+  if (!rlang::has_name(data, time_var_str)) {
+    cli::cli_abort(
+      "Time column {.col {time_var_str}} not found in {.arg data}."
+    )
+  }
+  if (!rlang::has_name(data, target_var)) {
+    cli::cli_abort(
+      "Target column {.col {target_var}} not found in {.arg data}."
+    )
+  }
+  pat <- .lmdi_factor_regex()
+  bad_factors <- factors[
+    !stringr::str_detect(factors, pat) &
+      !purrr::map_lgl(factors, \(f) rlang::has_name(data, f))
+  ]
+  if (length(bad_factors) > 0L) {
+    cli::cli_abort(
+      "Malformed factor expression{?s} in {.arg identity}: {.val {bad_factors}}."
+    )
+  }
+  validation <- .lmdi_validate_inputs(data, group_vars, .by)
+  specs <- lapply(factors, .lmdi_factor_spec)
+  needed <- .lmdi_needed_vars(target_var, specs)
+  missing_vars <- setdiff(needed, names(data))
+  if (length(missing_vars) > 0L) {
+    cli::cli_abort(
+      "Identity column{?s} not found in {.arg data}: {.val {missing_vars}}."
+    )
+  }
+  inf_vars <- needed[vapply(
+    needed,
+    \(nm) is.numeric(data[[nm]]) && any(is.infinite(data[[nm]])),
+    logical(1)
+  )]
+  if (length(inf_vars) > 0L) {
+    cli::cli_abort(
+      "Non-finite values ({.val Inf} or {.val -Inf}) found in LMDI variable{?s}: {.val {inf_vars}}."
+    )
+  }
+  validation
 }
 
 .lmdi_validate_inputs <- function(data, group_vars, .by) {
@@ -842,10 +1028,13 @@ calculate_lmdi <- function(
 }
 
 .lmdi_as_tibble <- function(data) {
-  if (!data.table::is.data.table(data)) {
-    return(data)
+  if (data.table::is.data.table(data)) {
+    return(whep_carry_access(.lmdi_col_df(data), data))
   }
-  whep_carry_access(.lmdi_col_df(data), data)
+  if (inherits(data, c("grouped_df", "rowwise_df"))) {
+    return(whep_carry_access(dplyr::ungroup(data), data))
+  }
+  data
 }
 
 .lmdi_extract_vars <- function(
@@ -858,7 +1047,7 @@ calculate_lmdi <- function(
   time_var_str <- rlang::as_name(rlang::enquo(time_var))
   all_vars <- unique(c(
     target_var,
-    stringr::str_extract_all(identity, "[a-zA-Z0-9_]+")[[1]]
+    stringr::str_extract_all(identity, "[a-zA-Z0-9_.]+")[[1]]
   ))
   numeric_vars <- all_vars[all_vars %in% names(data)]
   numeric_vars <- numeric_vars[purrr::map_lgl(
@@ -903,6 +1092,7 @@ calculate_lmdi <- function(
   if (verbose) {
     cli::cli_inform("Step 1: Panel balancing")
   }
+  data <- .lmdi_as_tibble(data)
   time_var_str <- rlang::as_name(rlang::enquo(time_var))
   n_before <- nrow(data)
   if (length(group_cols) > 0L && n_before > 0L) {
@@ -1152,12 +1342,13 @@ calculate_lmdi <- function(
   k_orig <- as.integer(rolling_mean)
   k_eff <- k_orig
   if (min_years < k_orig) {
-    k_eff <- max(
-      3L,
-      min(min_years, ifelse(k_orig %% 2 == 1, k_orig, k_orig - 1))
-    )
-    if (k_eff > min_years) {
-      k_eff <- max(3L, min_years - (1L - (min_years %% 2)))
+    k_eff <- if (min_years < 3L) {
+      1L
+    } else {
+      as.integer(min(
+        min_years,
+        if (k_orig %% 2L == 1L) k_orig else k_orig - 1L
+      ))
     }
     if (verbose) {
       cli::cli_inform(
@@ -1170,7 +1361,6 @@ calculate_lmdi <- function(
 
 .lmdi_apply_rolling_mean <- function(
   data,
-  target_var,
   time_var,
   group_cols,
   numeric_vars,
@@ -1183,6 +1373,10 @@ calculate_lmdi <- function(
     )
   }
   time_var_str <- rlang::as_name(rlang::enquo(time_var))
+  na_time <- is.na(data[[time_var_str]])
+  if (any(na_time)) {
+    data <- whep_carry_access(data[!na_time, , drop = FALSE], data)
+  }
   n <- nrow(data)
   if (n > 0L) {
     sort_cols <- c(group_cols, time_var_str)
@@ -1299,7 +1493,12 @@ calculate_lmdi <- function(
       corr_m[dst, ] <- corr_m[dst, ] + (mat[src, ] - mean_m[dst, ])
     }
   }
-  as.vector(mean_m + corr_m / win_len)
+  res <- mean_m + corr_m / win_len
+  non_fin <- !is.finite(mean_m)
+  if (any(non_fin)) {
+    res[non_fin] <- mean_m[non_fin]
+  }
+  as.vector(res)
 }
 
 .tlcp_rollmean_grouped <- function(x, gid, k) {
@@ -1347,11 +1546,17 @@ calculate_lmdi <- function(
   sum_v / cnt_v
 }
 
-.lmdi_setup_groups <- function(d0, group_vars) {
+.lmdi_setup_groups <- function(d0, group_vars, d_final = NULL) {
   if (!is.null(group_vars)) {
-    groups <- d0 |>
-      dplyr::select(dplyr::all_of(group_vars)) |>
-      dplyr::distinct()
+    src <- if (is.null(d_final)) {
+      d0 |> dplyr::select(dplyr::all_of(group_vars))
+    } else {
+      dplyr::bind_rows(
+        d0 |> dplyr::select(dplyr::all_of(group_vars)),
+        d_final |> dplyr::select(dplyr::all_of(group_vars))
+      )
+    }
+    groups <- dplyr::distinct(src)
     group_index_str <- paste(group_vars, collapse = "+")
   } else {
     groups <- tibble::tibble(dummy = 1)
@@ -1452,7 +1657,7 @@ calculate_lmdi <- function(
     d_final_g <- .filter_by_group(d_final, group_index_str, group_vals)
     y0 <- sum(d0g[[target_var]], na.rm = TRUE)
     y_final <- sum(d_final_g[[target_var]], na.rm = TRUE)
-    if (y0 == 0 || y_final == 0) {
+    if (is.na(y0) || is.na(y_final) || y0 == 0 || y_final == 0) {
       return(NULL)
     }
     f0 <- purrr::map_dbl(
@@ -1471,7 +1676,7 @@ calculate_lmdi <- function(
     log_ratios <- ifelse(valid, log(f_final / f0), 0)
     list(
       add = l_val * log_ratios,
-      mult_log = if (l_total != 0) {
+      mult_log = if (!is.na(l_total) && l_total != 0) {
         (l_val / l_total) * log_ratios
       } else {
         rep(0, n_factors)
@@ -1490,7 +1695,11 @@ calculate_lmdi <- function(
     `+`,
     .init = rep(0, n_factors)
   )
-  mult <- if (l_total == 0) rep(1, n_factors) else exp(mult_log)
+  mult <- if (!is.na(l_total) && l_total == 0) {
+    rep(1, n_factors)
+  } else {
+    exp(mult_log)
+  }
   .lmdi_contribs_list(add, mult)
 }
 
@@ -1531,7 +1740,7 @@ calculate_lmdi <- function(
     .lmdi_warn_nonfinite_limit(add, period_data$t0, period_data$t_final)
     y0 <- period_totals$y0_total
     y_final <- period_totals$y_final_total
-    mult <- if (y0 > 0 && y_final > 0) {
+    mult <- if (!is.na(y0) && !is.na(y_final) && y0 > 0 && y_final > 0) {
       exp(add / .log_mean(y_final, y0))
     } else {
       rep(NA_real_, length(factors))
@@ -1584,6 +1793,13 @@ calculate_lmdi <- function(
   invisible(NULL)
 }
 
+.lmdi_slice_monomial <- function(x) {
+  if (length(x) == 0L) {
+    return(list(coef = 1, power = 1))
+  }
+  .lmdi_monomial_sum(x)
+}
+
 .lmdi_group_limit <- function(
   period_data,
   group_info,
@@ -1593,11 +1809,11 @@ calculate_lmdi <- function(
   index <- group_info$group_index_str
   target_var <- identity_info$target_var
   y0 <- .filter_by_group(period_data$d0, index, group_vals)[[target_var]] |>
-    .lmdi_monomial_sum()
+    .lmdi_slice_monomial()
   y_final <- .filter_by_group(period_data$d_final, index, group_vals)[[
     target_var
   ]] |>
-    .lmdi_monomial_sum()
+    .lmdi_slice_monomial()
   f0 <- .lmdi_eval_factors_limit(period_data$d0, identity_info, group_vals)
   f_final <- .lmdi_eval_factors_limit(
     period_data$d_final,
@@ -1632,14 +1848,14 @@ calculate_lmdi <- function(
   num <- .filter_by_group(df_period, spec$num_group, group_vals)[[
     spec$num_var
   ]] |>
-    .lmdi_monomial_sum()
+    .lmdi_slice_monomial()
   if (is.na(spec$den_var)) {
     return(num)
   }
   den <- .filter_by_group(df_period, spec$den_group, group_vals)[[
     spec$den_var
   ]] |>
-    .lmdi_monomial_sum()
+    .lmdi_slice_monomial()
   list(coef = num$coef / den$coef, power = num$power - den$power)
 }
 
@@ -1650,7 +1866,7 @@ calculate_lmdi <- function(
 .lmdi_monomial_sum <- function(x) {
   x <- dplyr::coalesce(as.numeric(x), 0)
   total <- sum(x)
-  if (total != 0) {
+  if (!is.na(total) && total != 0) {
     return(list(coef = total, power = 0))
   }
   if (length(x) > 0 && all(x == 0)) {
@@ -1711,7 +1927,11 @@ calculate_lmdi <- function(
   analysis_values <- analysis_info$values
 
   period_id <- paste(t0, t_final, sep = "-")
-  target_ratio <- if (y0_total > 0) y_final_total / y0_total else NA_real_
+  target_ratio <- if (!is.na(y0_total) && y0_total > 0) {
+    y_final_total / y0_total
+  } else {
+    NA_real_
+  }
   additive_gap <- total_change - sum(contribs$add)
   mult_product <- prod(contribs$mult)
   multiplicative_gap <- if (
@@ -1753,7 +1973,7 @@ calculate_lmdi <- function(
     target_initial = y0_total,
     target_final = y_final_total,
     total_change = total_change,
-    percentage_change = if (y0_total != 0) {
+    percentage_change = if (!is.na(y0_total) && y0_total != 0) {
       (total_change / y0_total) * 100
     } else {
       NA_real_
@@ -2039,6 +2259,10 @@ calculate_lmdi <- function(
     .init = rep(TRUE, nrow(data))
   )
   needed_times <- unique(c(periods$t0, periods$t_t))
+  needed_times <- needed_times[!is.na(needed_times)]
+  if (length(needed_times) == 0L) {
+    return(NULL)
+  }
   time_vec <- data[[time_var_str]]
   use_chr <- is.factor(time_vec) ||
     is.character(time_vec) ||
@@ -2308,7 +2532,7 @@ calculate_lmdi <- function(
           raw_sum = s_mat
         ))
       }
-      is_nz <- val_mat != 0
+      is_nz <- !is.na(val_mat) & val_mat != 0
       coef_mat <- ifelse(is_nz, val_mat, 1)
       pow_mat <- ifelse(is_nz, 0, 1)
       return(list(
@@ -2369,8 +2593,8 @@ calculate_lmdi <- function(
   nz_mat <- rowsum(+(val_mat != 0), g, reorder = TRUE)
   coef_mat <- matrix(NA_real_, nrow = n_g, ncol = n_vars)
   pow_mat <- matrix(NA_real_, nrow = n_g, ncol = n_vars)
-  is_nz <- s_mat != 0
-  all_z <- !is_nz & (nz_mat == 0)
+  is_nz <- !is.na(s_mat) & s_mat != 0
+  all_z <- !is.na(s_mat) & !is_nz & (nz_mat == 0)
   coef_mat[is_nz] <- s_mat[is_nz]
   pow_mat[is_nz] <- 0
   n_mat <- rep.int(n_vec, n_vars)
@@ -2456,11 +2680,39 @@ calculate_lmdi <- function(
     list(.aid = ap_tbl$.aid, .tid = ap_tbl$.t0),
     nrow = n_ap
   )
-  m <- vctrs::vec_match(ap_t0_keys, loc$key)
-  row_lists <- loc$loc[m]
-  counts <- lengths(row_lists)
-  d0_idx <- unlist(row_lists, use.names = FALSE)
-  work_ap <- rep.int(seq_len(n_ap), counts)
+  ap_tf_keys <- tibble::new_tibble(
+    list(.aid = ap_tbl$.aid, .tid = ap_tbl$.tf),
+    nrow = n_ap
+  )
+  l0 <- loc$loc[vctrs::vec_match(ap_t0_keys, loc$key)]
+  lf <- loc$loc[vctrs::vec_match(ap_tf_keys, loc$key)]
+  c0 <- lengths(l0)
+  cf <- lengths(lf)
+  ap_all <- c(rep.int(seq_len(n_ap), c0), rep.int(seq_len(n_ap), cf))
+  idx_all <- c(
+    unlist(l0, use.names = FALSE),
+    unlist(lf, use.names = FALSE)
+  )
+  sel_id <- if (length(group_vars) == 1L) {
+    d0_u[[group_vars]]
+  } else {
+    vctrs::vec_group_id(d0_u[group_vars])
+  }
+  keep_u <- !duplicated(
+    vctrs::vec_group_id(
+      tibble::new_tibble(
+        list(.ap_id = ap_all, .sid = sel_id[idx_all]),
+        nrow = length(ap_all)
+      )
+    )
+  )
+  work_ap <- ap_all[keep_u]
+  d0_idx <- idx_all[keep_u]
+  if (length(work_ap) > sum(c0)) {
+    ord <- order(work_ap)
+    work_ap <- work_ap[ord]
+    d0_idx <- d0_idx[ord]
+  }
   n_work <- length(work_ap)
 
   work_cols <- c(
@@ -2521,20 +2773,32 @@ calculate_lmdi <- function(
   nk <- .lmdi_level_key(.lmdi_split_group(sp$num_group))
   n_agg <- aggs[[nk]]
   n_col <- match(sp$num_var, n_agg$vars)
-  nc0 <- n_agg$coef[matches[[nk]]$i0, n_col]
-  np0 <- n_agg$power[matches[[nk]]$i0, n_col]
-  ncf <- n_agg$coef[matches[[nk]]$if_, n_col]
-  npf <- n_agg$power[matches[[nk]]$if_, n_col]
+  ni0 <- matches[[nk]]$i0
+  nif <- matches[[nk]]$if_
+  nc0 <- n_agg$coef[ni0, n_col]
+  np0 <- n_agg$power[ni0, n_col]
+  ncf <- n_agg$coef[nif, n_col]
+  npf <- n_agg$power[nif, n_col]
+  nc0[is.na(ni0)] <- 1
+  np0[is.na(ni0)] <- 1
+  ncf[is.na(nif)] <- 1
+  npf[is.na(nif)] <- 1
   if (is.na(sp$den_var)) {
     return(list(c0 = nc0, p0 = np0, cf = ncf, pf = npf))
   }
   dk <- .lmdi_level_key(.lmdi_split_group(sp$den_group))
   d_agg <- aggs[[dk]]
   d_col <- match(sp$den_var, d_agg$vars)
-  dc0 <- d_agg$coef[matches[[dk]]$i0, d_col]
-  dp0 <- d_agg$power[matches[[dk]]$i0, d_col]
-  dcf <- d_agg$coef[matches[[dk]]$if_, d_col]
-  dpf <- d_agg$power[matches[[dk]]$if_, d_col]
+  di0 <- matches[[dk]]$i0
+  dif <- matches[[dk]]$if_
+  dc0 <- d_agg$coef[di0, d_col]
+  dp0 <- d_agg$power[di0, d_col]
+  dcf <- d_agg$coef[dif, d_col]
+  dpf <- d_agg$power[dif, d_col]
+  dc0[is.na(di0)] <- 1
+  dp0[is.na(di0)] <- 1
+  dcf[is.na(dif)] <- 1
+  dpf[is.na(dif)] <- 1
   list(c0 = nc0 / dc0, p0 = np0 - dp0, cf = ncf / dcf, pf = npf - dpf)
 }
 
@@ -2584,7 +2848,7 @@ calculate_lmdi <- function(
     )
 
     has_na <- rowSums(is.na(f0_mat) | is.na(ff_mat)) > 0L
-    keep <- (y0 != 0) & (yf != 0) & !has_na
+    keep <- !is.na(y0) & !is.na(yf) & (y0 != 0) & (yf != 0) & !has_na
     if (any(keep)) {
       ap_k <- work$.ap_id[keep]
       l_val <- .log_mean(yf[keep], y0[keep])
@@ -2598,7 +2862,7 @@ calculate_lmdi <- function(
       add_mat[as.integer(rownames(rs)), ] <- rs
 
       lt_k <- l_total[ap_k]
-      nz_lt <- lt_k != 0
+      nz_lt <- !is.na(lt_k) & lt_k != 0
       if (any(nz_lt)) {
         w_terms <- (l_val[nz_lt] / lt_k[nz_lt]) *
           log_ratios[nz_lt, , drop = FALSE]
@@ -2609,7 +2873,7 @@ calculate_lmdi <- function(
   }
 
   mult_mat <- exp(mult_log_mat)
-  zero_lt <- l_total == 0
+  zero_lt <- !is.na(l_total) & l_total == 0
   if (any(zero_lt)) {
     mult_mat[zero_lt, ] <- 1
   }
@@ -2639,10 +2903,16 @@ calculate_lmdi <- function(
     )
     t_agg <- aggs[[t_key]]
     t_col <- match(target_var, t_agg$vars)
-    y0_c <- t_agg$coef[matches[[t_key]]$i0, t_col]
-    y0_p <- t_agg$power[matches[[t_key]]$i0, t_col]
-    yf_c <- t_agg$coef[matches[[t_key]]$if_, t_col]
-    yf_p <- t_agg$power[matches[[t_key]]$if_, t_col]
+    ti0 <- matches[[t_key]]$i0
+    tif <- matches[[t_key]]$if_
+    y0_c <- t_agg$coef[ti0, t_col]
+    y0_p <- t_agg$power[ti0, t_col]
+    yf_c <- t_agg$coef[tif, t_col]
+    yf_p <- t_agg$power[tif, t_col]
+    y0_c[is.na(ti0)] <- 1
+    y0_p[is.na(ti0)] <- 1
+    yf_c[is.na(tif)] <- 1
+    yf_p[is.na(tif)] <- 1
 
     f_parts <- lapply(
       specs,
@@ -2701,7 +2971,10 @@ calculate_lmdi <- function(
   }
 
   mult_mat <- matrix(NA_real_, nrow = n_ap, ncol = n_factors)
-  pos_tot <- y0_total > 0 & y_final_total > 0
+  pos_tot <- !is.na(y0_total) &
+    !is.na(y_final_total) &
+    y0_total > 0 &
+    y_final_total > 0
   if (any(pos_tot)) {
     lm_tot <- .log_mean(y_final_total[pos_tot], y0_total[pos_tot])
     mult_mat[pos_tot, ] <- exp(add_mat[pos_tot, , drop = FALSE] / lm_tot)
@@ -2792,7 +3065,11 @@ calculate_lmdi <- function(
   period_years <- p_years_all[ap_tbl$.pid]
 
   total_change <- y_final_total - y0_total
-  target_ratio <- ifelse(y0_total > 0, y_final_total / y0_total, NA_real_)
+  target_ratio <- ifelse(
+    !is.na(y0_total) & y0_total > 0,
+    y_final_total / y0_total,
+    NA_real_
+  )
   add_sum <- if (n_factors > 0L) rowSums(add_mat) else rep(0, n_ap)
   additive_gap <- total_change - add_sum
   mult_prod <- purrr::reduce(
@@ -2806,7 +3083,7 @@ calculate_lmdi <- function(
     target_ratio / mult_prod
   )
   pct_change <- ifelse(
-    y0_total != 0,
+    !is.na(y0_total) & y0_total != 0,
     (total_change / y0_total) * 100,
     NA_real_
   )
@@ -2882,9 +3159,14 @@ calculate_lmdi <- function(
   total_change <- y_final_total - y0_total
   add_sum <- if (n_factors > 0L) rowSums(add_mat) else rep(0, n_ap)
   add_diff <- total_change - add_sum
-  bad_add <- !is.na(add_diff) & abs(add_diff) > tolerance_add
+  add_scale <- pmax(1, abs(y0_total), abs(y_final_total), na.rm = TRUE)
+  bad_add <- !is.na(add_diff) & abs(add_diff) > tolerance_add * add_scale
 
-  target_ratio <- ifelse(y0_total > 0, y_final_total / y0_total, NA_real_)
+  target_ratio <- ifelse(
+    !is.na(y0_total) & y0_total > 0,
+    y_final_total / y0_total,
+    NA_real_
+  )
   mult_prod <- purrr::reduce(
     seq_len(n_factors),
     \(acc, k) acc * mult_mat[, k],
