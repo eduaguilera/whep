@@ -135,9 +135,6 @@ implementation supports:
 
 - Sectoral aggregation with `[]` notation.
 
-- Sectoral grouping with [`{}`](https://rdrr.io/r/base/Paren.html)
-  notation.
-
 **Period analysis:** The function can decompose changes over single or
 multiple periods. Periods are defined by consecutive pairs in the
 `periods` vector.
@@ -425,26 +422,24 @@ calculate_lmdi(
 
 # --- 6. Structural (sectoral) decomposition with [] notation ---
 # Decomposes emissions into:
-#   total_activity * sector_structure * sector_intensity
+#   activity * sector_structure * sector_intensity
 # [] sums the bracketed variable across sector before forming ratios,
-# enabling proper structural decomposition.
+# enabling proper structural decomposition. Pass `activity` directly
+# (not a pre-summed column) so unbracketed terms sum once per period.
 data_sectors <- tibble::tribble(
   ~year, ~sector, ~activity, ~emissions,
   2010, "industry", 600, 60,
   2010, "transport", 400, 40,
   2011, "industry", 700, 63,
   2011, "transport", 500, 55
-) |>
-  dplyr::group_by(year) |>
-  dplyr::mutate(total_activity = sum(activity)) |>
-  dplyr::ungroup()
+)
 
 calculate_lmdi(
   data_sectors,
   identity = paste0(
     "emissions:",
-    "total_activity*",
-    "(activity[sector]/total_activity)*",
+    "activity*",
+    "(activity[sector]/activity)*",
     "(emissions[sector]/activity[sector])"
   ),
   time_var = year,
@@ -460,8 +455,8 @@ calculate_lmdi(
 #> # A tibble: 4 × 5
 #>   period    component_type factor_label                  additive multiplicative
 #>   <chr>     <chr>          <chr>                            <dbl>          <dbl>
-#> 1 2010-2011 factor         total_activity                  19.8            1.20 
-#> 2 2010-2011 factor         activity[sector]/total_activ…    0.191          1.00 
+#> 1 2010-2011 factor         activity                        19.8            1.20 
+#> 2 2010-2011 factor         activity[sector]/activity        0.191          1.00 
 #> 3 2010-2011 factor         emissions[sector]/activity[s…   -1.99           0.982
 #> 4 2010-2011 target         emissions                       18              1.18 
 

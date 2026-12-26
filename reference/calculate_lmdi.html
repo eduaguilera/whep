@@ -164,7 +164,6 @@ supports:</p>
 <p><strong>Flexible identity specification:</strong></p><ul><li><p>Automatic factor detection from identity string.</p></li>
 <li><p>Support for ratio calculations (implicit division).</p></li>
 <li><p>Sectoral aggregation with <code>[]</code> notation.</p></li>
-<li><p>Sectoral grouping with <code><a href="https://rdrr.io/r/base/Paren.html" class="external-link">{}</a></code> notation.</p></li>
 </ul><p><strong>Period analysis:</strong>
 The function can decompose changes over single or multiple periods.
 Periods are defined by consecutive pairs in the <code>periods</code> vector.</p>
@@ -429,26 +428,24 @@ implementation. <em>Energy Policy</em>, 86, 233-238.
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="co"># --- 6. Structural (sectoral) decomposition with [] notation ---</span></span></span>
 <span class="r-in"><span><span class="co"># Decomposes emissions into:</span></span></span>
-<span class="r-in"><span><span class="co">#   total_activity * sector_structure * sector_intensity</span></span></span>
+<span class="r-in"><span><span class="co">#   activity * sector_structure * sector_intensity</span></span></span>
 <span class="r-in"><span><span class="co"># [] sums the bracketed variable across sector before forming ratios,</span></span></span>
-<span class="r-in"><span><span class="co"># enabling proper structural decomposition.</span></span></span>
+<span class="r-in"><span><span class="co"># enabling proper structural decomposition. Pass `activity` directly</span></span></span>
+<span class="r-in"><span><span class="co"># (not a pre-summed column) so unbracketed terms sum once per period.</span></span></span>
 <span class="r-in"><span><span class="va">data_sectors</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">sector</span>, <span class="op">~</span><span class="va">activity</span>, <span class="op">~</span><span class="va">emissions</span>,</span></span>
 <span class="r-in"><span>  <span class="fl">2010</span>, <span class="st">"industry"</span>, <span class="fl">600</span>, <span class="fl">60</span>,</span></span>
 <span class="r-in"><span>  <span class="fl">2010</span>, <span class="st">"transport"</span>, <span class="fl">400</span>, <span class="fl">40</span>,</span></span>
 <span class="r-in"><span>  <span class="fl">2011</span>, <span class="st">"industry"</span>, <span class="fl">700</span>, <span class="fl">63</span>,</span></span>
 <span class="r-in"><span>  <span class="fl">2011</span>, <span class="st">"transport"</span>, <span class="fl">500</span>, <span class="fl">55</span></span></span>
-<span class="r-in"><span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by</a></span><span class="op">(</span><span class="va">year</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>total_activity <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">activity</span><span class="op">)</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">ungroup</a></span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="fu">calculate_lmdi</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="va">data_sectors</span>,</span></span>
 <span class="r-in"><span>  identity <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/paste.html" class="external-link">paste0</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>    <span class="st">"emissions:"</span>,</span></span>
-<span class="r-in"><span>    <span class="st">"total_activity*"</span>,</span></span>
-<span class="r-in"><span>    <span class="st">"(activity[sector]/total_activity)*"</span>,</span></span>
+<span class="r-in"><span>    <span class="st">"activity*"</span>,</span></span>
+<span class="r-in"><span>    <span class="st">"(activity[sector]/activity)*"</span>,</span></span>
 <span class="r-in"><span>    <span class="st">"(emissions[sector]/activity[sector])"</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span>,</span></span>
 <span class="r-in"><span>  time_var <span class="op">=</span> <span class="va">year</span>,</span></span>
@@ -464,8 +461,8 @@ implementation. <em>Energy Policy</em>, 86, 233-238.
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 4 × 5</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   period    component_type factor_label                  additive multiplicative</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                            <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> 2010-2011 factor         total_activity                  19.8            1.20 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> 2010-2011 factor         activity[sector]/total_activ…    0.191          1.00 </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> 2010-2011 factor         activity                        19.8            1.20 </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> 2010-2011 factor         activity[sector]/activity        0.191          1.00 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span> 2010-2011 factor         emissions[sector]/activity[s…   -<span style="color: #BB0000;">1.99</span>           0.982</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span> 2010-2011 target         emissions                       18              1.18 </span>
 <span class="r-in"><span></span></span>
