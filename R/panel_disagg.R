@@ -164,13 +164,15 @@ disaggregate_benchmark_series <- function(
     method = method,
     benchmarks = benchmarks
   )
-  tbl_bm <- .disagg_prepare_benchmarks(
+  bm_prep <- .disagg_prepare_benchmarks(
     benchmarks = benchmarks,
     .by = .by,
     time_nm = time_nm,
     conversion = conversion,
     opt = opt
   )
+  tbl_bm <- bm_prep$tbl
+  bm_by_df <- bm_prep$by_df
 
   if (nrow(data) == 0L) {
     return(whep_carry_access(.disagg_empty_output(data), data, benchmarks))
@@ -186,13 +188,17 @@ disaggregate_benchmark_series <- function(
     g_starts <- 1L
     g_ends <- n
     grp_keys <- "__all__"
+    grp_by_df <- NULL
   } else {
     grp_id <- data.table::rleidv(sorted, cols = .by)
     g_starts <- which(c(TRUE, grp_id[-1L] != grp_id[-n]))
     g_ends <- c(g_starts[-1L] - 1L, n)
-    grp_keys <- .panel_make_key(sorted[g_starts, , drop = FALSE], .by)
+    grp_rows <- sorted[g_starts, , drop = FALSE]
+    grp_keys <- .disagg_group_labels(grp_rows, .by)
+    grp_by_df <- .disagg_by_frame(grp_rows, .by)
   }
 
+  n_grp <- length(g_starts)
   time_all <- as.integer(sorted[[time_nm]])
   ind_all <- as.numeric(sorted[[ind_nm]])
   has_bm_col <- !is.null(bm_nm)
@@ -200,7 +206,17 @@ disaggregate_benchmark_series <- function(
 
   has_tbl_bm <- nrow(tbl_bm) > 0L
   if (has_tbl_bm) {
-    bm_idx_map <- split(seq_len(nrow(tbl_bm)), tbl_bm[["..group_key"]])
+    bm_grp_id <- if (length(.by) == 0L) {
+      rep(1L, nrow(tbl_bm))
+    } else {
+      vctrs::vec_match(bm_by_df, grp_by_df)
+    }
+    bm_idx_map <- vector("list", n_grp)
+    hit_bm <- which(!is.na(bm_grp_id))
+    if (length(hit_bm) > 0L) {
+      sp <- split.default(hit_bm, bm_grp_id[hit_bm])
+      bm_idx_map[as.integer(names(sp))] <- sp
+    }
     bm_start_all <- tbl_bm[["..start"]]
     bm_end_all <- tbl_bm[["..end"]]
     bm_val_all <- tbl_bm[["..value"]]
@@ -224,7 +240,6 @@ disaggregate_benchmark_series <- function(
   bm_id_out <- rep(NA_integer_, n)
   resid_out <- rep(NA_real_, n)
 
-  n_grp <- length(g_starts)
   for (g in seq_len(n_grp)) {
     s_i <- g_starts[[g]]
     e_i <- g_ends[[g]]
@@ -232,7 +247,7 @@ disaggregate_benchmark_series <- function(
     g_key <- grp_keys[[g]]
     yrs_g <- time_all[idx]
     bm_g <- if (has_bm_col) bm_all[idx] else NULL
-    tb_idx <- if (has_tbl_bm) bm_idx_map[[g_key]] else NULL
+    tb_idx <- if (has_tbl_bm) bm_idx_map[[g]] else NULL
 
     g_bm <- .disagg_collect_group_bm(
       yrs = yrs_g,
@@ -419,15 +434,17 @@ disaggregate_benchmark_series <- function(
   conversion,
   opt
 ) {
-  empty_bm <- tibble::tibble(
-    ..group_key = character(0),
-    ..start = integer(0),
-    ..end = integer(0),
-    ..value = numeric(0),
-    ..conv = character(0)
+  empty_res <- list(
+    tbl = tibble::tibble(
+      ..start = integer(0),
+      ..end = integer(0),
+      ..value = numeric(0),
+      ..conv = character(0)
+    ),
+    by_df = tibble::new_tibble(list(), nrow = 0L)
   )
   if (is.null(benchmarks)) {
-    return(empty_bm)
+    return(empty_res)
   }
   if (!is.data.frame(benchmarks)) {
     cli::cli_abort(
@@ -478,7 +495,7 @@ disaggregate_benchmark_series <- function(
 
   conv_vec <- .disagg_resolve_bm_conv(bm_tbl, conversion, opt$conversion_col)
   if (nrow(bm_tbl) == 0L) {
-    return(empty_bm)
+    return(empty_res)
   }
 
   start_vec <- .disagg_check_int_col(bm_tbl[[start_nm]], start_nm)
@@ -498,13 +515,41 @@ disaggregate_benchmark_series <- function(
     )
   }
 
-  tibble::tibble(
-    ..group_key = .panel_make_key(bm_tbl, .by),
-    ..start = start_vec,
-    ..end = end_vec,
-    ..value = as.numeric(val_vec),
-    ..conv = conv_vec
+  by_df <- if (length(req_by) == 0L) {
+    tibble::new_tibble(list(), nrow = nrow(bm_tbl))
+  } else {
+    .disagg_by_frame(bm_tbl, req_by)
+  }
+  list(
+    tbl = tibble::tibble(
+      ..start = start_vec,
+      ..end = end_vec,
+      ..value = as.numeric(val_vec),
+      ..conv = conv_vec
+    ),
+    by_df = by_df
   )
+}
+
+.disagg_by_frame <- function(df, cols) {
+  out <- lapply(stats::setNames(cols, cols), function(nm) {
+    as.character(df[[nm]])
+  })
+  tibble::new_tibble(out, nrow = nrow(df))
+}
+
+.disagg_group_labels <- function(df, cols) {
+  if (is.null(cols) || length(cols) == 0L) {
+    return(rep("__all__", nrow(df)))
+  }
+  parts <- lapply(cols, function(nm) {
+    v <- as.character(df[[nm]])
+    dplyr::if_else(is.na(v), "<NA>", v)
+  })
+  if (length(parts) == 1L) {
+    return(parts[[1L]])
+  }
+  do.call(paste, c(parts, list(sep = "\x1f")))
 }
 
 .disagg_resolve_bm_conv <- function(bm_tbl, default_conv, conv_col) {

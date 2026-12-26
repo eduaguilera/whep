@@ -155,7 +155,11 @@ diagnose_grass_shortage <- function(
 ) {
   method <- rlang::arg_match(method, .grass_shortage_methods())
   if (method == "drop" || nrow(result) == 0L) {
-    return(whep_carry_access(result, grass_availability))
+    return(whep_carry_access(
+      .gs_as_clean_tibble(result),
+      result,
+      grass_availability
+    ))
   }
   s_idx <- which(
     !is.na(result$feed_quality) &
@@ -165,7 +169,11 @@ diagnose_grass_shortage <- function(
       result$hierarchy_level == "6_grassland_unlimited"
   )
   if (length(s_idx) == 0L) {
-    return(whep_carry_access(result, grass_availability))
+    return(whep_carry_access(
+      .gs_as_clean_tibble(result),
+      result,
+      grass_availability
+    ))
   }
   b_idx <- which(
     !is.na(result$hierarchy_level) &
@@ -173,7 +181,11 @@ diagnose_grass_shortage <- function(
   )
   unmet <- .shortage_remaining_unmet(result, s_idx = s_idx, b_idx = b_idx)
   if (nrow(unmet) == 0L) {
-    return(whep_carry_access(result, grass_availability))
+    return(whep_carry_access(
+      .gs_as_clean_tibble(result),
+      result,
+      grass_availability
+    ))
   }
   spare <- .shortage_cell_spare(
     result,
@@ -194,10 +206,44 @@ diagnose_grass_shortage <- function(
     }
   }
   if (length(parts) == 1L) {
-    return(whep_carry_access(result, grass_availability))
+    return(whep_carry_access(
+      .gs_as_clean_tibble(result),
+      result,
+      grass_availability
+    ))
   }
   combined <- data.table::rbindlist(parts, use.names = TRUE, fill = TRUE)
   whep_carry_access(.rf_dt_to_tibble(combined), result, grass_availability)
+}
+
+.gs_as_clean_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    out <- tibble::new_tibble(as.list(data.table::copy(x)), nrow = nrow(x))
+    return(whep_carry_access(out, x))
+  }
+  if (!tibble::is_tibble(x)) {
+    out <- tibble::as_tibble(x)
+    attr(out, ".internal.selfref") <- NULL
+    return(whep_carry_access(out, x))
+  }
+  if (!is.null(attr(x, ".internal.selfref"))) {
+    attr(x, ".internal.selfref") <- NULL
+  }
+  x
+}
+
+.gs_check_finite_avail <- function(avail) {
+  if (
+    !is.numeric(avail) ||
+      any(is.infinite(avail) | is.nan(avail))
+  ) {
+    cli::cli_abort(
+      "{.field grass_avail_dm_t} in {.arg grass_availability} must not
+       contain non-finite values ({.val Inf}, {.val -Inf}, or {.val NaN}).",
+      class = "whep_grass_shortage_schema"
+    )
+  }
+  invisible(avail)
 }
 
 # Unmet grass demand remaining per (year, territory, sub_territory,
@@ -394,6 +440,7 @@ diagnose_grass_shortage <- function(
       class = "whep_grass_shortage_schema"
     )
   }
+  .gs_check_finite_avail(ga$grass_avail_dm_t)
   terr <- .shortage_polity_key(ga, "grass_availability")
   keep <- !is.na(ga$sub_territory) & !is.na(terr)
   data.table::setDT(list(
@@ -607,6 +654,7 @@ diagnose_grass_shortage <- function(
       class = "whep_grass_shortage_schema"
     )
   }
+  .gs_check_finite_avail(df$grass_avail_dm_t)
   .shortage_polity_key(df, "grass_availability")
   invisible(df)
 }
