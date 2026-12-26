@@ -952,3 +952,118 @@ test_that("validation guards, partial regions, NA/NaN, duplicates, and restricte
   testthat::expect_identical(whep::whep_data_access(out_sh_r), "restricted")
   testthat::expect_s3_class(out_sh_r, "whep_restricted_tbl")
 })
+
+# ---- Regression tests for W666 mechanical bugs (Bugs 11, 12, 13) ----
+
+test_that("calculate_residue_destinies strips data.table selfref without mutating input", {
+  dt_rec <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    residue_dm_t = 100
+  )
+  attr(dt_rec, "whep_access") <- "restricted"
+  dt_rec <- whep::whep_carry_access(dt_rec)
+  out_rec <- whep::calculate_residue_destinies(dt_rec)
+  testthat::expect_s3_class(out_rec, "tbl_df")
+  testthat::expect_null(attr(out_rec, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(out_rec), "restricted")
+  testthat::expect_false("region_krausmann" %in% names(dt_rec))
+
+  dt_sh <- data.table::data.table(
+    item_prod_code = "15",
+    residue_dm_t = 100,
+    year = 1950L
+  )
+  attr(dt_sh, "whep_access") <- "restricted"
+  dt_sh <- whep::whep_carry_access(dt_sh)
+  out_sh <- suppressWarnings(
+    whep::calculate_residue_destinies(dt_sh, method = "shares")
+  )
+  testthat::expect_s3_class(out_sh, "tbl_df")
+  testthat::expect_null(attr(out_sh, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(out_sh), "restricted")
+})
+
+test_that("shares method preserves caller share columns and keeps soil non-negative", {
+  caller <- tibble::tibble(
+    item_prod_code = "15",
+    residue_dm_t = 100,
+    year = 1950L,
+    use_share = 0.5,
+    burn_share = 0.25,
+    removed_scale = 99
+  )
+  out_col <- suppressWarnings(
+    whep::calculate_residue_destinies(caller, method = "shares")
+  )
+  testthat::expect_identical(out_col$use_share, 0.5)
+  testthat::expect_identical(out_col$burn_share, 0.25)
+  testthat::expect_identical(out_col$removed_scale, 99)
+  testthat::expect_equal(
+    out_col$residue_feed_dm_t +
+      out_col$residue_bedding_dm_t +
+      out_col$residue_burn_dm_t +
+      out_col$residue_soil_dm_t,
+    100,
+    tolerance = 1e-12
+  )
+
+  # Non-dyadic use_share + burn_share > 1 must never yield negative soil dust.
+  out_nd <- testthat::with_mocked_bindings(
+    suppressWarnings(whep::calculate_residue_destinies(
+      tibble::tibble(item_prod_code = "15", residue_dm_t = 100, year = 1950L),
+      method = "shares",
+      bedding = "fraction",
+      bedding_fraction = 0
+    )),
+    whep_coef_table = function(name) {
+      tibble::tibble(
+        item_prod_code = "15",
+        year = 1950L,
+        use_share = 0.8,
+        burn_share = 0.6
+      )
+    },
+    .package = "whep"
+  )
+  testthat::expect_gte(out_nd$residue_soil_dm_t, 0)
+  testthat::expect_identical(out_nd$residue_soil_dm_t, 0)
+  testthat::expect_equal(
+    out_nd$residue_feed_dm_t +
+      out_nd$residue_bedding_dm_t +
+      out_nd$residue_burn_dm_t +
+      out_nd$residue_soil_dm_t,
+    100,
+    tolerance = 1e-12
+  )
+})
+
+test_that("non-numeric residue_dm_t aborts cleanly with whep_invalid_residue_dm", {
+  base_x <- .rd_bedding_input()
+  for (bad_dm in list("100", TRUE)) {
+    bad_x <- dplyr::mutate(base_x, residue_dm_t = bad_dm)
+    testthat::expect_error(
+      whep::calculate_residue_destinies(bad_x, bedding = "wirsenius"),
+      class = "whep_invalid_residue_dm"
+    )
+    testthat::expect_error(
+      whep::calculate_residue_destinies(
+        bad_x,
+        bedding = "fraction",
+        bedding_fraction = 0
+      ),
+      class = "whep_invalid_residue_dm"
+    )
+    testthat::expect_error(
+      suppressWarnings(whep::calculate_residue_destinies(
+        tibble::tibble(
+          item_prod_code = "15",
+          residue_dm_t = bad_dm,
+          year = 1950L
+        ),
+        method = "shares"
+      )),
+      class = "whep_invalid_residue_dm"
+    )
+  }
+})

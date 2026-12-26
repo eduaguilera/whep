@@ -333,7 +333,16 @@ read_admin_stats_nass <- function(
     cli::cli_abort("NASS dump {.file {path}} is empty.")
   }
   hdr_cols <- strsplit(header, "\t", fixed = TRUE)[[1L]]
-  keep_cols <- intersect(hdr_cols, names(.nass_col_types()$cols))
+  req_cols <- names(.nass_col_types()$cols)
+  missing_cols <- setdiff(req_cols, hdr_cols)
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(
+      "NASS dump {.file {path}} is missing required column{?s}:
+       {.field {missing_cols}}.",
+      class = "whep_nass_missing_columns"
+    )
+  }
+  keep_cols <- intersect(hdr_cols, req_cols)
   series_needles <- .nass_line_needles(hdr_cols, "SHORT_DESC", series)
   agg_needles <- .nass_line_needles(hdr_cols, "AGG_LEVEL_DESC", agg_levels)
   empty_filter <- (!is.null(series) && length(series) == 0L) ||
@@ -492,14 +501,15 @@ read_admin_stats_nass <- function(
 # --- Value conversion ----------------------------------------------------
 
 .nass_convert <- function(x) {
+  .check_columns(x, c("STATISTICCAT_DESC", "UNIT_DESC", "VALUE"), "x")
   out <- x |>
     .nass_add_indicator() |>
     .nass_add_unit()
   trimmed <- stringr::str_trim(out$VALUE)
-  num <- suppressWarnings(as.numeric(gsub(",", "", trimmed, fixed = TRUE)))
+  num <- .nass_parse_number(trimmed)
   cols <- as.list(out)
   cols$value <- num * out$to_whep
-  cols$value_flag <- ifelse(
+  cols$value_flag <- dplyr::if_else(
     is.na(num) & nzchar(trimmed),
     trimmed,
     NA_character_
@@ -548,13 +558,15 @@ read_admin_stats_nass <- function(
 # code this reader has not seen is preserved rather than silently lost.
 .nass_parse_number <- function(x) {
   cleaned <- gsub(",", "", stringr::str_trim(x), fixed = TRUE)
-  suppressWarnings(as.numeric(cleaned))
+  num <- suppressWarnings(as.numeric(cleaned))
+  num[!is.finite(num)] <- NA_real_
+  num
 }
 
 .nass_value_code <- function(x) {
   trimmed <- stringr::str_trim(x)
-  num <- suppressWarnings(as.numeric(gsub(",", "", trimmed, fixed = TRUE)))
-  ifelse(is.na(num) & nzchar(trimmed), trimmed, NA_character_)
+  num <- .nass_parse_number(trimmed)
+  dplyr::if_else(is.na(num) & nzchar(trimmed), trimmed, NA_character_)
 }
 
 # --- Output shape --------------------------------------------------------
@@ -577,7 +589,7 @@ read_admin_stats_nass <- function(
     nuts_version = rep(NA_character_, n),
     source_version = rep(source_version, n),
     recorded_at = rep(.format_evidence_stamp(Sys.time()), n),
-    treatment_value = ifelse(is.na(x$value), NA_character_, "observed")
+    treatment_value = dplyr::if_else(is.na(x$value), NA_character_, "observed")
   )
   if (n > 1L) {
     data.table::setorderv(
@@ -605,12 +617,18 @@ read_admin_stats_nass <- function(
   if (agg_level == "STATE") {
     return(x$STATE_FIPS_CODE)
   }
+  if (nrow(x) == 0L) {
+    return(character(0L))
+  }
   paste0(x$STATE_FIPS_CODE, x$COUNTY_CODE)
 }
 
 .nass_unit_name <- function(x, agg_level) {
   if (agg_level == "STATE") {
     return(x$STATE_NAME)
+  }
+  if (nrow(x) == 0L) {
+    return(character(0L))
   }
   paste0(x$STATE_NAME, ", ", x$COUNTY_NAME)
 }
@@ -675,15 +693,22 @@ read_admin_stats_nass <- function(
     .nass_state_side(converted),
     by = c("source_native_item_name", "year", "quantity", "value_unit")
   ) |>
-    dplyr::mutate(ratio = state_sum / national_value) |>
+    dplyr::mutate(ratio = .data$state_sum / .data$national_value) |>
     dplyr::arrange(.data$source_native_item_name, .data$year)
+}
+
+.nass_sum_or_na <- function(x) {
+  if (all(is.na(x))) {
+    return(NA_real_)
+  }
+  sum(x, na.rm = TRUE)
 }
 
 .nass_national_side <- function(x) {
   x |>
-    dplyr::filter(AGG_LEVEL_DESC == "NATIONAL") |>
+    dplyr::filter(.data$AGG_LEVEL_DESC == "NATIONAL") |>
     dplyr::summarise(
-      national_value = sum(.data$value, na.rm = TRUE),
+      national_value = .nass_sum_or_na(.data$value),
       n_national = dplyr::n(),
       .by = c("SHORT_DESC", "YEAR", "quantity", "value_unit")
     ) |>
@@ -692,12 +717,14 @@ read_admin_stats_nass <- function(
 
 .nass_state_side <- function(x) {
   x |>
-    dplyr::filter(AGG_LEVEL_DESC == "STATE") |>
+    dplyr::filter(.data$AGG_LEVEL_DESC == "STATE") |>
     dplyr::summarise(
-      state_sum = sum(.data$value, na.rm = TRUE),
+      state_sum = .nass_sum_or_na(.data$value),
       n_states = dplyr::n(),
       n_suppressed = sum(is.na(.data$value)),
-      n_residual = sum(.data$STATE_FIPS_CODE == "98"),
+      n_residual = sum(
+        !is.na(.data$STATE_FIPS_CODE) & .data$STATE_FIPS_CODE == "98"
+      ),
       .by = c("SHORT_DESC", "YEAR", "quantity", "value_unit")
     ) |>
     dplyr::rename(source_native_item_name = "SHORT_DESC", year = "YEAR")

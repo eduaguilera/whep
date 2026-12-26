@@ -275,6 +275,8 @@ calculate_residue_destinies <- function(
     c("item_prod_code", "residue_dm_t"),
     "calculate_residue_destinies"
   )
+  .check_residue_dm(x$residue_dm_t)
+  x <- .rd_as_clean_tibble(x)
   out <- switch(
     method,
     recovery_regional = .residue_destiny_recovery(
@@ -302,6 +304,25 @@ calculate_residue_destinies <- function(
 }
 
 # ---- Private helpers --------------------------------------------------
+
+.rd_as_clean_tibble <- function(x) {
+  x_in <- x
+  if (data.table::is.data.table(x)) {
+    x <- data.table::copy(x)
+  }
+  res <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+  whep_carry_access(res, x_in)
+}
+
+.check_residue_dm <- function(dm) {
+  if (!is.numeric(dm) && !all(is.na(dm))) {
+    cli::cli_abort(
+      "{.field residue_dm_t} must be numeric.",
+      class = "whep_invalid_residue_dm"
+    )
+  }
+  invisible(NULL)
+}
 
 .check_bedding_fraction <- function(bedding_fraction, bedding) {
   ok <- rlang::is_bare_numeric(bedding_fraction, n = 1) &&
@@ -342,7 +363,7 @@ calculate_residue_destinies <- function(
 # because it is a magnitude and a downstream reader has to be able to tell a
 # build with bedding switched on from one without it.
 .residue_carve_bedding <- function(out, bedding, bedding_fraction) {
-  out <- tibble::as_tibble(out)
+  out <- .rd_as_clean_tibble(out)
   n_out <- nrow(out)
   burn <- out$residue_burn_dm_t
   if (bedding == "fraction") {
@@ -511,7 +532,7 @@ calculate_residue_destinies <- function(
   dm <- x$residue_dm_t
   rec_dm <- dm * rec_rate
 
-  out <- tibble::as_tibble(x)
+  out <- .rd_as_clean_tibble(x)
   out$item_prod_code <- item_chr
   out$region_krausmann <- reg_w
   out$method_residue_feed <- feed_info$method
@@ -717,27 +738,38 @@ calculate_residue_destinies <- function(
     .frequency_id = "residue_shares_provisional"
   )
   shares <- whep::whep_coef_table("residue_shares") |>
-    dplyr::select(item_prod_code, year, use_share, burn_share)
-  x |>
-    dplyr::mutate(item_prod_code = as.character(item_prod_code)) |>
+    dplyr::select(
+      item_prod_code = "item_prod_code",
+      year = "year",
+      ..rd_use_share = "use_share",
+      ..rd_burn_share = "burn_share"
+    )
+  out <- x |>
+    dplyr::mutate(item_prod_code = as.character(.data$item_prod_code)) |>
     dplyr::left_join(shares, by = c("item_prod_code", "year")) |>
     dplyr::mutate(
-      use_share = tidyr::replace_na(use_share, 0),
-      burn_share = tidyr::replace_na(burn_share, 0),
+      ..rd_use_share = tidyr::replace_na(.data$..rd_use_share, 0),
+      ..rd_burn_share = tidyr::replace_na(.data$..rd_burn_share, 0),
       # Cap the removed (use + burn) fraction at 1, preserving the feed:burn
       # ratio, so the three destinies always sum to residue_dm_t and soil stays
       # non-negative even on out-of-range share data.
-      removed_scale = dplyr::if_else(
-        use_share + burn_share > 1,
-        1 / (use_share + burn_share),
+      ..rd_removed_scale = dplyr::if_else(
+        .data$..rd_use_share + .data$..rd_burn_share > 1,
+        1 / (.data$..rd_use_share + .data$..rd_burn_share),
         1
       ),
-      use_share = use_share * removed_scale,
-      burn_share = burn_share * removed_scale,
-      residue_feed_dm_t = residue_dm_t * use_share,
-      residue_burn_dm_t = residue_dm_t * burn_share,
-      residue_soil_dm_t = residue_dm_t * (1 - use_share - burn_share),
+      ..rd_use_share = .data$..rd_use_share * .data$..rd_removed_scale,
+      ..rd_burn_share = .data$..rd_burn_share * .data$..rd_removed_scale,
+      residue_feed_dm_t = .data$residue_dm_t * .data$..rd_use_share,
+      residue_burn_dm_t = .data$residue_dm_t * .data$..rd_burn_share,
+      residue_soil_dm_t = .data$residue_dm_t *
+        pmax(0, 1 - .data$..rd_use_share - .data$..rd_burn_share),
       residue_destiny_to_be_revised = TRUE
     ) |>
-    dplyr::select(-use_share, -burn_share, -removed_scale)
+    dplyr::select(
+      -"..rd_use_share",
+      -"..rd_burn_share",
+      -"..rd_removed_scale"
+    )
+  whep_carry_access(out, x)
 }
