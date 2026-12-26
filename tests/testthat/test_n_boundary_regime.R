@@ -954,3 +954,157 @@ testthat::test_that("direct regime helpers cover validation, condition ratios, s
   testthat::expect_identical(whep::whep_data_access(grid_r), "restricted")
   testthat::expect_null(attr(grid_r, ".internal.selfref"))
 })
+
+testthat::test_that(".nbx_regime_parts rejects row-level negative area_ha even when summed part_area_ha >= 0 (N1)", {
+  surp_neg <- tibble::tribble(
+    ~area_code, ~item_cbs_code, ~water_regime, ~area_ha, ~surplus_n_t,
+    1L,         2511L,          "rainfed",     -5,       1,
+    2L,         2513L,          "rainfed",     20,       2,
+    1L,         2511L,          "irrigated",   15,       5
+  ) |>
+    dplyr::mutate(
+      lon = 0.25,
+      lat = 0.25,
+      year = 2010L,
+      n_input_std_t = abs(.data$surplus_n_t) + 1
+    )
+  testthat::expect_error(
+    .nbr_run("separate", "cell", surplus = surp_neg),
+    class = "whep_nbx_regime_area"
+  )
+
+  # Uncompared cell with negative or NA area_ha is still ignored cleanly.
+  rows_mix <- tibble::tribble(
+    ~cell_id, ~year, ~boundary_component, ~water_regime, ~actual_n_t, ~area_ha,
+    1L,       2010L, NA_character_,       "rainfed",     5,           10,
+    2L,       2010L, NA_character_,       "rainfed",     3,           -5,
+    2L,       2010L, NA_character_,       "irrigated",   2,           NA_real_
+  )
+  cells_mix <- tibble::tribble(
+    ~cell_id, ~year, ~coverage_state, ~cell_critical_n_t,
+    1L,       2010L, "valid",         5,
+    2L,       2010L, "unrated",       NA_real_
+  )
+  parts_ok <- whep:::.nbx_regime_parts(rows_mix, cells_mix, split = FALSE)
+  testthat::expect_identical(parts_ok$cell_id, 1L)
+})
+
+testthat::test_that(".nbx_regime_parts handles NA actual_n_t in zero-area units without base-R crash (N2)", {
+  cells <- tibble::tibble(
+    cell_id = 1L,
+    year = 2010L,
+    coverage_state = "valid",
+    cell_critical_n_t = 5
+  )
+  rows_one_na <- tibble::tibble(
+    cell_id = c(1L, 1L),
+    year = 2010L,
+    boundary_component = NA_character_,
+    water_regime = c("rainfed", "irrigated"),
+    actual_n_t = c(NA_real_, 5),
+    area_ha = c(0, 0)
+  )
+  parts_one <- whep:::.nbx_regime_parts(rows_one_na, cells, split = FALSE)
+  testthat::expect_equal(parts_one$part_share, c(0, 1))
+  testthat::expect_equal(parts_one$part_critical_n_t, c(0, 5))
+  testthat::expect_true(is.na(parts_one$part_signed_margin_n_t[1L]))
+  testthat::expect_equal(parts_one$part_signed_margin_n_t[2L], 0)
+
+  rows_both_na <- dplyr::mutate(rows_one_na, actual_n_t = NA_real_)
+  parts_both <- whep:::.nbx_regime_parts(rows_both_na, cells, split = FALSE)
+  testthat::expect_equal(parts_both$part_share, c(1, 0))
+
+  # Direct .nbx_check_zero_area_units() with NA n_pressured does not crash.
+  z_parts <- tibble::tibble(
+    cell_id = 1L,
+    unit_area_ha = 0,
+    n_pressured = NA_integer_
+  )
+  testthat::expect_identical(
+    whep:::.nbx_check_zero_area_units(z_parts),
+    z_parts
+  )
+})
+
+testthat::test_that("n_boundary_regime helpers accept data.table inputs without error or mutation (N3)", {
+  rows_tbl <- tibble::tribble(
+    ~cell_id, ~polity_code,    ~item_cbs_code, ~year, ~water_regime, ~actual_n_t, ~area_ha,
+    1L,       "ESP-1975-2025", 2511L,          2010L, "rainfed",     2,           40,
+    1L,       "ESP-1975-2025", 2511L,          2010L, "irrigated",   8,           60
+  )
+  actual_tbl <- tibble::tribble(
+    ~cell_id, ~polity_code,    ~item_cbs_code, ~year, ~boundary_component,
+    1L,       "ESP-1975-2025", 2511L,          2010L, "managed"
+  )
+  cells_tbl <- tibble::tribble(
+    ~cell_id, ~year, ~coverage_state, ~cell_critical_n_t, ~cell_positive_overshoot_n_t,
+    1L,       2010L, "valid",         5,                  5
+  )
+
+  r_dt <- data.table::as.data.table(rows_tbl)
+  r_dt_orig <- data.table::copy(r_dt)
+  a_dt <- data.table::as.data.table(actual_tbl)
+  rr_ref <- whep:::.nbx_regime_rows(rows_tbl, actual_tbl)
+  rr_dt <- whep:::.nbx_regime_rows(r_dt, a_dt)
+  testthat::expect_identical(rr_dt, rr_ref)
+  testthat::expect_null(attr(rr_dt, ".internal.selfref"))
+  testthat::expect_identical(r_dt, r_dt_orig)
+
+  parts_ref <- whep:::.nbx_regime_parts(
+    dplyr::mutate(rows_tbl, boundary_component = NA_character_),
+    cells_tbl,
+    split = FALSE
+  )
+  parts_dt <- data.table::as.data.table(parts_ref)
+  x_tbl <- dplyr::mutate(rows_tbl, boundary_component = NA_character_)
+  x_dt <- data.table::as.data.table(x_tbl)
+  x_dt_orig <- data.table::copy(x_dt)
+
+  ap_ref <- whep:::.nbx_attribution_parts(x_tbl, parts_ref)
+  ap_dt <- whep:::.nbx_attribution_parts(x_dt, parts_dt)
+  testthat::expect_identical(ap_dt, ap_ref)
+  testthat::expect_null(attr(ap_dt, ".internal.selfref"))
+  testthat::expect_identical(x_dt, x_dt_orig)
+
+  c_dt <- data.table::as.data.table(cells_tbl)
+  c_dt_orig <- data.table::copy(c_dt)
+  rc_ref <- whep:::.nbx_regime_cells(cells_tbl, parts_ref, split = FALSE)
+  rc_dt <- whep:::.nbx_regime_cells(c_dt, parts_dt, split = FALSE)
+  testthat::expect_identical(rc_dt, rc_ref)
+  testthat::expect_null(attr(rc_dt, ".internal.selfref"))
+  testthat::expect_identical(c_dt, c_dt_orig)
+})
+
+testthat::test_that(".nbx_regime_cells preserves non-valid rows when coverage_state is NA (N4)", {
+  cells <- tibble::tibble(
+    cell_id = c(1L, 2L),
+    year = 2010L,
+    coverage_state = c("valid", NA_character_),
+    cell_critical_n_t = c(5, NA_real_),
+    cell_positive_overshoot_n_t = c(2, 99)
+  )
+  parts <- whep:::.nbx_regime_parts(
+    tibble::tibble(
+      cell_id = 1L,
+      year = 2010L,
+      boundary_component = NA_character_,
+      water_regime = "rainfed",
+      actual_n_t = 7,
+      area_ha = 10
+    ),
+    cells,
+    split = FALSE
+  )
+  out <- whep:::.nbx_regime_cells(cells, parts, split = FALSE)
+  testthat::expect_equal(out$cell_positive_overshoot_n_t, c(2, 99))
+  testthat::expect_true(is.na(out$rainfed_actual_n_t[2L]))
+
+  # Also when parts has 0 rows.
+  out0 <- whep:::.nbx_regime_cells(
+    cells,
+    whep:::.nbrp_empty_regime_parts(),
+    split = FALSE
+  )
+  testthat::expect_equal(out0$cell_positive_overshoot_n_t, c(NA_real_, 99))
+  testthat::expect_equal(out0$rainfed_actual_n_t, c(0, NA_real_))
+})
