@@ -30,6 +30,13 @@
 # `.add_reporting_polity_columns()`; the flag comes from the resolver's own
 # `mapping_status`, exactly as whep#674 shipped it.
 .resolve_polity_validity <- function(table, polity_validity) {
+  if (!is.data.frame(table)) {
+    cli::cli_abort("{.arg table} must be a data frame.")
+  }
+  polity_validity <- rlang::arg_match(
+    polity_validity,
+    c("keep", "flag", "drop")
+  )
   status <- if (polity_validity == "flag") "flag" else NULL
   .apply_polity_validity(table, polity_validity) |>
     .add_reporting_polity_columns(mapping_status = status)
@@ -44,15 +51,57 @@
   polity_validity,
   attach_flag = FALSE
 ) {
+  if (!is.data.frame(table)) {
+    cli::cli_abort("{.arg table} must be a data frame.")
+  }
+  polity_validity <- rlang::arg_match(
+    polity_validity,
+    c("keep", "flag", "drop")
+  )
+  if (!rlang::is_bool(attach_flag)) {
+    cli::cli_abort("{.arg attach_flag} must be {.val TRUE} or {.val FALSE}.")
+  }
   gaps <- .polity_validity_gaps(table)
   .warn_polity_validity(table, gaps, polity_validity)
   if (polity_validity == "drop" && nrow(gaps) > 0L) {
-    return(dplyr::anti_join(table, gaps, by = c("area_code", "year")))
+    return(.pv_drop_gaps(table, gaps))
   }
   if (polity_validity == "flag" && attach_flag) {
     return(.mark_polity_validity(table, gaps))
   }
   table
+}
+
+.pv_drop_gaps <- function(table, gaps) {
+  gap_keys <- dplyr::distinct(dplyr::select(gaps, "area_code", "year"))
+  if (data.table::is.data.table(table)) {
+    is_gap <- vctrs::vec_in(
+      tibble::new_tibble(
+        list(
+          area_code = .subset2(table, "area_code"),
+          year = .subset2(table, "year")
+        ),
+        nrow = nrow(table)
+      ),
+      gap_keys
+    )
+    out <- data.table::copy(table[!is_gap])
+    return(whep_carry_access(out, table))
+  }
+  dplyr::anti_join(table, gap_keys, by = c("area_code", "year")) |>
+    whep_carry_access(table)
+}
+
+.pv_check_key_col <- function(x, col) {
+  if (is.logical(x) && all(is.na(x))) {
+    return(rep.int(NA_integer_, length(x)))
+  }
+  if (!is.numeric(x)) {
+    cli::cli_abort(
+      "Column {.field {col}} must be numeric, not {.cls {class(x)}}."
+    )
+  }
+  x
 }
 
 # The (area_code, year) pairs of `table` whose polity is a nearest-period
@@ -73,44 +122,71 @@
 # published values under `"drop"` and `"flag"`, which whep#763 explicitly does
 # not do.
 .polity_validity_gaps <- function(table) {
-  if (!all(c("area_code", "year") %in% names(table))) {
-    return(tibble::tibble(area_code = integer(0), year = integer(0)))
+  if (!is.data.frame(table)) {
+    cli::cli_abort("{.arg table} must be a data frame.")
   }
-  packed <- .pack_area_year(table$area_code, table$year)
+  if (!all(c("area_code", "year") %in% names(table))) {
+    empty <- tibble::tibble(area_code = integer(0), year = integer(0))
+    return(whep_carry_access(empty, table))
+  }
+  area_col <- .pv_check_key_col(.subset2(table, "area_code"), "area_code")
+  year_col <- .pv_check_key_col(.subset2(table, "year"), "year")
+  if (nrow(table) == 0L) {
+    empty <- tibble::tibble(area_code = integer(0), year = integer(0))
+    return(whep_carry_access(empty, table))
+  }
+  packed <- .pack_area_year(area_col, year_col)
   if (!is.null(packed)) {
     keep <- !duplicated(packed)
     pairs <- tibble::tibble(
-      area_code = table$area_code[keep],
-      year = table$year[keep]
+      area_code = area_col[keep],
+      year = year_col[keep]
     )
   } else {
     p_dt <- unique(data.table::data.table(
-      area_code = table$area_code,
-      year = table$year
+      area_code = area_col,
+      year = year_col
     ))
-    data.table::setDF(p_dt)
-    attr(p_dt, ".internal.selfref") <- NULL
-    pairs <- tibble::as_tibble(p_dt)
+    pairs <- tibble::new_tibble(
+      .subset(p_dt, seq_along(p_dt)),
+      nrow = nrow(p_dt)
+    )
   }
   pairs |>
     polity_coverage_gaps() |>
     dplyr::filter(.data$gap_kind != "backcast_anchor") |>
-    dplyr::select(area_code, year)
+    dplyr::select("area_code", "year") |>
+    whep_carry_access(table)
 }
 
 # The per-row logical `"flag"` promises, for a table with no polity tail.
 .mark_polity_validity <- function(table, gaps) {
-  if (!all(c("area_code", "year") %in% names(table)) || nrow(gaps) == 0L) {
-    return(dplyr::mutate(table, reporting_polity_out_of_span = FALSE))
+  if (!is.data.frame(table)) {
+    cli::cli_abort("{.arg table} must be a data frame.")
   }
-  flagged <- dplyr::mutate(gaps, reporting_polity_out_of_span = TRUE)
-  table |>
-    dplyr::left_join(flagged, by = c("area_code", "year")) |>
-    dplyr::mutate(
-      reporting_polity_out_of_span = !is.na(
-        .data$reporting_polity_out_of_span
-      )
+  if (!all(c("area_code", "year") %in% names(table)) || nrow(gaps) == 0L) {
+    flag <- rep.int(FALSE, nrow(table))
+  } else {
+    gap_keys <- dplyr::distinct(dplyr::select(gaps, "area_code", "year"))
+    flag <- vctrs::vec_in(
+      tibble::new_tibble(
+        list(
+          area_code = .subset2(table, "area_code"),
+          year = .subset2(table, "year")
+        ),
+        nrow = nrow(table)
+      ),
+      gap_keys
     )
+  }
+  if (data.table::is.data.table(table)) {
+    out <- data.table::copy(table)
+    data.table::set(out, j = "reporting_polity_out_of_span", value = flag)
+    return(whep_carry_access(out, table))
+  }
+  out <- table
+  out[["reporting_polity_out_of_span"]] <- flag
+  whep_carry_access(out, table)
 }
 
 # Name what the stand-ins are. The message says whether the rows were kept,
@@ -151,18 +227,38 @@
   if (nrow(gaps) == 0L) {
     return(invisible(NULL))
   }
+  polity_validity <- rlang::arg_match0(
+    summary$polity_validity,
+    c("keep", "flag", "drop"),
+    arg_nm = "polity_validity"
+  )
   n_rows <- summary$n_rows
-  codes <- sort(unique(gaps$area_code))
+  codes <- sort(unique(gaps$area_code), na.last = TRUE)
   fate <- c(
     keep = "kept as-is",
     flag = "kept and flagged in reporting_polity_out_of_span",
     drop = "dropped"
-  )[[summary$polity_validity]]
+  )[[polity_validity]]
+  yrs <- gaps$year
+  fin_yrs <- yrs[is.finite(yrs)]
+  year_span <- if (length(fin_yrs) == 0L) {
+    "years missing/non-finite"
+  } else if (length(fin_yrs) < length(yrs)) {
+    paste0(
+      "years ",
+      min(fin_yrs),
+      "-",
+      max(fin_yrs),
+      ", plus missing/non-finite"
+    )
+  } else {
+    paste0("years ", min(fin_yrs), "-", max(fin_yrs))
+  }
   cli::cli_warn(
     c(
       "!" = "{n_rows} row{?s} over {length(codes)} area code{?s} resolve to a
-        polity that did not exist in that row's year (years
-        {min(gaps$year)}-{max(gaps$year)}); they are {fate}.",
+        polity that did not exist in that row's year ({year_span}); they are
+        {fate}.",
       i = "The cell-polity crosswalk has no year dimension, so an early cell
         carries its present-day territory. Area codes: {codes}.",
       i = "{.fn polity_coverage_gaps} names the polity each one landed on;
@@ -179,11 +275,46 @@
 # table raises. A gap is an (area_code, year) pair and the blocks split the
 # years, so the gaps unite and the row counts add.
 .combine_polity_validity <- function(summaries) {
+  if (length(summaries) == 0L) {
+    return(list(
+      gaps = tibble::tibble(area_code = integer(0), year = integer(0)),
+      n_rows = 0L,
+      polity_validity = "keep"
+    ))
+  }
+  modes <- unique(purrr::map_chr(
+    summaries,
+    \(s) {
+      rlang::arg_match0(
+        s$polity_validity,
+        c("keep", "flag", "drop"),
+        arg_nm = "polity_validity"
+      )
+    }
+  ))
+  if (length(modes) > 1L) {
+    cli::cli_abort(
+      "Cannot combine polity validity summaries with different modes:
+       {.val {modes}}."
+    )
+  }
+  gaps <- dplyr::distinct(dplyr::bind_rows(purrr::map(summaries, "gaps")))
+  if (!all(c("area_code", "year") %in% names(gaps))) {
+    gaps <- tibble::tibble(area_code = integer(0), year = integer(0))
+  }
+  total <- sum(purrr::map_dbl(summaries, "n_rows"))
+  n_rows <- if (
+    is.finite(total) &&
+      total <= .Machine$integer.max &&
+      total == trunc(total)
+  ) {
+    as.integer(total)
+  } else {
+    total
+  }
   list(
-    gaps = dplyr::distinct(
-      dplyr::bind_rows(purrr::map(summaries, "gaps"))
-    ),
-    n_rows = sum(purrr::map_int(summaries, "n_rows")),
-    polity_validity = summaries[[1L]]$polity_validity
+    gaps = gaps,
+    n_rows = n_rows,
+    polity_validity = modes[[1L]]
   )
 }

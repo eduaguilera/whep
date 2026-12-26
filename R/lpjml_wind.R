@@ -73,6 +73,8 @@ read_lpjml_wind <- function(years = NULL, wind_dir = NULL, example = FALSE) {
     return(.example_lpjml_wind())
   }
   rlang::check_installed("ncdf4")
+  years <- .wind_check_years(years)
+  wind_dir <- .wind_check_dir(wind_dir)
   .read_wind_nc(.wind_path(wind_dir), years)
 }
 
@@ -83,6 +85,7 @@ read_lpjml_wind <- function(years = NULL, wind_dir = NULL, example = FALSE) {
 # `lpjml-wind-isimip-1901-2019` pin, so the driver is obtainable without
 # env-var setup (issue #1078).
 .wind_path <- function(wind_dir) {
+  wind_dir <- .wind_check_dir(wind_dir)
   resolved <- .resolve_whep_path(wind_dir, "WHEP_WIND_DIR", required = FALSE)
   if (!is.null(resolved)) {
     return(.wind_file(resolved))
@@ -103,11 +106,22 @@ read_lpjml_wind <- function(years = NULL, wind_dir = NULL, example = FALSE) {
 # places in the same directory, and the raw ISIMIP daily chunks
 # ("wind_gswp3-w5e5_<start>_<end>.nc4": ".nc4", not ".nc").
 .wind_file <- function(wind_dir) {
+  if (!dir.exists(wind_dir)) {
+    if (file.exists(wind_dir)) {
+      cli::cli_abort(
+        "LPJmL wind path is a file, not a directory: {.path {wind_dir}}."
+      )
+    }
+    cli::cli_abort(
+      "LPJmL wind directory does not exist: {.path {wind_dir}}."
+    )
+  }
   hits <- list.files(
     wind_dir,
     pattern = "^wind_gswp3.*\\.nc$",
     full.names = TRUE
   )
+  hits <- hits[!dir.exists(hits)]
   if (length(hits) == 0L) {
     present <- list.files(wind_dir)
     cli::cli_abort(c(
@@ -127,38 +141,42 @@ read_lpjml_wind <- function(years = NULL, wind_dir = NULL, example = FALSE) {
   # `cdo mergetime` of the base plus an ERA5 tail, and the base years were
   # measured bit-identical between base and splice at 1901-01, 1960-07 and
   # 2019-12 (max |diff| = 0).
-  utils::tail(sort(hits), 1L)
+  utils::tail(sort(hits, method = "radix"), 1L)
 }
 
 # Read the consolidated windspeed NetCDF, slicing the time dimension to the
 # requested years, and drop _FillValue cells.
 .read_wind_nc <- function(path, years) {
-  if (!file.exists(path)) {
-    cli::cli_abort("LPJmL wind forcing file not found: {.file {path}}.")
-  }
+  rlang::check_installed("ncdf4")
+  years <- .wind_check_years(years)
+  .wind_check_path(path)
   nc <- ncdf4::nc_open(path)
-  on.exit(ncdf4::nc_close(nc))
-  lon <- ncdf4::ncvar_get(nc, "longitude")
-  lat <- ncdf4::ncvar_get(nc, "latitude")
-  time_dates <- as.Date(
-    ncdf4::ncvar_get(nc, "time"),
-    origin = "1970-01-01"
-  )
-  time_idx <- .wind_time_index(time_dates, years)
-  if (length(time_idx) == 0L) {
-    return(tibble::tibble(
-      lon = double(),
-      lat = double(),
-      year = integer(),
-      month = integer(),
-      windspeed_ms = double()
-    ))
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
+  .wind_check_nc(nc)
+  origin <- .wind_time_origin(nc)
+  time_vals <- as.numeric(ncdf4::ncvar_get(nc, "time"))
+  if (length(time_vals) == 0L) {
+    return(whep_carry_access(.wind_empty_tbl(), path))
   }
-  fill_value <- ncdf4::ncatt_get(nc, "wind", "_FillValue")$value
+  if (any(!is.finite(time_vals))) {
+    cli::cli_abort(
+      "LPJmL wind forcing {.field time} axis contains non-finite values."
+    )
+  }
+  lon <- as.numeric(ncdf4::ncvar_get(nc, "longitude"))
+  lat <- as.numeric(ncdf4::ncvar_get(nc, "latitude"))
+  time_dates <- as.Date(time_vals, origin = origin)
+  time_idx <- .wind_time_index(time_dates, years)
+  if (length(time_idx) == 0L || length(lon) == 0L || length(lat) == 0L) {
+    return(whep_carry_access(.wind_empty_tbl(), path))
+  }
+  fill_att <- ncdf4::ncatt_get(nc, "wind", "_FillValue")
+  fill_value <- if (isTRUE(fill_att$hasatt)) fill_att$value else NA_real_
   layers <- lapply(time_idx, function(ti) {
     .read_wind_month(nc, lon, lat, time_dates[ti], ti, fill_value)
   })
-  data.table::rbindlist(layers) |> tibble::as_tibble()
+  dt <- data.table::rbindlist(layers)
+  .wind_dt_to_tbl(dt) |> whep_carry_access(path)
 }
 
 # Map requested calendar years to time-axis indices; NULL keeps every step.
@@ -170,15 +188,17 @@ read_lpjml_wind <- function(years = NULL, wind_dir = NULL, example = FALSE) {
   }
 }
 
-# Read one native-grid monthly slab, dropping _FillValue cells as NA.
+# Read one native-grid monthly slab, dropping _FillValue and non-finite cells.
 .read_wind_month <- function(nc, lon, lat, date, time_idx, fill_value) {
   slab <- ncdf4::ncvar_get(
     nc,
     "wind",
-    start = c(1, 1, time_idx),
-    count = c(-1, -1, 1)
+    start = c(1L, 1L, time_idx),
+    count = c(-1L, -1L, 1L)
   )
-  slab[slab == fill_value] <- NA_real_
+  if (!is.null(fill_value) && length(fill_value) == 1L && !is.na(fill_value)) {
+    slab[slab == fill_value] <- NA_real_
+  }
   data.table::data.table(
     lon = rep(lon, times = length(lat)),
     lat = rep(lat, each = length(lon)),
@@ -186,5 +206,118 @@ read_lpjml_wind <- function(years = NULL, wind_dir = NULL, example = FALSE) {
     month = as.integer(format(date, "%m")),
     windspeed_ms = as.vector(slab)
   ) |>
-    (\(dt) dt[!is.na(windspeed_ms)])()
+    (\(dt) dt[is.finite(windspeed_ms)])()
+}
+
+.wind_empty_tbl <- function() {
+  tibble::tibble(
+    lon = double(),
+    lat = double(),
+    year = integer(),
+    month = integer(),
+    windspeed_ms = double()
+  )
+}
+
+.wind_dt_to_tbl <- function(dt) {
+  tibble::new_tibble(.subset(dt, seq_along(dt)), nrow = nrow(dt))
+}
+
+.wind_check_dir <- function(wind_dir) {
+  if (is.null(wind_dir)) {
+    return(NULL)
+  }
+  if (!is.character(wind_dir) || length(wind_dir) != 1L || is.na(wind_dir)) {
+    cli::cli_abort(
+      "{.arg wind_dir} must be a single non-missing directory path or
+       {.code NULL}."
+    )
+  }
+  if (!nzchar(wind_dir)) {
+    return(NULL)
+  }
+  wind_dir
+}
+
+.wind_check_path <- function(path) {
+  if (
+    !is.character(path) ||
+      length(path) != 1L ||
+      is.na(path) ||
+      !nzchar(path)
+  ) {
+    cli::cli_abort(
+      "LPJmL wind forcing path must be a single non-empty file path."
+    )
+  }
+  if (dir.exists(path)) {
+    cli::cli_abort(
+      "LPJmL wind forcing path is a directory, not a file: {.path {path}}."
+    )
+  }
+  if (!file.exists(path)) {
+    cli::cli_abort("LPJmL wind forcing file not found: {.file {path}}.")
+  }
+  invisible(path)
+}
+
+.wind_check_years <- function(years) {
+  if (is.null(years)) {
+    return(NULL)
+  }
+  if (
+    !is.numeric(years) ||
+      is.logical(years) ||
+      any(!is.finite(years)) ||
+      any(years != trunc(years)) ||
+      any(abs(years) > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "{.arg years} must be a vector of finite whole-number calendar years."
+    )
+  }
+  as.integer(years)
+}
+
+.wind_check_nc <- function(nc) {
+  if (!"wind" %in% names(nc$var)) {
+    cli::cli_abort(
+      "LPJmL wind forcing file is missing the {.val wind} variable."
+    )
+  }
+  dims <- vapply(nc$var[["wind"]]$dim, `[[`, character(1L), "name")
+  if (!identical(dims, c("longitude", "latitude", "time"))) {
+    cli::cli_abort(c(
+      "LPJmL wind variable {.val wind} has unsupported dimensions.",
+      i = "Expected {.val {c('longitude', 'latitude', 'time')}};
+           found {.val {dims}}."
+    ))
+  }
+  invisible(dims)
+}
+
+.wind_time_origin <- function(nc) {
+  units <- nc$dim[["time"]]$units %||% ""
+  m <- stringr::str_match(
+    units,
+    "(?i)^\\s*days\\s+since\\s+(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:$|\\s|T)"
+  )
+  if (is.na(m[1L, 1L])) {
+    cli::cli_abort(c(
+      "Unsupported LPJmL wind {.field time} units: {.val {units}}.",
+      i = "Expected {.val days since YYYY-MM-DD}."
+    ))
+  }
+  yr <- as.integer(m[1L, 2L])
+  mo <- as.integer(m[1L, 3L])
+  dy <- as.integer(m[1L, 4L])
+  iso <- sprintf("%04d-%02d-%02d", yr, mo, dy)
+  origin <- suppressWarnings(as.Date(iso, format = "%Y-%m-%d"))
+  if (is.na(origin) || !identical(format(origin, "%Y-%m-%d"), iso)) {
+    cli::cli_abort(
+      "Invalid calendar origin in LPJmL wind {.field time} units:
+       {.val {units}}."
+    )
+  }
+  origin
 }

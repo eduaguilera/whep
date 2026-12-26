@@ -975,3 +975,81 @@ testthat::test_that("BNF handles Inf/NA drivers, overrides, validation errors, a
       mock_env$tables
   ))
 })
+
+testthat::test_that("calculate_bnf validates data.frame input cleanly (#2162)", {
+  for (bad_x in list(
+    NULL,
+    list(a = 1),
+    list(climate_type = "Tropical"),
+    1:3,
+    "x"
+  )) {
+    testthat::expect_error(
+      whep::calculate_bnf(bad_x),
+      "data frame"
+    )
+  }
+})
+
+testthat::test_that("BNF joins missing param columns when a subset is pre-supplied (#2162)", {
+  ref <- whep::calculate_crop_bnf(tibble::tibble(
+    item_prod_code = "176",
+    crop_npp_n_t = 10,
+    product_n_t = 5
+  ))
+
+  out_ndfa <- whep::calculate_crop_bnf(tibble::tibble(
+    item_prod_code = "176",
+    crop_npp_n_t = 10,
+    product_n_t = 5,
+    ndfa = 0.5
+  ))
+  testthat::expect_false(any(grepl("\\.(x|y)$", names(out_ndfa))))
+  testthat::expect_equal(out_ndfa$ndfa, 0.5)
+  testthat::expect_equal(
+    out_ndfa$crop_bnf_t,
+    10 * 0.5 * ref$leguminous_share,
+    tolerance = 1e-12
+  )
+
+  out_pair <- whep::calculate_crop_bnf(tibble::tibble(
+    item_prod_code = "176",
+    crop_npp_n_t = 10,
+    product_n_t = 5,
+    ndfa = 0.5,
+    nonsymbiotic_base_kg_ha = 5
+  ))
+  testthat::expect_false(any(grepl("\\.(x|y)$", names(out_pair))))
+  testthat::expect_equal(out_pair$leguminous_share, ref$leguminous_share)
+  testthat::expect_equal(
+    out_pair$crop_bnf_t,
+    10 * 0.5 * ref$leguminous_share,
+    tolerance = 1e-12
+  )
+
+  out_nm <- whep::calculate_crop_bnf(tibble::tibble(
+    item_prod_code = "176",
+    crop_npp_n_t = 10,
+    product_n_t = 5,
+    name_bnf = "CustomBean"
+  ))
+  testthat::expect_false(any(grepl("\\.(x|y)$", names(out_nm))))
+  testthat::expect_identical(out_nm$name_bnf, "CustomBean")
+  testthat::expect_equal(out_nm$crop_bnf_t, ref$crop_bnf_t, tolerance = 1e-12)
+
+  ref_ns <- whep::calculate_nonsymbiotic_bnf(tibble::tibble(
+    item_prod_code = "27",
+    area_ha = 40
+  ))
+  out_ns_nm <- whep::calculate_nonsymbiotic_bnf(tibble::tibble(
+    item_prod_code = "27",
+    area_ha = 40,
+    name_bnf = "CustomRice"
+  ))
+  testthat::expect_false(any(grepl("\\.(x|y)$", names(out_ns_nm))))
+  testthat::expect_identical(out_ns_nm$name_bnf, "CustomRice")
+  testthat::expect_equal(
+    out_ns_nm$nonsymbiotic_base_kg_ha,
+    ref_ns$nonsymbiotic_base_kg_ha
+  )
+})

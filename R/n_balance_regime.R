@@ -115,15 +115,18 @@ diagnose_regime_ratio_divergence <- function(
     ratio_cols$nitrogen,
     "nitrogen_ratio"
   )
-  cells <- .diag_rr_join_cells(c_prep, n_prep, item_key, tol)
+  cells <- .diag_rr_join_cells(c_prep, n_prep, item_key, tol) |>
+    whep_carry_access(carbon_ratio, nitrogen_ratio)
   summary_tbl <- .diag_rr_summarize_rows(cells) |>
     dplyr::mutate(
       item_key = item_key,
       ratio_col_carbon = ratio_cols$carbon,
       ratio_col_nitrogen = ratio_cols$nitrogen,
       .before = 1L
-    )
-  by_group <- .diag_rr_by_group(cells, item_key)
+    ) |>
+    whep_carry_access(carbon_ratio, nitrogen_ratio)
+  by_group <- .diag_rr_by_group(cells, item_key) |>
+    whep_carry_access(carbon_ratio, nitrogen_ratio)
   list(
     summary = summary_tbl,
     by_group = by_group,
@@ -183,7 +186,8 @@ diagnose_regime_ratio_divergence <- function(
 ) {
   residue_anchor <- rlang::arg_match(residue_anchor)
   x <- .nb_inputs(n_inputs, key) |>
-    .nb_outputs(data, key, som_seq_allocation = som_seq_allocation)
+    .nb_outputs(data, key, som_seq_allocation = som_seq_allocation) |>
+    whep_carry_access(n_inputs, data)
   if (method == "none" || resolution != "grid") {
     return(list(x = x, n_inputs = n_inputs, key = key))
   }
@@ -210,7 +214,7 @@ diagnose_regime_ratio_divergence <- function(
   if (method == "area_split") {
     shares$irrigated_yield_share <- shares$irrigated_area_share
   }
-  .nb_split_tables(
+  out <- .nb_split_tables(
     x,
     n_inputs,
     shares,
@@ -219,6 +223,15 @@ diagnose_regime_ratio_divergence <- function(
     layer$residue,
     residue_anchor = residue_anchor
   )
+  out$x <- whep_carry_access(out$x, x, n_inputs, shares, layer$residue, data)
+  out$n_inputs <- whep_carry_access(
+    out$n_inputs,
+    n_inputs,
+    shares,
+    layer$residue,
+    data
+  )
+  out
 }
 
 # The shares of every grid key, and, where the parts can be re-evaluated
@@ -322,13 +335,16 @@ diagnose_regime_ratio_divergence <- function(
   residue_anchor = c("ensemble", "cbs_anchored")
 ) {
   residue_anchor <- rlang::arg_match(residue_anchor)
-  yield_cols <- intersect(.nb_regime_yield_cols(), names(x))
-  area_cols <- intersect(.nb_regime_area_cols(), names(x))
-  residue_cols <- intersect(.nb_regime_residue_cols(), names(x))
-  .nb_check_split_rules(x, key, c(yield_cols, area_cols, residue_cols))
+  x_tbl <- .nb_as_pure_tibble(x)
+  n_in_tbl <- .nb_as_pure_tibble(n_inputs)
+  sh_tbl <- .nb_as_pure_tibble(shares)
+  yield_cols <- intersect(.nb_regime_yield_cols(), names(x_tbl))
+  area_cols <- intersect(.nb_regime_area_cols(), names(x_tbl))
+  residue_cols <- intersect(.nb_regime_residue_cols(), names(x_tbl))
+  .nb_check_split_rules(x_tbl, key, c(yield_cols, area_cols, residue_cols))
   wide <- .nb_split_regime(
-    x,
-    shares,
+    x_tbl,
+    sh_tbl,
     key,
     area_cols,
     yield_cols,
@@ -342,7 +358,8 @@ diagnose_regime_ratio_divergence <- function(
     dplyr::mutate(
       method_regime = method,
       method_residue_anchor = residue_anchor
-    )
+    ) |>
+    whep_carry_access(x, shares, residue)
   # Downstream drivers and losses read only the key, fert_type, n_input_t and
   # optional excreta species columns; wide method/metadata columns already
   # live on `wide` via .nb_inputs() and need not be duplicated across regimes
@@ -351,15 +368,15 @@ diagnose_regime_ratio_divergence <- function(
     key,
     "fert_type",
     "n_input_t",
-    intersect(c("excreta_cpp_share", "method_excreta_species"), names(n_inputs))
+    intersect(c("excreta_cpp_share", "method_excreta_species"), names(n_in_tbl))
   )
-  long_in <- dplyr::select(n_inputs, dplyr::all_of(long_cols))
+  long_in <- dplyr::select(n_in_tbl, dplyr::all_of(long_cols))
   synthetic <- long_in$fert_type == "synthetic"
   recycling <- long_in$fert_type == "recycling"
   long <- dplyr::bind_rows(
     .nb_split_regime(
       long_in[synthetic, ],
-      shares,
+      sh_tbl,
       key,
       area_cols = character(),
       yield_cols = "n_input_t",
@@ -367,7 +384,7 @@ diagnose_regime_ratio_divergence <- function(
     ),
     .nb_split_regime(
       long_in[recycling, ],
-      shares,
+      sh_tbl,
       key,
       area_cols = character(),
       residue = list(cols = c(n_input_t = "recycling"), weights = residue),
@@ -375,13 +392,14 @@ diagnose_regime_ratio_divergence <- function(
     ),
     .nb_split_regime(
       long_in[!synthetic & !recycling, ],
-      shares,
+      sh_tbl,
       key,
       area_cols = "n_input_t",
       include_stamp = FALSE
     )
   ) |>
-    dplyr::select(-dplyr::any_of("method_residue_regime"))
+    dplyr::select(-dplyr::any_of("method_residue_regime")) |>
+    whep_carry_access(n_inputs, shares, residue)
   list(x = wide, n_inputs = long, key = c(key, "water_regime"))
 }
 
@@ -480,6 +498,27 @@ diagnose_regime_ratio_divergence <- function(
   # cannot express in fresh weight keeps its area and falls back to the area
   # share for its yield share.
   with_production <- !is.na(covered$production_t) & covered$production_t >= 0
+  if (!any(with_production)) {
+    return(dplyr::bind_rows(
+      dplyr::mutate(
+        covered,
+        production_t = NA_real_,
+        ratio_unbounded = NA_real_,
+        ratio = NA_real_,
+        yield_rainfed = NA_real_,
+        yield_irrigated = NA_real_,
+        yield_max = NA_real_,
+        yield_min = NA_real_,
+        method_regime_split = NA_character_,
+        method_regime_bound = NA_character_,
+        method_rainfed_floor = NA_character_,
+        method_bound_source = NA_character_,
+        method_yield_bound = NA_character_,
+        covered_row = TRUE
+      ),
+      uncovered
+    ))
+  }
   split <- .ryr_item_split(
     covered[with_production, ],
     data$regime_ratio,
@@ -734,10 +773,21 @@ diagnose_regime_ratio_divergence <- function(
 # hectares. A cell-crop the regime layer does not cover keeps NA areas, so
 # split_regime_yield() reports it as `no_area` rather than a guessed split.
 .nb_rescale_regime_area <- function(cells) {
-  total <- cells$rainfed_share_ha + cells$irrigated_share_ha
+  rf <- cells$rainfed_share_ha
+  ir <- cells$irrigated_share_ha
+  bad <- (!is.na(rf) & (!is.finite(rf) | rf < 0)) |
+    (!is.na(ir) & (!is.finite(ir) | ir < 0))
+  if (any(bad)) {
+    cli::cli_abort(
+      "{sum(bad)} row{?s} of regime areas carr{?ies/y} a negative or non-finite
+       {.field rainfed_ha} or {.field irrigated_ha}.",
+      class = "whep_regime_area_range"
+    )
+  }
+  total <- rf + ir
   irrigated_frac <- dplyr::if_else(
     total > 0,
-    cells$irrigated_share_ha / total,
+    ir / total,
     NA_real_
   )
   cells |>
@@ -844,18 +894,20 @@ diagnose_regime_ratio_divergence <- function(
     "shares"
   )
   .check_columns(x, c(key, area_cols, yield_cols, names(residue$cols)), "x")
+  x_tbl <- .nb_as_pure_tibble(x)
+  sh_in <- .nb_as_pure_tibble(shares)
   share_cols <- c(key, "irrigated_area_share", "irrigated_yield_share")
   share_tbl <- if (isTRUE(include_stamp)) {
     dplyr::select(
-      shares,
+      sh_in,
       dplyr::all_of(share_cols),
       dplyr::any_of("method_regime_share")
     )
   } else {
-    dplyr::select(shares, dplyr::all_of(share_cols))
+    dplyr::select(sh_in, dplyr::all_of(share_cols))
   }
   joined <- dplyr::left_join(
-    x,
+    x_tbl,
     share_tbl,
     by = key,
     relationship = "many-to-one"
@@ -863,7 +915,7 @@ diagnose_regime_ratio_divergence <- function(
     .nb_fill_missing_share(include_stamp = include_stamp) |>
     .nb_join_residue_weights(residue$weights, key) |>
     .nb_check_residue_weights(residue, key)
-  dplyr::bind_rows(
+  out <- dplyr::bind_rows(
     .nb_regime_part(joined, "rainfed", area_cols, yield_cols, residue),
     .nb_regime_part(joined, "irrigated", area_cols, yield_cols, residue)
   ) |>
@@ -873,6 +925,7 @@ diagnose_regime_ratio_divergence <- function(
       -dplyr::any_of("method_regime_share"),
       -dplyr::starts_with(".rw_")
     )
+  whep_carry_access(out, x, shares, residue$weights)
 }
 
 # The per-part residue weights of each row's key, when there are any.
@@ -1032,7 +1085,7 @@ diagnose_regime_ratio_divergence <- function(
     return(joined)
   }
   has_residue <- rowSums(
-    as.matrix(joined[names(cols)]) != 0,
+    as.matrix(dplyr::select(joined, dplyr::all_of(names(cols)))) != 0,
     na.rm = TRUE
   ) >
     0
@@ -1137,8 +1190,17 @@ diagnose_regime_ratio_divergence <- function(
   )
 }
 
+.nb_as_pure_tibble <- function(df) {
+  tibble::new_tibble(as.list(df), nrow = nrow(df))
+}
+
 .nb_regime_weight_cols <- function(joined, regime, key, cols) {
-  part <- joined[joined$water_regime == regime, c(key, cols, ".rw_stamp")]
+  joined_tbl <- .nb_as_pure_tibble(joined)
+  part <- joined_tbl[
+    joined_tbl$water_regime == regime,
+    c(key, cols, ".rw_stamp"),
+    drop = FALSE
+  ]
   names(part) <- c(key, paste0(".rw_", c(cols, "stamp"), "_", regime))
   part
 }
@@ -1478,7 +1540,7 @@ diagnose_regime_ratio_divergence <- function(
   r_c <- joined$ratio_carbon
   r_n <- joined$ratio_nitrogen
   both_fin <- in_c & in_n & is.finite(r_c) & is.finite(r_n)
-  na_mismatch <- in_c & in_n & xor(is.finite(r_c), is.finite(r_n))
+  nonfin_div <- in_c & in_n & .diag_rr_nonfin_divergent(r_c, r_n)
   signed_diff <- dplyr::if_else(both_fin, r_c - r_n, NA_real_)
   abs_diff <- dplyr::if_else(both_fin, abs(signed_diff), NA_real_)
   rel_diff <- dplyr::case_when(
@@ -1489,7 +1551,7 @@ diagnose_regime_ratio_divergence <- function(
   )
   divergent <- dplyr::case_when(
     !(in_c & in_n) ~ NA,
-    na_mismatch ~ TRUE,
+    nonfin_div ~ TRUE,
     both_fin ~ abs_diff > tol,
     .default = FALSE
   )
@@ -1523,6 +1585,17 @@ diagnose_regime_ratio_divergence <- function(
   )
 }
 
+.diag_rr_na_mismatch <- function(r_c, r_n) {
+  xor(is.finite(r_c), is.finite(r_n)) | xor(is.na(r_c), is.na(r_n))
+}
+
+.diag_rr_nonfin_divergent <- function(r_c, r_n) {
+  both_fin <- is.finite(r_c) & is.finite(r_n)
+  same_na <- is.na(r_c) & is.na(r_n)
+  same_inf <- is.infinite(r_c) & is.infinite(r_n) & r_c == r_n
+  !both_fin & !same_na & !same_inf
+}
+
 .diag_rr_quantile <- function(x, prob) {
   vals <- x[is.finite(x)]
   if (length(vals) == 0L) {
@@ -1547,8 +1620,7 @@ diagnose_regime_ratio_divergence <- function(
   fin_rel <- rel_v[is.finite(rel_v)]
   n_compared <- as.integer(length(fin_abs))
   n_na_mismatch <- as.integer(sum(
-    is_shared &
-      xor(is.finite(cells$ratio_carbon), is.finite(cells$ratio_nitrogen))
+    is_shared & .diag_rr_na_mismatch(cells$ratio_carbon, cells$ratio_nitrogen)
   ))
   n_divergent <- as.integer(sum(cells$divergent %in% TRUE))
   tibble::tibble(
@@ -1603,7 +1675,7 @@ diagnose_regime_ratio_divergence <- function(
       )),
       n_na_mismatch = as.integer(sum(
         .data$coverage == "shared" &
-          xor(is.finite(.data$ratio_carbon), is.finite(.data$ratio_nitrogen))
+          .diag_rr_na_mismatch(.data$ratio_carbon, .data$ratio_nitrogen)
       )),
       n_divergent = as.integer(sum(.data$divergent %in% TRUE)),
       share_shared = dplyr::if_else(

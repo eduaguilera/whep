@@ -179,13 +179,17 @@ read_lpjml_regime_yield <- function(
   if (is.null(run_dir)) {
     return(.lrg_read_pin(years, include_others))
   }
-  years <- years %||% .lrg_run_years(run_dir)
+  years <- as.integer(years %||% .lrg_run_years(run_dir))
+  if (length(years) == 0L) {
+    return(.lrg_crop_prototype())
+  }
   # One year at a time: a year of cftfrac is 6.4 million band-cells, and the
   # whole 274-year record at once would not fit in memory.
-  purrr::map(as.integer(years), function(year) {
+  parts <- purrr::map(years, function(year) {
     .lrg_read_year(run_dir, year, include_others)
-  }) |>
-    dplyr::bind_rows()
+  })
+  dplyr::bind_rows(parts) |>
+    whep_carry_access(parts)
 }
 
 .lrg_read_year <- function(run_dir, year, include_others = FALSE) {
@@ -204,6 +208,28 @@ read_lpjml_regime_yield <- function(
 .lrg_band_yield <- function(harvestc, stand_frac, include_others = FALSE) {
   hc_in <- harvestc
   sf_in <- stand_frac
+  if (!is.data.frame(harvestc)) {
+    cli::cli_abort(
+      "{.arg harvestc} must be a data frame.",
+      class = "whep_lpjml_regime_yield_input"
+    )
+  }
+  if (!is.data.frame(stand_frac)) {
+    cli::cli_abort(
+      "{.arg stand_frac} must be a data frame.",
+      class = "whep_lpjml_regime_yield_input"
+    )
+  }
+  .check_columns(
+    harvestc,
+    c("lon", "lat", "year", "name_pft", "value"),
+    "harvestc"
+  )
+  .check_columns(
+    stand_frac,
+    c("lon", "lat", "year", "band_name", "value"),
+    "stand_frac"
+  )
   bands <- .lrg_crop_bands(include_others)
   band_names <- bands$band_name
   n_bands <- length(band_names)
@@ -318,35 +344,31 @@ read_lpjml_regime_yield <- function(
   rf_g <- grp[rf_pos]
   ir_g <- grp[ir_pos]
 
-  if (anyDuplicated(rf_g) == 0L && anyDuplicated(ir_g) == 0L) {
-    out <- .lrg_scatter_regimes(
-      joined$lon,
-      joined$lat,
-      joined$year,
-      crop_vec,
-      joined$harvest,
-      joined$stand_frac,
-      grp,
-      n_g,
-      rf_pos,
-      ir_pos
+  if (anyDuplicated(rf_g) > 0L || anyDuplicated(ir_g) > 0L) {
+    cli::cli_abort(
+      c(
+        "Duplicate active crop-band rows in {.arg harvestc} or
+         {.arg stand_frac}.",
+        i = "Each active {.field lon}/{.field lat}/{.field year}/band key must
+             be unique."
+      ),
+      class = "whep_lpjml_regime_yield_dups"
     )
-    return(whep_carry_access(out, hc_in, sf_in))
   }
 
-  stands_tbl <- tibble::new_tibble(
-    list(
-      lon = joined$lon,
-      lat = joined$lat,
-      year = joined$year,
-      lpjml_crop = crop_vec,
-      regime = bands$regime[b_idx],
-      harvest = joined$harvest,
-      stand_frac = joined$stand_frac
-    ),
-    nrow = nrow(joined)
+  out <- .lrg_scatter_regimes(
+    joined$lon,
+    joined$lat,
+    joined$year,
+    crop_vec,
+    joined$harvest,
+    joined$stand_frac,
+    grp,
+    n_g,
+    rf_pos,
+    ir_pos
   )
-  whep_carry_access(.lrg_spread_regimes(stands_tbl), hc_in, sf_in)
+  whep_carry_access(out, hc_in, sf_in)
 }
 
 .lrg_band_yield_lut <- function(
@@ -497,28 +519,6 @@ read_lpjml_regime_yield <- function(
   )
 }
 
-# One row per cell, crop and year with the two regimes' yields side by side.
-# A regime with no stand in the cell has no row going in and comes out NA.
-.lrg_spread_regimes <- function(stands) {
-  stands |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "year",
-      "lpjml_crop",
-      "regime",
-      yield = "harvest",
-      "stand_frac"
-    ) |>
-    tidyr::pivot_wider(
-      names_from = "regime",
-      values_from = c("yield", "stand_frac"),
-      names_glue = "{.value}_{regime}"
-    ) |>
-    dplyr::mutate(method_regime_yield = .lrg_method(.data$year)) |>
-    ensure_columns(.lrg_crop_prototype(), extra = "drop")
-}
-
 .lrg_crop_prototype <- function() {
   tibble::tibble(
     lon = double(),
@@ -575,11 +575,26 @@ read_lpjml_regime_yield <- function(
 }
 
 .lrg_empty_items <- function(crop_yield) {
+  lon <- if (rlang::has_name(crop_yield, "lon")) {
+    crop_yield$lon[0L]
+  } else {
+    double(0L)
+  }
+  lat <- if (rlang::has_name(crop_yield, "lat")) {
+    crop_yield$lat[0L]
+  } else {
+    double(0L)
+  }
+  year <- if (rlang::has_name(crop_yield, "year")) {
+    crop_yield$year[0L]
+  } else {
+    integer(0L)
+  }
   out <- tibble::new_tibble(
     list(
-      lon = crop_yield$lon[0L],
-      lat = crop_yield$lat[0L],
-      year = crop_yield$year[0L],
+      lon = lon,
+      lat = lat,
+      year = year,
       item_prod_code = integer(0L),
       item_cbs_code = integer(0L),
       lpjml_crop = character(0L),
@@ -724,12 +739,16 @@ read_lpjml_regime_yield <- function(
 # the other LPJmL-derived pins). It carries the "others" stand, dropped here
 # unless asked for.
 .lrg_read_pin <- function(years = NULL, include_others = FALSE) {
-  out <- .read_input(
+  raw <- .read_input(
     "lpjml-crop-regime-yield",
     years = years,
     year_col = if (is.null(years)) NULL else "year"
+  )
+  out <- tibble::new_tibble(
+    .subset(raw, seq_along(raw)),
+    nrow = nrow(raw)
   ) |>
-    tibble::as_tibble() |>
+    whep_carry_access(raw) |>
     .filter_years_if_present(years)
   if (isTRUE(include_others)) {
     return(out)

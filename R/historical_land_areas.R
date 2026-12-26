@@ -177,7 +177,11 @@ build_historical_land_areas <- function(
   }
   ca_by_yr <- if (!is.null(data$cell_areas)) {
     ca_dt <- data.table::as.data.table(data$cell_areas)
-    ca_sub <- ca_dt[ca_dt[["year"]] %in% years]
+    ca_sub <- ca_dt[
+      ca_dt[["year"]] %in%
+        years &
+        ca_dt[["land_use"]] %in% c("cropland", "grassland")
+    ]
     split(
       ca_sub[, c("lon", "lat", "land_use", "area_ha"), with = FALSE],
       as.integer(ca_sub[["year"]])
@@ -188,7 +192,10 @@ build_historical_land_areas <- function(
   need_next <- identical(boundary_step, "relink")
   shares_cache <- new.env(hash = TRUE, parent = emptyenv())
 
-  measured_list <- lapply(years, function(yr) {
+  n_years <- length(years)
+  measured_list <- lapply(seq_len(n_years), function(i) {
+    yr <- years[[i]]
+    next_yr <- if (i < n_years) years[[i + 1L]] else NA_integer_
     .measure_land_year_fast(
       yr = yr,
       pa_by_yr = pa_by_yr,
@@ -197,7 +204,8 @@ build_historical_land_areas <- function(
       has_cell_areas = !is.null(data$cell_areas),
       cell_land_dt = cell_land_dt,
       need_next = need_next,
-      shares_cache = shares_cache
+      shares_cache = shares_cache,
+      next_yr = next_yr
     )
   })
   out <- data.table::rbindlist(measured_list, use.names = TRUE) |>
@@ -206,10 +214,14 @@ build_historical_land_areas <- function(
   whep_carry_access(
     out,
     data$polity_areas,
+    polity_areas,
     data$support,
     data$cover,
+    cover,
     data$cell_areas,
-    data$cell_land
+    data$cell_land,
+    cell_land,
+    measured_list
   )
 }
 
@@ -341,14 +353,18 @@ build_historical_land_areas <- function(
   include_overlap = TRUE
 ) {
   role <- if (isTRUE(include_overlap)) "all" else "partition"
-  support <- data.table::as.data.table(
-    support %||% read_polycell_support(role = role)
-  )
+  raw_support <- support %||% read_polycell_support(role = role)
+  support <- data.table::as.data.table(raw_support)
   has_role <- rlang::has_name(support, "support_role")
   if (has_role && !isTRUE(include_overlap)) {
     support <- support[!(support[["support_role"]] %in% "overlap")]
   }
-  held <- support[polity_code %in% polity_codes & polity_area_ha > 0]
+  held <- support[
+    polity_code %in%
+      polity_codes &
+      is.finite(polity_area_ha) &
+      polity_area_ha > 0
+  ]
   if (nrow(held) == 0L) {
     cli::cli_abort(c(
       "No polity in {.arg polity_codes} has a row in the polycell support.",
@@ -383,14 +399,21 @@ build_historical_land_areas <- function(
         held_key <- held_key[-drop_ov]
       }
     }
-    role_vals <- ifelse(is_ov, "overlap", "partition")
+    role_vals <- dplyr::if_else(is_ov, "overlap", "partition")
     keep_first <- !duplicated(held_key)
     role_lut <- stats::setNames(role_vals[keep_first], held_key[keep_first])
   }
+  ca_raw <- as.numeric(held[["cell_area_ha"]])
+  held[, cell_area_ha := data.table::fifelse(is.finite(ca_raw), ca_raw, -Inf)]
   out <- held[,
     .(frac = max(polity_area_ha), cell_area_ha = max(cell_area_ha)),
     by = .(polity_code, lon, lat)
   ]
+  if (has_cell_area) {
+    out[!is.finite(cell_area_ha), cell_area_ha := NA_real_]
+  } else {
+    out[, cell_area_ha := NULL]
+  }
   if (has_role) {
     out_key <- paste(
       out[["polity_code"]],
@@ -400,10 +423,7 @@ build_historical_land_areas <- function(
     )
     data.table::set(out, j = "support_role", value = unname(role_lut[out_key]))
   }
-  if (!has_cell_area) {
-    out[, cell_area_ha := NULL]
-  }
-  out
+  whep_carry_access(out, raw_support)
 }
 
 # Read LUH2 static terrestrial area when running on real LUH2 (`cell_areas` is
@@ -535,7 +555,8 @@ build_historical_land_areas <- function(
   has_cell_areas,
   cell_land_dt,
   need_next,
-  shares_cache
+  shares_cache,
+  next_yr = yr + 1L
 ) {
   yr_chr <- as.character(yr)
   areas <- if (isTRUE(has_cell_areas)) {
@@ -560,14 +581,16 @@ build_historical_land_areas <- function(
   data.table::setnames(now, "land_mha", "land_now")
   if (!isTRUE(need_next)) {
     data.table::set(now, j = "land_next", value = now[["land_now"]])
-    return(now)
+    return(whep_carry_access(now, areas))
   }
-  ahead_codes <- sort(unique(
-    pa_by_yr[[as.character(yr + 1L)]] %||% character(0L)
-  ))
+  ahead_codes <- if (is.na(next_yr)) {
+    character(0L)
+  } else {
+    sort(unique(pa_by_yr[[as.character(next_yr)]] %||% character(0L)))
+  }
   if (length(ahead_codes) == 0L || identical(live_codes, ahead_codes)) {
     data.table::set(now, j = "land_next", value = now[["land_now"]])
-    return(now)
+    return(whep_carry_access(now, areas))
   }
   sh_next <- .hist_land_shares_cached(
     ahead_codes,
@@ -578,8 +601,14 @@ build_historical_land_areas <- function(
   nxt <- .hist_land_sum_year(areas, sh_next, yr)
   data.table::setnames(nxt, "land_mha", "land_next")
   # Left-join `nxt` onto `now` so a polity that only comes into existence in
-  # `yr + 1` is never fabricated in `yr` (Policy 1).
-  merge(now, nxt, by = c("year", "polity_code", "land_use"), all.x = TRUE)
+  # `next_yr` is never fabricated in `yr` (Policy 1).
+  out <- merge(
+    now,
+    nxt,
+    by = c("year", "polity_code", "land_use"),
+    all.x = TRUE
+  )
+  whep_carry_access(out, areas)
 }
 
 # Sum gridded land into each polity, sharing every cell among partition polygons
@@ -635,6 +664,7 @@ build_historical_land_areas <- function(
 }
 
 .share_overlap_weights <- function(ov_shares, part_den) {
+  ov_shares <- data.table::copy(data.table::as.data.table(ov_shares))
   if (nrow(ov_shares) == 0L) {
     ov_shares[, share := numeric()]
     return(ov_shares)
@@ -642,15 +672,20 @@ build_historical_land_areas <- function(
   merged <- merge(ov_shares, part_den, by = c("lon", "lat"), all.x = TRUE)
   merged[,
     share := data.table::fifelse(
-      is.na(denom) | denom <= 0,
-      1,
-      pmin(1, frac / denom)
+      !is.finite(frac) | frac <= 0,
+      0,
+      data.table::fifelse(
+        is.na(denom) | denom <= 0,
+        1,
+        pmin(1, frac / denom)
+      )
     )
   ]
   merged
 }
 
 .share_cell_weights <- function(shares, cell_land = NULL, dedup_land = TRUE) {
+  shares <- data.table::copy(data.table::as.data.table(shares))
   if (nrow(shares) == 0L) {
     shares[, `:=`(denom = numeric(), share = numeric())]
     return(shares)
@@ -668,28 +703,56 @@ build_historical_land_areas <- function(
   }
   has_terr <- rlang::has_name(shares, "terrestrial_ha")
   has_cell <- rlang::has_name(shares, "cell_area_ha")
+  frac_num <- as.numeric(shares[["frac"]])
+  frac_pos <- data.table::fifelse(
+    is.finite(frac_num) & frac_num > 0,
+    frac_num,
+    0
+  )
+  data.table::set(shares, j = "frac", value = frac_pos)
   shares[, `:=`(sum_p = sum(frac), max_p = max(frac)), by = .(lon, lat)]
   if (!has_terr && !has_cell) {
     shares[, denom := sum_p]
-    shares[, share := frac / denom]
+    shares[,
+      share := data.table::fifelse(
+        frac <= 0 | !is.finite(denom) | denom <= 0,
+        0,
+        frac / denom
+      )
+    ]
     return(shares)
   }
-  cap <- if (has_terr && has_cell) {
-    data.table::fcoalesce(
-      as.numeric(shares$terrestrial_ha),
-      as.numeric(shares$cell_area_ha)
-    )
-  } else if (has_terr) {
-    as.numeric(shares$terrestrial_ha)
+  terr_cap <- if (has_terr) {
+    tv <- as.numeric(shares[["terrestrial_ha"]])
+    data.table::fifelse(is.finite(tv) & tv > 0, tv, NA_real_)
   } else {
-    as.numeric(shares$cell_area_ha)
+    NULL
+  }
+  cell_cap <- if (has_cell) {
+    cv <- as.numeric(shares[["cell_area_ha"]])
+    data.table::fifelse(is.finite(cv) & cv > 0, cv, NA_real_)
+  } else {
+    NULL
+  }
+  cap <- if (has_terr && has_cell) {
+    data.table::fcoalesce(terr_cap, cell_cap)
+  } else if (has_terr) {
+    terr_cap
+  } else {
+    cell_cap
   }
   shares[, cap_ha := cap]
   shares[,
     cap_eff := data.table::fifelse(is.na(cap_ha), sum_p, pmax(cap_ha, max_p))
   ]
   shares[, denom := pmin(sum_p, cap_eff)]
-  shares[, share := pmin(1, frac / denom)]
+  shares[,
+    share := data.table::fifelse(
+      frac <= 0 | !is.finite(denom) | denom <= 0,
+      0,
+      pmin(1, frac / denom)
+    )
+  ]
   shares
 }
 
@@ -699,14 +762,19 @@ build_historical_land_areas <- function(
 .luh2_year_cell_areas <- function(yr, cell_areas = NULL) {
   if (!is.null(cell_areas)) {
     out <- data.table::as.data.table(cell_areas)
-    return(out[year == yr, .(lon, lat, land_use, area_ha)])
+    out <- out[
+      year == yr & land_use %in% c("cropland", "grassland"),
+      .(lon, lat, land_use, area_ha)
+    ]
+    return(whep_carry_access(out, cell_areas))
   }
   states <- .luh2_read_states_source(years = yr, states_source = "auto")
   out <- data.table::as.data.table(.luh2_map_classes(states))
-  out[
+  out <- out[
     land_use %in% c("cropland", "grassland"),
     .(lon, lat, land_use, area_ha = fraction * .cell_area_ha_lat(lat))
   ]
+  whep_carry_access(out, states)
 }
 
 # Turn the per-year measurements into one series per bucket whose consecutive
@@ -737,13 +805,26 @@ build_historical_land_areas <- function(
   .land_series_to_wide(dt)
 }
 
-# log( land_next(y-1) / land_now(y) ), NA where either side is missing or zero.
+# log( land_next(y-1) / land_now(y) ): preserves genuine zero land steps
+# (`0 / pos -> -Inf`, `0 / 0 -> 0`) while keeping missing or undefined (`pos / 0`)
+# breaks as NA so `.suffix_sum()` cuts off only unreachable earlier years.
 .safe_log_ratio <- function(land_next, land_now) {
-  ratio <- c(NA_real_, utils::head(land_next, -1) / land_now[-1])
-  out <- log(ratio)
-  out[!is.finite(out)] <- NA_real_
-  out[1] <- 0
-  out
+  n <- length(land_now)
+  if (n <= 1L) {
+    return(rep(0, n))
+  }
+  num <- utils::head(land_next, -1L)
+  den <- land_now[-1L]
+  fin <- is.finite(num) & is.finite(den)
+  both_zero <- fin & num == 0 & den == 0
+  zero_to_pos <- fin & num == 0 & den > 0
+  pos_both <- fin & num > 0 & den > 0
+  step <- rep(NA_real_, n - 1L)
+  step[both_zero] <- 0
+  step[zero_to_pos] <- -Inf
+  step[pos_both] <- log(num[pos_both] / den[pos_both])
+  step[!is.finite(step) & !zero_to_pos] <- NA_real_
+  c(0, step)
 }
 
 # `sum(x[(k + 1):n])` per position, accumulated from the END so a break stops
@@ -757,11 +838,13 @@ build_historical_land_areas <- function(
 }
 
 .land_series_to_wide <- function(measured) {
+  lu <- as.character(measured$land_use)
+  keep <- !is.na(lu) & lu %in% c("cropland", "grassland")
   dt <- data.table::data.table(
-    year = as.integer(measured$year),
-    polity_code = as.character(measured$polity_code),
-    land_use = ifelse(measured$land_use == "cropland", "Cropland", "Pasture"),
-    land_mha = as.numeric(measured$land_mha)
+    year = as.integer(measured$year[keep]),
+    polity_code = as.character(measured$polity_code[keep]),
+    land_use = dplyr::if_else(lu[keep] == "cropland", "Cropland", "Pasture"),
+    land_mha = as.numeric(measured$land_mha[keep])
   )
   if (nrow(dt) == 0L) {
     return(tibble::tibble(
@@ -775,7 +858,8 @@ build_historical_land_areas <- function(
   wide <- data.table::dcast(
     dt,
     year + polity_code ~ land_use,
-    value.var = "land_mha"
+    value.var = "land_mha",
+    fill = 0
   )
   if (!rlang::has_name(wide, "Cropland")) {
     data.table::set(wide, j = "Cropland", value = rep(0, nrow(wide)))

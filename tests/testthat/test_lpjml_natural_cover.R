@@ -221,3 +221,207 @@ testthat::test_that("coexisting PFTs cannot push cover above 1", {
   x <- whep::read_lpjml_natural_cover(run_dir = dir, first_year = 1901L)
   testthat::expect_true(all(x$natural_cover == 1))
 })
+
+# ---- mechanical invariant & edge-case regressions ---------------------------
+
+testthat::test_that("1D spatial grids and 2-band fpc files do not crash", {
+  testthat::skip_if_not_installed("ncdf4")
+  for (shape in list(c(1L, 1L, 2L), c(1L, 3L, 4L), c(3L, 1L, 2L))) {
+    dir <- withr::local_tempdir()
+    .write_fpc_nc(
+      file.path(dir, "fpc.nc"),
+      nlon = shape[1L],
+      nlat = shape[2L],
+      nband = shape[3L],
+      nyear = 2L
+    )
+    out <- whep::read_lpjml_natural_cover(run_dir = dir, first_year = 1901L)
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_identical(
+      nrow(out),
+      as.integer(shape[1L] * shape[2L] * 2L)
+    )
+    testthat::expect_null(dim(out$lon))
+    testthat::expect_null(dim(out$lat))
+    testthat::expect_true(all(out$natural_stand_frac == 0.5))
+    testthat::expect_equal(
+      unique(out$natural_cover),
+      min(0.2 * (shape[3L] - 1L), 1),
+      tolerance = 1e-6
+    )
+  }
+})
+
+testthat::test_that("empty years and all-ocean fpc return typed 5-col tibble", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  .write_fpc_nc(
+    file.path(dir, "fpc.nc"),
+    nlon = 2L,
+    nlat = 2L,
+    nband = 3L,
+    nyear = 2L
+  )
+  empty_yr <- whep::read_lpjml_natural_cover(
+    run_dir = dir,
+    years = integer(0),
+    first_year = 1901L
+  )
+  testthat::expect_s3_class(empty_yr, "tbl_df")
+  testthat::expect_identical(nrow(empty_yr), 0L)
+  testthat::expect_identical(
+    names(empty_yr),
+    c("lon", "lat", "year", "natural_stand_frac", "natural_cover")
+  )
+  testthat::expect_identical(
+    vapply(empty_yr, typeof, character(1L)),
+    c(
+      lon = "double",
+      lat = "double",
+      year = "integer",
+      natural_stand_frac = "double",
+      natural_cover = "double"
+    )
+  )
+
+  # All-ocean (all fill values) returns the same typed 0-row tibble.
+  dir_oc <- withr::local_tempdir()
+  lon <- ncdf4::ncdim_def("lon", "degrees_east", c(0.75, 1.75))
+  lat <- ncdf4::ncdim_def("lat", "degrees_north", c(0.75, 1.75))
+  pft <- ncdf4::ncdim_def("pft", "", 1:2)
+  nch <- ncdf4::ncdim_def("nchar", "", 1:8)
+  tm <- ncdf4::ncdim_def("time", "days since 1901-01-01", 0, unlim = TRUE)
+  v <- ncdf4::ncvar_def("FPC", "-", list(lon, lat, pft, tm), -9999)
+  nm <- ncdf4::ncvar_def("NamePFT", "", list(nch, pft), prec = "char")
+  nc <- ncdf4::nc_create(file.path(dir_oc, "fpc.nc"), list(v, nm))
+  ncdf4::ncvar_put(nc, v, array(-9999, c(2L, 2L, 2L, 1L)))
+  ncdf4::ncvar_put(nc, nm, c("stand", "pft1"))
+  ncdf4::nc_close(nc)
+  out_oc <- whep::read_lpjml_natural_cover(run_dir = dir_oc)
+  testthat::expect_s3_class(out_oc, "tbl_df")
+  testthat::expect_identical(nrow(out_oc), 0L)
+  testthat::expect_identical(
+    names(out_oc),
+    c("lon", "lat", "year", "natural_stand_frac", "natural_cover")
+  )
+})
+
+testthat::test_that("duplicate years deduplicate and invalid args abort", {
+  testthat::expect_identical(
+    whep:::.fpc_year_index(c(1902L, 1902L, 1901L), 1901L, 3L),
+    c(2L, 1L)
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index(1901.5, 1901L, 3L),
+    "years"
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index(c(1901L, NA), 1901L, 3L),
+    "years"
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index(Inf, 1901L, 3L),
+    "years"
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index("1901", 1901L, 3L),
+    "years"
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index(TRUE, 1901L, 3L),
+    "years"
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index(1901L, c(1901L, 1902L), 3L),
+    "first_year"
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index(1901L, NA_integer_, 3L),
+    "first_year"
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index(1901L, 1901.5, 3L),
+    "first_year"
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index(1901L, 1901L, -1L),
+    "steps"
+  )
+  testthat::expect_error(
+    whep:::.fpc_year_index(1901L, 1901L, NA_integer_),
+    "steps"
+  )
+
+  testthat::expect_error(
+    whep::read_lpjml_natural_cover(example = NA),
+    "example"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_natural_cover(example = c(TRUE, FALSE)),
+    "example"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_natural_cover(run_dir = c("a", "b")),
+    "run_dir"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_natural_cover(run_dir = 123),
+    "run_dir"
+  )
+})
+
+testthat::test_that("directory-as-file and malformed fpc.nc abort cleanly", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir_d <- withr::local_tempdir()
+  dir.create(file.path(dir_d, "fpc.nc"))
+  testthat::expect_error(
+    whep::read_lpjml_natural_cover(run_dir = dir_d, first_year = 1901L),
+    "not found|directory"
+  )
+
+  # Duplicate years do not duplicate rows in a real read.
+  dir_dup <- withr::local_tempdir()
+  .write_fpc_nc(file.path(dir_dup, "fpc.nc"), 2L, 2L, 3L, 2L)
+  out_dup <- whep::read_lpjml_natural_cover(
+    run_dir = dir_dup,
+    years = c(1901L, 1901L),
+    first_year = 1901L
+  )
+  testthat::expect_identical(nrow(out_dup), 4L)
+
+  # Invalid first_year passed to read_lpjml_natural_cover aborts cleanly.
+  testthat::expect_error(
+    whep::read_lpjml_natural_cover(
+      run_dir = dir_dup,
+      first_year = c(1901L, 1902L)
+    ),
+    "first_year"
+  )
+
+  # fpc.nc missing NamePFT aborts cleanly.
+  dir_nonm <- withr::local_tempdir()
+  lon <- ncdf4::ncdim_def("lon", "degrees_east", c(0.75, 1.75))
+  lat <- ncdf4::ncdim_def("lat", "degrees_north", c(0.75, 1.75))
+  pft <- ncdf4::ncdim_def("pft", "", 1:2)
+  tm <- ncdf4::ncdim_def("time", "days since 1901-01-01", 0, unlim = TRUE)
+  v <- ncdf4::ncvar_def("FPC", "-", list(lon, lat, pft, tm), -9999)
+  nc1 <- ncdf4::nc_create(file.path(dir_nonm, "fpc.nc"), list(v))
+  ncdf4::ncvar_put(nc1, v, array(0.5, c(2L, 2L, 2L, 1L)))
+  ncdf4::nc_close(nc1)
+  testthat::expect_error(
+    whep::read_lpjml_natural_cover(run_dir = dir_nonm),
+    "NamePFT"
+  )
+
+  # fpc.nc with no data variable (only NamePFT) aborts cleanly.
+  dir_nodata <- withr::local_tempdir()
+  nch <- ncdf4::ncdim_def("nchar", "", 1:8)
+  nm <- ncdf4::ncvar_def("NamePFT", "", list(nch, pft), prec = "char")
+  nc2 <- ncdf4::nc_create(file.path(dir_nodata, "fpc.nc"), list(nm))
+  ncdf4::ncvar_put(nc2, nm, c("stand", "pft1"))
+  ncdf4::nc_close(nc2)
+  testthat::expect_error(
+    whep::read_lpjml_natural_cover(run_dir = dir_nodata, first_year = 1901L),
+    "data variable|dimension"
+  )
+})

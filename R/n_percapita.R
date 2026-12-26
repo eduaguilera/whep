@@ -71,40 +71,94 @@ build_n_percapita <- function(
   params = NULL,
   example = FALSE
 ) {
-  if (isTRUE(example)) {
+  if (!rlang::is_bool(example)) {
+    cli::cli_abort(
+      "{.arg example} must be a single logical value (`TRUE` or `FALSE`).",
+      class = "whep_n_percapita_invalid_input"
+    )
+  }
+  if (example) {
     return(.example_n_percapita())
   }
   framing <- rlang::arg_match(framing)
+  params_in <- params
   params <- params %||% whep::n_boundary_params
+  n_inputs_in <- n_inputs
+  n_inputs <- .npc_as_tibble(n_inputs, "n_inputs")
   .check_columns(
     n_inputs,
     c("year", "fert_type", "n_input_t"),
     "n_inputs"
   )
+  if (!is.numeric(n_inputs$n_input_t)) {
+    cli::cli_abort(
+      "{.field n_input_t} in {.arg n_inputs} must be numeric.",
+      class = "whep_n_percapita_invalid_input"
+    )
+  }
   inp <- .nb_enter_polity(n_inputs)
+  anth <- .n_percapita_anthropogenic(inp$data, framing, params)
   method_population <- if (is.null(population)) {
     "read_population"
   } else {
     "supplied"
   }
-  population <- population %||%
-    read_population(years = sort(unique(inp$data$year)))
+  pop_in <- population
+  if (is.null(population)) {
+    yrs <- sort(unique(anth$year[!is.na(anth$year)]))
+    population <- if (length(yrs) == 0L) {
+      .npc_empty_pop(anth$year)
+    } else {
+      read_population(years = yrs)
+    }
+    pop_in <- population
+  }
+  population <- .npc_as_tibble(population, "population")
   .check_columns(population, c("year", "population"), "population")
   pop <- .nb_enter_polity(population, legacy = FALSE)
-  out <- inp$data |>
-    .n_percapita_anthropogenic(framing, params) |>
+  out <- anth |>
     .n_percapita_per_capita(pop$data) |>
     dplyr::mutate(
-      framing = .env$framing,
-      method_population = .env$method_population
+      framing = !!framing,
+      method_population = !!method_population
     )
-  if (inp$legacy) {
-    return(.nb_exit_polity(out, inp) |> .add_reporting_polity_columns())
+  out <- if (inp$legacy) {
+    .nb_exit_polity(out, inp) |> .add_reporting_polity_columns()
+  } else {
+    .attach_polity_label_meta(out)
   }
-  .attach_polity_label_meta(out)
+  out <- .npc_as_tibble(out)
+  whep_carry_access(out, n_inputs_in, pop_in, params_in)
 }
 
 # ---- Private helpers -------------------------------------------------------
+
+# Normalize tabular inputs: ungroup grouped_df, detach data.table without
+# mutating caller or leaking .internal.selfref, and preserve restricted access.
+.npc_as_tibble <- function(x, arg = "x") {
+  if (!is.data.frame(x)) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a data frame.",
+      class = "whep_n_percapita_invalid_input"
+    )
+  }
+  clean <- if (data.table::is.data.table(x)) {
+    cp <- data.table::copy(x)
+    tibble::new_tibble(.subset(cp, seq_along(cp)), nrow = nrow(cp))
+  } else {
+    out <- dplyr::ungroup(x)
+    tibble::new_tibble(.subset(out, seq_along(out)), nrow = nrow(out))
+  }
+  whep_carry_access(clean, x)
+}
+
+.npc_empty_pop <- function(year_proto) {
+  tibble::tibble(
+    year = year_proto[0L],
+    polity_code = character(),
+    population = numeric()
+  )
+}
 
 # The fert_type terms that make up the anthropogenic reactive-nitrogen total
 # for a framing. "synthetic_bnf" is synthetic fertiliser plus biological
@@ -119,10 +173,21 @@ build_n_percapita <- function(
 # Sum the framing's fert_type terms to the country total anthropogenic reactive
 # nitrogen (tonnes N) per (year, polity_code), collapsing any finer grid key.
 .n_percapita_anthropogenic <- function(n_inputs, framing, params) {
+  n_inputs_in <- n_inputs
+  n_inputs <- .npc_as_tibble(n_inputs, "n_inputs")
   entered <- .nb_enter_polity(n_inputs)
   fert_types <- .n_percapita_fert_types(framing)
-  totals <- entered$data |>
-    dplyr::filter(.data$fert_type %in% fert_types) |>
+  filtered <- dplyr::filter(entered$data, .data$fert_type %in% fert_types)
+  if (
+    !is.numeric(filtered$n_input_t) ||
+      any(is.nan(filtered$n_input_t) | is.infinite(filtered$n_input_t))
+  ) {
+    cli::cli_abort(
+      "{.field n_input_t} must be numeric with no NaN or infinite values.",
+      class = "whep_n_percapita_invalid_input"
+    )
+  }
+  totals <- filtered |>
     dplyr::summarise(
       n_input_t = .sum_if_any(.data$n_input_t),
       .by = c("year", "polity_code", "fert_type")
@@ -134,17 +199,19 @@ build_n_percapita <- function(
     )
   for (term in fert_types) {
     if (!rlang::has_name(totals, term)) {
-      totals[[term]] <- 0
+      totals[[term]] <- rep(0, nrow(totals))
     }
   }
   ratio <- .n_boundary_param(params, "syn_tot_agri_ratio")
-  dplyr::transmute(
+  out <- dplyr::transmute(
     totals,
     year = .data$year,
     polity_code = .data$polity_code,
     anthropogenic_n_t = .data$synthetic * ratio + .data$bnf
   ) |>
-    .nb_exit_polity(entered)
+    .nb_exit_polity(entered) |>
+    .npc_as_tibble()
+  whep_carry_access(out, n_inputs_in, params)
 }
 
 # Divide the country total (converted tonnes N -> kg N) by population to give
@@ -153,15 +220,23 @@ build_n_percapita <- function(
 # and names them, because dropping them silently is what made an incomplete
 # denominator invisible (#543).
 .n_percapita_per_capita <- function(anthropogenic, population) {
+  anth_raw <- anthropogenic
+  pop_raw <- population
+  anthropogenic <- .npc_as_tibble(anthropogenic, "anthropogenic")
+  population <- .npc_as_tibble(population, "population")
   anth_in <- .nb_enter_polity(anthropogenic)
   pop_in <- .nb_enter_polity(population, legacy = FALSE)
-  invalid <- dplyr::filter(
-    pop_in$data,
-    !is.finite(.data$population) | .data$population <= 0
-  )
-  if (nrow(invalid) > 0L) {
+  pop_vals <- pop_in$data$population
+  if (!is.numeric(pop_vals) || any(!is.finite(pop_vals) | pop_vals <= 0)) {
     cli::cli_abort(
       "{.arg population} must contain finite, strictly positive denominators."
+    )
+  }
+  if (anyDuplicated(pop_in$data[c("year", "polity_code")]) > 0L) {
+    cli::cli_abort(
+      "{.arg population} must have unique {.field year} and {.field polity_code}
+       rows.",
+      class = "whep_n_percapita_duplicate_population"
     )
   }
   .warn_missing_population(
@@ -173,7 +248,8 @@ build_n_percapita <- function(
   out <- anth_in$data |>
     dplyr::inner_join(
       dplyr::select(pop_in$data, "year", "polity_code", "population"),
-      by = c("year", "polity_code")
+      by = c("year", "polity_code"),
+      na_matches = "never"
     ) |>
     dplyr::transmute(
       year = .data$year,
@@ -186,7 +262,9 @@ build_n_percapita <- function(
   # per-capita total can only come from a defective input. Reported, not
   # clipped (#378).
   .warn_out_of_bounds(out$n_percapita_kg, "n_percapita_kg", lower = 0)
-  .nb_exit_polity(out, anth_in)
+  out <- .nb_exit_polity(out, anth_in) |>
+    .npc_as_tibble()
+  whep_carry_access(out, anth_raw, pop_raw)
 }
 
 # Toy fixture for a runnable example: two countries' per-capita reactive N,

@@ -125,3 +125,61 @@ test_that("conv_krausmann conversion is tonnes DM per head per year", {
   expect_true(all(large >= 1 & large <= 25))
   expect_true(all(small >= 0.01 & small <= 1))
 })
+
+test_that("feed coefficient tables satisfy key uniqueness, finiteness, and cross-table invariants", {
+  cb <- whep::conv_bouwman
+  expect_null(attr(cb, ".internal.selfref"))
+  expect_false(anyNA(cb))
+  expect_true(all(is.finite(cb$conversion)))
+  expect_identical(
+    anyDuplicated(cb[, c(
+      "item_bouwman",
+      "feed_type",
+      "year",
+      "region_bouwman"
+    )]),
+    0L
+  )
+  expect_setequal(unique(cb$year), c(1970, 1995, 2030))
+  expect_identical(length(unique(cb$region_bouwman)), 17L)
+  cb_totals <- cb |>
+    dplyr::summarise(
+      total = sum(.data$conversion),
+      .by = c("item_bouwman", "year", "region_bouwman")
+    )
+  expect_true(all(cb_totals$total > 0))
+
+  ck <- whep::conv_krausmann
+  expect_null(attr(ck, ".internal.selfref"))
+  expect_false(anyNA(ck))
+  expect_true(all(is.finite(ck$conversion)))
+  expect_identical(anyDuplicated(ck$item_cbs_code), 0L)
+  expect_identical(anyDuplicated(ck$species), 0L)
+
+  ft <- whep::feed_taxonomy
+  expect_null(attr(ft, ".internal.selfref"))
+  expect_identical(anyDuplicated(stats::na.omit(ft$item_cbs_code)), 0L)
+  rank_expected <- c(
+    lactation = 1L,
+    high_quality = 1L,
+    low_quality = 2L,
+    residues = 3L,
+    grass = 4L
+  )
+  for (q in names(rank_expected)) {
+    got_ranks <- unique(ft$feed_quality_rank[ft$feed_quality == q])
+    expect_identical(got_ranks, unname(rank_expected[q]))
+  }
+
+  mis <- whep::max_intake_share
+  expect_null(attr(mis, ".internal.selfref"))
+  expect_false(anyNA(mis))
+  expect_true(all(is.finite(mis$max_intake_share)))
+  expect_identical(
+    anyDuplicated(mis[, c("livestock_category", "var", "var_value")]),
+    0L
+  )
+  expect_true(all(mis$var %in% c("item_cbs", "Cat_feed")))
+  item_caps <- mis$var_value[mis$var == "item_cbs"]
+  expect_true(all(item_caps %in% ft$item_cbs))
+})

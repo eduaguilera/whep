@@ -1337,3 +1337,108 @@ testthat::test_that("manure management handles zero/NA excretion, bad columns/la
   testthat::expect_identical(whep::whep_data_access(res_r0), "restricted")
   testthat::expect_true(all(c("mms_type", "fraction") %in% names(res_r0)))
 })
+
+# ---- Regression tests for verified mechanical bugs (W669) -----------------
+
+testthat::test_that("apply_management_losses aborts cleanly when key identifier columns are missing", {
+  # Bug 9: .check_split_cols() omitted year, territory, sub_territory, and
+  # livestock_category, allowing new_tibble() to embed NULL columns that
+  # crashed vctrs at C level (slice.c:188).
+  sp_ok <- whep::split_manure_management(.cattle_in("ESP-1800-2025"))
+  for (col in c("year", "territory", "sub_territory", "livestock_category")) {
+    bad_sp <- sp_ok
+    bad_sp[[col]] <- NULL
+    testthat::expect_error(whep::apply_management_losses(bad_sp), col)
+  }
+})
+
+testthat::test_that("applied_vs tracks keep_frac when c_stream == 0 and has zero drift on grazing rows", {
+  # Bug 10: vs_st * app_c_ex / c_st gave 0% VS destruction when c_stream == 0
+  # and 1-ULP (7.11e-15) non-zero vs_destroyed on grazing rows.
+  ex_c0 <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category,
+    ~n_excretion, ~c_excretion, ~vs_excretion,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",
+    100,          0,            60
+  )
+  sp_c0 <- whep::split_manure_management(ex_c0)
+  lo_c0 <- whep::apply_management_losses(sp_c0)
+  coll <- lo_c0$stream == "collected"
+  testthat::expect_gt(sum(lo_c0$vs_destroyed[coll]), 0)
+  testthat::expect_equal(
+    lo_c0$applied_vs + lo_c0$vs_destroyed,
+    sp_c0$vs_stream,
+    tolerance = 1e-12
+  )
+  # Matches positive-C VS destruction exactly for identical vs_excretion.
+  ex_pos <- dplyr::mutate(ex_c0, c_excretion = 1900)
+  lo_pos <- whep::apply_management_losses(
+    whep::split_manure_management(ex_pos)
+  )
+  testthat::expect_equal(lo_c0$applied_vs, lo_pos$applied_vs, tolerance = 1e-12)
+  testthat::expect_equal(
+    lo_c0$vs_destroyed,
+    lo_pos$vs_destroyed,
+    tolerance = 1e-12
+  )
+
+  # Grazing rows incur exact 0.0 VS destruction (no 7.11e-15 floating drift).
+  ex_all <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category,
+    ~n_excretion, ~c_excretion, ~vs_excretion,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk", 100, 1900, 60,
+    2020L, "ESP-1800-2025", NA_character_,  "Sheep",       120, 1800, 90,
+    2020L, "ESP-1800-2025", NA_character_,  "Goats",       120, 1800, 90,
+    2020L, "ESP-1800-2025", NA_character_,  "Poultry",     120, 1800, 90
+  )
+  lo_all <- whep::apply_management_losses(
+    whep::split_manure_management(ex_all)
+  )
+  graz <- lo_all[lo_all$stream == "grazing", ]
+  testthat::expect_true(nrow(graz) > 0L)
+  testthat::expect_true(all(graz$vs_destroyed == 0))
+})
+
+testthat::test_that("negative or non-finite n_stream aborts cleanly in apply_management_losses", {
+  # Bug 11: negative n_stream clamped applied_n to 0 while keeping negative
+  # loss streams, breaking N conservation.
+  ex_neg <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category,
+    ~n_excretion, ~c_excretion, ~vs_excretion,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",
+    -100,         1900,         60
+  )
+  sp_neg <- whep::split_manure_management(ex_neg)
+  testthat::expect_error(
+    whep::apply_management_losses(sp_neg),
+    class = "whep_manure_invalid_stream"
+  )
+
+  sp_ok <- whep::split_manure_management(.cattle_in("ESP-1800-2025"))
+  sp_inf <- dplyr::mutate(sp_ok, n_stream = Inf)
+  testthat::expect_error(
+    whep::apply_management_losses(sp_inf),
+    class = "whep_manure_invalid_stream"
+  )
+})
+
+testthat::test_that(".resolve_mms_shares strips data.table selfref on 0-row data.table input", {
+  # Bug 12: 0-row data.table leaked .internal.selfref via tibble::as_tibble().
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  dt0 <- data.table::data.table(species_gen = character(), region = character())
+  out0 <- whep:::.resolve_mms_shares(dt0, "region")
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_s3_class(out0, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out0))
+  testthat::expect_null(attr(out0, ".internal.selfref"))
+
+  dt0_r <- whep::whep_carry_access(
+    data.table::data.table(species_gen = character(), region = character()),
+    tag
+  )
+  out0_r <- whep:::.resolve_mms_shares(dt0_r, "region")
+  testthat::expect_identical(whep::whep_data_access(out0_r), "restricted")
+  testthat::expect_null(attr(out0_r, ".internal.selfref"))
+})

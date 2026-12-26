@@ -101,12 +101,15 @@ calculate_livestock_water <- function(exposure, rates, consumption = NULL) {
   .livestock_water_numbers(exposure$animal_days)
   .livestock_water_numbers(rates$drinking_l_day)
   .livestock_water_numbers(rates$service_l_day[!is.na(rates$service_l_day)])
-  .livestock_water_service(rates)
+  rb <- rates$rate_basis
+  qb <- rates$quantity_basis
   if (
     anyDuplicated(rates$rate_id) ||
-      !all(rates$rate_basis %in% c("measured", "modelled", "assumed")) ||
+      !(is.character(rb) || is.factor(rb)) ||
+      !(is.character(qb) || is.factor(qb)) ||
+      !all(as.character(rb) %in% c("measured", "modelled", "assumed")) ||
       !all(
-        rates$quantity_basis %in%
+        as.character(qb) %in%
           c("withdrawal", "requirement", "free_drinking_intake")
       )
   ) {
@@ -115,6 +118,7 @@ calculate_livestock_water <- function(exposure, rates, consumption = NULL) {
       class = "whep_livestock_water_input"
     )
   }
+  .livestock_water_service(rates)
 
   exposure_in <- exposure
   rates_in <- rates
@@ -131,24 +135,26 @@ calculate_livestock_water <- function(exposure, rates, consumption = NULL) {
   names(e_keys) <- keys
   names(r_keys) <- keys
   for (k in keys) {
-    ek <- exposure[[k]]
-    rk <- rates[[k]]
-    if (identical(typeof(ek), typeof(rk)) && identical(class(ek), class(rk))) {
-      e_keys[[k]] <- ek
-      r_keys[[k]] <- rk
-    } else {
-      cast <- vctrs::vec_cast_common(ek, rk)
-      e_keys[[k]] <- cast[[1L]]
-      r_keys[[k]] <- cast[[2L]]
-    }
+    cast <- .livestock_water_cast_key(exposure[[k]], rates[[k]], k)
+    e_keys[[k]] <- cast[[1L]]
+    r_keys[[k]] <- cast[[2L]]
   }
 
-  idx <- match(e_keys$rate_id, r_keys$rate_id)
+  idx <- .livestock_water_match(e_keys$rate_id, r_keys$rate_id)
   if (
     anyNA(idx) ||
-      any(e_keys$item_cbs_code != r_keys$item_cbs_code[idx]) ||
-      any(e_keys$cohort != r_keys$cohort[idx]) ||
-      any(e_keys$production_system != r_keys$production_system[idx])
+      .livestock_water_neq(
+        e_keys$item_cbs_code,
+        .livestock_water_slice(r_keys$item_cbs_code, idx)
+      ) ||
+      .livestock_water_neq(
+        e_keys$cohort,
+        .livestock_water_slice(r_keys$cohort, idx)
+      ) ||
+      .livestock_water_neq(
+        e_keys$production_system,
+        .livestock_water_slice(r_keys$production_system, idx)
+      )
   ) {
     cli::cli_abort(
       "Every exposure requires a matching species/cohort/system rate.",
@@ -157,23 +163,27 @@ calculate_livestock_water <- function(exposure, rates, consumption = NULL) {
   }
 
   n <- nrow(exposure)
-  out_cols <- as.list(exposure)
-  attr(out_cols, ".internal.selfref") <- NULL
+  out_cols <- .livestock_water_cols(exposure)
   for (k in keys) {
     out_cols[[k]] <- e_keys[[k]]
   }
   extra_rates <- setdiff(names(rates), keys)
   for (col in extra_rates) {
-    out_cols[[col]] <- rates[[col]][idx]
+    out_cols[[col]] <- .livestock_water_slice(rates[[col]], idx)
   }
-  ad <- out_cols$animal_days
-  dr <- ad * out_cols$drinking_l_day / 1000
-  sv <- ad * out_cols$service_l_day / 1000
+  ad <- as.double(out_cols$animal_days)
+  dr <- ad * as.double(out_cols$drinking_l_day) / 1000
+  sv <- ad * as.double(out_cols$service_l_day) / 1000
+  direct <- dr + sv
+  is_intake <- as.character(out_cols$quantity_basis) == "free_drinking_intake"
+  .livestock_water_numbers(dr)
+  .livestock_water_numbers(sv[!is_intake])
+  .livestock_water_numbers(direct[!is_intake])
   cov <- rep("complete", n)
-  cov[out_cols$quantity_basis == "free_drinking_intake"] <- "service_unknown"
+  cov[is_intake] <- "service_unknown"
   out_cols$drinking_m3 <- dr
   out_cols$service_m3 <- sv
-  out_cols$direct_water_m3 <- dr + sv
+  out_cols$direct_water_m3 <- direct
   out_cols$coverage_direct_water <- cov
   out <- tibble::new_tibble(out_cols, nrow = n)
   out <- .livestock_water_consumption(out, consumption)
@@ -265,16 +275,19 @@ estimate_dairy_drinking <- function(
     )
   )
   .livestock_water_numbers(data$animal_days)
-  if (any(data$item_cbs_code != 960L | data$cohort != "lactating")) {
+  if (
+    !is.numeric(data$item_cbs_code) ||
+      !(is.character(data$cohort) || is.factor(data$cohort)) ||
+      any(
+        data$item_cbs_code != 960L | as.character(data$cohort) != "lactating"
+      )
+  ) {
     cli::cli_abort(
       "This drinking model requires lactating dairy-cow exposure.",
       class = "whep_livestock_water_scope"
     )
   }
   data_in <- data
-  if (data.table::is.data.table(data)) {
-    data <- data.table::copy(data)
-  }
   n <- nrow(data)
   est <- if (method == "legacy_adult") {
     list(
@@ -293,11 +306,12 @@ estimate_dairy_drinking <- function(
   rate_basis <- if (is_legacy) "assumed" else "modelled"
   qty_basis <- if (is_legacy) "requirement" else "free_drinking_intake"
 
-  out_cols <- as.list(data)
-  attr(out_cols, ".internal.selfref") <- NULL
+  out_cols <- .livestock_water_cols(data)
+  dr_m3 <- as.double(out_cols$animal_days) * est$drinking_l_day / 1000
+  .livestock_water_numbers(dr_m3)
   out_cols$drinking_l_day <- est$drinking_l_day
   out_cols$water_extrapolated <- est$water_extrapolated
-  out_cols$drinking_m3 <- out_cols$animal_days * est$drinking_l_day / 1000
+  out_cols$drinking_m3 <- dr_m3
   out_cols$method_drinking_water <- rep(method, n)
   out_cols$drinking_rate_source <- rep(rate_source, n)
   out_cols$drinking_rate_basis <- rep(rate_basis, n)
@@ -316,19 +330,56 @@ estimate_dairy_drinking <- function(
   }
 }
 
-.livestock_water_schema <- function(data, columns, allow_na = character()) {
+.livestock_water_schema <- function(
+  data,
+  columns,
+  allow_na = character(),
+  allow_nonfinite = FALSE
+) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort(
+      "Livestock-water inputs must be data frames.",
+      class = "whep_livestock_water_input"
+    )
+  }
+  nms <- names(data)
+  if (
+    is.null(nms) ||
+      anyNA(nms) ||
+      any(!nzchar(nms)) ||
+      anyDuplicated(nms) > 0L
+  ) {
+    cli::cli_abort(
+      "Livestock-water inputs must have unique nonempty column names.",
+      class = "whep_livestock_water_input"
+    )
+  }
   if (!all(rlang::has_name(data, columns))) {
     cli::cli_abort(
       "Missing livestock-water input columns.",
       class = "whep_livestock_water_input"
     )
   }
-  check_cols <- setdiff(columns, allow_na)
-  for (col in check_cols) {
+  for (col in columns) {
     x <- data[[col]]
+    if (!is.atomic(x) || !is.null(dim(x))) {
+      cli::cli_abort(
+        "Livestock-water input columns must be one-dimensional atomic vectors.",
+        class = "whep_livestock_water_input"
+      )
+    }
+    if (col %in% allow_na) {
+      next
+    }
     if (anyNA(x)) {
       cli::cli_abort(
         "Livestock-water input values and provenance must be supplied.",
+        class = "whep_livestock_water_input"
+      )
+    }
+    if (!allow_nonfinite && is.numeric(x) && any(!is.finite(x))) {
+      cli::cli_abort(
+        "Livestock-water numeric inputs must be finite.",
         class = "whep_livestock_water_input"
       )
     }
@@ -340,7 +391,7 @@ estimate_dairy_drinking <- function(
         )
       }
       u <- unique(x)
-      if (length(u) > 0L && any(!nzchar(trimws(u)))) {
+      if (length(u) > 0L && any(!nzchar(trimws(u, whitespace = "[\\h\\v]")))) {
         cli::cli_abort(
           "Livestock-water input values and provenance must be supplied.",
           class = "whep_livestock_water_input"
@@ -349,7 +400,7 @@ estimate_dairy_drinking <- function(
     } else if (is.factor(x)) {
       lv <- levels(x)
       if (length(lv) > 0L) {
-        bad_lv <- !nzchar(trimws(lv))
+        bad_lv <- is.na(lv) | !nzchar(trimws(lv, whitespace = "[\\h\\v]"))
         if (any(bad_lv) && any(bad_lv[as.integer(x)])) {
           cli::cli_abort(
             "Livestock-water input values and provenance must be supplied.",
@@ -362,7 +413,7 @@ estimate_dairy_drinking <- function(
 }
 
 .livestock_water_numbers <- function(x) {
-  if (!is.numeric(x) || any(!is.finite(x) | x < 0)) {
+  if (!is.numeric(x) || !is.null(dim(x)) || any(!is.finite(x) | x < 0)) {
     cli::cli_abort(
       "Water quantities and exposures must be finite and nonnegative.",
       class = "whep_livestock_water_input"
@@ -371,7 +422,7 @@ estimate_dairy_drinking <- function(
 }
 
 .livestock_water_service <- function(rates) {
-  intake <- rates$quantity_basis == "free_drinking_intake"
+  intake <- as.character(rates$quantity_basis) == "free_drinking_intake"
   if (
     any(is.nan(rates$service_l_day)) ||
       any(intake & !is.na(rates$service_l_day)) ||
@@ -384,11 +435,54 @@ estimate_dairy_drinking <- function(
   }
 }
 
+.livestock_water_cols <- function(x) {
+  if (data.table::is.data.table(x)) {
+    x <- data.table::copy(x)
+  }
+  .subset(x, seq_along(x))
+}
+
+.livestock_water_cast_key <- function(x, y, col) {
+  if (!is.object(x) && !is.object(y) && identical(typeof(x), typeof(y))) {
+    return(list(x, y))
+  }
+  rlang::try_fetch(
+    vctrs::vec_cast_common(x, y),
+    vctrs_error_incompatible_type = function(cnd) {
+      cli::cli_abort(
+        "Incompatible key types for column {.field {col}}.",
+        class = "whep_livestock_water_input",
+        parent = cnd
+      )
+    }
+  )
+}
+
+.livestock_water_match <- function(x, table) {
+  if (!is.object(x) && !is.object(table)) {
+    return(match(x, table))
+  }
+  vctrs::vec_match(x, table)
+}
+
+.livestock_water_neq <- function(x, y) {
+  if (!is.object(x) && !is.object(y)) {
+    return(any(x != y))
+  }
+  !all(vctrs::vec_equal(x, y, na_equal = FALSE))
+}
+
+.livestock_water_slice <- function(x, idx) {
+  if (is.atomic(x) && is.null(dim(x)) && !is.object(x)) {
+    return(x[idx])
+  }
+  vctrs::vec_slice(x, idx)
+}
+
 .livestock_water_consumption <- function(out, consumption) {
   n <- nrow(out)
   if (is.null(consumption)) {
-    out_cols <- as.list(out)
-    attr(out_cols, ".internal.selfref") <- NULL
+    out_cols <- .livestock_water_cols(out)
     out_cols$consumption_m3 <- rep(NA_real_, n)
     return(tibble::new_tibble(out_cols, nrow = n))
   }
@@ -408,23 +502,18 @@ estimate_dairy_drinking <- function(
   if (data.table::is.data.table(consumption)) {
     consumption <- data.table::copy(consumption)
   }
-  o_id <- out$rate_id
-  c_id <- consumption$rate_id
-  if (
-    !identical(typeof(o_id), typeof(c_id)) ||
-      !identical(class(o_id), class(c_id))
-  ) {
-    cast <- vctrs::vec_cast_common(o_id, c_id)
-    o_id <- cast[[1L]]
-    c_id <- cast[[2L]]
-  }
-  c_idx <- match(o_id, c_id)
+  cast <- .livestock_water_cast_key(out$rate_id, consumption$rate_id, "rate_id")
+  o_id <- cast[[1L]]
+  c_id <- cast[[2L]]
+  c_idx <- .livestock_water_match(o_id, c_id)
+  qb <- out$quantity_basis
   if (
     anyDuplicated(consumption$rate_id) ||
       any(
         consumption$drinking_fraction > 1 | consumption$service_fraction > 1
       ) ||
-      any(out$quantity_basis != "withdrawal") ||
+      !(is.character(qb) || is.factor(qb)) ||
+      any(as.character(qb) != "withdrawal") ||
       anyNA(c_idx)
   ) {
     cli::cli_abort(
@@ -432,16 +521,17 @@ estimate_dairy_drinking <- function(
       class = "whep_livestock_water_consumption"
     )
   }
-  out_cols <- as.list(out)
-  attr(out_cols, ".internal.selfref") <- NULL
+  out_cols <- .livestock_water_cols(out)
   out_cols$rate_id <- o_id
   extra_cons <- setdiff(names(consumption), "rate_id")
   for (col in extra_cons) {
-    out_cols[[col]] <- consumption[[col]][c_idx]
+    out_cols[[col]] <- .livestock_water_slice(consumption[[col]], c_idx)
   }
-  out_cols$consumption_m3 <- out_cols$drinking_m3 *
+  cons_m3 <- out_cols$drinking_m3 *
     out_cols$drinking_fraction +
     out_cols$service_m3 * out_cols$service_fraction
+  .livestock_water_numbers(cons_m3)
+  out_cols$consumption_m3 <- cons_m3
   tibble::new_tibble(out_cols, nrow = n)
 }
 
@@ -453,12 +543,13 @@ estimate_dairy_drinking <- function(
     "minimum_temperature_c",
     "rainfall_mm_day"
   )
-  .livestock_water_schema(data, cols)
+  .livestock_water_schema(data, cols, allow_nonfinite = TRUE)
   dmi <- data$dry_matter_intake_kg_day
   milk <- data$milk_kg_day
   ddm <- data$diet_dry_matter_percent
   tmin <- data$minimum_temperature_c
   rain <- data$rainfall_mm_day
+  ps <- data$production_system
   if (
     !is.numeric(dmi) ||
       !is.numeric(milk) ||
@@ -470,7 +561,8 @@ estimate_dairy_drinking <- function(
       any(!is.finite(ddm)) ||
       any(!is.finite(tmin)) ||
       any(!is.finite(rain)) ||
-      any(data$production_system != "free_stall_tmr")
+      !(is.character(ps) || is.factor(ps)) ||
+      any(as.character(ps) != "free_stall_tmr")
   ) {
     cli::cli_abort(
       "Cardot requires finite predictors and free-stall TMR cows.",
@@ -495,15 +587,9 @@ estimate_dairy_drinking <- function(
     (ddm < 36.3 | ddm > 57) |
     (tmin < -11.1 | tmin > 9.1) |
     (rain < 0 | rain > 33.2)
-  if (any(outside)) {
-    if (extrapolation == "abort") {
-      cli::cli_abort(
-        "Cardot predictors exceed published marginal ranges.",
-        class = "whep_livestock_water_extrapolation"
-      )
-    }
-    cli::cli_warn(
-      "Cardot extrapolation is explicitly requested, not validated.",
+  if (any(outside) && extrapolation == "abort") {
+    cli::cli_abort(
+      "Cardot predictors exceed published marginal ranges.",
       class = "whep_livestock_water_extrapolation"
     )
   }
@@ -520,5 +606,11 @@ estimate_dairy_drinking <- function(
     rain * coefs[[5L]] -
     25.65
   .livestock_water_numbers(estimate)
+  if (any(outside)) {
+    cli::cli_warn(
+      "Cardot extrapolation is explicitly requested, not validated.",
+      class = "whep_livestock_water_extrapolation"
+    )
+  }
   list(drinking_l_day = estimate, water_extrapolated = outside)
 }

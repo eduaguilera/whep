@@ -1302,3 +1302,191 @@ testthat::test_that("expansion private helpers handle 0-row inputs, status bound
     testthat::expect_null(attr(d_r, ".internal.selfref"))
   }
 })
+
+testthat::test_that(".spe_resolve_threshold rejects whole doubles exceeding integer max (E1)", {
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.spe_resolve_threshold(3e9),
+      class = "whep_spe_invalid_threshold"
+    )
+  )
+  testthat::expect_identical(
+    whep:::.spe_resolve_threshold(as.double(.Machine$integer.max)),
+    .Machine$integer.max
+  )
+})
+
+testthat::test_that("diagnose_spatialize_expansion rejects data.frame and partially unnamed config (E2)", {
+  fix <- .spe_test_single_crop_fixture(cap_b = 500, native = TRUE)
+  bad_cfgs <- list(
+    tibble::tibble(max_iterations = 5L),
+    data.frame(max_iterations = 5L),
+    list(max_iterations = 5L, 99L),
+    stats::setNames(list(5L, 10L), c("max_iterations", NA_character_))
+  )
+  for (bad_cfg in bad_cfgs) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_spatialize_expansion(
+          fix$country_areas,
+          fix$crop_patterns,
+          fix$gridded_cropland,
+          fix$country_grid,
+          config = bad_cfg
+        ),
+        class = "whep_spe_invalid_config"
+      )
+    )
+  }
+})
+
+testthat::test_that("diagnose_spatialize_expansion returns typed 0-row diagnostic on empty country_areas (E3)", {
+  fix_pol <- .spe_test_single_crop_fixture(cap_b = 500, native = TRUE)
+  ca0 <- fix_pol$country_areas[0L, ]
+  diag0 <- whep::diagnose_spatialize_expansion(
+    ca0,
+    fix_pol$crop_patterns,
+    fix_pol$gridded_cropland,
+    fix_pol$country_grid,
+    expansion_threshold = 5L
+  )
+  testthat::expect_s3_class(diag0, "tbl_df")
+  testthat::expect_identical(nrow(diag0), 0L)
+  testthat::expect_null(attr(diag0, ".internal.selfref"))
+  testthat::expect_true("polity_code" %in% names(diag0))
+  testthat::expect_type(diag0$year, "integer")
+  testthat::expect_type(diag0$polity_code, "character")
+  testthat::expect_type(diag0$item_prod_code, "integer")
+  testthat::expect_type(diag0$status, "character")
+  sm0 <- attr(diag0, "summary")
+  testthat::expect_identical(sm0$n_pairs_total, 0L)
+  testthat::expect_true(sm0$mass_conserved)
+  testthat::expect_true(is.na(sm0$recovery_fraction))
+
+  # Helper preserves area_code schema for legacy empty diagnostics.
+  diag0_a <- whep:::.spe_empty_diag("area_code")
+  testthat::expect_identical(nrow(diag0_a), 0L)
+  testthat::expect_true("area_code" %in% names(diag0_a))
+  testthat::expect_type(diag0_a$area_code, "integer")
+})
+
+testthat::test_that(".spe_expand_country keeps harvested areas non-negative under negative capacity (E4)", {
+  w_rf <- data.table::data.table(
+    polity_code = "A",
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    rainfed_ha = 100,
+    irrigated_ha = 0,
+    rf_capacity = -50,
+    ir_capacity = 0
+  )
+  cap_rf <- data.table::data.table(
+    polity_code = "A",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    rf_capacity = c(-50, 200),
+    ir_capacity = c(0, 0)
+  )
+  w_rf_orig <- data.table::copy(w_rf)
+  res_rf <- whep:::.spe_expand_country(
+    w_rf,
+    cap_rf,
+    list(alloc_cols = c("polity_code", "item_prod_code"))
+  )
+  testthat::expect_true(res_rf$moved)
+  testthat::expect_true(all(res_rf$work$rainfed_ha >= 0))
+  testthat::expect_equal(sum(res_rf$work$rainfed_ha), 100)
+  testthat::expect_equal(res_rf$work$rainfed_ha[res_rf$work$lon == 0.25], 0)
+  testthat::expect_equal(res_rf$work$rainfed_ha[res_rf$work$lon == 0.75], 100)
+  # Caller data.table is not mutated in-place.
+  testthat::expect_identical(w_rf, w_rf_orig)
+
+  # Same invariant on irrigated regime with negative ir_capacity.
+  w_ir <- data.table::data.table(
+    polity_code = "A",
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = 15L,
+    rainfed_ha = 0,
+    irrigated_ha = 80,
+    rf_capacity = 0,
+    ir_capacity = -30
+  )
+  cap_ir <- data.table::data.table(
+    polity_code = "A",
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    rf_capacity = c(0, 0),
+    ir_capacity = c(-30, 150)
+  )
+  res_ir <- whep:::.spe_expand_country(
+    w_ir,
+    cap_ir,
+    list(alloc_cols = c("polity_code", "item_prod_code"))
+  )
+  testthat::expect_true(all(res_ir$work$irrigated_ha >= 0))
+  testthat::expect_equal(sum(res_ir$work$irrigated_ha), 80)
+})
+
+testthat::test_that("diagnose_spatialize_expansion carries restricted provenance from config tables (E5)", {
+  fix <- .spe_test_single_crop_fixture(cap_b = 500, native = TRUE)
+  mc_r <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~mc_rainfed, ~mc_irrigated, ~data_access,
+    0.25,  50.25, 2000L, 1.0,         1.0,           "restricted",
+    0.75,  50.25, 2000L, 1.0,         1.0,           "restricted"
+  ) |>
+    whep::whep_carry_access()
+  mc_r$data_access <- NULL
+
+  d_cfg <- suppressMessages(whep::diagnose_spatialize_expansion(
+    fix$country_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(multicropping = mc_r),
+    expansion_threshold = 5L
+  ))
+  testthat::expect_identical(whep::whep_data_access(d_cfg), "restricted")
+
+  # Also carries restricted provenance from config on 0-row country_areas.
+  d_cfg0 <- whep::diagnose_spatialize_expansion(
+    fix$country_areas[0L, ],
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(multicropping = mc_r),
+    expansion_threshold = 5L
+  )
+  testthat::expect_identical(whep::whep_data_access(d_cfg0), "restricted")
+})
+
+testthat::test_that(".spe_merge_expansion keys method_irrigation on level_polity_code in unit-keyed expansion (E6)", {
+  w <- data.table::data.table(
+    polity_code = "JPN-1952-2025",
+    level_polity_code = c("U1", "U2"),
+    lon = c(0.25, 1.25),
+    lat = 35.25,
+    item_prod_code = c(15L, 15L),
+    rainfed_ha = c(100, 800),
+    irrigated_ha = c(0, 0),
+    rf_capacity = c(500, 500),
+    ir_capacity = c(0, 0),
+    method_irrigation = c("observed", "imputed")
+  )
+  cap <- data.table::data.table(
+    polity_code = "JPN-1952-2025",
+    level_polity_code = c("U1", "U2", "U2"),
+    lon = c(0.25, 1.25, 1.75),
+    lat = 35.25,
+    rf_capacity = c(500, 500, 400),
+    ir_capacity = c(0, 0, 0)
+  )
+  res <- whep:::.spe_expand_country(
+    w,
+    cap,
+    list(alloc_cols = c("polity_code", "level_polity_code", "item_prod_code"))
+  )$work
+  testthat::expect_identical(res$method_irrigation[res$lon == 1.75], "imputed")
+  testthat::expect_identical(res$method_irrigation[res$lon == 0.25], "observed")
+})

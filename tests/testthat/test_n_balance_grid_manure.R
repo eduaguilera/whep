@@ -1076,3 +1076,220 @@ test_that("build_n_inputs validates split_fates and residual_fate_shares loudly"
     class = "whep_manure_fate_shares_unused"
   )
 })
+
+# ---- Mechanical invariants & edge-case guards -------------------------------
+
+test_that(".n_livestock_intake handles 0-row production, NA years, and access", {
+  area <- .gm_area()
+  support <- .gm_support(area)
+  prod <- .gm_production(area)
+  cbs <- .gm_cbs(area)
+  src <- whep::whep_carry_access(
+    tibble::tibble(k = 1L, data_access = "restricted")
+  )
+
+  testthat::local_mocked_bindings(
+    .local_spatial_inputs = .gm_spatial(area, new.env()),
+    get_primary_residues = .gm_residues
+  )
+
+  # 0-row production at grid matches polity schema (15 cols, not 0 cols).
+  pol0 <- whep:::.n_livestock_intake("polity", prod[0, ], cbs)
+  grd0 <- whep:::.n_livestock_intake(
+    "grid",
+    prod[0, ],
+    cbs,
+    country_grid = support
+  )
+  expect_identical(names(grd0), names(pol0))
+  expect_equal(nrow(grd0), 0L)
+  expect_null(attr(grd0, ".internal.selfref"))
+
+  # NA year in production at grid aborts instead of returning empty 0-col tibble.
+  expect_error(
+    whep:::.n_livestock_intake(
+      "grid",
+      dplyr::mutate(prod, year = NA_integer_),
+      cbs,
+      country_grid = support
+    )
+  )
+
+  # Non-data.frame inputs abort cleanly.
+  expect_error(whep:::.n_livestock_intake("polity", list(), cbs))
+  expect_error(whep:::.n_livestock_intake("polity", prod, list()))
+  expect_error(whep:::.n_check_cell_support("not_a_df"))
+
+  # Restricted provenance propagates from country_grid and on 0-row outputs.
+  r_sup <- whep::whep_carry_access(support, src)
+  grd_r <- whep:::.n_livestock_intake("grid", prod, cbs, country_grid = r_sup)
+  grd0_r <- whep:::.n_livestock_intake(
+    "grid",
+    prod[0, ],
+    cbs,
+    country_grid = r_sup
+  )
+  expect_identical(whep::whep_data_access(grd_r), "restricted")
+  expect_identical(whep::whep_data_access(grd0_r), "restricted")
+  expect_null(attr(grd_r, ".internal.selfref"))
+})
+
+test_that(".n_manure_crop_layer guards 0 crops, access, NA coords, dup cells and NA joins", {
+  area <- .gm_area()
+  support <- .gm_support(area)
+  prod <- .gm_production(area)
+  alloc <- .gm_allocation(support, year = 2010L)
+  src <- whep::whep_carry_access(
+    tibble::tibble(k = 1L, data_access = "restricted")
+  )
+
+  # 0 crop rows at grid with allocation = NULL must not touch remote pins.
+  testthat::local_mocked_bindings(
+    .sci_read_engine_inputs = function(...) {
+      cli::cli_abort("Unexpected pin read on 0 crop rows")
+    },
+    .package = "whep"
+  )
+  empty_grid <- whep:::.n_manure_crop_layer(
+    "grid",
+    prod[1, ],
+    support,
+    allocation = NULL
+  )
+  expect_equal(nrow(empty_grid), 0L)
+  expect_identical(
+    names(empty_grid),
+    c(
+      "year",
+      "territory",
+      "sub_territory",
+      "crop",
+      "manure_n_receptivity",
+      "crop_area_ha"
+    )
+  )
+
+  # Restricted provenance propagates at polity and grid from all inputs.
+  pol_r <- whep:::.n_manure_crop_layer(
+    "polity",
+    whep::whep_carry_access(prod, src)
+  )
+  grd_rp <- suppressMessages(whep:::.n_manure_crop_layer(
+    "grid",
+    whep::whep_carry_access(prod, src),
+    support,
+    alloc
+  ))
+  grd_rs <- suppressMessages(whep:::.n_manure_crop_layer(
+    "grid",
+    prod,
+    whep::whep_carry_access(support, src),
+    alloc
+  ))
+  alloc_r <- alloc
+  alloc_r$weights <- whep::whep_carry_access(alloc_r$weights, src)
+  grd_rw <- suppressMessages(whep:::.n_manure_crop_layer(
+    "grid",
+    prod,
+    support,
+    alloc_r
+  ))
+  expect_identical(whep::whep_data_access(pol_r), "restricted")
+  expect_identical(whep::whep_data_access(grd_rp), "restricted")
+  expect_identical(whep::whep_data_access(grd_rs), "restricted")
+  expect_identical(whep::whep_data_access(grd_rw), "restricted")
+
+  # Non-list allocation aborts cleanly with cli error.
+  expect_error(
+    whep:::.n_manure_crop_layer("grid", prod, support, allocation = "bad"),
+    class = "rlang_error"
+  )
+
+  # Non-finite lon/lat in weights must abort rather than emit "NA_50.25".
+  alloc_na_coord <- alloc
+  alloc_na_coord$weights$lon[1] <- NA_real_
+  expect_error(
+    whep:::.n_manure_crop_layer("grid", prod, support, alloc_na_coord),
+    class = "rlang_error"
+  )
+
+  # Duplicate cell rows in weights must abort instead of fanning out cells.
+  alloc_dup <- alloc
+  alloc_dup$weights <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_prod_code, ~year, ~crop_area_ha, ~area_weight,
+    10.25, 50.25, area,       15L,             2010L, 15000,         0.5,
+    10.25, 50.25, area,       15L,             2010L, 15000,         0.5
+  )
+  expect_error(
+    whep:::.n_manure_crop_layer("grid", prod, support, alloc_dup),
+    class = "rlang_error"
+  )
+
+  # NA item_prod_code in weights is rejected up front by .crop_allocation_check(),
+  # and non-integer crop codes in production never phantom-join valid weights.
+  prod_nonint <- dplyr::mutate(prod, item_prod_code = c("960", "not_int"))
+  alloc_na_item <- alloc
+  alloc_na_item$weights <- dplyr::mutate(
+    alloc_na_item$weights,
+    item_prod_code = NA_integer_
+  )
+  expect_error(
+    whep:::.n_manure_crop_layer("grid", prod_nonint, support, alloc_na_item),
+    class = "whep_crop_allocation"
+  )
+  joined_nonint <- suppressMessages(
+    whep:::.n_manure_crop_layer("grid", prod_nonint, support, alloc)
+  )
+  expect_equal(nrow(joined_nonint), 0L)
+})
+
+test_that(".n_report_unplaced_crop_area clamps FP dust and guards non-finite", {
+  nat <- tibble::tibble(crop_area_ha = 20000)
+  dust <- tibble::tibble(crop_area_ha = 20000 + 1e-11)
+  msgs <- testthat::capture_messages(
+    whep:::.n_report_unplaced_crop_area(nat, dust)
+  )
+  expect_length(msgs, 1L)
+  expect_false(grepl("-", msgs[[1L]], fixed = TRUE))
+  expect_true(grepl("0%", msgs[[1L]], fixed = TRUE))
+
+  expect_error(
+    whep:::.n_report_unplaced_crop_area(
+      nat,
+      tibble::tibble(crop_area_ha = NA_real_)
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.n_report_unplaced_crop_area(
+      nat,
+      tibble::tibble(crop_area_ha = 25000)
+    ),
+    class = "rlang_error"
+  )
+})
+
+test_that(".n_manure_methods validates nested disposal_method and list inputs", {
+  expect_error(
+    whep:::.n_manure_methods(
+      list(methods = list(allocation = list(disposal_method = "bogus")))
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.n_manure_methods("bad"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.n_manure_methods(tibble::tibble(a = 1L)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.n_manure_methods(list(methods = "bad")),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.n_manure_methods(list(methods = list(allocation = "bad"))),
+    class = "rlang_error"
+  )
+})

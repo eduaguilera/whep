@@ -956,3 +956,134 @@ test_that("estimate_n_excretion aborts cleanly on invalid inputs and boundary op
     "Unknown"
   )
 })
+
+test_that("estimate_n_excretion aborts cleanly on length-0, length->1, or NULL method", {
+  intake <- tibble::tibble(
+    year = 2020L,
+    territory = "203",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_milk",
+    item_cbs_code = 2513L,
+    feed_quality = "high_quality",
+    intake_dm_t = 100
+  )
+  bad_methods <- list(
+    character(0),
+    c("intake_minus_retention", "intake_minus_product_n"),
+    NULL
+  )
+  for (m in bad_methods) {
+    expect_error(
+      whep::estimate_n_excretion(intake, options = list(method = m)),
+      regexp = "Unknown",
+      class = "rlang_error"
+    )
+  }
+})
+
+test_that("estimate_n_excretion aborts on duplicate product_n keys", {
+  intake <- tibble::tibble(
+    year = 2020L,
+    territory = "203",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_milk",
+    item_cbs_code = 2513L,
+    feed_quality = "high_quality",
+    intake_dm_t = 100
+  )
+  dup_prod <- tibble::tibble(
+    year = c(2020L, 2020L),
+    territory = rep("203", 2L),
+    sub_territory = rep(NA_character_, 2L),
+    livestock_category = rep("Cattle_milk", 2L),
+    product_n = c(0.5, 0.6)
+  )
+  expect_error(
+    whep::estimate_n_excretion(
+      intake,
+      options = list(method = "intake_minus_product_n", product_n = dup_prod)
+    ),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+})
+
+test_that("estimate_n_excretion validates product_n schema without warnings", {
+  intake <- tibble::tibble(
+    year = 2020L,
+    territory = "203",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_milk",
+    item_cbs_code = 2513L,
+    feed_quality = "high_quality",
+    intake_dm_t = 100
+  )
+  bad_prod <- tibble::tibble(
+    year = 2020L,
+    territory = "203",
+    livestock_category = "Cattle_milk",
+    product_n = 0.5
+  )
+  expect_no_warning(
+    expect_error(
+      whep::estimate_n_excretion(
+        intake,
+        options = list(method = "intake_minus_product_n", product_n = bad_prod)
+      ),
+      class = "whep_error_schema_violation"
+    )
+  )
+  expect_no_warning(
+    expect_error(
+      whep::estimate_n_excretion(
+        intake,
+        options = list(method = "intake_minus_product_n", product_n = 5)
+      ),
+      class = "whep_error_schema_input"
+    )
+  )
+  expect_no_warning(
+    expect_error(
+      whep::estimate_n_excretion(
+        intake[0L, ],
+        options = list(method = "intake_minus_product_n", product_n = bad_prod)
+      ),
+      class = "whep_error_schema_violation"
+    )
+  )
+})
+
+test_that("estimate_n_excretion joins product_n across mismatched territory types", {
+  intake <- tibble::tibble(
+    year = 2020L,
+    territory = "203",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_milk",
+    item_cbs_code = 2513L,
+    feed_quality = "high_quality",
+    intake_dm_t = 100
+  )
+  prod_int <- tibble::tibble(
+    year = 2020L,
+    territory = 203L,
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_milk",
+    product_n = 0.5
+  )
+  res_ci <- whep::estimate_n_excretion(
+    intake,
+    options = list(method = "intake_minus_product_n", product_n = prod_int)
+  )
+  expect_identical(nrow(res_ci), 1L)
+  expect_type(res_ci$territory, "character")
+  expect_equal(res_ci$n_excretion, res_ci$n_intake - 0.5, tolerance = 1e-12)
+
+  intake_int <- dplyr::mutate(intake, territory = 203L)
+  prod_chr <- dplyr::mutate(prod_int, territory = "203")
+  res_ic <- whep::estimate_n_excretion(
+    intake_int,
+    options = list(method = "intake_minus_product_n", product_n = prod_chr)
+  )
+  expect_identical(nrow(res_ic), 1L)
+  expect_type(res_ic$territory, "integer")
+  expect_equal(res_ic$n_excretion, res_ic$n_intake - 0.5, tolerance = 1e-12)
+})

@@ -1442,3 +1442,95 @@ testthat::test_that("all-infeasible, sd_floor=0, dt immutability, restricted pro
     )
   }
 })
+
+testthat::test_that("RBT-1: auto_mc_draws and seed/mc_seed reject out-of-int32 and fractional values", {
+  cbs <- .rbt_test_mixed_cbs()
+  over_max <- as.numeric(.Machine$integer.max) + 1
+
+  for (bad_draws in list(1e12, over_max)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::reconcile_balance_block(
+          c(85, 10, 100),
+          c(2, 6, 3),
+          c(1, -1, -1),
+          options = list(
+            mc_policy = "auto_bound_active",
+            auto_mc_draws = bad_draws
+          )
+        ),
+        "integer >= 2"
+      )
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_balance_truncation(
+          cbs,
+          options = list(auto_mc_draws = bad_draws)
+        ),
+        "integer >= 2"
+      )
+    )
+  }
+
+  for (bad_seed in list(1e12, -1e12, over_max, -over_max, 42.5)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::reconcile_balance_block(
+          c(85, 10, 100),
+          c(2, 6, 3),
+          c(1, -1, -1),
+          options = list(
+            mc_policy = "auto_bound_active",
+            auto_mc_draws = 10L,
+            seed = bad_seed
+          )
+        ),
+        "finite number"
+      )
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::reconcile_balance_block(
+          c(85, 10, 100),
+          c(2, 6, 3),
+          c(1, -1, -1),
+          options = list(
+            mc_policy = "auto_bound_active",
+            auto_mc_draws = 10L,
+            mc_seed = bad_seed
+          )
+        ),
+        "finite number"
+      )
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_balance_truncation(
+          cbs,
+          options = list(auto_mc_draws = 10L, mc_seed = bad_seed)
+        ),
+        "finite number"
+      )
+    )
+  }
+})
+
+testthat::test_that("RBT-2: non-numeric or NaN residuals abort cleanly without base warnings", {
+  for (bad_res in list("bad", factor("1"), TRUE, NaN)) {
+    cbs_bad <- tibble::tibble(
+      production = 100,
+      food = 90,
+      residuals = bad_res
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_balance_truncation(
+          cbs_bad,
+          options = list(auto_mc_draws = 10L)
+        ),
+        "finite numeric"
+      )
+    )
+  }
+})

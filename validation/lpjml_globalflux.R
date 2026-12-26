@@ -102,7 +102,15 @@ main <- function() {
     NULL
   }
   window <- if (length(args) >= 3L) {
-    as.integer(strsplit(args[[3L]], ",")[[1L]])
+    w <- suppressWarnings(as.integer(strsplit(args[[3L]], ",")[[1L]]))
+    if (length(w) != 2L || anyNA(w) || w[[1L]] > w[[2L]]) {
+      stop(
+        "window must be 'from,to' with from <= to: ",
+        args[[3L]],
+        call. = FALSE
+      )
+    }
+    w
   } else {
     c(2000L, 2010L)
   }
@@ -154,7 +162,8 @@ total_et <- function(data) {
 # timescales and a single number would mask a still-draining nitrogen pool.
 report_equilibration <- function(flux, label) {
   header(paste0("SPINUP EQUILIBRATION (", label, ")"))
-  spinup <- dplyr::filter(flux$data, Year < 1901L)
+  spinup <- dplyr::filter(flux$data, Year < 1901L) |>
+    dplyr::arrange(.data$Year)
   if (nrow(spinup) < 21L) {
     cat("  fewer than 21 spinup years present; skipping\n")
     return(invisible(NULL))
@@ -184,16 +193,30 @@ report_equilibration <- function(flux, label) {
     now <- mean(recent[[pool]])
     before <- mean(earlier[[pool]])
     per_year <- (now - before) / window
-    frac <- abs(per_year) / now
+    frac <- if (!is.finite(now) || !is.finite(before)) {
+      NA_real_
+    } else if (now == 0) {
+      if (per_year == 0) 0 else Inf
+    } else {
+      abs(per_year) / abs(now)
+    }
+    verdict <- if (!is.finite(frac)) {
+      "INVALID"
+    } else if (frac < EQUILIBRIUM_DRIFT_TOL) {
+      "equilibrated"
+    } else {
+      "DRIFTING"
+    }
     tibble::tibble(
       pool = pool,
       mean = now,
       drift_per_yr = per_year,
       frac_per_yr = frac,
-      verdict = if (frac < EQUILIBRIUM_DRIFT_TOL) "equilibrated" else "DRIFTING"
+      verdict = verdict
     )
   })
-  print(as.data.frame(bind_rows(rows)), digits = 3, row.names = FALSE)
+  tbl <- dplyr::bind_rows(rows)
+  print(as.data.frame(tbl), digits = 3, row.names = FALSE)
 
   # At nitrogen steady state, losses balance inputs. This ratio is the
   # standard diagnostic and is unitless, so it is comparable across runs.
@@ -219,6 +242,7 @@ report_equilibration <- function(flux, label) {
     ))
   }
   report_mineral_n(recent)
+  invisible(tbl)
 }
 
 # Mineral N stated against two internal yardsticks rather than an observational
@@ -272,13 +296,19 @@ report_benchmarks <- function(flux, window) {
   for (key in names(BENCHMARKS)) {
     spec <- BENCHMARKS[[key]]
     value <- if (startsWith(key, "gpp")) gpp else mean(data$firec)
-    inside <- value >= spec$low && value <= spec$high
+    label_res <- if (!is.finite(value)) {
+      "NA"
+    } else if (value >= spec$low && value <= spec$high) {
+      "CONSISTENT"
+    } else {
+      "outside"
+    }
     cat(sprintf(
       "  %-34s %6.1f - %6.1f   %s\n",
       spec$label,
       spec$low,
       spec$high,
-      if (inside) "CONSISTENT" else "outside"
+      label_res
     ))
   }
 }

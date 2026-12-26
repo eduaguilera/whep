@@ -112,3 +112,92 @@ test_that(".download_natural_earth aborts with recovery instructions", {
   expect_true(dir.exists(cache))
   expect_false(file.exists(file.path(cache, "test_layer.zip")))
 })
+
+# ---- mechanical invariant & edge-case regressions ---------------------------
+
+test_that(".provinces_shapefile rejects directories and invalid paths", {
+  dir <- withr::local_tempdir()
+  expect_error(whep:::.provinces_shapefile(dir), "directory|shapefile")
+  withr::local_options(whep.provinces_shapefile = dir)
+  expect_error(whep:::.provinces_shapefile(), "directory|shapefile")
+
+  for (bad in list(c("a.shp", "b.shp"), character(0), NA_character_, "", 123)) {
+    expect_error(whep:::.provinces_shapefile(bad), "path|shapefile")
+  }
+})
+
+test_that(".natural_earth_url and .download_natural_earth validate layer", {
+  cache <- withr::local_tempdir()
+  local_mocked_bindings(
+    .natural_earth_cache_dir = function() cache
+  )
+
+  for (bad in list(
+    character(0),
+    NA_character_,
+    "",
+    c("a", "b"),
+    123,
+    "../escape",
+    "sub/layer"
+  )) {
+    expect_error(whep:::.natural_earth_url(bad), "layer")
+  }
+
+  local_mocked_bindings(
+    .natural_earth_url = function(layer) "whepnoproto://offline.zip"
+  )
+  for (bad in list(
+    character(0),
+    NA_character_,
+    "",
+    c("a", "b"),
+    123,
+    "../escape",
+    "sub/layer"
+  )) {
+    expect_error(
+      suppressWarnings(whep:::.download_natural_earth(bad)),
+      "layer"
+    )
+  }
+})
+
+test_that(".download_natural_earth escapes cli glue in download errors", {
+  cache <- file.path(withr::local_tempdir(), "nested")
+  local_mocked_bindings(
+    .natural_earth_cache_dir = function() cache,
+    .natural_earth_url = function(layer) "whepnoproto://bad{oops}.zip"
+  )
+
+  err <- expect_error(
+    suppressWarnings(whep:::.download_natural_earth("test_layer")),
+    "Could not download the Natural Earth layer"
+  )
+  expect_match(conditionMessage(err), "shapefile_path", fixed = TRUE)
+  expect_match(conditionMessage(err), "{oops}", fixed = TRUE)
+})
+
+test_that(".download_natural_earth rejects directory .shp and file cache dir", {
+  cache <- withr::local_tempdir()
+  dir.create(file.path(cache, "test_layer.shp"))
+  local_mocked_bindings(
+    .natural_earth_cache_dir = function() cache,
+    .natural_earth_url = function(layer) "whepnoproto://offline.zip"
+  )
+  expect_error(
+    suppressWarnings(whep:::.download_natural_earth("test_layer")),
+    "directory"
+  )
+
+  file_as_dir <- withr::local_tempfile()
+  file.create(file_as_dir)
+  local_mocked_bindings(
+    .natural_earth_cache_dir = function() file_as_dir,
+    .natural_earth_url = function(layer) "whepnoproto://offline.zip"
+  )
+  expect_error(
+    suppressWarnings(whep:::.download_natural_earth("test_layer")),
+    "directory"
+  )
+})

@@ -25,19 +25,40 @@
   if (.is_windows()) {
     return(1L)
   }
-  n <- if (is.null(requested)) {
-    parallel::detectCores() %/% 2L
+  raw <- if (is.null(requested)) {
+    .detect_half_cores()
   } else {
-    suppressWarnings(as.integer(requested))
+    .parse_worker_count(requested)
   }
-  # detectCores() is documented to return NA when it cannot tell.
-  if (length(n) != 1L || is.na(n) || n < 1L) {
-    n <- 1L
-  }
+  n <- if (!is.finite(raw) || raw < 1) 1 else floor(raw)
   if (.core_limit_in_force()) {
-    n <- min(n, 2L)
+    n <- min(n, 2)
   }
-  as.integer(n)
+  as.integer(min(n, .Machine$integer.max))
+}
+
+.detect_half_cores <- function() {
+  detected <- parallel::detectCores()
+  if (!is.numeric(detected) || length(detected) != 1L || !is.finite(detected)) {
+    return(1)
+  }
+  floor(detected / 2)
+}
+
+.parse_worker_count <- function(requested) {
+  if (is.factor(requested)) {
+    requested <- as.character(requested)
+  }
+  if (
+    !is.atomic(requested) || is.logical(requested) || length(requested) != 1L
+  ) {
+    return(1)
+  }
+  val <- suppressWarnings(as.numeric(requested))
+  if (length(val) != 1L || !is.finite(val)) {
+    return(1)
+  }
+  val
 }
 
 # TRUE while a core limit applies. Same test as parallel's own private

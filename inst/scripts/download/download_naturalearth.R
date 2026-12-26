@@ -15,14 +15,12 @@
   layer_dir <- file.path(ne_dir, sub_dir)
   shp_path <- file.path(layer_dir, paste0(layer, ".shp"))
 
-  if (file.exists(shp_path)) {
+  if (file.exists(shp_path) && file.size(shp_path) > 0) {
     cli::cli_alert_info("NaturalEarth {layer}: already exists")
-    return(invisible())
+    return(invisible(shp_path))
   }
 
-  if (!dir.exists(layer_dir)) {
-    dir.create(layer_dir, recursive = TRUE)
-  }
+  dir.create(layer_dir, recursive = TRUE, showWarnings = FALSE)
   url <- paste0(
     "https://naciscdn.org/naturalearth/10m/",
     category,
@@ -30,17 +28,54 @@
     layer,
     ".zip"
   )
-  zip_path <- file.path(layer_dir, paste0(layer, ".zip"))
+  tmp_zip <- tempfile(paste0(layer, "_"), tmpdir = layer_dir, fileext = ".zip")
+  staging <- tempfile(paste0(layer, "_"), tmpdir = layer_dir)
+  on.exit(unlink(tmp_zip), add = TRUE)
+  on.exit(unlink(staging, recursive = TRUE), add = TRUE)
 
   cli::cli_alert("Downloading Natural Earth {layer} (~{size})...")
-  download.file(url, zip_path, mode = "wb", quiet = FALSE)
-  utils::unzip(zip_path, exdir = layer_dir)
-  file.remove(zip_path)
+  status <- utils::download.file(url, tmp_zip, mode = "wb", quiet = FALSE)
+  if (
+    !identical(as.integer(status), 0L) ||
+      !file.exists(tmp_zip) ||
+      file.size(tmp_zip) <= 0
+  ) {
+    cli::cli_abort(
+      "Natural Earth {layer} download failed (status {.val {status}})."
+    )
+  }
+  dir.create(staging, recursive = TRUE, showWarnings = FALSE)
+  utils::unzip(tmp_zip, exdir = staging)
+  staged_shp <- file.path(staging, paste0(layer, ".shp"))
+  if (!file.exists(staged_shp) || file.size(staged_shp) <= 0) {
+    cli::cli_abort(
+      "Natural Earth archive did not contain {.file {paste0(layer, '.shp')}}."
+    )
+  }
+  for (f in list.files(staging, full.names = TRUE)) {
+    dst <- file.path(layer_dir, basename(f))
+    if (file.exists(dst)) {
+      unlink(dst, recursive = TRUE)
+    }
+    if (!isTRUE(file.rename(f, dst))) {
+      cli::cli_abort(
+        "Could not move {.file {basename(f)}} into {.path {layer_dir}}."
+      )
+    }
+  }
   cli::cli_alert_success("NaturalEarth {layer}: saved")
-  invisible()
+  invisible(shp_path)
 }
 
 download_naturalearth <- function(dest_dir) {
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
+  }
   ne_dir <- file.path(dest_dir, "NaturalEarth")
 
   # Kept in `Countries_shape/` because that is where it already lives on every

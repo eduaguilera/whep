@@ -75,18 +75,37 @@
 #   grid_vintage_missing_areas.csv  B2, the ten largest losers per year
 #   grid_vintage_engine.csv     C, one row per year and component (when run)
 
-suppressPackageStartupMessages({
-  pkgload::load_all(".", quiet = TRUE)
-  library(dplyr)
-})
+if (sys.nframe() == 0L) {
+  suppressPackageStartupMessages({
+    pkgload::load_all(".", quiet = TRUE)
+    library(dplyr)
+  })
+}
 
 gv_cache <- "validation/cache"
-dir.create(gv_cache, showWarnings = FALSE, recursive = TRUE)
+
+.gv_parse_int_csv <- function(raw, var_name) {
+  tokens <- trimws(strsplit(raw, ",")[[1L]])
+  vals <- suppressWarnings(as.integer(tokens))
+  nums <- suppressWarnings(as.numeric(tokens))
+  if (
+    length(vals) == 0L ||
+      anyNA(vals) ||
+      any(!is.finite(nums)) ||
+      any(nums != vals)
+  ) {
+    cli::cli_abort(
+      "{.envvar {var_name}} must be a comma-separated list of integers, got
+       {.val {raw}}."
+    )
+  }
+  sort(unique(vals))
+}
 
 .gv_years <- function() {
   set <- Sys.getenv("VAL_GV_YEARS", "")
   if (nzchar(set)) {
-    return(sort(unique(as.integer(strsplit(set, ",")[[1L]]))))
+    return(.gv_parse_int_csv(set, "VAL_GV_YEARS"))
   }
   sort(unique(c(seq(1851L, 2021L, by = 10L), 1961L, 2015L)))
 }
@@ -96,7 +115,7 @@ dir.create(gv_cache, showWarnings = FALSE, recursive = TRUE)
   if (!nzchar(set)) {
     return(integer())
   }
-  sort(unique(as.integer(strsplit(set, ",")[[1L]])))
+  .gv_parse_int_csv(set, "VAL_GV_ENGINE_YEARS")
 }
 
 .gv_try <- function(what, expr) {
@@ -111,58 +130,42 @@ dir.create(gv_cache, showWarnings = FALSE, recursive = TRUE)
   )
 }
 
-# --- Inputs ------------------------------------------------------------------
-
-support <- .gv_try("polycell_support", read_polycell_support())
-if (is.null(support)) {
-  cat("METRIC status=skipped reason=no_polycell_support\n")
-  quit(save = "no", status = 0L)
+.gv_pct <- function(num, den) {
+  if (length(den) != 1L || !is.finite(den) || den == 0) {
+    return(NA_real_)
+  }
+  100 * num / den
 }
 
-# The 2015 fold, exactly as `.read_polycell_country_grid()` takes it.
-snapshot <- whep:::.carbon_cell_support(support) |>
-  tibble::as_tibble()
-
-# The year-aware grid costs minutes to build (152 epoch denominators over
-# ~484k rows), so it is cached beside the outputs and rebuilt on request.
-gv_grid_cache <- file.path(gv_cache, "grid_vintage_year_aware.rds")
-aware <- if (
-  file.exists(gv_grid_cache) && !identical(Sys.getenv("VAL_GV_REBUILD"), "1")
-) {
-  cli::cli_alert_info("Reading the cached year-aware grid.")
-  readRDS(gv_grid_cache)
-} else {
-  cli::cli_alert_info("Building the year-aware grid (minutes).")
-  built <- whep:::.polycell_grid_year_aware(support)
-  saveRDS(built, gv_grid_cache)
-  built
+.gv_format_metric <- function(support_tbl, n_engine_years) {
+  absent_1851 <- support_tbl$n_cells_absent[support_tbl$year == 1851L]
+  absent_txt <- if (length(absent_1851) == 1L && is.finite(absent_1851)) {
+    format(absent_1851)
+  } else {
+    "NA"
+  }
+  has_crop <- "cropland_loss_pct" %in% names(support_tbl)
+  worst <- if (has_crop) {
+    support_tbl |>
+      dplyr::filter(is.finite(.data$cropland_loss_pct)) |>
+      dplyr::arrange(.data$year) |>
+      dplyr::slice_max(.data$cropland_loss_pct, n = 1L, with_ties = FALSE)
+  } else {
+    support_tbl[0L, ]
+  }
+  sprintf(
+    paste0(
+      "METRIC status=run n_years=%d n_cells_absent_1851=%s ",
+      "cropland_loss_pct_max=%s at_year=%s n_engine_years=%d\n"
+    ),
+    nrow(support_tbl),
+    absent_txt,
+    if (nrow(worst) == 1L) sprintf("%.2f", worst$cropland_loss_pct) else "NA",
+    if (nrow(worst) == 1L) format(worst$year) else "NA",
+    n_engine_years
+  )
 }
 
-cropland <- .gv_try(
-  "spatialize-gridded-cropland",
-  whep_read_file("spatialize-gridded-cropland")
-)
-pasture <- .gv_try(
-  "spatialize-gridded-pasture",
-  whep_read_file("spatialize-gridded-pasture")
-)
-country_areas <- .gv_try(
-  "spatialize-country-areas",
-  whep_read_file("spatialize-country-areas")
-)
-livestock <- .gv_try(
-  "spatialize-livestock-country-data",
-  whep_read_file("spatialize-livestock-country-data")
-)
-
-years <- .gv_years()
-
-# --- A. The support ----------------------------------------------------------
-
-# A cell's land under one vintage, keyed on the reporting code. `cell_area_frac`
-# is the share of the cell's LAND, so a weight `w` held by the cell is split
-# `w * cell_area_frac` -- which is exactly what the engines do with LUH2
-# cropland and pasture.
 .gv_weighted_claim <- function(grid, weights, weight_col) {
   grid |>
     dplyr::inner_join(weights, by = c("lon", "lat")) |>
@@ -173,24 +176,6 @@ years <- .gv_years()
     )
 }
 
-# How much of `weights` each vintage attributes, to whom, and how the two
-# attributions differ -- IN BOTH DIRECTIONS.
-#
-# The comparison has to be two-sided. An earlier version reported only
-# `sum(pmax(snap - aware, 0))`, what a country LOSES; a defect that makes one
-# country ABSORB a neighbour's hectares is a pure gain and cannot appear in
-# such a metric at all, so the metric could not see the share bug it was being
-# used to size. Both sides are now reported, with the net between them:
-#
-#   loss   a country holds it under the snapshot and not under year-aware
-#   gain   a country holds it under year-aware and not under the snapshot
-#   net    aware_total - snapshot_total, identically gain - loss
-#
-# `unclaimed` is the part of the loss the year-aware grid cannot place with
-# ANY country, because no polity claims that cell in that year; `reattributed`
-# is the rest of the loss, which happens inside cells both vintages carry --
-# picked up by another country there, or left unattributed because the cell's
-# keyable polities do not cover it.
 .gv_compare_claims <- function(snapshot, aware_yr, weights, weight_col) {
   a <- .gv_weighted_claim(snapshot, weights, weight_col)
   b <- .gv_weighted_claim(aware_yr, weights, weight_col)
@@ -203,11 +188,6 @@ years <- .gv_years()
       snap = dplyr::coalesce(.data$snap, 0),
       aware = dplyr::coalesce(.data$aware, 0)
     )
-  # Only cells the SNAPSHOT carries can be lost by the year-aware read. A cell
-  # neither vintage has -- 0.03 Mha of LUH2 cropland sits in cells no polity
-  # claims in any epoch -- is a gap in the support, not a difference between
-  # the two, and counting it here made `reattributed` come out negative in
-  # years where nothing moved at all.
   absent <- weights |>
     dplyr::semi_join(
       dplyr::distinct(snapshot, .data$lon, .data$lat),
@@ -242,7 +222,7 @@ years <- .gv_years()
     dplyr::filter(.data$weight > 0)
 }
 
-.gv_support_row <- function(yr) {
+.gv_support_row <- function(yr, snapshot, aware, cropland, pasture) {
   aware_yr <- whep:::.filter_country_grid_year(aware, yr)
   cells_snap <- dplyr::distinct(snapshot, .data$lon, .data$lat)
   cells_aware <- dplyr::distinct(aware_yr, .data$lon, .data$lat)
@@ -283,41 +263,13 @@ years <- .gv_years()
     out[[paste0(nm, "_net_mha")]] <- cmp$net / 1e6
     out[[paste0(nm, "_unclaimed_mha")]] <- cmp$unclaimed / 1e6
     out[[paste0(nm, "_reattributed_mha")]] <- cmp$reattributed / 1e6
-    out[[paste0(nm, "_loss_pct")]] <- 100 * cmp$loss / cmp$snapshot_total
-    out[[paste0(nm, "_gain_pct")]] <- 100 * cmp$gain / cmp$snapshot_total
+    out[[paste0(nm, "_loss_pct")]] <- .gv_pct(cmp$loss, cmp$snapshot_total)
+    out[[paste0(nm, "_gain_pct")]] <- .gv_pct(cmp$gain, cmp$snapshot_total)
   }
   out
 }
 
-cli::cli_h2("A. The support, per year")
-support_tbl <- purrr::map(years, .gv_support_row) |> purrr::list_rbind()
-readr::write_csv(
-  support_tbl,
-  file.path(gv_cache, "grid_vintage_support.csv")
-)
-print(
-  dplyr::select(
-    support_tbl,
-    "year",
-    "n_cells_absent",
-    "n_areas_aware",
-    "n_areas_absent",
-    dplyr::any_of(c(
-      "cropland_loss_pct",
-      "cropland_gain_pct",
-      "cropland_unclaimed_mha"
-    ))
-  ),
-  n = 40
-)
-
-# --- B. The national tables --------------------------------------------------
-
-# A reporting area the grid holds no cell for loses its WHOLE national total:
-# `.warn_grid_missing_reporters()` names the set, and the engine's join drops
-# it. This is the coverage question a year-aware grid raises and the snapshot
-# does not, because the snapshot offers every modern country a cell in 1851.
-.gv_reporter_row <- function(yr, national, value_col, label) {
+.gv_reporter_row <- function(yr, national, value_col, label, snapshot, aware) {
   nat <- national |>
     dplyr::filter(.data$year == yr) |>
     dplyr::summarise(
@@ -354,44 +306,17 @@ print(
   )
 }
 
-cli::cli_h2("B. Reporting areas with no cell")
-reporters <- purrr::list_rbind(c(
-  if (!is.null(country_areas)) {
-    purrr::map(
-      years,
-      \(y) .gv_reporter_row(y, country_areas, "harvested_area_ha", "crops")
-    )
-  },
-  if (!is.null(livestock)) {
-    purrr::map(
-      years,
-      \(y) .gv_reporter_row(y, livestock, "heads", "livestock")
-    )
-  }
-))
-if (nrow(reporters) > 0L) {
-  readr::write_csv(
-    reporters,
-    file.path(gv_cache, "grid_vintage_reporters.csv")
-  )
-  print(
-    dplyr::select(
-      reporters,
-      "year",
-      "table",
-      "n_areas",
-      "n_areas_missing_aware",
-      "missing_aware_pct"
-    ),
-    n = 80
-  )
+.gv_area_names <- function() {
+  whep::polity_area_crosswalk |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      area_name = .data$area_name
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
 }
 
-# Which reporting areas, by name, and how much they carry. The per-year
-# totals above say how big the coverage hole is; this says whose it is, which
-# is what decides whether the hole is a handful of micro-states or the Soviet
-# successor set.
-.gv_missing_areas <- function(yr, national, value_col, label, k = 10L) {
+.gv_missing_areas <- function(yr, national, value_col, label, aware, k = 10L) {
   nat <- national |>
     dplyr::filter(.data$year == yr) |>
     dplyr::summarise(
@@ -412,59 +337,15 @@ if (nrow(reporters) > 0L) {
     dplyr::mutate(year = yr, table = label, .before = 1L)
 }
 
-# `polity_area_crosswalk` keys the reporting vocabulary on `area_code`.
-.gv_area_names <- function() {
-  whep::polity_area_crosswalk |>
-    dplyr::filter(!is.na(.data$area_code)) |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      area_name = .data$area_name
-    ) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE)
-}
-
-cli::cli_h2("B2. Which reporting areas lose their grid")
-missing_areas <- purrr::list_rbind(c(
-  if (!is.null(country_areas)) {
-    purrr::map(
-      years,
-      \(y) .gv_missing_areas(y, country_areas, "harvested_area_ha", "crops")
-    )
-  },
-  if (!is.null(livestock)) {
-    purrr::map(
-      years,
-      \(y) .gv_missing_areas(y, livestock, "heads", "livestock")
-    )
-  }
-))
-if (nrow(missing_areas) > 0L) {
-  readr::write_csv(
-    missing_areas,
-    file.path(gv_cache, "grid_vintage_missing_areas.csv")
-  )
-  print(
-    dplyr::filter(missing_areas, .data$year %in% c(1961L, 1991L)),
-    n = 40
-  )
-}
-
-# --- C. The gridded output ---------------------------------------------------
-
-# Both engines, twice, on identical inputs. The only difference is the grid, so
-# every hectare that moves is the vintage's doing.
 .gv_engine_items <- function() {
   set <- Sys.getenv("VAL_GV_ENGINE_ITEMS", "")
   if (!nzchar(set)) {
-    # Wheat, rice, barley, maize, oats and millet: six of the largest area
-    # crops, enough to show the mechanism end to end without the memory a
-    # 147-crop cartesian over 68k cells needs. A, above, is the global bound.
     return(c(15L, 27L, 44L, 56L, 79L, 116L))
   }
-  as.integer(strsplit(set, ",")[[1L]])
+  .gv_parse_int_csv(set, "VAL_GV_ENGINE_ITEMS")
 }
 
-.gv_engine_row <- function(yr) {
+.gv_engine_row <- function(yr, country_areas, cropland, snapshot, aware) {
   items <- .gv_engine_items()
   ca <- dplyr::filter(
     country_areas,
@@ -516,54 +397,202 @@ if (nrow(missing_areas) > 0L) {
     n_items = length(items),
     total_snapshot_mha = sum(joined$snap) / 1e6,
     total_aware_mha = sum(joined$aware) / 1e6,
-    # `dropped` is the NET of the two directions; the two sides are kept
-    # beside it, for the same reason A reports both -- a cell-row that gains
-    # hectares cancels one that loses them and neither shows in the net.
-    #
-    # `moved` is (loss + gain) / 2, which measures a TRANSFER only where the
-    # two totals agree. Where they do not -- 1961, where a fifth of the six
-    # crops' area has no year-aware cell to land in -- it is a midpoint
-    # between a drop and a move and must be read beside `dropped`, `loss` and
-    # `gain` rather than instead of them.
     dropped_mha = (sum(joined$snap) - sum(joined$aware)) / 1e6,
-    dropped_pct = 100 *
-      (sum(joined$snap) - sum(joined$aware)) /
-      sum(joined$snap),
+    dropped_pct = .gv_pct(
+      sum(joined$snap) - sum(joined$aware),
+      sum(joined$snap)
+    ),
     loss_mha = sum(pmax(joined$snap - joined$aware, 0)) / 1e6,
     gain_mha = sum(pmax(joined$aware - joined$snap, 0)) / 1e6,
     moved_mha = sum(abs(joined$snap - joined$aware)) / 2e6,
-    moved_pct = 100 *
-      sum(abs(joined$snap - joined$aware)) /
-      (2 * sum(joined$snap)),
+    moved_pct = .gv_pct(
+      sum(abs(joined$snap - joined$aware)),
+      2 * sum(joined$snap)
+    ),
     n_rows_snapshot = sum(joined$snap > 0),
     n_rows_aware = sum(joined$aware > 0)
   )
 }
 
-engine_years <- .gv_engine_years()
-engine_tbl <- NULL
-if (length(engine_years) > 0L && !is.null(country_areas)) {
-  cli::cli_h2("C. The gridded crop output")
-  engine_tbl <- purrr::map(engine_years, .gv_engine_row) |>
-    purrr::list_rbind()
-  readr::write_csv(
-    engine_tbl,
-    file.path(gv_cache, "grid_vintage_engine.csv")
-  )
-  print(engine_tbl, n = 40)
+.gv_can_run_engine <- function(engine_years, country_areas, cropland) {
+  length(engine_years) > 0L && !is.null(country_areas) && !is.null(cropland)
 }
 
-worst <- support_tbl |>
-  dplyr::filter(!is.na(.data$cropland_loss_pct)) |>
-  dplyr::slice_max(.data$cropland_loss_pct, n = 1L)
-cat(sprintf(
-  paste0(
-    "METRIC status=run n_years=%d n_cells_absent_1851=%s ",
-    "cropland_loss_pct_max=%s at_year=%s n_engine_years=%d\n"
-  ),
-  nrow(support_tbl),
-  format(support_tbl$n_cells_absent[[1L]]),
-  if (nrow(worst) == 1L) sprintf("%.2f", worst$cropland_loss_pct) else "NA",
-  if (nrow(worst) == 1L) format(worst$year) else "NA",
-  length(engine_years)
-))
+# --- Inputs ------------------------------------------------------------------
+
+gv_main <- function() {
+  dir.create(gv_cache, showWarnings = FALSE, recursive = TRUE)
+  support <- .gv_try("polycell_support", read_polycell_support())
+  if (is.null(support)) {
+    cat("METRIC status=skipped reason=no_polycell_support\n")
+    quit(save = "no", status = 0L)
+  }
+
+  snapshot <- whep:::.carbon_cell_support(support) |>
+    tibble::as_tibble()
+
+  gv_grid_cache <- file.path(gv_cache, "grid_vintage_year_aware.rds")
+  aware <- if (
+    file.exists(gv_grid_cache) &&
+      !identical(Sys.getenv("VAL_GV_REBUILD"), "1")
+  ) {
+    cli::cli_alert_info("Reading the cached year-aware grid.")
+    readRDS(gv_grid_cache)
+  } else {
+    cli::cli_alert_info("Building the year-aware grid (minutes).")
+    built <- whep:::.polycell_grid_year_aware(support)
+    saveRDS(built, gv_grid_cache)
+    built
+  }
+
+  cropland <- .gv_try(
+    "spatialize-gridded-cropland",
+    whep_read_file("spatialize-gridded-cropland")
+  )
+  pasture <- .gv_try(
+    "spatialize-gridded-pasture",
+    whep_read_file("spatialize-gridded-pasture")
+  )
+  country_areas <- .gv_try(
+    "spatialize-country-areas",
+    whep_read_file("spatialize-country-areas")
+  )
+  livestock <- .gv_try(
+    "spatialize-livestock-country-data",
+    whep_read_file("spatialize-livestock-country-data")
+  )
+
+  years <- .gv_years()
+
+  cli::cli_h2("A. The support, per year")
+  support_tbl <- purrr::map(
+    years,
+    \(y) .gv_support_row(y, snapshot, aware, cropland, pasture)
+  ) |>
+    purrr::list_rbind()
+  readr::write_csv(
+    support_tbl,
+    file.path(gv_cache, "grid_vintage_support.csv")
+  )
+  print(
+    dplyr::select(
+      support_tbl,
+      "year",
+      "n_cells_absent",
+      "n_areas_aware",
+      "n_areas_absent",
+      dplyr::any_of(c(
+        "cropland_loss_pct",
+        "cropland_gain_pct",
+        "cropland_unclaimed_mha"
+      ))
+    ),
+    n = 40
+  )
+
+  cli::cli_h2("B. Reporting areas with no cell")
+  reporters <- purrr::list_rbind(c(
+    if (!is.null(country_areas)) {
+      purrr::map(
+        years,
+        \(y) {
+          .gv_reporter_row(
+            y,
+            country_areas,
+            "harvested_area_ha",
+            "crops",
+            snapshot,
+            aware
+          )
+        }
+      )
+    },
+    if (!is.null(livestock)) {
+      purrr::map(
+        years,
+        \(y) {
+          .gv_reporter_row(y, livestock, "heads", "livestock", snapshot, aware)
+        }
+      )
+    }
+  ))
+  if (nrow(reporters) > 0L) {
+    readr::write_csv(
+      reporters,
+      file.path(gv_cache, "grid_vintage_reporters.csv")
+    )
+    print(
+      dplyr::select(
+        reporters,
+        "year",
+        "table",
+        "n_areas",
+        "n_areas_missing_aware",
+        "missing_aware_pct"
+      ),
+      n = 80
+    )
+  }
+
+  cli::cli_h2("B2. Which reporting areas lose their grid")
+  missing_areas <- purrr::list_rbind(c(
+    if (!is.null(country_areas)) {
+      purrr::map(
+        years,
+        \(y) {
+          .gv_missing_areas(
+            y,
+            country_areas,
+            "harvested_area_ha",
+            "crops",
+            aware
+          )
+        }
+      )
+    },
+    if (!is.null(livestock)) {
+      purrr::map(
+        years,
+        \(y) .gv_missing_areas(y, livestock, "heads", "livestock", aware)
+      )
+    }
+  ))
+  if (nrow(missing_areas) > 0L) {
+    readr::write_csv(
+      missing_areas,
+      file.path(gv_cache, "grid_vintage_missing_areas.csv")
+    )
+    print(
+      dplyr::filter(missing_areas, .data$year %in% c(1961L, 1991L)),
+      n = 40
+    )
+  }
+
+  engine_years <- .gv_engine_years()
+  engine_tbl <- NULL
+  if (.gv_can_run_engine(engine_years, country_areas, cropland)) {
+    cli::cli_h2("C. The gridded crop output")
+    engine_tbl <- purrr::map(
+      engine_years,
+      \(y) .gv_engine_row(y, country_areas, cropland, snapshot, aware)
+    ) |>
+      purrr::list_rbind()
+    readr::write_csv(
+      engine_tbl,
+      file.path(gv_cache, "grid_vintage_engine.csv")
+    )
+    print(engine_tbl, n = 40)
+  }
+
+  cat(.gv_format_metric(support_tbl, length(engine_years)))
+  invisible(list(
+    support = support_tbl,
+    reporters = reporters,
+    missing_areas = missing_areas,
+    engine = engine_tbl
+  ))
+}
+
+if (sys.nframe() == 0L) {
+  gv_main()
+}

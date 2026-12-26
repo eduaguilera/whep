@@ -127,9 +127,19 @@ build_ag_land_support <- function(
   .crop_alloc_refuse_patterns(data, "build_ag_land_support")
   raw_cell_polity <- data$cell_polity %||% build_cell_polity()
   .als_check_cell_polity(raw_cell_polity)
+  req_years <- if (!is.null(years)) {
+    sort(unique(as.integer(years)))
+  } else {
+    NULL
+  }
   cropland_ha <- .als_type_cropland(data, years)
   crop_years <- sort(unique(cropland_ha$year))
-  cell_polity <- .als_prepare_cell_polity(raw_cell_polity, crop_years)
+  prep_years <- if (length(crop_years) > 0L) {
+    crop_years
+  } else {
+    req_years %||% integer(0L)
+  }
+  cell_polity <- .als_prepare_cell_polity(raw_cell_polity, prep_years)
   cropland <- .als_cropland_support(
     data,
     cell_polity,
@@ -141,7 +151,8 @@ build_ag_land_support <- function(
     cell_polity,
     cropland,
     grassland,
-    beyond_horizon
+    beyond_horizon,
+    years = req_years
   )
   held_years <- as.integer(attr(grassland_tbl, "held_years") %||% integer(0L))
   prov <- get_provenance(grassland_tbl)
@@ -230,7 +241,11 @@ check_crop_area_coverage <- function(
   item_col <- item_key$item_col
   crop_n <- .cca_crop_n_totals(n_tbl, item_key, n_col, tol)
   if (nrow(crop_n) == 0L) {
-    return(invisible(.cca_empty_result(item_col)))
+    return(invisible(whep_carry_access(
+      .cca_empty_result(item_col),
+      n_inputs,
+      ag_land_support
+    )))
   }
   total_crop_n_t <- sum(crop_n$n_input_t)
   crop_area <- .cca_crop_area_totals(support_tbl, item_col)
@@ -376,14 +391,14 @@ check_crop_area_coverage <- function(
 # Mirrors .n_cropland_ha() (R/n_balance_spatialize.R) but treats years = NULL as
 # "every year the surface covers" instead of filtering to an empty table.
 .als_type_cropland <- function(data, years) {
-  raw <- data$type_cropland %||% .n_read_grid_input("type_cropland", years)
-  src <- attr(raw, "whep_surface_source") %||% "supplied"
+  raw_in <- data$type_cropland %||% .n_read_grid_input("type_cropland", years)
+  src <- attr(raw_in, "whep_surface_source") %||% "supplied"
   .check_columns(
-    raw,
+    raw_in,
     c("lon", "lat", "year", "luh2_type", "type_ha"),
     "type_cropland"
   )
-  raw <- tibble::as_tibble(raw)
+  raw <- tibble::as_tibble(raw_in)
   if (!is.null(years)) {
     raw <- dplyr::filter(raw, .data$year %in% years)
   }
@@ -393,7 +408,8 @@ check_crop_area_coverage <- function(
       lat = raw$lat[0L],
       year = raw$year[0L],
       type_ha = double()
-    )
+    ) |>
+      whep_carry_access(raw_in)
     attr(out, "whep_surface_source") <- src
     return(out)
   }
@@ -401,14 +417,26 @@ check_crop_area_coverage <- function(
     lon = raw$lon,
     lat = raw$lat,
     year = raw$year,
-    type_ha = raw$type_ha
+    type_ha = as.numeric(raw$type_ha)
   ))
+  dt <- dt[is.finite(type_ha) & type_ha > 0]
+  if (nrow(dt) == 0L) {
+    out <- tibble::tibble(
+      lon = raw$lon[0L],
+      lat = raw$lat[0L],
+      year = raw$year[0L],
+      type_ha = double()
+    ) |>
+      whep_carry_access(raw_in)
+    attr(out, "whep_surface_source") <- src
+    return(out)
+  }
   dt <- dt[,
-    .(type_ha = sum(type_ha, na.rm = TRUE)),
+    .(type_ha = sum(type_ha)),
     by = c("lon", "lat", "year")
   ]
   dt <- dt[is.finite(type_ha) & type_ha > 0]
-  out <- whep_carry_access(.als_dt_to_tibble(dt), raw)
+  out <- whep_carry_access(.als_dt_to_tibble(dt), raw_in)
   attr(out, "whep_surface_source") <- src
   out
 }
@@ -629,29 +657,38 @@ check_crop_area_coverage <- function(
   cell_polity,
   cropland,
   grassland,
-  beyond_horizon = "error"
+  beyond_horizon = "error",
+  years = NULL
 ) {
   if (grassland == "none") {
     out <- .als_empty()
     attr(out, "whep_surface_source") <- "none"
     return(out)
   }
-  years <- sort(unique(cropland$year))
+  crop_years <- sort(unique(cropland$year))
+  years <- if (length(crop_years) > 0L) {
+    crop_years
+  } else if (!is.null(years)) {
+    sort(unique(as.integer(years)))
+  } else {
+    integer(0L)
+  }
   raw <- if (!is.null(data$grassland_ha)) {
     src_gh <- attr(data$grassland_ha, "whep_surface_source") %||% "supplied"
     if (nrow(data$grassland_ha) == 0L) {
-      out <- .als_empty()
+      out <- whep_carry_access(.als_empty(), data$grassland_ha)
       attr(out, "whep_surface_source") <- src_gh
       return(out)
     }
-    res_gh <- .ensure_polity_key(data$grassland_ha)
+    res_gh <- .ensure_polity_key(data$grassland_ha) |>
+      whep_carry_access(data$grassland_ha)
     attr(res_gh, "whep_surface_source") <- src_gh
     res_gh
   } else {
     .als_read_grassland(data, cell_polity, years, grassland, beyond_horizon)
   }
   if (is.null(raw) || nrow(raw) == 0L) {
-    out <- .als_empty()
+    out <- whep_carry_access(.als_empty(), raw, data$grassland_ha)
     attr(out, "whep_surface_source") <- attr(raw, "whep_surface_source") %||%
       grassland
     return(out)
@@ -664,8 +701,12 @@ check_crop_area_coverage <- function(
     c("lon", "lat", "polity_code", "year", "area_ha"),
     "grassland_ha"
   )
-  .als_warn_year_gap(years, sort(unique(raw$year)))
-  out <- .als_grassland_rows(raw, years)
+  valid_grass <- !is.na(raw$polity_code) &
+    is.finite(raw$area_ha) &
+    raw$area_ha > 0
+  .als_warn_year_gap(years, sort(unique(raw$year[valid_grass])))
+  out <- .als_grassland_rows(raw, years) |>
+    whep_carry_access(raw, data$grassland_ha)
   attr(out, "held_years") <- held_years
   attr(out, "whep_surface_source") <- src
   if (!is.null(prov)) {
@@ -715,9 +756,28 @@ check_crop_area_coverage <- function(
     c("lon", "lat", "year", "pasture_ha", "rangeland_ha"),
     "gridded_pasture"
   )
+  filtered <- tibble::as_tibble(raw) |>
+    dplyr::filter(.data$year %in% years)
+  bad_past <- !is.finite(filtered$pasture_ha) | filtered$pasture_ha < 0
+  bad_rang <- !is.finite(filtered$rangeland_ha) | filtered$rangeland_ha < 0
+  if (any(bad_past | bad_rang)) {
+    n_bad_past <- sum(bad_past)
+    n_bad_rang <- sum(bad_rang)
+    cli::cli_abort(
+      c(
+        "{.arg gridded_pasture} contains invalid {.field pasture_ha} or
+         {.field rangeland_ha} values.",
+        "x" = "{n_bad_past} row{?s} ha{?s/ve} non-finite or negative
+               {.field pasture_ha}; {n_bad_rang} row{?s} ha{?s/ve} non-finite
+               or negative {.field rangeland_ha}.",
+        "i" = "Supply finite, non-negative values (use 0 rather than NA where a
+               class is absent)."
+      ),
+      class = "whep_error_ag_land_input"
+    )
+  }
   join_cols <- .als_cell_polity_join_cols(cell_polity)
-  out <- tibble::as_tibble(raw) |>
-    dplyr::filter(.data$year %in% years) |>
+  out <- filtered |>
     dplyr::inner_join(
       dplyr::select(
         cell_polity,
@@ -751,6 +811,9 @@ check_crop_area_coverage <- function(
   beyond_horizon = "error"
 ) {
   if (length(years) == 0L) {
+    if (!is.null(data$states)) {
+      return(whep_carry_access(.als_empty(), data$states))
+    }
     return(NULL)
   }
   if (!is.null(data$states)) {
@@ -784,7 +847,8 @@ check_crop_area_coverage <- function(
       polity_code = .data$polity_code,
       year = .data$year,
       area_ha = .data$area_ha * .data$polity_frac
-    )
+    ) |>
+    whep_carry_access(states, data$states, cell_polity)
   attr(out, "held_years") <- held_years
   attr(out, "whep_surface_source") <- .als_luh2_surface_source(
     !is.null(data$states),

@@ -63,28 +63,55 @@
 # row within the world bound, else one of "x10", "not_mass", "unexplained",
 # plus the evidence columns `mirror` and `neighbour`.
 .classify_hist_trade_scale <- function(dt) {
+  .require_hist_trade_cols(
+    dt,
+    c("year", "iso3c", "item_code_trade", "element", "value", "world_max")
+  )
   out <- data.table::copy(data.table::as.data.table(dt))
   factor <- .hist_trade_x10_factor()
-  out[, flagged := !is.na(world_max) & value > world_max]
+  is_flagged <- !is.na(out$world_max) &
+    !is.na(out$value) &
+    out$value > out$world_max
   out[, mirror := .hist_trade_mirror(out)]
   out[, neighbour := .hist_trade_clean_neighbour(out)]
-  out[, hist_trade_class := .hist_trade_class_of(out, factor)]
-  out[, flagged := NULL]
-  out[]
+  out[, hist_trade_class := .hist_trade_class_of(out, factor, is_flagged)]
+  whep_carry_access(out[], dt)
 }
 
 # The per-row rule itself, over the columns `.classify_hist_trade_scale()`
 # has attached. Evaluated in this order: a row that fails the mirror is
 # `"not_mass"` before its neighbours are looked at.
-.hist_trade_class_of <- function(dt, factor) {
-  no_mirror <- dt$mirror <= 0 | dt$value / factor > dt$mirror
-  powers <- abs(log10(dt$value / dt$neighbour) - log10(factor))
-  proven <- dt$value / factor <= dt$world_max &
-    dt$value > dt$mirror &
+.hist_trade_class_of <- function(dt, factor, is_flagged = NULL) {
+  if (is.null(is_flagged)) {
+    is_flagged <- !is.na(dt$world_max) &
+      !is.na(dt$value) &
+      dt$value > dt$world_max
+  }
+  val <- as.double(dt$value)
+  mir <- as.double(dt$mirror)
+  nbr <- as.double(dt$neighbour)
+  wmax <- as.double(dt$world_max)
+  no_mirror <- !is.na(mir) & (mir <= 0 | val / factor > mir)
+  powers <- rep(NA_real_, length(val))
+  can_log <- is_flagged &
+    is.finite(val) &
+    val > 0 &
+    is.finite(nbr) &
+    nbr > 0
+  if (any(can_log)) {
+    powers[can_log] <- abs(
+      log10(val[can_log] / nbr[can_log]) - log10(factor)
+    )
+  }
+  proven <- is.finite(val) &
+    is.finite(wmax) &
+    is.finite(mir) &
+    val / factor <= wmax &
+    val > mir &
     !is.na(powers) &
     powers <= 0.5
   data.table::fcase(
-    !dt$flagged , NA_character_ ,
+    !is_flagged , NA_character_ ,
     no_mirror   , "not_mass"    ,
     proven      , "x10"         ,
     default = "unexplained"
@@ -95,22 +122,68 @@
 # the reverse) of the same item and year, summed over every OTHER reporter in
 # the pins. Zero when no other reporter books it.
 .hist_trade_mirror <- function(dt) {
+  .require_hist_trade_cols(
+    dt,
+    c("iso3c", "item_code_trade", "element", "year", "value")
+  )
+  dt_in <- data.table::as.data.table(dt)
+  n <- nrow(dt_in)
+  if (n == 0L) {
+    return(numeric(0))
+  }
   opposite <- c(export = "import", import = "export")
-  totals <- dt[,
-    .(total = sum(value, na.rm = TRUE)),
+  el_v <- dt_in$element
+  val_v <- as.double(dt_in$value)
+  iso_v <- dt_in$iso3c
+  item_v <- dt_in$item_code_trade
+  yr_v <- dt_in$year
+  valid <- !is.na(item_v) &
+    !is.na(yr_v) &
+    el_v %in% c("export", "import") &
+    is.finite(val_v)
+  src <- data.table::data.table(
+    iso3c = iso_v[valid],
+    item_code_trade = item_v[valid],
+    element = el_v[valid],
+    year = yr_v[valid],
+    value = val_v[valid]
+  )
+  totals <- src[,
+    list(total = sum(value)),
     by = c("item_code_trade", "element", "year")
   ]
-  own <- dt[, c("iso3c", "item_code_trade", "element", "year", "value")]
-  data.table::setnames(own, "value", "own")
-  keyed <- dt[, c("iso3c", "item_code_trade", "element", "year")]
-  keyed[, element := unname(opposite[element])]
-  keyed[totals, total := i.total, on = c("item_code_trade", "element", "year")]
-  keyed[
-    own,
-    own := i.own,
-    on = c("iso3c", "item_code_trade", "element", "year")
+  own <- src[
+    !is.na(iso3c),
+    list(own = sum(value)),
+    by = c("iso3c", "item_code_trade", "element", "year")
   ]
-  data.table::fcoalesce(keyed$total, 0) - data.table::fcoalesce(keyed$own, 0)
+  keyed <- data.table::data.table(
+    iso3c = iso_v,
+    item_code_trade = item_v,
+    element = unname(opposite[el_v]),
+    year = yr_v,
+    total = NA_real_,
+    own = NA_real_
+  )
+  if (nrow(totals) > 0L) {
+    keyed[
+      totals,
+      total := i.total,
+      on = c("item_code_trade", "element", "year")
+    ]
+  }
+  if (nrow(own) > 0L) {
+    keyed[
+      own,
+      own := i.own,
+      on = c("iso3c", "item_code_trade", "element", "year")
+    ]
+  }
+  bad_key <- is.na(item_v) | is.na(yr_v) | !el_v %in% c("export", "import")
+  res <- data.table::fcoalesce(keyed$total, 0) -
+    data.table::fcoalesce(keyed$own, 0)
+  res[bad_key] <- 0
+  res
 }
 
 # Median of each row's clean neighbours: rows of the same reporter, item and
@@ -118,42 +191,97 @@
 # bound and no larger than their own year's partner side. `NA` where there is
 # none. Needs `mirror` already on `dt`.
 .hist_trade_clean_neighbour <- function(dt) {
+  .require_hist_trade_cols(
+    dt,
+    c(
+      "iso3c",
+      "item_code_trade",
+      "element",
+      "year",
+      "value",
+      "world_max",
+      "mirror"
+    )
+  )
+  dt_in <- data.table::as.data.table(dt)
+  n <- nrow(dt_in)
+  if (n == 0L) {
+    return(numeric(0))
+  }
   window <- .hist_trade_neighbour_years()
   series <- c("iso3c", "item_code_trade", "element")
-  clean <- dt[
-    (is.na(world_max) | value <= world_max) &
-      value > 0 &
-      mirror > 0 &
-      value <= mirror,
-    c(series, "year", "value"),
-    with = FALSE
+  val_v <- as.double(dt_in$value)
+  mir_v <- as.double(dt_in$mirror)
+  wmax_v <- as.double(dt_in$world_max)
+  is_clean <- !is.na(dt_in$iso3c) &
+    !is.na(dt_in$item_code_trade) &
+    !is.na(dt_in$element) &
+    !is.na(dt_in$year) &
+    is.finite(val_v) &
+    (is.na(wmax_v) | val_v <= wmax_v) &
+    val_v > 0 &
+    is.finite(mir_v) &
+    mir_v > 0 &
+    val_v <= mir_v
+  if (!any(is_clean)) {
+    return(rep(NA_real_, n))
+  }
+  clean <- data.table::data.table(
+    iso3c = dt_in$iso3c[is_clean],
+    item_code_trade = dt_in$item_code_trade[is_clean],
+    element = dt_in$element[is_clean],
+    near_year = dt_in$year[is_clean],
+    near = val_v[is_clean]
+  )
+  rows <- data.table::data.table(
+    iso3c = dt_in$iso3c,
+    item_code_trade = dt_in$item_code_trade,
+    element = dt_in$element,
+    year = dt_in$year,
+    row_id = seq_len(n),
+    near = NA_real_
+  )
+  valid_rows <- rows[
+    !is.na(iso3c) & !is.na(item_code_trade) & !is.na(element) & !is.na(year)
   ]
-  data.table::setnames(clean, c("year", "value"), c("near_year", "near"))
-  rows <- dt[, c(series, "year"), with = FALSE]
-  rows[, row_id := .I]
   pairs <- clean[
-    rows,
+    valid_rows,
     on = series,
     allow.cartesian = TRUE,
     nomatch = NULL
   ][abs(near_year - year) <= window]
-  medians <- pairs[, .(near = stats::median(near)), by = "row_id"]
-  rows[medians, near := i.near, on = "row_id"]
+  if (nrow(pairs) > 0L) {
+    medians <- pairs[, list(near = stats::median(near)), by = "row_id"]
+    rows[medians, near := i.near, on = "row_id"]
+  }
   rows$near
 }
 
 # Apply `"correct"`: divide the "x10" rows by the demonstrated factor and drop
 # the "not_mass" and "unexplained" ones. Rows within the bound are untouched.
 .correct_hist_trade_scale <- function(classified) {
-  out <- classified[
+  .require_hist_trade_cols(classified, c("value", "hist_trade_class"))
+  dt <- data.table::as.data.table(classified)
+  out <- data.table::copy(dt[
     is.na(hist_trade_class) | hist_trade_class == "x10"
-  ]
-  out[
-    hist_trade_class == "x10",
-    value := value / .hist_trade_x10_factor()
-  ]
-  out[, c("hist_trade_class", "mirror", "neighbour") := NULL]
-  out[]
+  ])
+  if (any(out$hist_trade_class %in% "x10")) {
+    if (is.integer(out$value)) {
+      out[, value := as.double(value)]
+    }
+    out[
+      hist_trade_class %in% "x10",
+      value := value / .hist_trade_x10_factor()
+    ]
+  }
+  drop_cols <- intersect(
+    c("hist_trade_class", "mirror", "neighbour"),
+    names(out)
+  )
+  if (length(drop_cols) > 0L) {
+    out[, (drop_cols) := NULL]
+  }
+  whep_carry_access(out[], classified)
 }
 
 # One row per flagged pin row, saying what the chosen setting did with it:
@@ -161,39 +289,52 @@
 # and the evidence behind it. Attached to the build output as the
 # `hist_trade_scale_log` attribute.
 .hist_trade_scale_log <- function(classified, method) {
-  flagged <- classified[!is.na(world_max) & value > world_max]
-  if (!"hist_trade_class" %in% names(flagged)) {
-    flagged[, `:=`(
-      hist_trade_class = NA_character_,
-      mirror = NA_real_,
-      neighbour = NA_real_
-    )]
+  method <- rlang::arg_match(method, .hist_trade_scale_choices())
+  .require_hist_trade_cols(
+    classified,
+    c("year", "iso3c", "item_code_trade", "element", "value", "world_max")
+  )
+  dt <- data.table::as.data.table(classified)
+  flagged_dt <- data.table::copy(
+    dt[!is.na(world_max) & !is.na(value) & value > world_max]
+  )
+  if (!"hist_trade_class" %in% names(flagged_dt)) {
+    flagged_dt[, hist_trade_class := NA_character_]
   }
-  action <- .hist_trade_scale_action(flagged$hist_trade_class, method)
+  if (!"mirror" %in% names(flagged_dt)) {
+    flagged_dt[, mirror := NA_real_]
+  }
+  if (!"neighbour" %in% names(flagged_dt)) {
+    flagged_dt[, neighbour := NA_real_]
+  }
+  action <- .hist_trade_scale_action(flagged_dt$hist_trade_class, method)
+  val_pub <- as.double(flagged_dt$value)
   used <- data.table::fcase(
-    action == "kept"                         ,
-    flagged$value                            ,
-    action == "divided_by_10"                ,
-    flagged$value / .hist_trade_x10_factor() ,
+    action == "kept"                   ,
+    val_pub                            ,
+    action == "divided_by_10"          ,
+    val_pub / .hist_trade_x10_factor() ,
     default = 0
   )
-  tibble::tibble(
-    year = as.integer(flagged$year),
-    iso3c = flagged$iso3c,
-    item_code_trade = as.integer(flagged$item_code_trade),
-    element = flagged$element,
-    value_published = flagged$value,
+  out <- tibble::tibble(
+    year = as.integer(flagged_dt$year),
+    iso3c = flagged_dt$iso3c,
+    item_code_trade = as.integer(flagged_dt$item_code_trade),
+    element = flagged_dt$element,
+    value_published = val_pub,
     value_used = used,
-    world_max = flagged$world_max,
-    mirror = flagged$mirror,
-    neighbour = flagged$neighbour,
-    hist_trade_class = flagged$hist_trade_class,
+    world_max = flagged_dt$world_max,
+    mirror = flagged_dt$mirror,
+    neighbour = flagged_dt$neighbour,
+    hist_trade_class = flagged_dt$hist_trade_class,
     hist_trade_scale_action = action,
-    method_hist_trade_scale = method
+    method_hist_trade_scale = rep(method, nrow(flagged_dt))
   )
+  whep_carry_access(out, classified)
 }
 
 .hist_trade_scale_action <- function(hist_trade_class, method) {
+  method <- rlang::arg_match(method, .hist_trade_scale_choices())
   if (method != "correct") {
     action <- if (method == "report") "kept" else "dropped"
     return(rep(action, length(hist_trade_class)))
@@ -209,13 +350,17 @@
 
 # Say what `"correct"` did, class by class.
 .inform_hist_trade_correct <- function(log) {
+  if (!is.data.frame(log)) {
+    cli::cli_abort("{.arg log} must be a data frame.")
+  }
   if (nrow(log) == 0L) {
     return(invisible(log))
   }
-  by_class <- log |>
+  .require_hist_trade_cols(log, c("hist_trade_scale_action", "value_published"))
+  by_class <- dplyr::ungroup(log) |>
     dplyr::summarise(
       n = dplyr::n(),
-      mt = sum(.data$value_published) / 1e6,
+      mt = sum(.data$value_published, na.rm = TRUE) / 1e6,
       .by = "hist_trade_scale_action"
     ) |>
     dplyr::arrange(.data$hist_trade_scale_action)
@@ -227,6 +372,7 @@
     round(by_class$mt, 1),
     " Mt as published"
   )
+  lines <- stringr::str_replace_all(lines, c("\\{" = "{{", "\\}" = "}}"))
   names(lines) <- rep("*", length(lines))
   cli::cli_inform(
     c(
@@ -243,4 +389,19 @@
     class = "whep_hist_trade_correct"
   )
   invisible(log)
+}
+
+.require_hist_trade_cols <- function(df, cols) {
+  if (!is.data.frame(df)) {
+    cli::cli_abort("Historical trade input must be a data frame.")
+  }
+  missing_cols <- setdiff(cols, names(df))
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(
+      "Historical trade input is missing required column{?s}:
+       {.field {missing_cols}}.",
+      class = "whep_missing_column"
+    )
+  }
+  invisible(TRUE)
 }

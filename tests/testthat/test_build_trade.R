@@ -2791,3 +2791,259 @@ testthat::test_that("reconcile_mirror exact closure composes with extend_time an
   expected_nr <- exp((wx * log(200) + wm * log(100)) / (wx + wm))
   testthat::expect_equal(res_nr$value, rep(expected_nr, 2L), tolerance = 1e-10)
 })
+
+# Mechanical bug regression tests (PR #2155 catalog) ---------------------------
+
+testthat::test_that("mixed-type wide CBS flow columns melt without warnings", {
+  raw <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2019L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 100
+  )
+  cbs_lgl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2019L, "AFG-1919-2025", 2511L,          100,     NA,
+    2020L, "AFG-1919-2025", 2511L,          120,     NA
+  )
+  cbs_int <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2019L, "AFG-1919-2025", 2511L,          100.5,   0L,
+    2020L, "AFG-1919-2025", 2511L,          120.5,   0L
+  )
+  cbs_dbl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2019L, "AFG-1919-2025", 2511L,          100,     NA_real_,
+    2020L, "AFG-1919-2025", 2511L,          120,     NA_real_
+  )
+
+  cells_lgl <- testthat::expect_no_warning(whep:::.cbs_flow_cells(cbs_lgl))
+  cells_int <- testthat::expect_no_warning(whep:::.cbs_flow_cells(cbs_int))
+  testthat::expect_type(cells_lgl$value, "double")
+  testthat::expect_type(cells_int$value, "double")
+
+  cbs_dt <- data.table::as.data.table(cbs_lgl)
+  cbs_dt_snap <- data.table::copy(cbs_dt)
+  for (ext_m in c("legacy", "classified")) {
+    out_lgl <- testthat::expect_no_warning(whep::build_detailed_trade(
+      raw_trade = raw,
+      cbs = cbs_lgl,
+      extend_time = TRUE,
+      extend_method = ext_m
+    ))
+    out_dbl <- whep::build_detailed_trade(
+      raw_trade = raw,
+      cbs = cbs_dbl,
+      extend_time = TRUE,
+      extend_method = ext_m
+    )
+    out_dt <- testthat::expect_no_warning(whep::build_detailed_trade(
+      raw_trade = raw,
+      cbs = cbs_dt,
+      extend_time = TRUE,
+      extend_method = ext_m
+    ))
+    testthat::expect_identical(out_lgl, out_dbl)
+    testthat::expect_identical(out_dt, out_dbl)
+  }
+  testthat::expect_identical(cbs_dt, cbs_dt_snap)
+})
+
+testthat::test_that("build_detailed_trade validates required raw_trade columns", {
+  base_raw <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2020L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 100
+  )
+
+  # Missing unit must abort cleanly rather than silently returning 0 rows.
+  testthat::expect_error(
+    whep::build_detailed_trade(raw_trade = dplyr::select(base_raw, -"unit")),
+    regexp = "unit",
+    class = "rlang_error"
+  )
+  # Missing value, year, element, item, or geography abort via cli_abort.
+  for (col in c("value", "year", "element")) {
+    testthat::expect_error(
+      whep::build_detailed_trade(
+        raw_trade = dplyr::select(base_raw, -dplyr::all_of(col))
+      ),
+      regexp = col,
+      class = "rlang_error"
+    )
+  }
+  testthat::expect_error(
+    whep::build_detailed_trade(
+      raw_trade = dplyr::select(base_raw, -"item_code_trade")
+    ),
+    regexp = "item_code_trade|item",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_detailed_trade(
+      raw_trade = dplyr::select(base_raw, -"partner_polity_code")
+    ),
+    regexp = "polity_code|area_code",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_detailed_trade(raw_trade = list(year = 2020L)),
+    regexp = "data frame",
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("NA trade unit codes are reported explicitly instead of dropped by sort", {
+  raw_na <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,        ~value,
+    2020L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", NA_character_, 100
+  )
+  raw_mix <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,        ~value,
+    2020L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", NA_character_, 100,
+    2020L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "No",          25
+  )
+
+  testthat::expect_warning(
+    out_na <- whep::build_detailed_trade(raw_trade = raw_na),
+    regexp = "NA",
+    class = "whep_unhandled_trade_unit"
+  )
+  testthat::expect_identical(nrow(out_na), 0L)
+
+  testthat::expect_error(
+    whep::build_detailed_trade(
+      raw_trade = raw_na,
+      method_head_units = "abort"
+    ),
+    regexp = "NA",
+    class = "whep_unhandled_trade_unit"
+  )
+
+  testthat::expect_warning(
+    whep::build_detailed_trade(raw_trade = raw_mix),
+    regexp = "No.*NA",
+    class = "whep_unhandled_trade_unit"
+  )
+})
+
+testthat::test_that("unbacked quantities with all-NA years report cleanly without Inf warnings", {
+  raw_na_yr <- tibble::tribble(
+    ~year,       ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    NA_integer_, "AFG-1919-2025", "ARG-1902-2025",      1293L,            "Export Quantity", "tonnes", 100
+  )
+
+  # Must emit only the whep_unbacked_mass_quantity warning, with no base
+  # min/max warnings and no "Inf" span.
+  testthat::expect_no_warning(
+    out <- suppressWarnings(
+      whep::build_detailed_trade(raw_trade = raw_na_yr),
+      classes = "whep_unbacked_mass_quantity"
+    )
+  )
+  testthat::expect_identical(nrow(out), 0L)
+
+  testthat::expect_warning(
+    whep::build_detailed_trade(raw_trade = raw_na_yr),
+    regexp = "unknown years",
+    class = "whep_unbacked_mass_quantity"
+  )
+  testthat::expect_error(
+    whep::build_detailed_trade(
+      raw_trade = raw_na_yr,
+      method_unbacked_quantity = "abort"
+    ),
+    regexp = "unknown years",
+    class = "whep_unbacked_mass_quantity"
+  )
+})
+
+testthat::test_that("all-NA polity_code CBS does not crash with internal ..whep_code", {
+  raw <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2020L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 100
+  )
+  cbs_na_pol <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~import, ~export,
+    2019L, NA_character_, 2511L,         900,     NA_real_,
+    2020L, NA_character_, 2511L,         1000,    NA_real_
+  )
+
+  out_cells <- whep::build_detailed_trade(
+    raw_trade = raw,
+    cbs = cbs_na_pol,
+    extend_time = TRUE,
+    method_time_coverage = "cbs_cells"
+  )
+  out_years <- whep::build_detailed_trade(
+    raw_trade = raw,
+    cbs = cbs_na_pol,
+    extend_time = TRUE,
+    method_time_coverage = "cbs_years"
+  )
+  testthat::expect_identical(out_cells$year, 2020L)
+  testthat::expect_setequal(out_years$year, c(2019L, 2020L))
+
+  # CBS missing all geography columns aborts cleanly naming geography columns.
+  cbs_no_geo <- tibble::tribble(
+    ~year, ~item_cbs_code, ~import, ~export,
+    2020L, 2511L,          1000,    NA_real_
+  )
+  testthat::expect_error(
+    whep::build_detailed_trade(
+      raw_trade = raw,
+      cbs = cbs_no_geo,
+      extend_time = TRUE
+    ),
+    regexp = "polity_code|area_code",
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("build_detailed_trade validates min_share and boolean flags upfront", {
+  raw <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2019L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 100
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2019L, "AFG-1919-2025", 2511L,          100,     NA_real_,
+    2020L, "AFG-1919-2025", 2511L,          120,     NA_real_
+  )
+
+  bad_shares <- list(
+    NA_real_,
+    NA,
+    NaN,
+    Inf,
+    -Inf,
+    -0.01,
+    c(0.1, 0.2),
+    numeric(0),
+    "0.1",
+    NULL
+  )
+  for (ms in bad_shares) {
+    for (ext_m in c("legacy", "classified")) {
+      testthat::expect_error(
+        whep::build_detailed_trade(
+          raw_trade = raw,
+          cbs = cbs,
+          min_share = ms,
+          extend_time = TRUE,
+          extend_method = ext_m
+        ),
+        regexp = "min_share",
+        class = "rlang_error"
+      )
+    }
+  }
+
+  testthat::expect_error(
+    whep::build_detailed_trade(raw_trade = raw, extend_time = NA),
+    regexp = "extend_time",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_detailed_trade(raw_trade = raw, example = NA),
+    regexp = "example",
+    class = "rlang_error"
+  )
+})

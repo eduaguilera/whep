@@ -164,7 +164,12 @@ estimate_n_excretion <- function(intake, options = list()) {
     options
   )
   methods <- c("intake_minus_retention", "intake_minus_product_n")
-  if (!opt$method %in% methods) {
+  if (
+    !is.character(opt$method) ||
+      length(opt$method) != 1L ||
+      is.na(opt$method) ||
+      !(opt$method %in% methods)
+  ) {
     cli::cli_abort(
       "Unknown {.arg method} {.val {opt$method}}. Use one of {.val {methods}}."
     )
@@ -261,6 +266,18 @@ estimate_n_excretion <- function(intake, options = list()) {
 .check_intake_cols <- function(intake) {
   req <- .excretion_required_cols()
   assert_table_schema(intake, .seam_schema(intake, req), "intake")
+  invisible(NULL)
+}
+
+.check_product_n_cols <- function(product_n) {
+  req <- c(
+    "year",
+    "territory",
+    "sub_territory",
+    "livestock_category",
+    "product_n"
+  )
+  assert_table_schema(product_n, .seam_schema(product_n, req), "product_n")
   invisible(NULL)
 }
 
@@ -519,12 +536,14 @@ estimate_n_excretion <- function(intake, options = list()) {
     out$n_excretion <- out$n_intake * (1 - ret_frac)
     return(out)
   }
+  product_n <- .ensure_excretion_territory(opt$product_n)
+  .check_product_n_cols(product_n)
   if (nrow(out) == 0L) {
     out$product_n <- numeric()
     out$n_excretion <- numeric()
     return(out)
   }
-  product_n <- .ensure_excretion_territory(tibble::as_tibble(opt$product_n))
+  product_n <- tibble::as_tibble(product_n)
   key_cols <- c("year", "territory", "sub_territory", "livestock_category")
   p_sub <- product_n$sub_territory
   o_sub <- out$sub_territory
@@ -537,11 +556,13 @@ estimate_n_excretion <- function(intake, options = list()) {
       p_sub <- as.character(p_sub)
     }
   }
+  o_terr <- as.character(out$territory)
+  p_terr <- as.character(product_n$territory)
   p_dt <- data.table::setDT(list(
     year = product_n$year,
-    territory = product_n$territory,
+    territory = p_terr,
     sub_territory = p_sub,
-    livestock_category = product_n$livestock_category,
+    livestock_category = as.character(product_n$livestock_category),
     product_n = product_n$product_n
   ))
   if (identical(typeof(o_sub), typeof(p_sub))) {
@@ -549,9 +570,9 @@ estimate_n_excretion <- function(intake, options = list()) {
     if (anyDuplicated(p_dt, by = key_cols) == 0L) {
       o_dt <- data.table::setDT(list(
         year = out$year,
-        territory = out$territory,
+        territory = o_terr,
         sub_territory = o_sub,
-        livestock_category = out$livestock_category
+        livestock_category = as.character(out$livestock_category)
       ))
       pn_vec <- p_dt[o_dt, on = key_cols][["product_n"]]
       out$product_n <- pn_vec
@@ -562,8 +583,25 @@ estimate_n_excretion <- function(intake, options = list()) {
       return(out)
     }
   }
-  product_n <- product_n[c(key_cols, "product_n")]
-  joined <- dplyr::left_join(out, product_n, by = key_cols)
+  out_orig_terr <- out$territory
+  out$territory <- o_terr
+  product_n <- tibble::new_tibble(
+    list(
+      year = product_n$year,
+      territory = p_terr,
+      sub_territory = p_sub,
+      livestock_category = as.character(product_n$livestock_category),
+      product_n = product_n$product_n
+    ),
+    nrow = nrow(product_n)
+  )
+  joined <- dplyr::left_join(
+    out,
+    product_n,
+    by = key_cols,
+    relationship = "many-to-one"
+  )
+  joined$territory <- out_orig_terr
   .check_product_n_supplied(joined)
   pn_fill <- joined$product_n
   pn_fill[is.na(pn_fill)] <- 0

@@ -906,3 +906,114 @@ testthat::test_that("restricted provenance propagates from digestibility, amino_
     testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
   }
 })
+
+testthat::test_that("wide 1-row data.table pattern matches wide tibble without warnings or mutation", {
+  sup <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 1L,
+    protein_t = 52
+  )
+  dig <- tibble::tibble(item_cbs_code = 1L, digestibility = 0.85)
+  aa <- tibble::tibble(
+    item_cbs_code = 1L,
+    amino_acid = c("lysine", "saa", "threonine", "tryptophan"),
+    mg_per_g_protein = c(25, 35, 30, 11)
+  )
+  wide_tb <- tibble::tibble(
+    lysine_mg_g = 45,
+    saa_mg_g = 22,
+    threonine_mg_g = 23,
+    tryptophan_mg_g = 6.0
+  )
+  wide_dt <- data.table::as.data.table(wide_tb)
+  snap_dt <- data.table::copy(wide_dt)
+
+  ref <- whep::build_protein_score(list(
+    protein_supply = sup,
+    digestibility = dig,
+    amino_acids = aa,
+    pattern = wide_tb
+  ))
+  testthat::expect_no_warning(
+    out_dt <- whep::build_protein_score(list(
+      protein_supply = sup,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = wide_dt
+    ))
+  )
+  testthat::expect_identical(out_dt, ref)
+  testthat::expect_identical(wide_dt, snap_dt)
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("fast path and fallback tie-break equal limiting amino acid ratios identically", {
+  sup1 <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 1L,
+    protein_t = 50
+  )
+  dig <- tibble::tibble(
+    item_cbs_code = 1:3,
+    digestibility = c(0.85, 0.80, 0.95)
+  )
+  aa_tie <- tibble::tribble(
+    ~item_cbs_code, ~amino_acid, ~mg_per_g_protein,
+    2L,             "saa",       22,
+    2L,             "lysine",    45,
+    1L,             "lysine",    45,
+    1L,             "saa",       22
+  )
+  pat <- tibble::tribble(
+    ~amino_acid, ~mg_per_g_protein,
+    "lysine",    45,
+    "saa",       22
+  )
+  # Fast path (complete AA coverage) vs fallback (partial coverage on item 3).
+  out_fast <- whep::build_protein_score(list(
+    protein_supply = sup1,
+    digestibility = dig,
+    amino_acids = aa_tie,
+    pattern = pat
+  ))
+  aa_fb <- dplyr::bind_rows(
+    aa_tie,
+    tibble::tibble(
+      item_cbs_code = 3L,
+      amino_acid = "lysine",
+      mg_per_g_protein = 45
+    )
+  )
+  sup_fb <- dplyr::bind_rows(
+    sup1,
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 3L,
+      protein_t = 10
+    )
+  )
+  out_fb <- whep::build_protein_score(list(
+    protein_supply = sup_fb,
+    digestibility = dig,
+    amino_acids = aa_fb,
+    pattern = pat
+  ))
+  aus_fb <- out_fb[out_fb$polity_code == "AUS-1901-2025", ]
+  testthat::expect_identical(
+    out_fast$limiting_amino_acid,
+    aus_fb$limiting_amino_acid
+  )
+  testthat::expect_identical(out_fast$limiting_amino_acid, "lysine")
+
+  # Reversing row order of pattern and amino_acids yields the exact same winner.
+  out_rev <- whep::build_protein_score(list(
+    protein_supply = sup1,
+    digestibility = dig,
+    amino_acids = aa_tie[rev(seq_len(nrow(aa_tie))), ],
+    pattern = pat[rev(seq_len(nrow(pat))), ]
+  ))
+  testthat::expect_identical(out_rev$limiting_amino_acid, "lysine")
+})

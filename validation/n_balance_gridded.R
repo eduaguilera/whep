@@ -52,139 +52,104 @@
 # loud as one that rises -- a term quietly dropping out of the assembly moves
 # the total down, and that is the failure this chain has actually had.
 
-suppressMessages(pkgload::load_all(quiet = TRUE))
+if (sys.nframe() == 0L) {
+  suppressMessages(pkgload::load_all(quiet = TRUE))
+}
 
-failures <- character()
-
-report <- function(ok, label, detail = "") {
-  cli::cli_alert(paste0(if (ok) "PASS  " else "FAIL  ", label))
-  if (nzchar(detail)) {
-    cli::cli_alert_info(detail)
+.nbg_check_surplus <- function(surplus) {
+  needed <- c(
+    "n_input_std_t",
+    "prod_n_t",
+    "used_residue_n_t",
+    "grazed_weeds_n_t",
+    "surplus_n_t"
+  )
+  missing <- setdiff(needed, names(surplus))
+  if (length(missing) > 0L) {
+    return(list(
+      ok = FALSE,
+      detail = sprintf(
+        "surplus missing column(s): %s",
+        paste(missing, collapse = ", ")
+      )
+    ))
   }
-  if (!ok) {
-    failures <<- c(failures, label)
+  if (nrow(surplus) == 0L) {
+    return(list(ok = FALSE, detail = "surplus has 0 rows"))
   }
-}
-
-result_path <- Sys.getenv("WHEP_NBD_RESULT")
-if (!nzchar(result_path) || !file.exists(result_path)) {
-  cli::cli_abort(c(
-    "Set {.envvar WHEP_NBD_RESULT} to a driver result file.",
-    i = "Produce one with {.envvar WHEP_NBD_OUT} and
-         {.file inst/scripts/run_nitrogen_balance.R}; see this file's header."
-  ))
-}
-result <- readRDS(result_path)
-balance <- result$balance
-surplus <- result$surplus
-if (is.null(balance) || is.null(surplus)) {
-  cli::cli_abort(
-    "The driver result carries no balance or surplus; read its blocker table."
+  recomputed <- surplus$n_input_std_t -
+    (surplus$prod_n_t + surplus$used_residue_n_t + surplus$grazed_weeds_n_t)
+  gaps <- abs(recomputed - surplus$surplus_n_t)
+  n_nonfinite <- sum(!is.finite(gaps))
+  if (n_nonfinite > 0L) {
+    return(list(
+      ok = FALSE,
+      detail = sprintf("%d row(s) have non-finite surplus gap", n_nonfinite)
+    ))
+  }
+  surplus_gap <- max(gaps)
+  list(
+    ok = is.finite(surplus_gap) && surplus_gap < 1e-6,
+    detail = sprintf("worst absolute gap %.3g t N", surplus_gap)
   )
 }
 
-# ---- 1. the surplus does not depend on the loss cascade --------------------
-recomputed <- surplus$n_input_std_t -
-  (surplus$prod_n_t + surplus$used_residue_n_t + surplus$grazed_weeds_n_t)
-surplus_gap <- max(abs(recomputed - surplus$surplus_n_t), na.rm = TRUE)
-
-report(
-  surplus_gap < 1e-6,
-  "harvest-removal surplus is computed from pre-loss terms only",
-  sprintf("worst absolute gap %.3g t N", surplus_gap)
-)
-
-# ---- 2. the balance key is a key -------------------------------------------
-# `water_regime` is part of the key once the balance is split into rainfed
-# and irrigated rows (build_nitrogen_balance(methods$regime)).
-required_key <- c("polity_code", "item_cbs_code", "year")
-missing_key <- setdiff(required_key, names(balance))
-if (length(missing_key) > 0L) {
-  cli::cli_abort(
-    "Balance is missing required key column{?s}: {.field {missing_key}}."
+.nbg_check_keys <- function(balance) {
+  required_key <- c("polity_code", "item_cbs_code", "year")
+  missing_key <- setdiff(required_key, names(balance))
+  if (length(missing_key) > 0L) {
+    cli::cli_abort(
+      "Balance is missing required key column{?s}: {.field {missing_key}}."
+    )
+  }
+  if (nrow(balance) == 0L) {
+    return(list(ok = FALSE, detail = "balance has 0 rows"))
+  }
+  key <- intersect(
+    c("lon", "lat", "polity_code", "item_cbs_code", "water_regime", "year"),
+    names(balance)
+  )
+  duplicated_keys <- sum(duplicated(balance[key]))
+  list(
+    ok = duplicated_keys == 0L,
+    detail = sprintf(
+      "%d duplicated row(s) over %s",
+      duplicated_keys,
+      paste(key, collapse = "/")
+    )
   )
 }
-key <- intersect(
-  c("lon", "lat", "polity_code", "item_cbs_code", "water_regime", "year"),
-  names(balance)
-)
-duplicated_keys <- sum(duplicated(balance[key]))
 
-report(
-  duplicated_keys == 0L,
-  "the balance key is unique",
-  sprintf(
-    "%d duplicated row(s) over %s",
-    duplicated_keys,
-    paste(key, collapse = "/")
-  )
-)
+.nbg_fmt_scalar <- function(val) {
+  num <- suppressWarnings(as.numeric(val))
+  if (length(num) != 1L || !is.finite(num)) {
+    return("NA")
+  }
+  as.character(signif(num, 6))
+}
 
-# ---- 3. the global input is physically plausible ---------------------------
-input_tg <- sum(balance$n_input_std_t, na.rm = TRUE) / 1e6
-surplus_tg <- sum(surplus$surplus_n_t, na.rm = TRUE) / 1e6
-
-report(
-  input_tg > 50 && input_tg < 300,
-  "global standard N input is inside 50-300 Tg N/yr",
-  sprintf("%.1f Tg N/yr (surplus %.1f Tg N/yr)", input_tg, surplus_tg)
-)
-
-# ---- 4. against the archive's own critical arable surplus ------------------
-# critical_n_surplus is kg N/ha/yr on the archive's own deposited source area,
-# so the global boundary total is the area-weighted integral of the layer --
-# derived here, not copied from the paper.
-critical <- read_critical_n(
-  var = "critical_n_surplus",
-  threshold = "mi",
-  land_use = "ara"
-)
-critical_tg <- sum(
-  critical$value * critical$source_area_ha,
-  na.rm = TRUE
-) /
-  1e9
-ratio <- surplus_tg / critical_tg
-
-report(
-  is.finite(ratio) && ratio > 0,
-  "WHEP surplus compares to the critical arable surplus",
-  sprintf(
-    "critical %.1f Tg N/yr; WHEP/critical = %.2f",
-    critical_tg,
-    ratio
-  )
-)
-
-# ---- the committed tripwire -------------------------------------------------
-baseline_path <- file.path("validation", "gt_n_balance_gridded.json")
-measured <- list(
-  year = result$year,
-  input_tg = input_tg,
-  surplus_tg = surplus_tg,
-  critical_tg = critical_tg,
-  surplus_over_critical = ratio,
-  balance_rows = nrow(balance)
-)
-
-if (file.exists(baseline_path)) {
-  baseline <- jsonlite::fromJSON(baseline_path)
+.nbg_compare_baseline <- function(measured, baseline) {
   moved <- purrr::keep(
     names(measured),
     \(nm) {
       recorded <- baseline$measured[[nm]]
-      !is.null(recorded) &&
-        !isTRUE(all.equal(
-          as.numeric(recorded),
-          as.numeric(measured[[nm]]),
-          tolerance = 1e-6
-        ))
+      cur <- measured[[nm]]
+      if (is.null(recorded)) {
+        return(FALSE)
+      }
+      if (is.null(cur)) {
+        return(TRUE)
+      }
+      !isTRUE(all.equal(
+        as.numeric(recorded),
+        as.numeric(cur),
+        tolerance = 1e-6
+      ))
     }
   )
-  report(
-    length(moved) == 0L,
-    "the recorded state has not moved",
-    if (length(moved) == 0L) {
+  list(
+    ok = length(moved) == 0L,
+    detail = if (length(moved) == 0L) {
       "every recorded figure reproduces"
     } else {
       paste(
@@ -194,8 +159,8 @@ if (file.exists(baseline_path)) {
             sprintf(
               "%s %s -> %s",
               nm,
-              signif(as.numeric(baseline$measured[[nm]]), 6),
-              signif(as.numeric(measured[[nm]]), 6)
+              .nbg_fmt_scalar(baseline$measured[[nm]]),
+              .nbg_fmt_scalar(measured[[nm]])
             )
           }
         ),
@@ -203,14 +168,132 @@ if (file.exists(baseline_path)) {
       )
     }
   )
-} else {
-  cli::cli_alert_info("No baseline at {.file {baseline_path}}; measured only.")
 }
 
-cli::cli_h2("Measured")
-print(as.data.frame(measured))
-
-if (length(failures) > 0) {
-  cli::cli_abort("{length(failures)} check{?s} failed: {failures}")
+.nbg_report <- function(state, ok, label, detail = "") {
+  passed <- isTRUE(ok)
+  cli::cli_alert(paste0(if (passed) "PASS  " else "FAIL  ", label))
+  if (length(detail) == 1L && !is.na(detail) && nzchar(detail)) {
+    cli::cli_alert_info(detail)
+  }
+  if (!passed) {
+    state$failures <- c(state$failures, label)
+  }
+  invisible(passed)
 }
-cli::cli_alert_success("All gridded nitrogen-balance checks passed.")
+
+.nbg_main <- function() {
+  state <- new.env(parent = emptyenv())
+  state$failures <- character()
+
+  result_path <- Sys.getenv("WHEP_NBD_RESULT")
+  if (!nzchar(result_path) || !file.exists(result_path)) {
+    cli::cli_abort(c(
+      "Set {.envvar WHEP_NBD_RESULT} to a driver result file.",
+      i = "Produce one with {.envvar WHEP_NBD_OUT} and
+           {.file inst/scripts/run_nitrogen_balance.R}; see this file's header."
+    ))
+  }
+  result <- readRDS(result_path)
+  balance <- result$balance
+  surplus <- result$surplus
+  if (is.null(balance) || is.null(surplus)) {
+    cli::cli_abort(
+      "The driver result carries no balance or surplus; read its blocker table."
+    )
+  }
+
+  # ---- 1. the surplus does not depend on the loss cascade ------------------
+  s_chk <- .nbg_check_surplus(surplus)
+  .nbg_report(
+    state,
+    s_chk$ok,
+    "harvest-removal surplus is computed from pre-loss terms only",
+    s_chk$detail
+  )
+
+  # ---- 2. the balance key is a key -----------------------------------------
+  # `water_regime` is part of the key once the balance is split into rainfed
+  # and irrigated rows (build_nitrogen_balance(methods$regime)).
+  k_chk <- .nbg_check_keys(balance)
+  .nbg_report(state, k_chk$ok, "the balance key is unique", k_chk$detail)
+
+  # ---- 3. the global input is physically plausible -------------------------
+  input_tg <- sum(balance$n_input_std_t, na.rm = TRUE) / 1e6
+  surplus_tg <- sum(surplus$surplus_n_t, na.rm = TRUE) / 1e6
+
+  .nbg_report(
+    state,
+    input_tg > 50 && input_tg < 300,
+    "global standard N input is inside 50-300 Tg N/yr",
+    sprintf("%.1f Tg N/yr (surplus %.1f Tg N/yr)", input_tg, surplus_tg)
+  )
+
+  # ---- 4. against the archive's own critical arable surplus ----------------
+  # critical_n_surplus is kg N/ha/yr on the archive's own deposited source area,
+  # so the global boundary total is the area-weighted integral of the layer --
+  # derived here, not copied from the paper.
+  critical <- read_critical_n(
+    var = "critical_n_surplus",
+    threshold = "mi",
+    land_use = "ara"
+  )
+  critical_tg <- sum(
+    critical$value * critical$source_area_ha,
+    na.rm = TRUE
+  ) /
+    1e9
+  ratio <- surplus_tg / critical_tg
+
+  .nbg_report(
+    state,
+    is.finite(ratio) && ratio > 0,
+    "WHEP surplus compares to the critical arable surplus",
+    sprintf(
+      "critical %.1f Tg N/yr; WHEP/critical = %.2f",
+      critical_tg,
+      ratio
+    )
+  )
+
+  # ---- the committed tripwire ----------------------------------------------
+  baseline_path <- file.path("validation", "gt_n_balance_gridded.json")
+  measured <- list(
+    year = result$year,
+    input_tg = input_tg,
+    surplus_tg = surplus_tg,
+    critical_tg = critical_tg,
+    surplus_over_critical = ratio,
+    balance_rows = nrow(balance)
+  )
+
+  if (file.exists(baseline_path)) {
+    baseline <- jsonlite::fromJSON(baseline_path)
+    b_chk <- .nbg_compare_baseline(measured, baseline)
+    .nbg_report(
+      state,
+      b_chk$ok,
+      "the recorded state has not moved",
+      b_chk$detail
+    )
+  } else {
+    cli::cli_alert_info(
+      "No baseline at {.file {baseline_path}}; measured only."
+    )
+  }
+
+  cli::cli_h2("Measured")
+  print(as.data.frame(measured))
+
+  if (length(state$failures) > 0) {
+    cli::cli_abort(
+      "{length(state$failures)} check{?s} failed: {state$failures}"
+    )
+  }
+  cli::cli_alert_success("All gridded nitrogen-balance checks passed.")
+  invisible(measured)
+}
+
+if (sys.nframe() == 0L) {
+  .nbg_main()
+}

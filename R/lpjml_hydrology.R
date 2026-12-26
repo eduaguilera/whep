@@ -225,8 +225,11 @@ read_lpjml_hydrology <- function(
   if (is.null(data) && .hydro_reads_seepage_pin(var, run_dir)) {
     return(.hydro_read_seepage_pin(years, monthly, agg))
   }
-  long <- data %||%
+  long <- if (!is.null(data)) {
+    .hydro_prepare_data(data)
+  } else {
     .read_hydro_cube(var, .resolve_run_dir(run_dir), first_year, years)
+  }
   long <- .hydro_name_band(long, var)
   .hydro_check_band_spread(long, var)
   long <- .filter_years_if_present(long, years)
@@ -401,8 +404,9 @@ read_lpjml_hydrology <- function(
       class = "whep_lpjml_seepage_pin_annual"
     )
   }
-  pin <- .read_lpjml_pin(alias, years = years) |>
-    tibble::as_tibble()
+  raw_pin <- .read_lpjml_pin(alias, years = years)
+  pin <- tibble::new_tibble(as.list(raw_pin), nrow = nrow(raw_pin)) |>
+    whep_carry_access(raw_pin)
   .check_columns(
     pin,
     c("lon", "lat", "year", "seepage_mm", .hydro_seepage_vintage_cols()),
@@ -632,6 +636,9 @@ read_lpjml_hydrology <- function(
   first_year <- .lpjml_resolve_first_year(nc, first_year, basename(path))
   .hydro_check_coverage(nc, first_year, years, path, steps_per_year)
   .check_lpjml_axes(nc, netcdf_var)
+  if (!is.null(years) && length(years) == 0L) {
+    return(.hydro_empty_long(nc, netcdf_var, steps_per_year))
+  }
   lon <- ncdf4::ncvar_get(nc, "lon")
   lat <- ncdf4::ncvar_get(nc, "lat")
   slice <- .hydro_time_slice(
@@ -712,7 +719,11 @@ read_lpjml_hydrology <- function(
   if (length(outside) == 0L) {
     return(invisible(NULL))
   }
-  span <- paste0(min(available), "-", max(available))
+  span <- if (length(available) == 0L) {
+    "no complete years"
+  } else {
+    paste0(min(available), "-", max(available))
+  }
   cli::cli_abort(c(
     "{length(outside)} requested year{?s} outside the run's coverage.",
     i = "{.file {basename(path)}} covers {span} ({n_steps} time steps at
@@ -866,6 +877,63 @@ read_lpjml_hydrology <- function(
   long
 }
 
+.hydro_prepare_data <- function(data) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort("{.arg data} must be a data frame.")
+  }
+  .check_columns(data, c("lon", "lat", "year", "value"), "data")
+  out <- tibble::new_tibble(as.list(data), nrow = nrow(data))
+  whep_carry_access(out, data)
+}
+
+.hydro_empty_long <- function(nc, netcdf_var, steps_per_year) {
+  cols <- list(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer()
+  )
+  if (steps_per_year != 1L) {
+    cols$month <- integer()
+  }
+  if (nc$var[[netcdf_var]]$ndims == 4L) {
+    cols$layer <- integer()
+  }
+  cols$value <- numeric()
+  if (nc$var[[netcdf_var]]$ndims == 4L && ("NamePFT" %in% names(nc$var))) {
+    cols$band_name <- character()
+  }
+  tibble::new_tibble(cols, nrow = 0L)
+}
+
+.hydro_empty_annual <- function(long, group_cols) {
+  cols <- lapply(as.list(long)[c(group_cols, "value")], `[`, 0L)
+  out <- tibble::new_tibble(cols, nrow = 0L)
+  whep_carry_access(out, long)
+}
+
+.hydro_check_valid_months <- function(m) {
+  if (!is.numeric(m)) {
+    cli::cli_abort(
+      "{.field month} must be numeric integer months 1..12.",
+      class = "whep_lpjml_invalid_month"
+    )
+  }
+  valid <- !is.na(m) & is.finite(m) & m >= 1 & m <= 12 & m == floor(m)
+  if (!all(valid)) {
+    n_bad <- sum(!valid)
+    cli::cli_abort(
+      c(
+        "{n_bad} row{?s} ha{?s/ve} invalid or missing {.field month}
+         value{?s}.",
+        i = "{.field month} must hold integer values 1..12 before annual
+             aggregation."
+      ),
+      class = "whep_lpjml_invalid_month"
+    )
+  }
+  invisible(NULL)
+}
+
 # Fast completeness check against months 1..12 per group. Returns NULL when
 # the tabulation lattice would exceed memory guard, signalling fallback to
 # key_lattice_gaps().
@@ -874,15 +942,37 @@ read_lpjml_hydrology <- function(
   if (n == 0L) {
     return(list(complete = TRUE, gid = integer(), m_per_grp = integer()))
   }
+  m <- long$month
+  .hydro_check_valid_months(m)
   gid <- vctrs::vec_group_id(long[by_cols])
   n_grp <- max(gid)
   if (as.numeric(n_grp) * 12 > 5e7) {
+    if (vctrs::vec_duplicate_any(long[c(by_cols, "month")])) {
+      cli::cli_abort(
+        c(
+          "Duplicate cell-month keys found before annual aggregation.",
+          i = "Each ({paste(by_cols, collapse = ', ')}, month) must appear at
+               most once."
+        ),
+        class = "whep_lpjml_duplicate_month"
+      )
+    }
     return(NULL)
   }
-  m <- long$month
-  valid <- !is.na(m) & is.finite(m) & m >= 1 & m <= 12 & m == floor(m)
-  k <- (gid[valid] - 1L) * 12L + as.integer(m[valid])
-  present <- tabulate(k, nbins = 12L * n_grp) > 0L
+  k <- (gid - 1L) * 12L + as.integer(m)
+  counts <- tabulate(k, nbins = 12L * n_grp)
+  if (any(counts > 1L)) {
+    n_dup <- sum(counts > 1L)
+    cli::cli_abort(
+      c(
+        "{n_dup} duplicate cell-month key{?s} found before annual aggregation.",
+        i = "Each ({paste(by_cols, collapse = ', ')}, month) must appear at
+             most once."
+      ),
+      class = "whep_lpjml_duplicate_month"
+    )
+  }
+  present <- counts > 0L
   if (all(present)) {
     return(list(complete = TRUE, gid = gid, m_per_grp = rep.int(12L, n_grp)))
   }
@@ -987,8 +1077,7 @@ read_lpjml_hydrology <- function(
   }
   by_cols <- .hydro_annual_groups(long)
   if (nrow(long) == 0L) {
-    out <- tibble::as_tibble(long[0L, c(by_cols, "value"), drop = FALSE])
-    return(whep_carry_access(out, long))
+    return(.hydro_empty_annual(long, by_cols))
   }
   chk <- .hydro_month_completeness(long, by_cols)
   if (is.null(chk)) {
@@ -1008,8 +1097,7 @@ read_lpjml_hydrology <- function(
       ))
       keep_rows <- !inc_grp[chk$gid]
       if (!any(keep_rows)) {
-        out <- tibble::as_tibble(long[0L, c(by_cols, "value"), drop = FALSE])
-        return(whep_carry_access(out, long))
+        return(.hydro_empty_annual(long, by_cols))
       }
       return(.hydro_agg_by_gid(
         long,
@@ -1053,7 +1141,7 @@ read_lpjml_hydrology <- function(
   first_local <- match(agg_dt$.gid, gid)
   first_orig <- if (is.null(rows)) first_local else rows[first_local]
   out_cols <- c(
-    lapply(as.list(long[group_cols]), `[`, first_orig),
+    lapply(as.list(long)[group_cols], `[`, first_orig),
     list(value = agg_dt$value)
   )
   out <- tibble::new_tibble(out_cols, nrow = nrow(agg_dt))
@@ -1066,8 +1154,7 @@ read_lpjml_hydrology <- function(
 .aggregate_hydro_annual <- function(long, var, agg) {
   group_cols <- .hydro_annual_groups(long)
   if (nrow(long) == 0L) {
-    out <- tibble::as_tibble(long[0L, c(group_cols, "value"), drop = FALSE])
-    return(whep_carry_access(out, long))
+    return(.hydro_empty_annual(long, group_cols))
   }
   gid <- vctrs::vec_group_id(long[group_cols])
   .hydro_agg_by_gid(long, group_cols, agg, gid, rows = NULL)

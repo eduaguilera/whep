@@ -62,6 +62,7 @@
     return(character())
   }
   tokens <- strsplit(error_class, "|", fixed = TRUE)[[1L]]
+  tokens <- tokens[nzchar(tokens)]
   setdiff(
     tokens,
     c(
@@ -74,10 +75,72 @@
   )
 }
 
+.nbd_clean_tibble <- function(df) {
+  out <- tibble::as_tibble(df)
+  if (!is.null(attr(out, ".internal.selfref", exact = TRUE))) {
+    attr(out, ".internal.selfref") <- NULL
+  }
+  whep_carry_access(out, df)
+}
+
+.nbd_env_scalar <- function(value, name) {
+  if (is.null(value)) {
+    return("")
+  }
+  raw <- as.character(value)
+  if (length(raw) == 0L) {
+    return("")
+  }
+  if (length(raw) != 1L) {
+    cli::cli_abort(
+      "{.envvar {name}} must be a single string, not length {length(raw)}."
+    )
+  }
+  if (is.na(raw)) {
+    return("")
+  }
+  trimws(raw)
+}
+
+.nbd_scalar_int_year <- function(year) {
+  if (is.numeric(year) && length(year) == 1L && is.finite(year)) {
+    if (year == trunc(year) && abs(year) <= .Machine$integer.max) {
+      return(as.integer(year))
+    }
+    return(NA_integer_)
+  }
+  if (is.character(year) && length(year) == 1L && !is.na(year)) {
+    raw <- trimws(year)
+    if (grepl("^[0-9]+$", raw)) {
+      num <- suppressWarnings(as.numeric(raw))
+      if (is.finite(num) && num <= .Machine$integer.max) {
+        return(as.integer(num))
+      }
+    }
+  }
+  NA_integer_
+}
+
+.nbd_check_scalar_year <- function(
+  year,
+  arg = "year",
+  call = rlang::caller_env()
+) {
+  yr <- .nbd_scalar_int_year(year)
+  if (is.na(yr)) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a single valid integer year, not {.val {year}}.",
+      call = call
+    )
+  }
+  yr
+}
+
 .nbd_is_fatal_failure <- function(
   report,
   fatal_classes = .nbd_fatal_error_classes()
 ) {
+  .check_columns(report, "status", "report")
   if (nrow(report) == 0L || !rlang::has_name(report, "error_class")) {
     return(rep(FALSE, nrow(report)))
   }
@@ -106,11 +169,13 @@
   tolerated = .nbd_tolerated_stages(),
   fatal_classes = .nbd_fatal_error_classes()
 ) {
-  fatal <- .nbd_is_fatal_failure(report, fatal_classes)
-  report[
-    !is.na(report$status) &
-      report$status == "FAIL" &
-      (!(report$input %in% tolerated) | fatal),
+  tbl <- .nbd_clean_tibble(report)
+  .check_columns(tbl, c("input", "status"), "report")
+  fatal <- .nbd_is_fatal_failure(tbl, fatal_classes)
+  tbl[
+    !is.na(tbl$status) &
+      tbl$status == "FAIL" &
+      (!(tbl$input %in% tolerated) | fatal),
     ,
     drop = FALSE
   ]
@@ -127,12 +192,14 @@
   tolerated = .nbd_tolerated_stages(),
   fatal_classes = .nbd_fatal_error_classes()
 ) {
-  fatal <- .nbd_is_fatal_failure(report, fatal_classes)
-  report[
-    !is.na(report$status) &
-      report$status != "ok" &
+  tbl <- .nbd_clean_tibble(report)
+  .check_columns(tbl, c("input", "status"), "report")
+  fatal <- .nbd_is_fatal_failure(tbl, fatal_classes)
+  tbl[
+    !is.na(tbl$status) &
+      tbl$status != "ok" &
       !fatal &
-      (report$input %in% tolerated | report$status == "skip"),
+      (tbl$input %in% tolerated | tbl$status == "skip"),
     ,
     drop = FALSE
   ]
@@ -227,9 +294,11 @@
 # The crops table the NPP -> BNF -> residue chain descends from, keyed on
 # polity_code (#1811).
 .nbd_crops_table <- function(primary_prod, year) {
+  yr <- .nbd_check_scalar_year(year)
   .sci_crop_prod_wide(primary_prod) |>
-    dplyr::filter(.data$year == !!as.integer(year)) |>
-    dplyr::mutate(sub_territory = as.character(.data$polity_code))
+    dplyr::filter(.data$year == !!yr) |>
+    dplyr::mutate(sub_territory = as.character(.data$polity_code)) |>
+    whep_carry_access(primary_prod)
 }
 
 # Spread national per-crop NPP onto cells via the crop allocation. When `npp`
@@ -247,6 +316,7 @@
 }
 
 .nbd_distinct_year_polity <- function(df) {
+  .check_columns(df, c("year", "polity_code"), "df")
   if (nrow(df) == 0L) {
     return(
       tibble::new_tibble(
@@ -267,6 +337,37 @@
     whep_carry_access(df)
 }
 
+.nbd_positive_cropland_keys <- function(cropland_ha) {
+  .check_columns(
+    cropland_ha,
+    c("year", "polity_code", "cropland_ha"),
+    "cropland_ha"
+  )
+  vals <- cropland_ha$cropland_ha
+  keep <- is.finite(vals) & vals > 0
+  if (!any(keep)) {
+    return(
+      tibble::new_tibble(
+        list(
+          year = cropland_ha$year[0L],
+          polity_code = cropland_ha$polity_code[0L]
+        ),
+        nrow = 0L
+      ) |>
+        whep_carry_access(cropland_ha)
+    )
+  }
+  dt <- unique(data.table::setDT(list(
+    year = cropland_ha$year[keep],
+    polity_code = cropland_ha$polity_code[keep]
+  )))
+  tibble::new_tibble(
+    list(year = dt[["year"]], polity_code = dt[["polity_code"]]),
+    nrow = nrow(dt)
+  ) |>
+    whep_carry_access(cropland_ha)
+}
+
 # Drop synthetic fertiliser for polities that lack crop shares or a positive
 # cropland cell, keyed on (year, polity_code) (#1811).
 .nbd_drop_uncelled_fert <- function(
@@ -282,13 +383,32 @@
   shares <- .n_synthetic_crop_shares(primary_prod, "coello", coello_rates)
   supported <- .nbd_distinct_year_polity(shares)
   if (!is.null(cropland_ha)) {
+    crop_keys <- .nbd_positive_cropland_keys(cropland_ha)
     supported <- dplyr::semi_join(
       supported,
-      .nbd_distinct_year_polity(cropland_ha),
+      crop_keys,
       by = c("year", "polity_code")
-    )
+    ) |>
+      whep_carry_access(supported, crop_keys)
   }
-  .n_drop_uncelled_fertilizer(fertilizer, supported, action)
+  res <- .n_drop_uncelled_fertilizer(fertilizer, supported, action)
+  res$fertilizer <- whep_carry_access(
+    res$fertilizer,
+    fertilizer,
+    primary_prod,
+    cropland_ha,
+    coello_rates,
+    supported
+  )
+  res$removed <- whep_carry_access(
+    res$removed,
+    fertilizer,
+    primary_prod,
+    cropland_ha,
+    coello_rates,
+    supported
+  )
+  res
 }
 
 # Drop FAOSTAT applied manure for polities that lack crop shares or a positive
@@ -302,13 +422,27 @@
   if (is.null(manure) || is.null(primary_prod) || is.null(cropland_ha)) {
     return(list(manure = manure, removed = NULL))
   }
+  crop_keys <- .nbd_positive_cropland_keys(cropland_ha)
   supported <- .n_crop_area_shares(primary_prod) |>
     .nbd_distinct_year_polity() |>
-    dplyr::semi_join(
-      .nbd_distinct_year_polity(cropland_ha),
-      by = c("year", "polity_code")
-    )
-  .n_drop_uncelled_manure(manure, supported, action)
+    dplyr::semi_join(crop_keys, by = c("year", "polity_code")) |>
+    whep_carry_access(primary_prod, crop_keys)
+  res <- .n_drop_uncelled_manure(manure, supported, action)
+  res$manure <- whep_carry_access(
+    res$manure,
+    manure,
+    primary_prod,
+    cropland_ha,
+    supported
+  )
+  res$removed <- whep_carry_access(
+    res$removed,
+    manure,
+    primary_prod,
+    cropland_ha,
+    supported
+  )
+  res
 }
 
 # Build the crop allocation from an already-built gridded crop layer
@@ -320,6 +454,13 @@
   regime_areas,
   fodder_patterns = NULL
 ) {
+  if (is.null(years) || length(years) == 0L) {
+    cli::cli_abort(
+      "Crop allocation requires finite, nonmissing whole numeric years
+       representable as R integers; character years are not accepted.",
+      class = "whep_crop_allocation_year"
+    )
+  }
   .crop_alloc_check_years(years)
   if (is.null(regime_areas)) {
     cli::cli_abort(
@@ -328,12 +469,16 @@
   }
   support <- .normalize_carbon_support(cell_polity, "cell_polity")
   fodder <- fodder_patterns %||% .sci_read_fodder_patterns()
-  parts <- purrr::map(sort(unique(as.integer(years))), \(yr) {
+  parts <- lapply(sort(unique(as.integer(years))), \(yr) {
     .crop_allocation_year(yr, support, NULL, fodder, regime_areas)
   })
+  weights <- dplyr::bind_rows(lapply(parts, \(p) p$weights)) |>
+    whep_carry_access(parts, cell_polity, regime_areas, fodder)
+  fallback <- dplyr::bind_rows(lapply(parts, \(p) p$fallback)) |>
+    whep_carry_access(parts, cell_polity, regime_areas, fodder)
   list(
-    weights = dplyr::bind_rows(purrr::map(parts, "weights")),
-    fallback = dplyr::bind_rows(purrr::map(parts, "fallback")),
+    weights = weights,
+    fallback = fallback,
     share = .crop_allocation_share(support)
   ) |>
     .crop_allocation_check(years, supplied = FALSE)
@@ -376,12 +521,8 @@
 .nbd_regime_ratio_policy <- function(
   env = Sys.getenv("WHEP_NBD_SHARED_RATIO", "")
 ) {
-  raw <- trimws(as.character(env %||% ""))
-  policy <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
-    raw
-  } else {
-    "separate"
-  }
+  raw <- .nbd_env_scalar(env, "WHEP_NBD_SHARED_RATIO")
+  policy <- if (nzchar(raw)) raw else "separate"
   rlang::arg_match0(
     policy,
     c("separate", "shared_from_carbon"),
@@ -395,12 +536,8 @@
 .nbd_pre1961_synth_policy <- function(
   env = Sys.getenv("WHEP_NBD_PRE1961_SYNTH", "")
 ) {
-  raw <- trimws(as.character(env %||% ""))
-  policy <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
-    raw
-  } else {
-    "none"
-  }
+  raw <- .nbd_env_scalar(env, "WHEP_NBD_PRE1961_SYNTH")
+  policy <- if (nzchar(raw)) raw else "none"
   rlang::arg_match0(
     policy,
     c("none", "smil_2001"),
@@ -415,12 +552,8 @@
 .nbd_pre1950_pop_policy <- function(
   env = Sys.getenv("WHEP_NBD_PRE1950_POP", "")
 ) {
-  raw <- trimws(as.character(env %||% ""))
-  policy <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
-    raw
-  } else {
-    "wpp"
-  }
+  raw <- .nbd_env_scalar(env, "WHEP_NBD_PRE1950_POP")
+  policy <- if (nzchar(raw)) raw else "wpp"
   rlang::arg_match0(
     policy,
     c("wpp", "historical_panel"),
@@ -439,16 +572,20 @@
   smil_global = NULL
 ) {
   pre1961_synth <- rlang::arg_match(pre1961_synth)
-  yr <- as.integer(year)
+  yr <- .nbd_check_scalar_year(year)
   fert_raw <- raw %||% whep_read_file("faostat-fertilizer-nutrients")
   if (identical(pre1961_synth, "none") || yr >= 1961L) {
-    return(dplyr::filter(fert_raw, as.integer(.data$Year) == !!yr))
+    return(
+      .nbd_clean_tibble(fert_raw) |>
+        dplyr::filter(as.integer(.data$Year) == !!yr)
+    )
   }
   backcast_synthetic_n_smil(
     faostat_synth = fert_raw,
     years = yr,
     smil_global = smil_global
-  )
+  ) |>
+    .nbd_clean_tibble()
 }
 
 # Translate a legitimately zero pre-Haber-Bosch (<1913) synthetic N table into
@@ -461,14 +598,16 @@
   year
 ) {
   pre1961_synth <- rlang::arg_match(pre1961_synth)
-  yr <- as.integer(year)
+  yr <- .nbd_check_scalar_year(year)
   is_pre_hb <- identical(pre1961_synth, "smil_2001") &&
     yr < .snb_first_smil_year() &&
     is.data.frame(fertilizer) &&
     rlang::has_name(fertilizer, "method_synthetic_n") &&
+    rlang::has_name(fertilizer, "synthetic_n_t") &&
     nrow(fertilizer) > 0L &&
-    all(fertilizer$method_synthetic_n == "zero_pre_haber_bosch") &&
-    all(fertilizer$synthetic_n_t == 0)
+    is.numeric(fertilizer$synthetic_n_t) &&
+    isTRUE(all(fertilizer$method_synthetic_n == "zero_pre_haber_bosch")) &&
+    isTRUE(all(fertilizer$synthetic_n_t == 0))
   if (!is_pre_hb) {
     return(fertilizer)
   }
@@ -526,11 +665,13 @@
 }
 
 .nbd_polity_to_area_codes <- function(polity_codes) {
-  if (length(polity_codes) == 0L) {
+  pol <- as.character(polity_codes)
+  pol <- pol[!is.na(pol) & nzchar(pol)]
+  if (length(pol) == 0L) {
     return(integer())
   }
   cw <- whep::polity_area_crosswalk
-  idx <- match(as.character(polity_codes), as.character(cw$polity_code))
+  idx <- match(pol, as.character(cw$polity_code), incomparables = NA_character_)
   as.integer(stats::na.omit(unique(cw$polity_area_code[idx])))
 }
 
@@ -563,12 +704,8 @@
 .nbd_uncovered_ratio_policy <- function(
   env = Sys.getenv("WHEP_NBD_UNCOVERED_RATIO", "")
 ) {
-  raw <- trimws(as.character(env %||% ""))
-  policy <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
-    raw
-  } else {
-    "area_split"
-  }
+  raw <- .nbd_env_scalar(env, "WHEP_NBD_UNCOVERED_RATIO")
+  policy <- if (nzchar(raw)) raw else "area_split"
   rlang::arg_match0(
     policy,
     c("area_split", "abort"),
@@ -592,22 +729,27 @@
   if (is.null(r_data$cache)) {
     r_data$cache <- new.env(parent = emptyenv())
   }
-  parts <- purrr::map(yrs, \(yr) {
+  parts <- lapply(yrs, \(yr) {
     cells_yr <- .nbd_carbon_ratio_cells(
       yr,
       grid,
       engine_inputs = engine_inputs
     )
     if (nrow(cells_yr) == 0L) {
-      return(NULL)
+      return(whep_carry_access(.nbd_empty_regime_ratio(), cells_yr))
     }
-    build_regime_yield_ratio(cells = cells_yr, data = r_data)
-  }) |>
-    purrr::compact()
-  if (length(parts) == 0L) {
-    return(.nbd_empty_regime_ratio())
+    build_regime_yield_ratio(cells = cells_yr, data = r_data) |>
+      whep_carry_access(cells_yr)
+  })
+  non_empty <- Filter(\(p) nrow(p) > 0L, parts)
+  if (length(non_empty) == 0L) {
+    return(
+      .nbd_empty_regime_ratio() |>
+        whep_carry_access(parts, grid, r_data, engine_inputs)
+    )
   }
-  dplyr::bind_rows(parts)
+  dplyr::bind_rows(non_empty) |>
+    whep_carry_access(parts, grid, r_data, engine_inputs)
 }
 
 .nbd_carbon_ratio_cells <- function(year, country_grid, engine_inputs = NULL) {
@@ -627,7 +769,7 @@
         rainfed_ha = numeric(),
         irrigated_ha = numeric()
       ) |>
-        whep_carry_access(crops)
+        whep_carry_access(crops, country_grid, engine_inputs)
     )
   }
   crops <- .cb_to_polity_only(crops)
@@ -659,7 +801,7 @@
     ),
     nrow = sum(keep)
   ) |>
-    whep_carry_access(crops)
+    whep_carry_access(crops, country_grid, engine_inputs)
 }
 
 .nbd_empty_regime_ratio <- function() {
@@ -680,25 +822,24 @@
   if (is.null(regime_ratio)) {
     return(NULL)
   }
-  yr <- as.integer(year)
+  yr <- .nbd_check_scalar_year(year)
   if (
     !rlang::has_name(regime_ratio, "year") ||
-      all(as.integer(regime_ratio$year) == yr)
+      isTRUE(all(as.integer(regime_ratio$year) == yr))
   ) {
     return(regime_ratio)
   }
-  dplyr::filter(regime_ratio, as.integer(.data$year) == !!yr)
+  dplyr::filter(
+    regime_ratio,
+    !is.na(.data$year) & as.integer(.data$year) == !!yr
+  )
 }
 
 # Resolve WHEP_NBD_LEACHING for inst/scripts/run_nitrogen_balance.R. Defaults
 # to "ipcc_fracleach" so default driver runs stay bit-for-bit unchanged (#1532).
 .nbd_leaching_method <- function(env = Sys.getenv("WHEP_NBD_LEACHING", "")) {
-  raw <- trimws(as.character(env %||% ""))
-  method <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
-    raw
-  } else {
-    "ipcc_fracleach"
-  }
+  raw <- .nbd_env_scalar(env, "WHEP_NBD_LEACHING")
+  method <- if (nzchar(raw)) raw else "ipcc_fracleach"
   rlang::arg_match0(
     method,
     c(
@@ -719,9 +860,10 @@
 }
 
 .nbd_retained_pool_path <- function(root, year) {
+  yr <- .nbd_check_scalar_year(year)
   file.path(
     .nbd_retained_pool_dir(root),
-    paste0("year_", as.integer(year), ".parquet")
+    paste0("year_", yr, ".parquet")
   )
 }
 
@@ -741,15 +883,16 @@
       class = "whep_nbd_retained_pool_invalid"
     )
   }
-  tibble::as_tibble(pool)
+  .nbd_clean_tibble(pool)
 }
 
 .nbd_write_retained_pool <- function(root, year, balance) {
+  yr <- .nbd_check_scalar_year(year)
   pool <- .nbd_check_retained_pool(
     attr(balance, "retained_pool"),
     "build_nitrogen_balance()"
   )
-  dest <- .nbd_retained_pool_path(root, year)
+  dest <- .nbd_retained_pool_path(root, yr)
   dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
   tmp <- paste0(dest, ".tmp")
   arrow::write_parquet(pool, tmp)
@@ -763,7 +906,11 @@
   march_root = NULL,
   identity = NULL
 ) {
-  prev_year <- as.integer(year) - 1L
+  yr <- .nbd_check_scalar_year(year)
+  if (!is.null(march_root) && !is.null(identity)) {
+    .nbd_march_read(march_root, identity)
+  }
+  prev_year <- yr - 1L
   path <- .nbd_retained_pool_path(root, prev_year)
   if (file.exists(path)) {
     return(.nbd_check_retained_pool(arrow::read_parquet(path), path))
@@ -778,7 +925,7 @@
         "Year {prev_year} is recorded in {.file {march_root}}, but its
          persisted Meisinger retained nitrate pool {.file {path}} is missing.",
         i = "Rebuild {prev_year} with {.envvar WHEP_NBD_MARCH_FORCE}=1 so year
-             {year} does not silently reset to steady state."
+             {yr} does not silently reset to steady state."
       ),
       class = "whep_nbd_retained_pool_missing"
     )
@@ -863,6 +1010,17 @@
       "Missing driver march-identity option{?s}: {.val {missing}}."
     )
   }
+  lm_req <- c("nh3", "n2o", "leaching", "regime")
+  if (
+    !is.list(config$loss_methods) ||
+      length(setdiff(lm_req, names(config$loss_methods))) > 0L
+  ) {
+    lm_miss <- setdiff(lm_req, names(config$loss_methods))
+    cli::cli_abort(
+      "{.arg config$loss_methods} must be a list containing {.val {lm_req}}
+       (missing: {.val {lm_miss}})."
+    )
+  }
   has_source <- !is.null(config$carbon_source)
   has_mode <- !is.null(config$carbon_mode)
   carbon_source <- if (has_source) {
@@ -940,9 +1098,9 @@
 .nbd_prebuilt_sha256_option <- function(config, carbon_source) {
   path_raw <- config$carbon_path
   has_path <- !is.null(path_raw) &&
-    length(path_raw) == 1L &&
-    !is.na(path_raw) &&
-    nzchar(trimws(as.character(path_raw)))
+    length(path_raw) > 0L &&
+    !(length(path_raw) == 1L &&
+      (is.na(path_raw) || !nzchar(trimws(as.character(path_raw)))))
   sha_raw <- config$carbon_prebuilt_sha256
   has_sha <- !is.null(sha_raw) &&
     !(length(sha_raw) == 1L && is.na(sha_raw))
@@ -965,7 +1123,12 @@
     .nbd_validate_prebuilt_sha(sha_raw)
   }
   if (has_path) {
-    computed <- .nbd_prebuilt_carbon_sha256(trimws(as.character(path_raw)))
+    if (!is.character(path_raw) || length(path_raw) != 1L) {
+      .nbd_prebuilt_abort(
+        "{.arg carbon_path} must be a single non-empty string."
+      )
+    }
+    computed <- .nbd_prebuilt_carbon_sha256(trimws(path_raw))
     if (has_sha && !identical(computed, sha_raw)) {
       .nbd_prebuilt_abort(
         "Supplied {.arg carbon_prebuilt_sha256} does not match
@@ -1021,11 +1184,12 @@
 
 .nbd_check_per_year_carbon <- function(manifest, year, carbon_path, root) {
   .nbd_prebuilt_check_path(carbon_path)
-  written_years <- sort(unique(purrr::map_int(
+  written_years <- sort(unique(vapply(
     manifest$partitions,
-    \(part) as.integer(part$year)
+    \(part) as.integer(part$year),
+    integer(1L)
   )))
-  purrr::walk(written_years, \(wy) {
+  lapply(written_years, \(wy) {
     .nbd_check_written_year_sha(manifest, wy, year, carbon_path, root)
   })
   invisible(TRUE)
@@ -1094,13 +1258,17 @@
 }
 
 .nbd_parse_spinup_start <- function(value) {
-  if (is.null(value) || (length(value) == 1L && is.na(value))) {
+  if (
+    is.null(value) ||
+      (length(value) == 1L && is.na(value) && !is.nan(value))
+  ) {
     return(NA_integer_)
   }
   ok <- is.numeric(value) &&
     length(value) == 1L &&
     is.finite(value) &&
-    value == trunc(value)
+    value == trunc(value) &&
+    abs(value) <= .Machine$integer.max
   if (!ok) {
     cli::cli_abort(
       "{.arg carbon_spinup_start} must be a single integer or {.code NA}, not
@@ -1151,10 +1319,10 @@
 }
 
 .nbd_parse_year_token <- function(token, spec) {
-  if (grepl("^[0-9]{4}$", token)) {
+  if (grepl("^[1-9][0-9]{3}$", token)) {
     return(as.integer(token))
   }
-  if (grepl("^[0-9]{4}\\s*[:-]\\s*[0-9]{4}$", token)) {
+  if (grepl("^[1-9][0-9]{3}\\s*[:-]\\s*[1-9][0-9]{3}$", token)) {
     bounds <- as.integer(strsplit(token, "\\s*[:-]\\s*")[[1L]])
     if (bounds[[1L]] > bounds[[2L]]) {
       .nbd_years_abort(
@@ -1203,7 +1371,8 @@
     !is.na(spinup_years) &&
     is.finite(spinup_years) &&
     spinup_years >= 0 &&
-    spinup_years == trunc(spinup_years)
+    spinup_years == trunc(spinup_years) &&
+    spinup_years <= .Machine$integer.max
   if (!ok_spinup) {
     cli::cli_abort(
       "{.arg spinup_years} must be a non-negative integer, not
@@ -1218,7 +1387,7 @@
   } else {
     spinup_start <- NA_integer_
     march_years <- NULL
-    runs <- purrr::map(target_years, \(yr) {
+    runs <- lapply(target_years, \(yr) {
       list(march_years = seq.int(yr - spinup, yr), target_years = yr)
     })
   }
@@ -1241,8 +1410,11 @@
   spinup_years = 30L
 ) {
   target_years <- .nbd_parse_years(years)
-  carbon_path <- trimws(as.character(carbon_path_env %||% ""))
-  mode_raw <- trimws(as.character(carbon_mode_env %||% ""))
+  carbon_path <- .nbd_env_scalar(
+    carbon_path_env,
+    "WHEP_NBD_CARBON_BALANCE_PATH"
+  )
+  mode_raw <- .nbd_env_scalar(carbon_mode_env, "WHEP_NBD_CARBON_MODE")
   if (nzchar(carbon_path)) {
     if (nzchar(mode_raw) && !identical(mode_raw, "prebuilt")) {
       cli::cli_abort(
@@ -1324,6 +1496,7 @@
   regime_ratio_policy = "separate",
   uncovered_ratio = "area_split"
 ) {
+  resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
   .nbd_check_whep_state(whep_state)
   regime_ratio_policy <- rlang::arg_match0(
     regime_ratio_policy,
@@ -1505,11 +1678,12 @@
 }
 
 .nbd_extract_carbon_year <- function(cb_out, year, resolution = "grid") {
+  resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
   yr <- .nbd_prebuilt_year(year)
   required <- .nbd_prebuilt_required_cols(resolution)
   tbl <- if (is.data.frame(cb_out)) {
     .nbd_prebuilt_check_cols(names(cb_out), required, "build_carbon_balance()")
-    tibble::as_tibble(cb_out) |>
+    .nbd_clean_tibble(cb_out) |>
       dplyr::filter(.data$year == !!yr)
   } else if (is.character(cb_out) && length(cb_out) > 0L) {
     .nbd_prebuilt_read_parquet(
@@ -1530,7 +1704,7 @@
       class = "whep_nbd_carbon_missing_year"
     )
   }
-  tbl
+  .nbd_clean_tibble(tbl)
 }
 
 .nbd_write_one_carbon_slice <- function(
@@ -1563,10 +1737,11 @@
   resolution,
   build_id = NULL
 ) {
+  resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
   required <- .nbd_prebuilt_required_cols(resolution)
   if (is.data.frame(cb_out)) {
     .nbd_prebuilt_check_cols(names(cb_out), required, "build_carbon_balance()")
-    cb_tbl <- tibble::as_tibble(cb_out)
+    cb_tbl <- .nbd_clean_tibble(cb_out)
     yr_idx <- split(seq_len(nrow(cb_tbl)), as.integer(cb_tbl$year))
     empty_slice <- cb_tbl[0L, , drop = FALSE]
     hashes <- vapply(
@@ -1750,7 +1925,11 @@
     ))
   }
   if (mode == "continuous") {
-    if (is.null(carbon_dir) || !nzchar(carbon_dir)) {
+    ok_dir <- is.character(carbon_dir) &&
+      length(carbon_dir) == 1L &&
+      !is.na(carbon_dir) &&
+      nzchar(carbon_dir)
+    if (!ok_dir) {
       cli::cli_abort(
         "{.arg carbon_dir} is required when {.arg mode} is {.val continuous}."
       )
@@ -1777,7 +1956,12 @@
 
 # Resolve per-year WHEP_NBD_OUT path for single-year and multi-year runs.
 .nbd_out_path_for_year <- function(out_path, year, multi_year = FALSE) {
-  if (!is.character(out_path) || length(out_path) != 1L || !nzchar(out_path)) {
+  if (
+    !is.character(out_path) ||
+      length(out_path) != 1L ||
+      is.na(out_path) ||
+      !nzchar(out_path)
+  ) {
     return("")
   }
   if (!isTRUE(multi_year)) {
@@ -1821,11 +2005,12 @@
       hive_year = if (resolved$hive) year else NULL
     )
   } else {
-    parts <- purrr::map(
+    parts <- lapply(
       resolved$files,
       \(f) .nbd_prebuilt_read_rds(f, year, required)
     )
-    dplyr::bind_rows(parts)
+    dplyr::bind_rows(parts) |>
+      whep_carry_access(parts)
   }
   if (nrow(tbl) == 0L) {
     .nbd_prebuilt_abort(
@@ -1833,7 +2018,7 @@
        {.val {year}}."
     )
   }
-  tibble::as_tibble(tbl)
+  .nbd_clean_tibble(tbl)
 }
 
 # Resolve a pre-built carbon path into its file set and layout, shared by both
@@ -1932,15 +2117,29 @@
 }
 
 .nbd_prebuilt_resolve_rds <- function(path, rds_rel, year = NULL) {
+  explicit_year <- all(grepl(
+    "(^|/)year=[0-9]{4}(/|\\.rds$)",
+    rds_rel,
+    ignore.case = TRUE
+  ))
   hits <- regmatches(
     rds_rel,
     gregexpr("(?<![0-9])(1[0-9]{3}|2[0-9]{3})(?![0-9])", rds_rel, perl = TRUE)
   )
-  per_year <- all(lengths(hits) == 1L)
-  rel <- if (per_year && !is.null(year)) {
-    rds_rel[grepl(paste0("(^|[^0-9])", year, "([^0-9]|$)"), rds_rel)]
-  } else {
+  multi_year_named <- length(rds_rel) > 1L &&
+    all(lengths(hits) == 1L) &&
+    length(unique(unlist(hits))) > 1L
+  per_year <- explicit_year || multi_year_named
+  rel <- if (!per_year || is.null(year)) {
     rds_rel
+  } else if (explicit_year) {
+    rds_rel[grepl(
+      paste0("(^|/)year=", year, "(/|\\.rds$)"),
+      rds_rel,
+      ignore.case = TRUE
+    )]
+  } else {
+    rds_rel[grepl(paste0("(^|[^0-9])", year, "([^0-9]|$)"), rds_rel)]
   }
   list(
     kind = "dir",
@@ -1990,8 +2189,8 @@
 }
 
 .nbd_prebuilt_year <- function(year) {
-  yr <- suppressWarnings(as.integer(year))
-  if (length(yr) != 1L || is.na(yr)) {
+  yr <- .nbd_scalar_int_year(year)
+  if (is.na(yr)) {
     .nbd_prebuilt_abort(
       "{.arg year} must be a single valid integer, not {.val {year}}."
     )
@@ -2016,6 +2215,7 @@
 }
 
 .nbd_prebuilt_required_cols <- function(resolution) {
+  resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
   base <- c("polity_code", "year", "land_use", "son_change_kgn_ha", "area_ha")
   if (resolution == "grid") {
     c("lon", "lat", base)
@@ -2069,7 +2269,7 @@
     )
   }
   .nbd_prebuilt_check_cols(names(obj), required, path)
-  tibble::as_tibble(obj) |>
+  .nbd_clean_tibble(obj) |>
     dplyr::filter(.data$year == !!year)
 }
 
@@ -2132,6 +2332,7 @@
   if (
     is.character(path) &&
       length(path) == 1L &&
+      !is.na(path) &&
       nzchar(path) &&
       !file.exists(file.path(path, "Meta", "package.rds")) &&
       file.exists(file.path(path, "DESCRIPTION"))
@@ -2160,8 +2361,8 @@
 # Parse a boolean environment flag (default FALSE; "1"/"true" enables,
 # "0"/"false"/"" disables, anything else aborts).
 .nbd_parse_flag <- function(value, name) {
-  raw <- tolower(trimws(as.character(value %||% "")))
-  if (length(raw) != 1L || is.na(raw) || raw %in% c("", "0", "false")) {
+  raw <- tolower(.nbd_env_scalar(value, name))
+  if (raw %in% c("", "0", "false")) {
     return(FALSE)
   }
   if (raw %in% c("1", "true")) {
@@ -2184,7 +2385,7 @@
 }
 
 .nbd_primary_prod <- function(year) {
-  yr <- sort(unique(as.integer(year)))
+  yr <- .nbd_parse_years(year)
   out <- get_primary_production(years = yr) |>
     .nbd_strip_cb_extracts()
   if (
@@ -2192,7 +2393,7 @@
       rlang::has_name(out, "year") &&
       !all(out$year %in% yr)
   ) {
-    out <- dplyr::filter(out, .data$year %in% yr)
+    out <- dplyr::filter(out, .data$year %in% !!yr)
   }
   out
 }
@@ -2203,14 +2404,14 @@
 # `.build_cache`, so an isolated subprocess returns both and
 # build_nitrogen_balance() never rebuilds primary production in-process (#1832).
 .nbd_cbs_with_regime_prod <- function(year, include_regime = TRUE) {
-  yr <- sort(unique(as.integer(year)))
+  yr <- .nbd_parse_years(year)
   cbs <- get_wide_cbs(years = yr)
   if (
     is.data.frame(cbs) &&
       rlang::has_name(cbs, "year") &&
       !all(cbs$year %in% yr)
   ) {
-    cbs <- dplyr::filter(cbs, .data$year %in% yr)
+    cbs <- dplyr::filter(cbs, .data$year %in% !!yr)
   }
   regime_prod <- if (isTRUE(include_regime)) {
     .cached_cbs_primary_prod() |>
@@ -2233,6 +2434,8 @@
 # counting repeated cell totals on "grid" rows), and otherwise sums the
 # cell-resolution totals (`cell_*_n_t`).
 .nbd_exceedance_totals <- function(exceedance) {
+  tbl <- .nbd_clean_tibble(exceedance) |>
+    dplyr::ungroup()
   crop_cols <- intersect(
     c(
       "actual_n_t",
@@ -2242,7 +2445,7 @@
       "exceedance_n_t",
       "within_boundary_n_t"
     ),
-    names(exceedance)
+    names(tbl)
   )
   cols <- if (length(crop_cols) > 0L) {
     crop_cols
@@ -2254,11 +2457,12 @@
         "cell_signed_margin_n_t",
         "cell_positive_overshoot_n_t"
       ),
-      names(exceedance)
+      names(tbl)
     )
   }
   dplyr::summarise(
-    exceedance,
+    tbl,
     dplyr::across(dplyr::all_of(cols), \(v) sum(v, na.rm = TRUE) / 1e6)
-  )
+  ) |>
+    whep_carry_access(exceedance)
 }

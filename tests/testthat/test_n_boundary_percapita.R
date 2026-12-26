@@ -192,3 +192,142 @@ testthat::test_that("build_n_boundary_percapita runs natively on polity_code wit
     class = "whep_missing_polity_key"
   )
 })
+
+# ---- Mechanical invariants & edge-case guards ------------------------------
+
+testthat::test_that("build_n_boundary_percapita carries restricted access and cleans DT/grouped inputs", {
+  npc <- tibble::tribble(
+    ~year, ~polity_code,    ~n_percapita_kg,
+    2000L, "AUS-1901-2025", 5,
+    2000L, "BWA-1966-2025", 15
+  )
+  nour <- tibble::tribble(
+    ~year, ~polity_code,    ~value_norm, ~population,
+    2000L, "AUS-1901-2025", 0.8,         3e9,
+    2000L, "BWA-1966-2025", 1.5,         3e9
+  )
+  pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "AUS-1901-2025", 3e9,
+    2000L, "BWA-1966-2025", 3e9
+  )
+  marker <- tibble::tibble(data_access = "restricted")
+  expected <- whep::build_n_boundary_percapita(npc, nour, population = pop)
+
+  out_nour_r <- whep::build_n_boundary_percapita(
+    npc,
+    whep::whep_carry_access(nour, marker)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_nour_r), "restricted")
+
+  out_pop_r <- whep::build_n_boundary_percapita(
+    npc,
+    nour,
+    population = whep::whep_carry_access(pop, marker)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_pop_r), "restricted")
+
+  out_par_r <- whep::build_n_boundary_percapita(
+    npc,
+    nour,
+    params = whep::whep_carry_access(whep::n_boundary_params, marker)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_par_r), "restricted")
+
+  out_grp <- whep::build_n_boundary_percapita(
+    dplyr::group_by(npc, .data$polity_code),
+    dplyr::group_by(nour, .data$polity_code),
+    population = dplyr::group_by(pop, .data$polity_code)
+  )
+  testthat::expect_false(dplyr::is_grouped_df(out_grp))
+  testthat::expect_identical(out_grp, expected)
+
+  out_dt <- whep::build_n_boundary_percapita(
+    data.table::as.data.table(npc),
+    data.table::as.data.table(nour),
+    population = data.table::as.data.table(pop)
+  )
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(out_dt, expected)
+})
+
+testthat::test_that("build_n_boundary_percapita validates afs_share, population, keys, inputs, and params", {
+  npc <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AUS-1901-2025",
+    n_percapita_kg = 5
+  )
+  nour <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AUS-1901-2025",
+    value_norm = 0.8,
+    population = 6e9
+  )
+
+  # Invalid afs_share
+  for (bad_share in list(NA_real_, Inf, -0.1, 1.5, c(0.5, 0.8), "0.8")) {
+    testthat::expect_error(
+      whep::build_n_boundary_percapita(npc, nour, afs_share = bad_share),
+      class = "whep_n_boundary_invalid_afs_share"
+    )
+  }
+
+  # Zero / negative / non-finite world population
+  nour_zero <- dplyr::mutate(nour, population = 0)
+  testthat::expect_error(
+    whep::build_n_boundary_percapita(npc, nour_zero),
+    class = "whep_n_boundary_invalid_population"
+  )
+  nour_neg <- dplyr::mutate(nour, population = -1e9)
+  testthat::expect_error(
+    whep::build_n_boundary_percapita(npc, nour_neg),
+    class = "whep_n_boundary_invalid_population"
+  )
+
+  # Non-finite n_percapita_kg must abort instead of capping Inf to 6 * afs_share
+  npc_inf <- dplyr::mutate(npc, n_percapita_kg = Inf)
+  testthat::expect_error(
+    whep::build_n_boundary_percapita(npc_inf, nour),
+    class = "whep_n_boundary_nonfinite_input"
+  )
+
+  # Duplicate keys in population, n_percapita, or nourishment
+  pop_dup <- tibble::tibble(
+    year = c(2000L, 2000L),
+    polity_code = c("AUS-1901-2025", "AUS-1901-2025"),
+    population = c(3e9, 3e9)
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_percapita(npc, nour, population = pop_dup),
+    class = "whep_n_boundary_duplicate_keys"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_percapita(dplyr::bind_rows(npc, npc), nour),
+    class = "whep_n_boundary_duplicate_keys"
+  )
+
+  # Malformed or inverted params
+  bad_params <- tibble::tibble(parameter = "boundary_low", value = 60)
+  testthat::expect_error(
+    whep::build_n_boundary_percapita(npc, nour, params = bad_params),
+    class = "whep_n_boundary_invalid_params"
+  )
+  inv_params <- tibble::tribble(
+    ~parameter,       ~value,
+    "boundary_low",   150,
+    "boundary_high",  100,
+    "per_capita_cap", 40
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_percapita(npc, nour, params = inv_params),
+    class = "whep_n_boundary_invalid_params"
+  )
+})
+
+testthat::test_that(".n_boundary_normalize avoids 0/0 NaN when low_pc equals high_pc", {
+  val <- whep:::.n_boundary_normalize(40, low_pc = 40, high_pc = 40)
+  testthat::expect_identical(val, 1)
+  testthat::expect_false(is.nan(val))
+})

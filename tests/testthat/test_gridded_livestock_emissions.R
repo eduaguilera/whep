@@ -1073,8 +1073,12 @@ testthat::test_that("gridded emissions handle duplicate keys and fallback", {
     options = list(mms_region = "resolve"),
     data = list(cell_climate = .climate_fixture(), feed_intake = partial_intake)
   )
-  # Duplicate rows with identical heads (60k + 60k) group on heads = 60k,
-  # summing emissions to match a single 120k row.
+  # Duplicate rows (60k + 60k) sum heads and emissions to match a single 120k row.
+  testthat::expect_equal(
+    sum(res_t2$heads),
+    sum(ref_t2$heads),
+    tolerance = 1e-12
+  )
   for (col in c("enteric_ch4_kt", "manure_ch4_kt", "manure_n2o_kt")) {
     testthat::expect_equal(
       sum(res_t2[[col]]),
@@ -1589,4 +1593,228 @@ testthat::test_that("data.table parity, validation aborts, and mocked external r
   )
   testthat::expect_identical(milk_calls$n, 1L)
   testthat::expect_true(all(res_milk_mock$enteric_ch4_kt > 0))
+})
+
+testthat::test_that("build_gridded_livestock_emissions propagates restricted provenance from all inputs (BUG-LVE-1)", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  herd <- .grid_fixture()
+  clim <- .climate_fixture()
+  intake <- .intake_fixture()
+
+  cases <- list(
+    whep::build_gridded_livestock_emissions(
+      mark_res(herd),
+      method_diet = "uniform_medium",
+      data = list(cell_climate = clim)
+    ),
+    whep::build_gridded_livestock_emissions(
+      herd,
+      method_diet = "uniform_medium",
+      data = list(cell_climate = mark_res(clim))
+    ),
+    whep::build_gridded_livestock_emissions(
+      herd,
+      method_diet = "per_cell_feed",
+      data = list(cell_climate = clim, feed_intake = mark_res(intake))
+    ),
+    whep::build_gridded_livestock_emissions(
+      .sheep_goat_grid(),
+      method_diet = "uniform_medium",
+      data = list(
+        cell_climate = clim,
+        species_heads = mark_res(.species_heads_fixture())
+      )
+    ),
+    whep::build_gridded_livestock_emissions(
+      mark_res(herd)[0L, ],
+      method_diet = "uniform_medium",
+      data = list(cell_climate = clim)
+    )
+  )
+
+  for (res in cases) {
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(res),
+      class = "whep_restricted_publish"
+    )
+  }
+
+  # Restricted provenance from mocked internal readers also propagates
+  testthat::local_mocked_bindings(
+    build_cell_climate_zone = function(years, ...) mark_res(clim),
+    .read_species_heads = function(years) mark_res(.species_heads_fixture()),
+    .package = "whep"
+  )
+  res_int <- whep::build_gridded_livestock_emissions(
+    .sheep_goat_grid(),
+    method_diet = "uniform_medium",
+    data = list()
+  )
+  testthat::expect_identical(whep::whep_data_access(res_int), "restricted")
+})
+
+testthat::test_that("duplicate cell-species herd rows conserve heads and emit 1 row per cell-species (BUG-LVE-2)", {
+  clim <- .climate_fixture()[1L, ]
+  herd_ref <- tibble::tibble(
+    lon = 34.25,
+    lat = -0.25,
+    year = 1961L,
+    polity_code = "SLE-1961-2025",
+    species_group = "cattle_dairy",
+    heads = 120000,
+    milk_yield_kg_day = 5
+  )
+  herd_eq <- tibble::tibble(
+    lon = c(34.25, 34.25),
+    lat = c(-0.25, -0.25),
+    year = 1961L,
+    polity_code = "SLE-1961-2025",
+    species_group = "cattle_dairy",
+    heads = c(60000, 60000),
+    milk_yield_kg_day = 5
+  )
+  herd_uneq <- dplyr::mutate(herd_eq, heads = c(40000, 80000))
+
+  for (tr in c(1, 2)) {
+    ref <- whep::build_gridded_livestock_emissions(
+      herd_ref,
+      method_diet = "uniform_medium",
+      tier = tr,
+      data = list(cell_climate = clim)
+    )
+    for (h_dup in list(herd_eq, herd_uneq)) {
+      got <- whep::build_gridded_livestock_emissions(
+        h_dup,
+        method_diet = "uniform_medium",
+        tier = tr,
+        data = list(cell_climate = clim)
+      )
+      testthat::expect_identical(nrow(got), 1L)
+      testthat::expect_equal(got$heads, 120000, tolerance = 1e-12)
+      testthat::expect_equal(
+        got$enteric_ch4_kt,
+        ref$enteric_ch4_kt,
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        got$manure_ch4_kt,
+        ref$manure_ch4_kt,
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        got$manure_n2o_kt,
+        ref$manure_n2o_kt,
+        tolerance = 1e-12
+      )
+      testthat::expect_identical(names(got), names(ref))
+    }
+  }
+})
+
+testthat::test_that("duplicate (lon, lat, year) rows in cell_climate abort instead of doubling emissions (BUG-LVE-3)", {
+  clim_dup <- dplyr::bind_rows(.climate_fixture(), .climate_fixture()[1L, ])
+  testthat::expect_error(
+    whep::build_gridded_livestock_emissions(
+      .grid_fixture()[1L, ],
+      method_diet = "uniform_medium",
+      data = list(cell_climate = clim_dup)
+    ),
+    class = "whep_cell_climate_duplicate"
+  )
+})
+
+testthat::test_that("non-finite and negative heads abort cleanly without climate warnings (BUG-LVE-4)", {
+  base_herd <- .grid_fixture()[1L, ]
+  for (bad_h in c(Inf, -Inf, NaN, -50000)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::build_gridded_livestock_emissions(
+          dplyr::mutate(base_herd, heads = bad_h),
+          method_diet = "uniform_medium",
+          data = list(cell_climate = .climate_fixture())
+        ),
+        class = "whep_gridded_livestock_heads"
+      )
+    )
+  }
+})
+
+testthat::test_that("zero-emission species return 0 for national_kt while keeping 0/0 divergence NA (BUG-LVE-5)", {
+  chk <- tibble::tibble(
+    lon = 34.25,
+    lat = -0.25,
+    year = 1961L,
+    polity_code = "SLE-1961-2025",
+    species_group = "chickens_layers",
+    heads = 500000
+  )
+  out <- whep::build_gridded_livestock_emissions(
+    chk,
+    method_diet = "uniform_medium",
+    tier = 1,
+    data = list(cell_climate = .climate_fixture()[1L, ])
+  )
+  testthat::expect_equal(out$enteric_ch4_kt, 0)
+  testthat::expect_equal(out$enteric_ch4_national_kt, 0)
+  testthat::expect_true(is.na(out$divergence_enteric_ch4))
+  testthat::expect_gt(out$manure_ch4_national_kt, 0)
+  testthat::expect_gt(out$manure_n2o_national_kt, 0)
+
+  # Unresolved NA emissions under leave_na stay NA (never turned into 0)
+  pigs <- dplyr::mutate(chk, species_group = "pigs")
+  out_na <- suppressWarnings(
+    whep::build_gridded_livestock_emissions(
+      pigs,
+      method_diet = "uniform_medium",
+      tier = 2,
+      options = list(tier2_uncovered = "leave_na"),
+      data = list(cell_climate = .climate_fixture()[1L, ])
+    )
+  )
+  testthat::expect_true(is.na(out_na$enteric_ch4_kt))
+  testthat::expect_true(is.na(out_na$enteric_ch4_national_kt))
+})
+
+testthat::test_that("livestock_emissions_to_kt returns clean tbl_df on data.table without mutating caller (BUG-LVE-6)", {
+  dt <- data.table::data.table(
+    enteric_ch4_tier1 = 2e6,
+    manure_ch4_tier1 = 1e6,
+    manure_n2o_total = 5e5
+  )
+  dt_snap <- data.table::copy(dt)
+  out <- whep::livestock_emissions_to_kt(dt, tier = 1)
+
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_false(inherits(out, "data.table"))
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_equal(out$enteric_ch4_kt, 2)
+  testthat::expect_equal(out$manure_ch4_kt, 1)
+  testthat::expect_equal(out$manure_n2o_kt, 0.5)
+  testthat::expect_identical(dt, dt_snap)
+  testthat::expect_false("enteric_ch4_kt" %in% names(dt))
+
+  # Restricted data.table also becomes a restricted tbl_df
+  dt_res <- whep::whep_carry_access(data.table::data.table(
+    enteric_ch4_tier2 = 2e6,
+    manure_ch4_tier2 = 1e6,
+    manure_n2o_total = 5e5,
+    data_access = "restricted"
+  ))
+  data.table::set(dt_res, j = "data_access", value = NULL)
+  out_res <- whep::livestock_emissions_to_kt(dt_res, tier = 2)
+  testthat::expect_s3_class(out_res, "tbl_df")
+  testthat::expect_false(inherits(out_res, "data.table"))
+  testthat::expect_null(attr(out_res, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+
+  # 0-row data.table also returns clean 0-row tbl_df
+  out_0 <- whep::livestock_emissions_to_kt(dt[0L], tier = 1)
+  testthat::expect_s3_class(out_0, "tbl_df")
+  testthat::expect_false(inherits(out_0, "data.table"))
+  testthat::expect_null(attr(out_0, ".internal.selfref"))
+  testthat::expect_identical(nrow(out_0), 0L)
 })

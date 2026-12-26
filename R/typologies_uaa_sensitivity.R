@@ -93,6 +93,7 @@ run_typology_area_sensitivity <- function(
       make_map = FALSE
     )
   baseline <- .uaa_key_panel(dplyr::ungroup(baseline))
+  .uaa_require_columns(baseline, .uaa_classifier_columns())
   npp_ygpit <- npp_ygpit %||% whep_read_file("npp_ygpit")
 
   known_keys <- data.table::setDT(list(
@@ -171,10 +172,24 @@ run_typology_area_sensitivity <- function(
     c("Year", "Province_name", "LandUse", "Area_ygpit_ha")
   )
   lu_col <- npp_ygpit[["LandUse"]]
-  if (anyNA(lu_col) || any(!nzchar(lu_col))) {
+  if (is.factor(lu_col)) {
+    lu_col <- as.character(lu_col)
+  }
+  if (!is.character(lu_col) || anyNA(lu_col) || any(!nzchar(lu_col))) {
     cli::cli_abort(
       "UAA source rows require explicit land-use categories.",
       class = "whep_uaa_missing_support"
+    )
+  }
+  yr_col <- npp_ygpit[["Year"]]
+  if (
+    !is.numeric(yr_col) ||
+      any(!is.finite(yr_col)) ||
+      any(yr_col != floor(yr_col))
+  ) {
+    cli::cli_abort(
+      "UAA source years must be supplied finite integers.",
+      class = "whep_grafs_geography"
     )
   }
   keep <- which(lu_col %in% c("Cropland", "Pasture_Shrubland", "Dehesa"))
@@ -335,6 +350,22 @@ run_typology_area_sensitivity <- function(
 }
 
 
+.uaa_classifier_columns <- function() {
+  c(
+    "production_seminatural",
+    "production_crops",
+    "animal_ingestion",
+    "synthetic_share",
+    "crop_productivity",
+    "LU_total",
+    "Livestock_density",
+    "imported_feed_share",
+    "feed_from_seminatural_share",
+    "local_feed_share",
+    "Manure_share"
+  )
+}
+
 .uaa_require_columns <- function(rows, columns) {
   if (!all(rlang::has_name(rows, columns))) {
     cli::cli_abort(
@@ -362,15 +393,23 @@ run_typology_area_sensitivity <- function(
   }
 
   prov <- rows[["Province_name"]]
+  if (is.factor(prov)) {
+    prov <- as.character(prov)
+    rows[["Province_name"]] <- prov
+  }
   yr <- rows[["Year"]]
   if (
-    anyNA(prov) ||
+    !is.character(prov) ||
+      anyNA(prov) ||
       any(!nzchar(prov)) ||
       !is.numeric(yr) ||
       any(!is.finite(yr)) ||
       any(yr != floor(yr))
   ) {
-    .grafs_province_keys(rows)
+    cli::cli_abort(
+      "GRAFS province labels and integer years must be supplied.",
+      class = "whep_grafs_geography"
+    )
   }
 
   n_rows <- nrow(rows)

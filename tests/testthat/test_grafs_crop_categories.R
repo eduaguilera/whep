@@ -357,3 +357,281 @@ testthat::test_that("prepare_grafs_crop_categories.R builds validated pin artifa
   ))
   testthat::expect_identical(pq, built)
 })
+
+# ---- Mechanical invariant hardening -----------------------------------------
+
+testthat::test_that(".read_grafs_crop_categories rejects dirs, bad paths, malformed CSV", {
+  testthat::expect_error(
+    testthat::expect_no_warning(
+      whep:::.read_grafs_crop_categories(tempdir())
+    ),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+
+  for (bad_path in list(NULL, list(a = 1), NA_character_, "", c("a", "b"))) {
+    testthat::expect_error(
+      whep:::.read_grafs_crop_categories(bad_path),
+      class = "whep_grafs_crop_categories_invalid"
+    )
+  }
+
+  malformed <- withr::local_tempfile(fileext = ".csv")
+  writeLines(
+    c(
+      "Name_biomass,crop_type,provenance,citation",
+      "Olive,permanent,legacy_pin_20260127T114257Z-afabb,,EXTRA"
+    ),
+    malformed
+  )
+  testthat::expect_error(
+    testthat::expect_no_warning(
+      whep:::.read_grafs_crop_categories(malformed)
+    ),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+
+  rest_path <- whep:::.grafs_crop_categories_path()
+  attr(rest_path, "whep_access") <- "restricted"
+  attr(rest_path, "data_access") <- "restricted"
+  read_rest <- whep:::.read_grafs_crop_categories(rest_path)
+  testthat::expect_identical(whep::whep_data_access(read_rest), "restricted")
+  testthat::expect_s3_class(read_rest, "whep_restricted_tbl")
+  built_rest <- whep:::.build_grafs_crop_categories(rest_path)
+  testthat::expect_identical(whep::whep_data_access(built_rest), "restricted")
+})
+
+testthat::test_that(".check_grafs_crop_categories rejects bad types, dup cols, untrimmed prov", {
+  named_list <- list(
+    Name_biomass = "Olive",
+    crop_type = "permanent",
+    provenance = "legacy_pin_20260127T114257Z-afabb",
+    citation = NA_character_
+  )
+  cnd_list <- testthat::expect_error(
+    whep:::.check_grafs_crop_categories(named_list),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+  testthat::expect_match(conditionMessage(cnd_list), "data frame")
+
+  dup_col <- data.frame(
+    Name_biomass = "Olive",
+    crop_type = "permanent",
+    crop_type = "bogus",
+    provenance = "legacy_pin_20260127T114257Z-afabb",
+    citation = NA_character_,
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  )
+  testthat::expect_error(
+    whep:::.check_grafs_crop_categories(dup_col),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+
+  num_name <- tibble::tibble(
+    Name_biomass = 1L,
+    crop_type = "permanent",
+    provenance = "legacy_pin_20260127T114257Z-afabb",
+    citation = NA_character_
+  )
+  testthat::expect_error(
+    whep:::.check_grafs_crop_categories(num_name),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+
+  num_prov <- tibble::tibble(
+    Name_biomass = "Olive",
+    crop_type = "permanent",
+    provenance = 123,
+    citation = 456
+  )
+  testthat::expect_error(
+    whep:::.check_grafs_crop_categories(num_prov),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+
+  pad_prov <- tibble::tibble(
+    Name_biomass = "Olive",
+    crop_type = "permanent",
+    provenance = " custom ",
+    citation = "ref"
+  )
+  testthat::expect_error(
+    whep:::.check_grafs_crop_categories(pad_prov),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+})
+
+testthat::test_that(".positive_crop_parents validates numeric/finite/scalar/dup cols and provenance", {
+  chr_val <- tibble::tibble(Name_biomass = "Wheat", Prod_MgN = "100")
+  testthat::expect_error(
+    whep:::.positive_crop_parents(chr_val, "Prod_MgN"),
+    class = "whep_grafs_crop_coverage_error"
+  )
+  testthat::expect_error(
+    whep:::.positive_crop_parents(chr_val[0L, ], "Prod_MgN"),
+    class = "whep_grafs_crop_coverage_error"
+  )
+
+  lgl_val <- tibble::tibble(Name_biomass = "Wheat", Prod_MgN = TRUE)
+  testthat::expect_error(
+    whep:::.positive_crop_parents(lgl_val, "Prod_MgN"),
+    class = "whep_grafs_crop_coverage_error"
+  )
+
+  for (bad_v in c(Inf, -Inf, NaN)) {
+    df_bad <- tibble::tibble(Name_biomass = "Wheat", Prod_MgN = bad_v)
+    testthat::expect_error(
+      whep:::.positive_crop_parents(df_bad, "Prod_MgN"),
+      class = "whep_grafs_crop_coverage_error"
+    )
+  }
+
+  df_ok <- tibble::tibble(
+    LandUse = c("Cropland", "Dehesa"),
+    Name_biomass = c("Wheat", "Holm oak"),
+    Prod_MgN = c(10, 5)
+  )
+  testthat::expect_error(
+    whep:::.positive_crop_parents(df_ok, NA_character_),
+    class = "whep_grafs_crop_coverage_error"
+  )
+  testthat::expect_error(
+    whep:::.positive_crop_parents(
+      df_ok,
+      "Prod_MgN",
+      land_use_col = c("LandUse", "LandUse")
+    ),
+    class = "whep_grafs_crop_coverage_error"
+  )
+  testthat::expect_error(
+    whep:::.positive_crop_parents(
+      df_ok,
+      "Prod_MgN",
+      land_use_col = "LandUse",
+      cropland_value = c("Cropland", "Dehesa")
+    ),
+    class = "whep_grafs_crop_coverage_error"
+  )
+  testthat::expect_error(
+    whep:::.positive_crop_parents(
+      df_ok,
+      "Prod_MgN",
+      land_use_col = "LandUse",
+      cropland_value = NA_character_
+    ),
+    class = "whep_grafs_crop_coverage_error"
+  )
+
+  df_dup <- data.frame(
+    Name_biomass = "Wheat",
+    Prod_MgN = 0,
+    Prod_MgN = 10,
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  )
+  testthat::expect_error(
+    whep:::.positive_crop_parents(df_dup, "Prod_MgN"),
+    class = "whep_grafs_crop_coverage_error"
+  )
+
+  df_list_nm <- tibble::tibble(Name_biomass = list("Wheat"), Prod_MgN = 5)
+  testthat::expect_error(
+    whep:::.positive_crop_parents(df_list_nm, "Prod_MgN"),
+    class = "whep_grafs_crop_coverage_error"
+  )
+
+  df_dt <- data.table::as.data.table(df_ok)
+  df_dt_snap <- data.table::copy(df_dt)
+  testthat::expect_identical(
+    whep:::.positive_crop_parents(df_dt, "Prod_MgN", land_use_col = "LandUse"),
+    "Wheat"
+  )
+  testthat::expect_identical(df_dt, df_dt_snap)
+
+  df_rest <- whep::whep_carry_access(
+    dplyr::mutate(df_ok, data_access = "restricted")
+  )
+  p_rest <- whep:::.positive_crop_parents(
+    df_rest,
+    "Prod_MgN",
+    land_use_col = "LandUse"
+  )
+  testthat::expect_identical(whep::whep_data_access(p_rest), "restricted")
+  cat_pub <- tibble::tibble(Name_biomass = "Wheat", crop_type = "non_permanent")
+  sum_rest <- whep:::.check_grafs_crop_coverage(cat_pub, list(s = p_rest))
+  testthat::expect_identical(whep::whep_data_access(sum_rest), "restricted")
+  testthat::expect_s3_class(sum_rest, "whep_restricted_tbl")
+})
+
+testthat::test_that("coverage and legacy checks reject duplicate/invalid tables and carry provenance", {
+  leg <- tibble::tibble(Name_biomass = "Olive", crop_type = "permanent")
+  dup_cat <- tibble::tribble(
+    ~Name_biomass, ~crop_type,
+    "Olive",       "permanent",
+    "Olive",       "non_permanent"
+  )
+  testthat::expect_error(
+    whep:::.check_grafs_crop_coverage(
+      dup_cat,
+      list(s = "Olive"),
+      legacy_pin = leg
+    ),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+  testthat::expect_error(
+    whep:::.check_grafs_crop_legacy(dup_cat, leg),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+
+  bad_type_cat <- tibble::tibble(Name_biomass = "Olive", crop_type = "bogus")
+  testthat::expect_error(
+    whep:::.check_grafs_crop_coverage(bad_type_cat, list(s = "Olive")),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+
+  pad_cat <- tibble::tibble(Name_biomass = " Olive ", crop_type = "permanent")
+  testthat::expect_error(
+    whep:::.check_grafs_crop_coverage(pad_cat, list(s = " Olive ")),
+    class = "whep_grafs_crop_categories_invalid"
+  )
+
+  testthat::expect_error(
+    whep:::.check_grafs_crop_coverage(leg, tibble::tibble(s = "Olive")),
+    class = "whep_grafs_crop_coverage_error"
+  )
+  testthat::expect_error(
+    whep:::.check_grafs_crop_coverage(
+      leg,
+      list(s = "Olive", s = "Olive")
+    ),
+    class = "whep_grafs_crop_coverage_error"
+  )
+
+  leg_dup <- tibble::tribble(
+    ~Name_biomass, ~crop_type,
+    "Olive",       "permanent",
+    "Olive",       "permanent"
+  )
+  testthat::expect_error(
+    whep:::.check_grafs_crop_legacy(leg, leg_dup),
+    class = "whep_grafs_crop_remap_error"
+  )
+
+  cat_rest <- whep::whep_carry_access(
+    dplyr::mutate(leg, data_access = "restricted")
+  )
+  sum_c <- whep:::.check_grafs_crop_coverage(cat_rest, list(s = "Olive"))
+  testthat::expect_identical(whep::whep_data_access(sum_c), "restricted")
+
+  leg_rest <- whep::whep_carry_access(
+    dplyr::mutate(leg, data_access = "restricted")
+  )
+  out_l <- whep:::.check_grafs_crop_legacy(leg, leg_rest)
+  testthat::expect_identical(whep::whep_data_access(out_l), "restricted")
+
+  cnd_brace <- testthat::expect_error(
+    whep:::.check_grafs_crop_coverage(leg, list("{s}" = "{1+1}")),
+    class = "whep_grafs_crop_coverage_error"
+  )
+  testthat::expect_match(conditionMessage(cnd_brace), "\\{1\\+1\\}")
+})

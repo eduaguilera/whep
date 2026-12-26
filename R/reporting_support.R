@@ -52,6 +52,15 @@ build_reporting_support <- function(
   old_s2 <- sf::sf_use_s2()
   withr::defer(suppressMessages(sf::sf_use_s2(old_s2)))
   suppressMessages(sf::sf_use_s2(TRUE))
+  if (is.null(layers)) {
+    layers <- list()
+  }
+  if (!is.list(layers) || is.data.frame(layers)) {
+    cli::cli_abort(
+      "{.arg layers} must be a list of optional {.field water} and {.field ice} inputs, or {.code NULL}.",
+      class = "whep_reporting_layers"
+    )
+  }
   inventory <- .rs_inventory(inventory)
   geometries <- geometries %||% get_polity_geometries()
   canonical <- .rs_canonical(geometries, inventory)
@@ -75,6 +84,14 @@ build_reporting_support <- function(
     geometries = physical,
     water = layers$water,
     ice = layers$ice
+  )
+  denominator <- whep_carry_access(
+    denominator,
+    inventory,
+    domain,
+    geometries,
+    layers$water,
+    layers$ice
   )
   footprints <- .rs_measure(canonical, denominator, layers)
   footprints$geometry_source <- .pcs_geometry_source(geometries)
@@ -189,6 +206,7 @@ read_reporting_support <- function(
       any(x$year >= .Machine$integer.max) ||
       nrow(x) == 0L ||
       dplyr::n_distinct(x$year) != 1L ||
+      !is.character(x$source) ||
       dplyr::n_distinct(x$source) != 1L ||
       anyNA(x$source) ||
       any(!nzchar(trimws(x$source))) ||
@@ -204,19 +222,29 @@ read_reporting_support <- function(
   }
   x$use <- x[["use"]] %||% rep("reporting", nrow(x))
   x$basis <- x[["basis"]] %||% rep(NA_character_, nrow(x))
-  alternative <- x$use == "alternative"
   if (
-    anyNA(x$use) ||
+    !is.character(x$use) ||
+      anyNA(x$use) ||
       any(!x$use %in% c("reporting", "alternative")) ||
-      !any(x$use == "reporting") ||
-      any(alternative & (is.na(x$basis) | !nzchar(trimws(x$basis))))
+      !any(x$use == "reporting")
   ) {
     cli::cli_abort(
       "Every alternative needs an explicit selection basis.",
       class = "whep_reporting_policy"
     )
   }
-  tibble::as_tibble(x)
+  alternative <- x$use == "alternative"
+  if (
+    any(alternative) &&
+      (!is.character(x$basis) ||
+        any(alternative & (is.na(x$basis) | !nzchar(trimws(x$basis)))))
+  ) {
+    cli::cli_abort(
+      "Every alternative needs an explicit selection basis.",
+      class = "whep_reporting_policy"
+    )
+  }
+  whep_carry_access(tibble::as_tibble(x), x)
 }
 
 .rs_canonical <- function(geometries, inventory) {
@@ -278,6 +306,7 @@ read_reporting_support <- function(
       !.valid_native_years(domain$year) ||
       any(domain$year != year) ||
       nrow(domain) == 0L ||
+      !is.character(domain$domain_source) ||
       anyNA(domain$domain_source) ||
       any(!nzchar(trimws(domain$domain_source))) ||
       any(sf::st_is_empty(domain))
@@ -570,13 +599,20 @@ read_reporting_support <- function(
   if (
     !.valid_native_years(canonical$start_year[rows]) ||
       !.valid_native_years(canonical$end_year[rows]) ||
-      any(
-        canonical$start_year[rows] > year | canonical$end_year[rows] <= year
-      ) ||
-      anyDuplicated(canonical$polity_code[rows]) ||
-      !setequal(canonical$polity_code[rows], inventory$reporting_polity_code) ||
       !.valid_native_years(bundle$domain$year) ||
       any(bundle$domain$year != year)
+  ) {
+    cli::cli_abort("Bundle geometry identities or annual scope disagree.")
+  }
+  active <- rows &
+    canonical$start_year <= year &
+    canonical$end_year > year
+  if (
+    anyDuplicated(canonical$polity_code[active]) ||
+      !setequal(
+        canonical$polity_code[active],
+        inventory$reporting_polity_code
+      )
   ) {
     cli::cli_abort("Bundle geometry identities or annual scope disagree.")
   }
@@ -730,6 +766,13 @@ read_reporting_support <- function(
     cols$area_adjustment_method <- character(0L)
     return(whep_carry_access(tibble::new_tibble(cols, nrow = 0L), x))
   }
+  cid <- x$cell_id
+  if (is.null(cid) || anyNA(cid)) {
+    cli::cli_abort(
+      "Reporting support rows must carry non-missing cell identifiers.",
+      class = "whep_reporting_capacity"
+    )
+  }
   area <- x$land_area_ha
   dom <- x$domain_land_area_ha
   if (
@@ -743,7 +786,6 @@ read_reporting_support <- function(
       class = "whep_reporting_capacity"
     )
   }
-  cid <- x$cell_id
   dt <- data.table::data.table(cell_id = cid, area = area, dom = dom)
   tot_dt <- dt[, lapply(.SD, sum), by = "cell_id", .SDcols = "area"]
   min_dt <- dt[, lapply(.SD, min), by = "cell_id", .SDcols = "dom"]
@@ -835,15 +877,18 @@ read_reporting_support <- function(
     domain_water_excess_ha = domain$water_excess_ha,
     layers_supplied = domain$layers_supplied
   )
+  cols <- names(expected)
   purrr::walk(c("support", "footprints"), function(member) {
     x <- bundle[[member]]
-    .check_columns(x, c("cell_id", names(expected)), member)
+    .check_columns(x, c("cell_id", cols), member)
     .rs_check_row_components(x)
     index <- match(x$cell_id, domain$cell_id)
+    x_vals <- lapply(cols, function(nm) x[[nm]])
+    exp_vals <- lapply(cols, function(nm) expected[[nm]][index])
     if (
       anyNA(index) ||
         anyNA(x$cell_id) ||
-        !identical(as.list(x[names(expected)]), as.list(expected[index, ]))
+        !identical(x_vals, exp_vals)
     ) {
       cli::cli_abort(
         "Reporting cells disagree with independent domain components."

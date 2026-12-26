@@ -62,14 +62,14 @@ such.
 
 ## Usage
 
-```r
+```{r, eval = FALSE}
 series <- build_constant_territory_series(
   data     = reported,          # tibble: year, polity_code, value
   ref_year = 2020,              # target boundaries = polities active in 2020
   covariate = cropland_density, # function(centroids_sf, year) -> density; NULL = area
   resolution = 25000            # grid cell size in metres
 )
-# series: target_polity_code, year, value, covered, imputed, imputed_share, n_sources
+# series: target_polity_code, year, value, covered, imputed, imputed_share, n_sources, unallocated
 ```
 
 Boundaries come from `get_polity_geometries()` by default; pass `polities` to

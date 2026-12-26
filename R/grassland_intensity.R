@@ -188,8 +188,16 @@ build_grassland_intensity_classes <- function(
     dplyr::filter(lineage$map, .data$year %in% base_years),
     cells
   )
-  .gic_classify(cells, ratios, inputs$pasture, years) |>
+  out <- .gic_classify(cells, ratios, inputs$pasture, years) |>
     dplyr::mutate(method_cell_polity = inputs$method_cell_polity)
+  whep_carry_access(
+    out,
+    inputs$layers,
+    inputs$grazers,
+    inputs$cell_polity,
+    inputs$pasture,
+    data
+  )
 }
 # nolint end
 
@@ -596,16 +604,16 @@ build_grassland_intensity_classes <- function(
       .by = c("polity_code", "year")
     )
 
-  grazer_lu |>
+  out <- grazer_lu |>
     dplyr::full_join(grassland_ha, by = c("polity_code", "year")) |>
     dplyr::mutate(
       # Zero grazer LU is undefined, not a density of 0 (spec, issue
       # #1285): a ratio of 0 would demote every intensive cell of the
       # polity, and a zero is far likelier a reporting gap than a herd.
       grazing_density = dplyr::if_else(
-        !is.na(.data$grassland_ha) &
+        is.finite(.data$grassland_ha) &
           .data$grassland_ha > 0 &
-          !is.na(.data$grazing_lu) &
+          is.finite(.data$grazing_lu) &
           .data$grazing_lu > 0,
         .data$grazing_lu / .data$grassland_ha,
         NA_real_
@@ -619,6 +627,11 @@ build_grassland_intensity_classes <- function(
       "grassland_ha",
       "grazing_density"
     )
+  out <- tibble::new_tibble(
+    .subset(out, seq_along(out)),
+    nrow = nrow(out)
+  )
+  whep_carry_access(out, stock_lu, grassland_ha)
 }
 
 # The grazer item codes: the package's own animals_codes "Grazers"
@@ -737,12 +750,12 @@ build_grassland_intensity_classes <- function(
 }
 
 .nbrp_nearest_one_class <- function(lon, lat, xyz, country, region, rate) {
-  n <- length(rate)
   is_own <- is.finite(rate)
+  coord_ok <- is.finite(lon) & is.finite(lat)
   out_rate <- data.table::fifelse(is_own, rate, NA_real_)
   out_method <- data.table::fifelse(is_own, "archive", "none")
-  don_idx <- which(is_own)
-  rec_idx <- which(!is_own)
+  don_idx <- which(is_own & coord_ok)
+  rec_idx <- which(!is_own & coord_ok)
   if (length(rec_idx) == 0L || length(don_idx) == 0L) {
     return(list(rate = out_rate, method = out_method))
   }
@@ -758,7 +771,7 @@ build_grassland_intensity_classes <- function(
     out_rate,
     out_method
   )
-  left_idx <- which(res$method == "none")
+  left_idx <- rec_idx[res$method[rec_idx] == "none"]
   if (length(left_idx) == 0L) {
     return(res)
   }
@@ -798,9 +811,14 @@ build_grassland_intensity_classes <- function(
   rec_by_g <- split(rec_idx[rec_ok], rg[rec_ok])
   don_by_g <- split(don_idx[don_ok], dg[don_ok])
   shared <- intersect(names(rec_by_g), names(don_by_g))
-  for (g in shared) {
-    ri <- rec_by_g[[g]]
-    di <- don_by_g[[g]]
+  rec_pos <- match(shared, names(rec_by_g))
+  don_pos <- match(shared, names(don_by_g))
+  for (k in seq_along(shared)) {
+    ri <- rec_by_g[[rec_pos[[k]]]]
+    di <- don_by_g[[don_pos[[k]]]]
+    if (length(ri) == 0L || length(di) == 0L) {
+      next
+    }
     pos <- .nbrp_nearest_donor_pos(
       lon[ri],
       lat[ri],
@@ -830,6 +848,9 @@ build_grassland_intensity_classes <- function(
 ) {
   n_rec <- length(rlon)
   n_don <- length(dlon)
+  if (n_rec == 0L) {
+    return(integer(0L))
+  }
   if (n_don == 1L) {
     return(rep(1L, n_rec))
   }
@@ -939,8 +960,9 @@ build_grassland_intensity_classes <- function(
 .gic_check_years <- function(years) {
   ok <- is.numeric(years) &&
     length(years) > 0L &&
-    !anyNA(years) &&
-    all(years == round(years))
+    all(is.finite(years)) &&
+    all(years == round(years)) &&
+    all(abs(years) <= .Machine$integer.max)
   if (!ok) {
     cli::cli_abort(
       "{.arg years} must be a non-empty vector of whole years.",
@@ -954,12 +976,11 @@ build_grassland_intensity_classes <- function(
 .gic_inputs <- function(data, base_years, cell_support) {
   layers <- data$grassland_layers %||% .gic_read_archive()
   pasture <- data$gridded_pasture %||% .gic_read_gridded_pasture()
+  past_yr <- pasture$year
+  past_yrs <- past_yr[is.finite(past_yr) & past_yr >= min(base_years)]
   stock_lu <- data$stock_lu %||%
     get_primary_production(
-      years = seq.int(
-        min(base_years),
-        max(c(base_years, pasture$year[pasture$year >= min(base_years)]))
-      )
+      years = seq.int(min(base_years), max(c(base_years, past_yrs)))
     )
   grazers <- .gic_grazer_lu(stock_lu, base_years)
   cell_polity <- data$cell_polity %||%
@@ -1003,13 +1024,16 @@ build_grassland_intensity_classes <- function(
 # IMAGE region, from the archive directory read_critical_n() resolves.
 .gic_read_archive <- function() {
   root <- .critn_root_path(.resolve_critical_n_dir(NULL))
-  .critical_n_grassland_layers(root) |>
+  gl <- .critical_n_grassland_layers(root)
+  ir <- .critn_image_region(root)
+  gl |>
     dplyr::left_join(
-      .critn_image_region(root),
+      ir,
       by = "cell_id",
       relationship = "one-to-one"
     ) |>
-    dplyr::mutate(image_region = as.integer(.data$image_region))
+    dplyr::mutate(image_region = as.integer(.data$image_region)) |>
+    whep_carry_access(gl, ir)
 }
 
 # The gridded pasture + rangeland surface ag_land_support reads: the
@@ -1056,7 +1080,7 @@ build_grassland_intensity_classes <- function(
       class = "whep_grassland_input"
     )
   }
-  tibble::as_tibble(layers)
+  whep_carry_access(tibble::as_tibble(layers), layers)
 }
 
 .gic_ensure_polity <- function(data, name, year_col = "year") {
@@ -1113,7 +1137,7 @@ build_grassland_intensity_classes <- function(
     )
   )
   .gic_check_year_coverage(grazers$year, base_years, "grazer livestock units")
-  grazers
+  whep_carry_access(grazers, stock_lu)
 }
 
 .gic_key_cell_polity <- function(cell_polity) {
@@ -1141,7 +1165,8 @@ build_grassland_intensity_classes <- function(
       cell_id = .data$cell_id,
       polity_code = as.character(.data$polity_code),
       polity_frac = .data$polity_frac
-    )
+    ) |>
+    whep_carry_access(cell_polity)
 }
 
 # WHEP grassland per cell and year from the earliest base year on: pasture +
@@ -1188,7 +1213,7 @@ build_grassland_intensity_classes <- function(
       class = "whep_grassland_input"
     )
   }
-  keyed
+  whep_carry_access(keyed, pasture)
 }
 
 # The years densities are formed in: every year both the livestock units and
@@ -1228,7 +1253,15 @@ build_grassland_intensity_classes <- function(
       lat = .data$lat,
       image_region = as.integer(.data$image_region),
       a_crop_ha = .data$a_crop_ha,
-      grass_ha_image = .data$a_gr_int_ha + .data$a_gr_ext_ha,
+      grass_ha_image = dplyr::if_else(
+        is.na(.data$a_gr_int_ha) & is.finite(.data$a_gr_ext_ha),
+        as.double(.data$a_gr_ext_ha),
+        dplyr::if_else(
+          is.na(.data$a_gr_ext_ha) & is.finite(.data$a_gr_int_ha),
+          as.double(.data$a_gr_int_ha),
+          as.double(.data$a_gr_int_ha) + as.double(.data$a_gr_ext_ha)
+        )
+      ),
       image_class_2010 = .data$image_class_2010,
       manure_n_kg_ha = dplyr::case_when(
         .data$image_class_2010 == "intensive" ~
@@ -1422,6 +1455,13 @@ build_grassland_intensity_classes <- function(
 # The open (present_polity, year) pairs reached by exactly one source polity's
 # successor walk, with that source as `fallback_code`.
 .gic_successor_hits <- function(open, sources, present_iso3) {
+  if (nrow(open) == 0L || nrow(sources) == 0L) {
+    return(tibble::tibble(
+      present_polity = character(),
+      year = integer(),
+      fallback_code = character()
+    ))
+  }
   stops <- .successor_stop_map(
     unique(sources$polity_code),
     unique(stats::na.omit(unname(present_iso3)))
@@ -1432,6 +1472,7 @@ build_grassland_intensity_classes <- function(
       iso3 = purrr::map(.data$polity_code, \(p) unname(iso3_of[stops[[p]]]))
     ) |>
     tidyr::unnest_longer("iso3") |>
+    dplyr::mutate(iso3 = as.character(.data$iso3)) |>
     dplyr::filter(!is.na(.data$iso3)) |>
     dplyr::distinct(.data$polity_code, .data$year, .data$iso3)
   open |>
@@ -1737,10 +1778,16 @@ build_grassland_intensity_classes <- function(
 # class (no density can be defined for them); WHEP grassland in a cell with
 # no IMAGE grassland is extensive.
 .gic_classify <- function(cells, ratios, pasture, years) {
-  image <- dplyr::filter(cells, .data$grass_ha_image > 0)
+  image <- dplyr::filter(
+    cells,
+    !is.na(.data$grass_ha_image) & .data$grass_ha_image > 0
+  )
   ranked <- dplyr::filter(image, !is.na(.data$polity_2010))
   stateless <- dplyr::filter(image, is.na(.data$polity_2010))
-  no_image <- dplyr::filter(cells, .data$grass_ha_image == 0)
+  no_image <- dplyr::filter(
+    cells,
+    is.na(.data$grass_ha_image) | .data$grass_ha_image == 0
+  )
   .gic_inform_stateless(stateless)
 
   dplyr::bind_rows(

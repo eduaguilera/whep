@@ -1862,3 +1862,314 @@ test_that("crop NPP functions propagate restricted-input provenance", {
   testthat::expect_identical(whep::whep_data_access(pub_out), "unknown")
   testthat::expect_no_error(whep::whep_assert_publishable(pub_out))
 })
+
+# Mechanical bug regression tests (PR #2155 catalog) ---------------------------
+
+test_that("crop NPP functions accept data.table inputs without crash, leak, or mutation", {
+  base_tbl <- tibble::tribble(
+    ~item_prod_code, ~production_t, ~area_ha, ~year, ~region_hanpp, ~lon, ~lat,  ~temp_c, ~water_input_mm, ~aet_mm, ~npp_potential_dm_t_ha, ~crop_group, ~rs_default, ~product_n_kgdm,
+    "15",            100,           40,       2000L, "West Europe", 0.25, 40.25, 15,      700,             500,     6.0,                    "Stale",     99,          99,
+    "NOPE",          20,            10,       2000L, "West Europe", 0.25, 40.25, 15,      700,             500,     6.0,                    "Stale",     99,          99
+  )
+  base_dt <- data.table::as.data.table(base_tbl)
+  base_dt_snap <- data.table::copy(base_dt)
+
+  testthat::local_mocked_bindings(
+    read_lpjml_grass_productivity = function(...) {
+      tibble::tibble(lon = 0.25, lat = 40.25, year = 2000L, grass_npp = 500)
+    }
+  )
+
+  for (m in c("miami", "nceas", "rosenzweig", "lpjml")) {
+    p_tbl <- whep::calculate_potential_npp(base_tbl, method = m)
+    p_dt <- whep::calculate_potential_npp(base_dt, method = m)
+    testthat::expect_identical(p_dt, p_tbl)
+    testthat::expect_s3_class(p_dt, "tbl_df")
+    testthat::expect_false(data.table::is.data.table(p_dt))
+    testthat::expect_null(attr(p_dt, ".internal.selfref"))
+  }
+
+  res_tbl <- whep::calculate_crop_residues(base_tbl)
+  res_dt <- whep::calculate_crop_residues(base_dt)
+  testthat::expect_identical(res_dt, res_tbl)
+  testthat::expect_false(data.table::is.data.table(res_dt))
+  testthat::expect_null(attr(res_dt, ".internal.selfref"))
+
+  rt_in_dt <- data.table::as.data.table(res_tbl)
+  rt_in_dt[, rs_default := 99]
+  rt_tbl <- whep::calculate_crop_roots(res_tbl)
+  rt_dt <- whep::calculate_crop_roots(rt_in_dt)
+  testthat::expect_identical(rt_dt, rt_tbl)
+  testthat::expect_false(data.table::is.data.table(rt_dt))
+  testthat::expect_null(attr(rt_dt, ".internal.selfref"))
+
+  npp_tbl <- whep::calculate_crop_npp(base_tbl)
+  npp_dt <- whep::calculate_crop_npp(base_dt)
+  testthat::expect_identical(npp_dt, npp_tbl)
+  testthat::expect_false(data.table::is.data.table(npp_dt))
+  testthat::expect_null(attr(npp_dt, ".internal.selfref"))
+
+  cn_in_dt <- data.table::as.data.table(npp_tbl)
+  cn_in_dt[, product_n_kgdm := 99]
+  cn_tbl <- whep::calculate_npp_carbon_nitrogen(npp_tbl)
+  cn_dt <- whep::calculate_npp_carbon_nitrogen(cn_in_dt)
+  testthat::expect_identical(cn_dt, cn_tbl)
+  testthat::expect_false(data.table::is.data.table(cn_dt))
+  testthat::expect_null(attr(cn_dt, ".internal.selfref"))
+
+  comp_in_dt <- data.table::as.data.table(npp_tbl)
+  comp_tbl <- suppressWarnings(whep::calculate_crop_npp_components(
+    npp_tbl,
+    .by = c("region_hanpp", "year")
+  ))
+  comp_dt <- suppressWarnings(whep::calculate_crop_npp_components(
+    comp_in_dt,
+    .by = c("region_hanpp", "year")
+  ))
+  testthat::expect_identical(comp_dt, comp_tbl)
+  testthat::expect_false(data.table::is.data.table(comp_dt))
+  testthat::expect_null(attr(comp_dt, ".internal.selfref"))
+
+  # Restricted data.table preserves restricted provenance as whep_restricted_tbl.
+  r_tag <- tibble::tibble(data_access = "restricted")
+  r_dt <- whep::whep_carry_access(data.table::copy(base_dt), r_tag)
+  r_out <- whep::calculate_crop_npp(r_dt)
+  testthat::expect_identical(whep::whep_data_access(r_out), "restricted")
+  testthat::expect_false(data.table::is.data.table(r_out))
+  testthat::expect_null(attr(r_out, ".internal.selfref"))
+
+  # Caller data.table is never mutated.
+  testthat::expect_identical(base_dt, base_dt_snap)
+})
+
+test_that("crop NPP weight validators abort cleanly on NA, NaN, vector, and non-numeric inputs", {
+  x_res <- tibble::tibble(
+    item_prod_code = "15",
+    production_t = 100,
+    area_ha = 40
+  )
+  x_rt <- tibble::tibble(
+    item_prod_code = "15",
+    product_dm_t = 87.9,
+    residue_dm_t = 135.75,
+    area_ha = 40
+  )
+
+  bad_vals <- list(NA_real_, NA, NaN, c(0.2, 0.8), numeric(0), "0.5", TRUE)
+  for (bw in bad_vals) {
+    testthat::expect_error(
+      whep::calculate_crop_residues(x_res, weights = list(w_ipcc = bw)),
+      regexp = "w_ipcc",
+      class = "rlang_error"
+    )
+    testthat::expect_error(
+      whep::calculate_crop_roots(x_rt, weights = list(w_ref = bw)),
+      regexp = "w_ref",
+      class = "rlang_error"
+    )
+    testthat::expect_error(
+      whep::calculate_crop_npp(x_res, weights = list(w_ipcc = bw, w_ref = 0.5)),
+      regexp = "w_ipcc",
+      class = "rlang_error"
+    )
+    testthat::expect_error(
+      whep::calculate_crop_npp(x_res, weights = list(w_ipcc = 0.5, w_ref = bw)),
+      regexp = "w_ref",
+      class = "rlang_error"
+    )
+  }
+
+  testthat::expect_error(
+    whep::calculate_crop_residues(x_res, weights = 0.5),
+    regexp = "weights",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_crop_roots(x_rt, weights = 0.5),
+    regexp = "weights",
+    class = "rlang_error"
+  )
+})
+
+test_that("calculate_potential_npp(method = 'lpjml') propagates restricted grass provenance", {
+  x_pub <- tibble::tibble(lon = 0.25, lat = 40.25, year = 2000L)
+  r_tag <- tibble::tibble(data_access = "restricted")
+
+  # Marked restricted grass reader output.
+  out_marked <- testthat::with_mocked_bindings(
+    whep::calculate_potential_npp(x_pub, method = "lpjml"),
+    read_lpjml_grass_productivity = function(...) {
+      whep::whep_carry_access(
+        tibble::tibble(lon = 0.25, lat = 40.25, year = 2000L, grass_npp = 500),
+        r_tag
+      )
+    }
+  )
+  testthat::expect_identical(whep::whep_data_access(out_marked), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_marked),
+    class = "whep_restricted_publish"
+  )
+
+  # Plain tibble with data_access = "restricted" column before select().
+  out_col <- testthat::with_mocked_bindings(
+    whep::calculate_potential_npp(x_pub, method = "lpjml"),
+    read_lpjml_grass_productivity = function(...) {
+      tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        year = 2000L,
+        grass_npp = 500,
+        data_access = "restricted"
+      )
+    }
+  )
+  testthat::expect_identical(whep::whep_data_access(out_col), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_col),
+    class = "whep_restricted_publish"
+  )
+})
+
+test_that("negative and NA area_ha do not corrupt ensemble estimates or leak NA yields", {
+  x_res <- tibble::tibble(
+    item_prod_code = "15",
+    production_t = 100,
+    area_ha = c(0, -5, NA_real_)
+  )
+  ens_res <- whep::calculate_crop_residues(x_res, method = "ensemble")
+  ipcc_res <- whep::calculate_crop_residues(x_res, method = "ipcc")
+  ratio_res <- whep::calculate_crop_residues(x_res, method = "ratio")
+
+  # yield_dm_t_ha is 0 (never NA) for zero, negative, and NA area_ha.
+  testthat::expect_identical(ens_res$yield_dm_t_ha, c(0, 0, 0))
+  # Negative area_ha does not drag down ensemble below 0.5 * (ipcc + ratio).
+  testthat::expect_equal(
+    ens_res$residue_dm_t[[2L]],
+    ens_res$residue_dm_t[[1L]],
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    ens_res$residue_dm_t[[2L]],
+    0.5 * ipcc_res$residue_dm_t[[2L]] + 0.5 * ratio_res$residue_dm_t[[2L]],
+    tolerance = 1e-12
+  )
+  # NA area_ha falls back to ratio under ensemble and preserves NA in area_ha.
+  testthat::expect_equal(
+    ens_res$residue_dm_t[[3L]],
+    ratio_res$residue_dm_t[[3L]],
+    tolerance = 1e-12
+  )
+  testthat::expect_true(is.na(ens_res$area_ha[[3L]]))
+
+  # Same ensemble non-corruption invariant for calculate_crop_roots().
+  x_rt <- tibble::tibble(
+    item_prod_code = "15",
+    product_dm_t = 87.9,
+    residue_dm_t = 135.75,
+    area_ha = c(0, -5, NA_real_)
+  )
+  ens_rt <- whep::calculate_crop_roots(x_rt, method = "ensemble")
+  rs_rt <- whep::calculate_crop_roots(x_rt, method = "root_shoot")
+  ref_rt <- whep::calculate_crop_roots(x_rt, method = "reference")
+
+  testthat::expect_equal(
+    ens_rt$root_dm_t[[2L]],
+    ens_rt$root_dm_t[[1L]],
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    ens_rt$root_dm_t[[2L]],
+    0.5 * rs_rt$root_dm_t[[2L]] + 0.5 * ref_rt$root_dm_t[[2L]],
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    ens_rt$root_dm_t[[3L]],
+    rs_rt$root_dm_t[[3L]],
+    tolerance = 1e-12
+  )
+})
+
+test_that("calculate_npp_carbon_nitrogen re-entry preserves absent_zero stamp", {
+  base_no_weed <- tibble::tibble(
+    item_prod_code = c("15", "56"),
+    production_t = c(100, 200),
+    area_ha = c(40, 60)
+  ) |>
+    whep::calculate_crop_npp()
+
+  once <- whep::calculate_npp_carbon_nitrogen(base_no_weed)
+  twice <- whep::calculate_npp_carbon_nitrogen(once)
+  testthat::expect_identical(twice, once)
+  testthat::expect_identical(
+    twice$method_weed_npp,
+    c("absent_zero", "absent_zero")
+  )
+
+  # Mixed supplied + absent_zero stays idempotent on re-entry.
+  mix_once <- base_no_weed |>
+    dplyr::mutate(weed_ag_dm_t = c(5, NA_real_)) |>
+    whep::calculate_npp_carbon_nitrogen()
+  mix_twice <- whep::calculate_npp_carbon_nitrogen(mix_once)
+  testthat::expect_identical(mix_twice, mix_once)
+  testthat::expect_identical(
+    mix_twice$method_weed_npp,
+    c("supplied", "absent_zero")
+  )
+
+  # Replacing absent_zero with a real positive weed mass updates to "supplied".
+  supplied_later <- once |>
+    dplyr::mutate(weed_ag_dm_t = c(4, 0)) |>
+    whep::calculate_npp_carbon_nitrogen()
+  testthat::expect_identical(
+    supplied_later$method_weed_npp,
+    c("supplied", "absent_zero")
+  )
+})
+
+test_that("calculate_crop_npp and calculate_potential_npp validate names, columns, and domain", {
+  # calculate_crop_npp reports its own name, not calculate_crop_residues.
+  testthat::expect_error(
+    whep::calculate_crop_npp(tibble::tibble(item_prod_code = "15")),
+    regexp = "calculate_crop_npp: missing required",
+    class = "rlang_error"
+  )
+
+  # Climate methods validate required columns via .crop_npp_validate.
+  testthat::expect_error(
+    whep::calculate_potential_npp(
+      tibble::tibble(temp_c = 15),
+      method = "miami"
+    ),
+    regexp = "calculate_potential_npp: missing required.*water_input_mm",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_potential_npp(
+      tibble::tibble(temp_c = 15),
+      method = "nceas"
+    ),
+    regexp = "calculate_potential_npp: missing required.*water_input_mm",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_potential_npp(
+      tibble::tibble(temp_c = 15),
+      method = "rosenzweig"
+    ),
+    regexp = "calculate_potential_npp: missing required.*aet_mm",
+    class = "rlang_error"
+  )
+
+  # Negative aet_mm aborts cleanly without emitting base NaNs warning.
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::calculate_potential_npp(
+        tibble::tibble(aet_mm = -10),
+        method = "rosenzweig"
+      ),
+      regexp = "aet_mm.*non-negative",
+      class = "rlang_error"
+    )
+  )
+})

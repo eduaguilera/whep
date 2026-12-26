@@ -8,44 +8,90 @@
 #   Monfreda, C. et al. (2008) doi:10.1029/2007GB002947
 
 download_monfreda <- function(dest_dir) {
-  gcs_url <- "https://storage.googleapis.com/earthstat/HarvestedAreaYield175Crops_Geotiff.zip"
-  target_dir <- file.path(
-    dest_dir,
-    "HarvestedAreaYield175Crops_Geotiff",
-    "GeoTiff"
-  )
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
+  }
+  dir.create(dest_dir, recursive = TRUE, showWarnings = FALSE)
 
-  if (dir.exists(target_dir) && length(.monfreda_missing(target_dir)) == 0L) {
+  gcs_url <- "https://storage.googleapis.com/earthstat/HarvestedAreaYield175Crops_Geotiff.zip"
+  root_dir <- file.path(dest_dir, "HarvestedAreaYield175Crops_Geotiff")
+  target_dir <- file.path(root_dir, "GeoTiff")
+
+  if (
+    dir.exists(target_dir) &&
+      length(list.dirs(target_dir, recursive = FALSE)) > 0L &&
+      length(.monfreda_missing(target_dir)) == 0L
+  ) {
     n_crops <- length(list.dirs(target_dir, recursive = FALSE))
     cli::cli_alert_info("Monfreda: already extracted ({n_crops} crops)")
-    return(invisible())
+    return(invisible(target_dir))
+  }
+
+  old_timeout <- getOption("timeout")
+  on.exit(options(timeout = old_timeout), add = TRUE)
+  if (
+    !is.numeric(old_timeout) ||
+      length(old_timeout) != 1L ||
+      is.na(old_timeout) ||
+      (old_timeout > 0 && old_timeout < 3600)
+  ) {
+    options(timeout = 3600)
   }
 
   zip_path <- file.path(dest_dir, "HarvestedAreaYield175Crops_Geotiff.zip")
-  if (!file.exists(zip_path)) {
+  if (!file.exists(zip_path) || file.size(zip_path) <= 0) {
     cli::cli_alert("Downloading Monfreda yields (~902 MB)...")
-    download.file(gcs_url, zip_path, mode = "wb")
+    tmp_zip <- paste0(zip_path, ".tmp")
+    on.exit(unlink(tmp_zip), add = TRUE)
+    status <- utils::download.file(gcs_url, tmp_zip, mode = "wb")
+    if (
+      !identical(as.integer(status), 0L) ||
+        !file.exists(tmp_zip) ||
+        file.size(tmp_zip) <= 0
+    ) {
+      cli::cli_abort("Monfreda download failed (status {.val {status}}).")
+    }
+    if (!isTRUE(file.rename(tmp_zip, zip_path))) {
+      cli::cli_abort("Could not move Monfreda archive into {.path {zip_path}}.")
+    }
   }
 
+  staging <- tempfile("monfreda_", tmpdir = dest_dir)
+  dir.create(staging, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(staging, recursive = TRUE), add = TRUE)
   cli::cli_alert("Extracting...")
-  utils::unzip(zip_path, exdir = dest_dir)
-  file.remove(zip_path)
+  utils::unzip(zip_path, exdir = staging)
+  unlink(file.path(staging, "__MACOSX"), recursive = TRUE)
 
-  # Remove macOS metadata folder
-  macosx_dir <- file.path(dest_dir, "__MACOSX")
-  if (dir.exists(macosx_dir)) {
-    unlink(macosx_dir, recursive = TRUE)
+  staged_root <- file.path(staging, "HarvestedAreaYield175Crops_Geotiff")
+  staged_target <- file.path(staged_root, "GeoTiff")
+  n_tifs <- if (dir.exists(staged_target)) {
+    length(list.files(staged_target, pattern = "\\.tif$", recursive = TRUE))
+  } else {
+    0L
   }
+  if (n_tifs == 0L) {
+    cli::cli_abort(
+      "Monfreda archive extracted no {.file .tif} files under {.path GeoTiff}."
+    )
+  }
+  if (dir.exists(root_dir)) {
+    unlink(root_dir, recursive = TRUE)
+  }
+  if (!isTRUE(file.rename(staged_root, root_dir))) {
+    cli::cli_abort("Could not move Monfreda data into {.path {root_dir}}.")
+  }
+  unlink(zip_path)
 
   n_crops <- length(list.dirs(target_dir, recursive = FALSE))
-  n_tifs <- length(list.files(
-    target_dir,
-    pattern = "\\.tif$",
-    recursive = TRUE
-  ))
   .monfreda_check_complete(target_dir)
   cli::cli_alert_success("Monfreda: {n_crops} crops, {n_tifs} GeoTIFFs")
-  invisible()
+  invisible(target_dir)
 }
 
 # The crop layers a complete extraction should contain.

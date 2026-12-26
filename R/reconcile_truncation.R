@@ -83,6 +83,14 @@ diagnose_balance_truncation <- function(
   if (nrow(tbl) > 0L) {
     .rb_validate_cbs_cols(tbl, schema$cols)
   }
+  if (rlang::has_name(tbl, "residuals")) {
+    rv_chk <- tbl[["residuals"]]
+    if (!is.numeric(rv_chk) || any(is.infinite(rv_chk) | is.nan(rv_chk))) {
+      cli::cli_abort(
+        "Column {.field residuals} must be finite numeric (or NA)."
+      )
+    }
+  }
 
   closed_opt <- list(
     discrepancy_rel_sd = d_opt$discrepancy_rel_sd,
@@ -201,28 +209,39 @@ diagnose_balance_truncation <- function(
       length(amc) != 1L ||
       !is.finite(amc) ||
       amc < 2 ||
-      amc != floor(amc)
+      amc != floor(amc) ||
+      amc > .Machine$integer.max
   ) {
     cli::cli_abort(
-      "{.arg options$auto_mc_draws} must be a single integer >= 2."
+      "{.arg options$auto_mc_draws} must be a single integer >= 2 within integer range."
     )
   }
   opt$auto_mc_draws <- as.integer(amc)
 
   if (!is.null(opt$seed)) {
     if (
-      !is.numeric(opt$seed) || length(opt$seed) != 1L || !is.finite(opt$seed)
+      !is.numeric(opt$seed) ||
+        length(opt$seed) != 1L ||
+        !is.finite(opt$seed) ||
+        opt$seed != trunc(opt$seed) ||
+        abs(opt$seed) > .Machine$integer.max
     ) {
-      cli::cli_abort("{.arg options$seed} must be a single finite number.")
+      cli::cli_abort(
+        "{.arg options$seed} must be a single whole finite number within integer range."
+      )
     }
   }
   if (!is.null(opt$mc_seed)) {
     if (
       !is.numeric(opt$mc_seed) ||
         length(opt$mc_seed) != 1L ||
-        !is.finite(opt$mc_seed)
+        !is.finite(opt$mc_seed) ||
+        opt$mc_seed != trunc(opt$mc_seed) ||
+        abs(opt$mc_seed) > .Machine$integer.max
     ) {
-      cli::cli_abort("{.arg options$mc_seed} must be a single finite number.")
+      cli::cli_abort(
+        "{.arg options$mc_seed} must be a single whole finite number within integer range."
+      )
     }
   }
   if (
