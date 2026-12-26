@@ -555,7 +555,18 @@ testthat::test_that("run_spatialize resolves l_files_dir and writes atomic", {
   withr::local_envvar(WHEP_LPJML_INPUT_DIR = "")
   withr::local_dir(tmp)
   env <- new.env(parent = globalenv())
-  source(p, local = env)
+  exprs <- parse(file = p, keep.source = FALSE)
+  for (e in exprs) {
+    if (
+      is.call(e) &&
+        identical(e[[1L]], as.name("<-")) &&
+        is.symbol(e[[2L]]) &&
+        as.character(e[[2L]]) %in%
+          c(".rs_resolve_l_files_dir", ".rs_write_csv_atomic")
+    ) {
+      eval(e, envir = env)
+    }
+  }
   testthat::expect_true(exists(".rs_resolve_l_files_dir", envir = env))
   testthat::expect_identical(
     env$.rs_resolve_l_files_dir(args = tmp, env_dir = ""),
