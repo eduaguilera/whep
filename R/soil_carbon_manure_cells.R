@@ -110,6 +110,13 @@
   w_cols$year <- rep(yr_int, nrow(weights))
   w_dt <- data.table::setDT(w_cols)
   w_dt <- .sci_fast_polity_only(w_dt)
+  if (!is.character(w_dt$item_prod_code)) {
+    data.table::set(
+      w_dt,
+      j = "item_prod_code",
+      value = as.character(w_dt$item_prod_code)
+    )
+  }
   faostat <- .sci_manure_faostat_area(harvested_area, yr = yr_int)
   if (!is.null(faostat)) {
     join_keys <- c("polity_code", "item_prod_code", "year")
@@ -117,6 +124,7 @@
       w_dt <- w_dt[0L]
     } else {
       f_dt <- data.table::setDT(as.list(faostat))
+      .sci_check_unique_keys(f_dt, join_keys, "harvested_area")
       w_dt <- w_dt[
         f_dt,
         on = join_keys,
@@ -247,11 +255,24 @@
     data.table::setDT(ca_cols),
     allow_static = TRUE
   )
+  if (!is.character(ca_dt$item_prod_code)) {
+    data.table::set(
+      ca_dt,
+      j = "item_prod_code",
+      value = as.character(ca_dt$item_prod_code)
+    )
+  }
+  keys <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  idx_cols <- c("polity_code", "year", "lon", "lat", "item_prod_code")
+  .sci_check_unique_keys(ca_dt, idx_cols, "cell_area")
+  ca_area <- as.numeric(ca_dt[["crop_area_ha"]])
+  ca_pos <- is.finite(ca_area) & ca_area > 0
+  if (!all(ca_pos)) {
+    ca_dt <- ca_dt[ca_pos]
+  }
   data.table::set(ca_dt, j = ".sci_hit", value = rep(1L, nrow(ca_dt)))
 
   rows <- .sci_cell_manure_rows(applied)
-  keys <- c("lon", "lat", "polity_code", "item_prod_code", "year")
-  idx_cols <- c("polity_code", "year", "lon", "lat", "item_prod_code")
   k_dt <- data.table::setDT(as.list(rows$kept))
   data.table::setindexv(ca_dt, idx_cols)
 
@@ -271,6 +292,16 @@
     c("polity_code", "year"),
     on_cols = c("polity_code", "year")
   )
+  reallocated_dt <- if (
+    nrow(in_cell$unplaced) > 0L && nrow(in_polity$unplaced) > 0L
+  ) {
+    in_cell$unplaced[
+      !in_polity$unplaced[, c("polity_code", "year"), with = FALSE],
+      on = c("polity_code", "year")
+    ]
+  } else {
+    in_cell$unplaced
+  }
   out_cols <- c(keys, "c_mass_mg", "n_mass_mg", "crop_area_ha")
   all_dt <- data.table::rbindlist(
     list(
@@ -293,7 +324,7 @@
     rows = whep_carry_access(.ma_dt_to_tibble(all_dt), applied_in, ca_in),
     over_cap = whep_carry_access(rows$over_cap, applied_in, ca_in),
     reallocated = whep_carry_access(
-      .ma_dt_to_tibble(in_cell$unplaced),
+      .ma_dt_to_tibble(reallocated_dt),
       applied_in,
       ca_in
     ),
@@ -303,6 +334,16 @@
       ca_in
     )
   )
+}
+
+.sci_check_unique_keys <- function(dt, keys, arg_name) {
+  if (nrow(dt) > 1L && anyDuplicated(dt, by = keys) > 0L) {
+    cli::cli_abort(
+      "Duplicate {.field {keys}} keys found in {.arg {arg_name}}.",
+      class = "whep_sci_duplicate_keys"
+    )
+  }
+  invisible(dt)
 }
 
 .sci_cell_manure_rows <- function(applied) {
@@ -447,6 +488,11 @@
     attr(ca_cols, ".internal.selfref") <- NULL
     ca_cols[[".sci_hit"]] <- rep(1L, nrow(cell_area))
     ca_dt <- data.table::setDT(ca_cols)
+  }
+  ca_area <- as.numeric(ca_dt[["crop_area_ha"]])
+  ca_pos <- is.finite(ca_area) & ca_area > 0
+  if (!all(ca_pos)) {
+    ca_dt <- ca_dt[ca_pos]
   }
   if (nrow(r_dt) == 0L) {
     empty_r <- ca_dt[0L]

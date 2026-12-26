@@ -760,3 +760,96 @@ testthat::test_that("build_protein_quality validates overrides, data.table coefs
   )
   testthat::expect_identical(whep::whep_data_access(out_leg_r), "restricted")
 })
+
+# Regression tests for bugs 14-15 cataloged in #2158 --------------------------
+
+testthat::test_that("build_protein_quality aborts on duplicate lookup keys instead of double counting", {
+  supply <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2731L,          40,
+    2010L, "AUS-1901-2025", 2511L,          60
+  )
+
+  cls_dup <- tibble::tribble(
+    ~item_cbs_code, ~protein_class,
+    2731L,          "animal",
+    2731L,          "animal",
+    2511L,          "plant"
+  )
+  for (m in c("digestibility_share", "trs935_item")) {
+    testthat::expect_error(
+      whep::build_protein_quality(
+        data = list(
+          protein_supply = supply,
+          protein_digestibility = cls_dup
+        ),
+        method = m
+      ),
+      class = "whep_pq_duplicate_key"
+    )
+  }
+
+  items_dup <- tibble::tribble(
+    ~item_cbs_code, ~source_default,
+    2511L,          "Wheat, whole",
+    2511L,          "Wheat, whole"
+  )
+  testthat::expect_error(
+    whep::build_protein_quality(
+      data = list(
+        protein_supply = supply,
+        protein_digestibility_items = items_dup
+      ),
+      method = "trs935_item"
+    ),
+    class = "whep_pq_duplicate_key"
+  )
+
+  trs_dup <- tibble::tribble(
+    ~source_name,   ~true_digestibility,
+    "Wheat, whole", 0.86,
+    "Wheat, whole", 0.90
+  )
+  testthat::expect_error(
+    whep::build_protein_quality(
+      data = list(
+        protein_supply = supply,
+        protein_digestibility_trs935 = trs_dup
+      ),
+      method = "trs935_item"
+    ),
+    class = "whep_pq_duplicate_key"
+  )
+})
+
+testthat::test_that("build_protein_quality rejects negative and infinite protein_t values", {
+  sup_neg <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2731L,          100,
+    2010L, "AUS-1901-2025", 2511L,          -50
+  )
+  for (m in c("trs935_item", "digestibility_share", "none")) {
+    testthat::expect_error(
+      whep::build_protein_quality(
+        data = list(protein_supply = sup_neg),
+        method = m
+      ),
+      class = "whep_pq_invalid_supply"
+    )
+  }
+
+  for (bad_v in c(Inf, -Inf)) {
+    sup_inf <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+      2010L, "AUS-1901-2025", 2731L,          bad_v,
+      2010L, "AUS-1901-2025", 2511L,          50
+    )
+    testthat::expect_error(
+      whep::build_protein_quality(
+        data = list(protein_supply = sup_inf),
+        method = "digestibility_share"
+      ),
+      class = "whep_pq_invalid_supply"
+    )
+  }
+})

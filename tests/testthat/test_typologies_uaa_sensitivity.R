@@ -851,3 +851,91 @@ test_that("run_typology_area_sensitivity wires default readers offline when inpu
     )
   )
 })
+
+test_that("run_typology_area_sensitivity aborts upfront when classifier columns are missing", {
+  x <- .uaa_alias_fixture()
+  classifier_cols <- c(
+    "production_seminatural",
+    "production_crops",
+    "animal_ingestion",
+    "synthetic_share",
+    "crop_productivity",
+    "imported_feed_share",
+    "feed_from_seminatural_share",
+    "local_feed_share",
+    "Manure_share"
+  )
+  for (col in classifier_cols) {
+    expect_error(
+      whep::run_typology_area_sensitivity(
+        baseline = dplyr::select(x$baseline, -dplyr::all_of(col)),
+        npp_ygpit = x$npp
+      ),
+      class = "whep_uaa_missing_support"
+    )
+  }
+})
+
+test_that("UAA helpers handle factor columns and validate numeric LandUse and forest-only years", {
+  x <- .uaa_alias_fixture()
+  ref_area <- whep:::.calculate_uaa_area(x$npp)
+  ref_sens <- whep::run_typology_area_sensitivity(
+    baseline = x$baseline,
+    npp_ygpit = x$npp
+  )
+
+  # Factor LandUse and Province_name resolve cleanly to identical output.
+  npp_fac <- x$npp |>
+    dplyr::mutate(
+      LandUse = factor(.data$LandUse),
+      Province_name = factor(.data$Province_name)
+    )
+  base_fac <- x$baseline |>
+    dplyr::mutate(province_name = factor(.data$province_name))
+  expect_identical(whep:::.calculate_uaa_area(npp_fac), ref_area)
+  expect_identical(
+    whep::run_typology_area_sensitivity(
+      baseline = base_fac,
+      npp_ygpit = npp_fac
+    ),
+    ref_sens
+  )
+
+  # Numeric LandUse or blank factor LandUse aborts cleanly.
+  expect_error(
+    whep:::.calculate_uaa_area(dplyr::mutate(x$npp, LandUse = 1)),
+    class = "whep_uaa_missing_support"
+  )
+  expect_error(
+    whep:::.calculate_uaa_area(dplyr::mutate(x$npp, LandUse = factor(""))),
+    class = "whep_uaa_missing_support"
+  )
+
+  # Numeric or blank factor Province_name aborts with whep_grafs_geography.
+  expect_error(
+    whep:::.uaa_polity_rows(tibble::tibble(Year = 2020, Province_name = 1)),
+    class = "whep_grafs_geography"
+  )
+  expect_error(
+    whep:::.uaa_polity_rows(
+      tibble::tibble(Year = 2020, Province_name = factor(""))
+    ),
+    class = "whep_grafs_geography"
+  )
+
+  # Forest-only npp_ygpit with fractional or missing Year must abort before UAA filter.
+  forest_bad_yr <- x$npp |>
+    dplyr::filter(.data$LandUse == "Forest_high") |>
+    dplyr::mutate(Year = 2020.5)
+  expect_error(
+    whep:::.calculate_uaa_area(forest_bad_yr),
+    class = "whep_grafs_geography"
+  )
+  forest_na_yr <- x$npp |>
+    dplyr::filter(.data$LandUse == "Forest_high") |>
+    dplyr::mutate(Year = NA_real_)
+  expect_error(
+    whep:::.calculate_uaa_area(forest_na_yr),
+    class = "whep_grafs_geography"
+  )
+})

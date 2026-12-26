@@ -598,14 +598,14 @@ testthat::test_that("cft_native uses per-CFT consumptive water when supplied", {
   # needs one to look up the stand fraction.
   syn$inputs$cft_consump_water_b <- dplyr::mutate(
     cells,
-    band = 1L,
-    band_name = "rainfed maize",
+    band = 3L,
+    band_name = "irrigated maize",
     value = 120
   )
   syn$inputs$cft_consump_water_g <- dplyr::mutate(
     cells,
-    band = 1L,
-    band_name = "rainfed maize",
+    band = 3L,
+    band_name = "irrigated maize",
     value = 280
   )
 
@@ -659,15 +659,20 @@ testthat::test_that("blue/green consumptive equal the per-CFT mm summed", {
   cells <- dplyr::distinct(syn$inputs$prec, lon, lat, year)
   # Two crop bands per cell so the per-cell sum is exercised.
   syn$inputs$cft_consump_water_b <- dplyr::bind_rows(
-    dplyr::mutate(cells, band = 1L, band_name = "rainfed maize", value = 50),
-    dplyr::mutate(cells, band = 2L, band_name = "rainfed grassland", value = 70)
-  )
-  syn$inputs$cft_consump_water_g <- dplyr::bind_rows(
-    dplyr::mutate(cells, band = 1L, band_name = "rainfed maize", value = 100),
+    dplyr::mutate(cells, band = 3L, band_name = "irrigated maize", value = 50),
     dplyr::mutate(
       cells,
-      band = 2L,
-      band_name = "rainfed grassland",
+      band = 30L,
+      band_name = "irrigated grassland",
+      value = 70
+    )
+  )
+  syn$inputs$cft_consump_water_g <- dplyr::bind_rows(
+    dplyr::mutate(cells, band = 3L, band_name = "irrigated maize", value = 100),
+    dplyr::mutate(
+      cells,
+      band = 30L,
+      band_name = "irrigated grassland",
       value = 180
     )
   )
@@ -2838,4 +2843,1017 @@ testthat::test_that("build_water_balance and get_soc_climate_drivers carry restr
   expect_restricted_guard(
     whep::get_soc_climate_drivers(data = sc_rest_legacy)
   )
+})
+
+# ---- Offline mathematical invariants and edge cases -------------------------
+
+testthat::test_that("build_water_balance closes budget and scales linearly across methods and resolutions", {
+  cells <- tibble::tribble(
+    ~lon,  ~lat,
+    -3.25, 40.25,
+    9.25,  47.75
+  )
+  # Annual fluxes constructed so 4-term budget closes exactly on both cells.
+  # Cell 1: swc change = (0.35 - 0.50) * 200 * 0.4 = -12 mm.
+  # Cell 2: swc change = (0.55 - 0.45) * 200 * 0.4 = +8 mm.
+  mk_ann <- function(v) {
+    dplyr::mutate(cells, year = 2000L, value = v)
+  }
+  base_in <- list(
+    transp = mk_ann(c(180, 220)),
+    evap = mk_ann(c(70, 80)),
+    interc = mk_ann(c(30, 40)),
+    irrig = mk_ann(c(60, 20)),
+    runoff_surf = mk_ann(c(40, 60)),
+    runoff_lat = mk_ann(c(30, 50)),
+    seepage = mk_ann(c(50, 90)),
+    runoff = mk_ann(c(120, 200)),
+    prec = mk_ann(c(328, 528)),
+    swc = tibble::tribble(
+      ~lon,  ~lat,  ~year, ~month, ~layer, ~value,
+      -3.25, 40.25, 2000L, 1L,     1L,     0.50,
+      -3.25, 40.25, 2000L, 12L,    1L,     0.35,
+      9.25,  47.75, 2000L, 1L,     1L,     0.45,
+      9.25,  47.75, 2000L, 12L,    1L,     0.55
+    ),
+    cft_consump_water_b = mk_ann(c(80, 30)) |>
+      dplyr::mutate(band = 3L, band_name = "irrigated maize"),
+    cft_consump_water_g = mk_ann(c(120, 170)) |>
+      dplyr::mutate(band = 3L, band_name = "irrigated maize"),
+    stand_frac = mk_ann(c(0.5, 0.25)) |>
+      dplyr::mutate(band = 3L, band_name = "irrigated maize"),
+    cell_polity = tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+      -3.25, 40.25, "ESP-1978-2025", 0.75,         20000,
+      9.25,  47.75, "ESP-1978-2025", 0.50,         30000
+    )
+  )
+
+  combos <- list(
+    list(
+      drainage = "seepage",
+      runoff = "total_minus_seepage",
+      blue_green = "irrig_share"
+    ),
+    list(
+      drainage = "seepage",
+      runoff = "surface_lateral",
+      blue_green = "irrig_share"
+    ),
+    list(
+      drainage = "residual",
+      runoff = "surface_lateral",
+      blue_green = "irrig_share"
+    ),
+    list(
+      drainage = "seepage",
+      runoff = "total_minus_seepage",
+      blue_green = "cft_native"
+    )
+  )
+  for (m in combos) {
+    for (res in c("grid", "polity")) {
+      wb <- whep::build_water_balance(
+        method = m,
+        resolution = res,
+        data = base_in
+      )
+      wb2 <- whep::build_water_balance(
+        method = m,
+        resolution = res,
+        data = base_in
+      )
+      testthat::expect_identical(wb2, wb)
+      testthat::expect_equal(
+        wb$water_input_mm,
+        wb$prec_mm + wb$irrig_mm,
+        tolerance = 1e-10
+      )
+      testthat::expect_equal(
+        wb$water_input_mm,
+        wb$aet_mm + wb$runoff_mm + wb$drainage_mm + wb$soil_water_change_mm,
+        tolerance = 1e-10
+      )
+      testthat::expect_equal(
+        wb$aet_mm,
+        wb$aet_blue_mm + wb$aet_green_mm,
+        tolerance = 1e-10
+      )
+      testthat::expect_true(all(wb$aet_blue_mm >= 0 & wb$aet_green_mm >= 0))
+      testthat::expect_true(all(wb$aet_blue_mm <= wb$aet_mm + 1e-12))
+    }
+  }
+
+  # Homogeneity: scaling fluxes and storage deltas by k scales depths by k
+  # while keeping the blue AET share invariant.
+  k_scale <- 2.5
+  scaled_in <- base_in
+  flux_nms <- c(
+    "transp",
+    "evap",
+    "interc",
+    "irrig",
+    "runoff_surf",
+    "runoff_lat",
+    "seepage",
+    "runoff",
+    "prec",
+    "cft_consump_water_b",
+    "cft_consump_water_g"
+  )
+  for (nm in flux_nms) {
+    scaled_in[[nm]] <- dplyr::mutate(
+      base_in[[nm]],
+      value = .data$value * k_scale
+    )
+  }
+  scaled_in$swc <- dplyr::mutate(base_in$swc, value = .data$value * k_scale)
+  wb_g1 <- whep::build_water_balance(
+    method = list(blue_green = "cft_native"),
+    resolution = "grid",
+    data = base_in
+  )
+  wb_g2 <- whep::build_water_balance(
+    method = list(blue_green = "cft_native"),
+    resolution = "grid",
+    data = scaled_in
+  )
+  depth_cols <- c(
+    "water_input_mm",
+    "prec_mm",
+    "irrig_mm",
+    "aet_mm",
+    "aet_blue_mm",
+    "aet_green_mm",
+    "blue_consump_mm",
+    "green_consump_mm",
+    "drainage_mm",
+    "runoff_mm",
+    "soil_water_change_mm"
+  )
+  for (col in depth_cols) {
+    testthat::expect_equal(
+      wb_g2[[col]],
+      wb_g1[[col]] * k_scale,
+      tolerance = 1e-10
+    )
+  }
+  testthat::expect_equal(
+    wb_g2$aet_blue_mm / wb_g2$aet_mm,
+    wb_g1$aet_blue_mm / wb_g1$aet_mm,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("build_water_balance handles zero water, single-row annuals, partial NA nir, and zero-weight polity", {
+  # Zero water input & zero CFT consumptive water must yield 0 (never NaN).
+  one <- tibble::tibble(lon = -3.25, lat = 40.25, year = 2000L, value = 0)
+  zero_in <- list(
+    transp = one,
+    evap = one,
+    interc = one,
+    prec = one,
+    irrig = one,
+    runoff = one,
+    seepage = one,
+    swc = tibble::tibble(
+      lon = -3.25,
+      lat = 40.25,
+      year = 2000L,
+      month = c(1L, 12L),
+      layer = 1L,
+      value = c(0.4, 0.4)
+    ),
+    cft_consump_water_b = dplyr::mutate(
+      one,
+      band = 3L,
+      band_name = "irrigated maize"
+    ),
+    cft_consump_water_g = dplyr::mutate(
+      one,
+      band = 3L,
+      band_name = "irrigated maize"
+    ),
+    stand_frac = dplyr::mutate(
+      one,
+      band = 3L,
+      band_name = "irrigated maize",
+      value = 0.5
+    ),
+    cell_polity = tibble::tibble(
+      lon = -3.25,
+      lat = 40.25,
+      polity_code = "ESP-1978-2025",
+      polity_frac = 1,
+      cell_area_ha = 25000
+    )
+  )
+  for (bg in c("irrig_share", "cft_native")) {
+    wb0 <- whep::build_water_balance(
+      method = list(blue_green = bg),
+      resolution = "grid",
+      data = zero_in
+    )
+    testthat::expect_identical(nrow(wb0), 1L)
+    testthat::expect_equal(wb0$aet_blue_mm, 0)
+    testthat::expect_equal(wb0$aet_green_mm, 0)
+    testthat::expect_false(is.nan(wb0$aet_blue_mm))
+    testthat::expect_false(is.nan(wb0$aet_green_mm))
+    testthat::expect_equal(wb0$soil_water_change_mm, 0)
+  }
+
+  # Partial-NA cft_nir_mm in one polity + all-zero-weight second polity.
+  cells <- tibble::tribble(
+    ~lon,  ~lat,
+    -3.25, 40.25,
+    9.25,  47.75,
+    14.75, 48.25
+  )
+  mk_v <- function(v) dplyr::mutate(cells, year = 2000L, value = v)
+  nir_in <- list(
+    transp = mk_v(c(100, 200, 150)),
+    evap = mk_v(c(50, 50, 50)),
+    interc = mk_v(c(10, 10, 10)),
+    prec = mk_v(c(300, 400, 350)),
+    irrig = mk_v(c(20, 40, 10)),
+    runoff = mk_v(c(100, 120, 100)),
+    seepage = mk_v(c(60, 60, 50)),
+    swc = tidyr::expand_grid(
+      cells,
+      year = 2000L,
+      month = c(1L, 12L),
+      layer = 1L
+    ) |>
+      dplyr::mutate(value = 0.4),
+    cft_nir = tibble::tribble(
+      ~lon,  ~lat,  ~year, ~band_name,        ~value,
+      -3.25, 40.25, 2000L, "irrigated maize", 100,
+      9.25,  47.75, 2000L, "irrigated maize", NA_real_,
+      14.75, 48.25, 2000L, "irrigated maize", 80
+    ),
+    stand_frac = tibble::tribble(
+      ~lon,  ~lat,  ~year, ~band_name,        ~value,
+      -3.25, 40.25, 2000L, "irrigated maize", 0.5,
+      9.25,  47.75, 2000L, "irrigated maize", 0.5,
+      14.75, 48.25, 2000L, "irrigated maize", 0.5
+    ),
+    cell_polity = tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+      -3.25, 40.25, "ESP-1978-2025", 1.0,          10000,
+      9.25,  47.75, "ESP-1978-2025", 1.0,          30000,
+      14.75, 48.25, "AUT-1919-2025", 0.0,          20000
+    )
+  )
+  pol <- whep::build_water_balance(
+    method = list(blue_green = "irrig_share"),
+    resolution = "polity",
+    bands = "irrigated maize",
+    data = nir_in
+  )
+  esp <- dplyr::filter(pol, .data$polity_code == "ESP-1978-2025")
+  aut <- dplyr::filter(pol, .data$polity_code == "AUT-1919-2025")
+  # Cell 1 weighted NIR is 100 * 0.5 = 50; cell 2 NIR is NA -> partial mode uses cell 1.
+  testthat::expect_equal(esp$cft_nir_mm, 50, tolerance = 1e-10)
+  testthat::expect_equal(
+    esp$prec_mm,
+    (300 * 10000 + 400 * 30000) / 40000,
+    tolerance = 1e-10
+  )
+  # Zero-weight polity produces NA_real_ (never NaN).
+  testthat::expect_true(is.na(aut$water_input_mm))
+  testthat::expect_false(is.nan(aut$water_input_mm))
+  testthat::expect_true(is.na(aut$cft_nir_mm))
+  testthat::expect_false(is.nan(aut$cft_nir_mm))
+})
+
+testthat::test_that("build_water_balance preserves 0-row schemas, enforces guards, and mocks hydrology reader", {
+  empty_flux <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer(),
+    value = numeric()
+  )
+  empty_swc <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer(),
+    month = integer(),
+    layer = integer(),
+    value = numeric()
+  )
+  empty_pol <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    polity_frac = numeric(),
+    cell_area_ha = numeric()
+  )
+  empty_leg <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    area_code = integer(),
+    polity_frac = numeric(),
+    cell_area_ha = numeric()
+  )
+  empty_base <- list(
+    transp = empty_flux,
+    evap = empty_flux,
+    interc = empty_flux,
+    prec = empty_flux,
+    irrig = empty_flux,
+    runoff = empty_flux,
+    seepage = empty_flux,
+    swc = empty_swc
+  )
+  for (cp in list(empty_pol, empty_leg)) {
+    dat <- c(empty_base, list(cell_polity = cp))
+    for (res in c("grid", "polity")) {
+      for (pv in c("keep", "flag", "drop")) {
+        out <- whep::build_water_balance(
+          method = list(blue_green = "irrig_share"),
+          resolution = res,
+          polity_validity = pv,
+          data = dat
+        )
+        testthat::expect_identical(nrow(out), 0L)
+        testthat::expect_s3_class(out, "tbl_df")
+        testthat::expect_true(all(
+          c(
+            "year",
+            "water_input_mm",
+            "aet_mm",
+            "drainage_mm",
+            "method_water"
+          ) %in%
+            names(out)
+        ))
+        if (pv == "flag") {
+          testthat::expect_true("reporting_polity_out_of_span" %in% names(out))
+        }
+      }
+    }
+  }
+
+  # Missing cell_polity or missing required crosswalk columns abort cleanly.
+  testthat::expect_error(
+    whep::build_water_balance(
+      method = list(blue_green = "irrig_share"),
+      data = empty_base
+    ),
+    "cell_polity"
+  )
+  testthat::expect_error(
+    whep::build_water_balance(
+      method = list(blue_green = "irrig_share"),
+      data = c(
+        empty_base,
+        list(
+          cell_polity = tibble::tibble(
+            lon = -3.25,
+            lat = 40.25,
+            polity_code = "ESP-1978-2025"
+          )
+        )
+      )
+    ),
+    "polity_frac|cell_area_ha"
+  )
+
+  # Mock read_lpjml_hydrology() for default reader path + stand_frac fallback.
+  rec <- new.env(parent = emptyenv())
+  rec$vars <- character(0L)
+  rec$sf_years <- NULL
+  one_ann <- tibble::tibble(lon = -3.25, lat = 40.25, year = 2005L, value = 50)
+  one_swc <- tibble::tibble(
+    lon = -3.25,
+    lat = 40.25,
+    year = 2005L,
+    month = c(1L, 12L),
+    layer = 1L,
+    value = c(0.4, 0.4)
+  )
+  one_sf <- tibble::tibble(
+    lon = -3.25,
+    lat = 40.25,
+    year = 2005L,
+    band_name = "irrigated maize",
+    value = 0.5
+  )
+  testthat::local_mocked_bindings(
+    read_lpjml_hydrology = function(var, years = NULL, monthly = FALSE, ...) {
+      rec$vars <- c(rec$vars, var)
+      if (identical(var, "swc")) {
+        return(one_swc)
+      }
+      if (identical(var, "stand_frac")) {
+        rec$sf_years <- years
+        return(one_sf)
+      }
+      one_ann
+    },
+    .package = "whep"
+  )
+  wb_mock <- whep::build_water_balance(
+    method = list(blue_green = "cft_native"),
+    data = list(
+      cft_consump_water_b = tibble::tibble(
+        lon = -3.25,
+        lat = 40.25,
+        year = 2005L,
+        band_name = "irrigated maize",
+        value = 40
+      ),
+      cft_consump_water_g = tibble::tibble(
+        lon = -3.25,
+        lat = 40.25,
+        year = 2005L,
+        band_name = "irrigated maize",
+        value = 60
+      ),
+      cell_polity = tibble::tibble(
+        lon = -3.25,
+        lat = 40.25,
+        polity_code = "ESP-1978-2025",
+        polity_frac = 1,
+        cell_area_ha = 25000
+      )
+    )
+  )
+  testthat::expect_setequal(
+    rec$vars,
+    c(
+      "transp",
+      "evap",
+      "interc",
+      "prec",
+      "irrig",
+      "runoff",
+      "drainage",
+      "swc",
+      "stand_frac"
+    )
+  )
+  testthat::expect_identical(rec$sf_years, 2005L)
+  testthat::expect_equal(wb_mock$blue_consump_mm, 20)
+  testthat::expect_equal(wb_mock$green_consump_mm, 30)
+  testthat::expect_equal(wb_mock$aet_blue_mm, wb_mock$aet_mm * 0.4)
+})
+
+testthat::test_that("get_soc_climate_drivers wires mocked pin, CRU, HWSD, soil_temp, and calendar invariants", {
+  # Calendar leap-year & century-year invariants.
+  testthat::expect_equal(sum(whep:::.days_in_month(1900L, 1:12)), 365)
+  testthat::expect_equal(whep:::.days_in_month(1900L, 2L), 28)
+  testthat::expect_equal(sum(whep:::.days_in_month(2000L, 1:12)), 366)
+  testthat::expect_equal(whep:::.days_in_month(2000L, 2L), 29)
+  testthat::expect_equal(sum(whep:::.days_in_month(2001L, 1:12)), 365)
+  testthat::expect_equal(whep:::.days_in_month(2004L, 2L), 29)
+  testthat::expect_equal(
+    whep:::.days_in_month(c(1900L, 2000L, 2001L, 2004L), c(2L, 2L, 2L, 2L)),
+    c(28, 29, 28, 29)
+  )
+  testthat::expect_true(is.na(whep:::.days_in_month(NA_integer_, 2L)))
+
+  # Mocked pin + CRU + HWSD path (zero network, zero env vars).
+  withr::local_envvar(WHEP_LPJML_RUN_DIR = "")
+  cells <- tibble::tibble(lon = -3.25, lat = 40.25)
+  months <- tidyr::expand_grid(cells, year = 2000L, month = 1L:12L)
+  pin_tbl <- dplyr::mutate(
+    months,
+    swc_topsoil = 0.45,
+    prec_mm = 60,
+    irrig_mm = 10
+  )
+  pin_res <- whep::whep_carry_access(
+    dplyr::mutate(pin_tbl, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  cru_tmp <- dplyr::mutate(months, value = 10 + 0.5 * .data$month)
+  cru_pet <- dplyr::mutate(months, value = 2.0)
+  hyd_tbl <- dplyr::mutate(
+    cells,
+    t_field = 0.30,
+    t_wilt = 0.12,
+    porosity = 0.44
+  )
+  clay_tbl <- dplyr::mutate(cells, clay_pct = 24)
+  cp_tbl <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,
+    -3.25, 40.25, "ESP-1978-2025",
+    -3.25, 40.25, "PRT-1975-2025"
+  )
+
+  rec <- new.env(parent = emptyenv())
+  rec$pin_n <- 0L
+  rec$cru_vars <- character(0L)
+  rec$hyd_n <- 0L
+  testthat::local_mocked_bindings(
+    .read_lpjml_pin = function(alias, years = NULL, ...) {
+      rec$pin_n <- rec$pin_n + 1L
+      rec$pin_alias <- alias
+      pin_res
+    },
+    read_cru_climate = function(var, years = NULL, ...) {
+      rec$cru_vars <- c(rec$cru_vars, var)
+      if (identical(var, "tmp")) cru_tmp else cru_pet
+    },
+    read_soil_hydraulic = function(data = list(), ...) {
+      rec$hyd_n <- rec$hyd_n + 1L
+      hyd_tbl
+    },
+    .package = "whep"
+  )
+
+  drv <- whep::get_soc_climate_drivers(
+    years = 2000L,
+    data = list(clay = clay_tbl, cell_polity = cp_tbl)
+  )
+  testthat::expect_identical(rec$pin_n, 1L)
+  testthat::expect_identical(rec$pin_alias, "lpjml-soc-hydrology")
+  testthat::expect_setequal(rec$cru_vars, c("tmp", "pet"))
+  testthat::expect_identical(rec$hyd_n, 1L)
+  testthat::expect_identical(whep::whep_data_access(drv), "restricted")
+
+  # Surplus, annual balance, and theta conservation invariants across polities.
+  testthat::expect_equal(
+    drv$water_minus_pet_mm,
+    (drv$precip_mm + 10) - drv$pet_mm,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(drv$theta, drv$swc_topsoil * drv$porosity)
+  per_pol <- dplyr::summarise(
+    drv,
+    sum_surplus = sum(.data$water_minus_pet_mm),
+    annual_wb = dplyr::first(.data$water_balance_mm),
+    n_unique_wb = dplyr::n_distinct(.data$water_balance_mm),
+    .by = "polity_code"
+  )
+  testthat::expect_true(all(per_pol$n_unique_wb == 1L))
+  testthat::expect_equal(
+    per_pol$sum_surplus,
+    per_pol$annual_wb,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(per_pol$annual_wb[[1L]], per_pol$annual_wb[[2L]])
+
+  # Parity with direct injection and idempotency.
+  direct <- whep::get_soc_climate_drivers(
+    years = 2000L,
+    data = list(
+      temp = cru_tmp,
+      pet = cru_pet,
+      prec = dplyr::mutate(months, value = 60),
+      irrig = dplyr::mutate(months, value = 10),
+      swc = dplyr::mutate(months, layer = 1L, value = 0.45),
+      clay = clay_tbl,
+      cell_polity = cp_tbl,
+      soil_hydraulic = hyd_tbl
+    )
+  )
+  testthat::expect_identical(
+    whep::get_soc_climate_drivers(
+      years = 2000L,
+      data = list(
+        temp = cru_tmp,
+        pet = cru_pet,
+        prec = dplyr::mutate(months, value = 60),
+        irrig = dplyr::mutate(months, value = 10),
+        swc = dplyr::mutate(months, layer = 1L, value = 0.45),
+        clay = clay_tbl,
+        cell_polity = cp_tbl,
+        soil_hydraulic = hyd_tbl
+      )
+    ),
+    direct
+  )
+  testthat::expect_equal(
+    dplyr::as_tibble(drv),
+    direct,
+    ignore_attr = TRUE
+  )
+
+  # Mocked run_dir soiltemp1/soiltemp2 depth-weighted blend (2/3, 1/3) + empty layer drop.
+  st1 <- whep::whep_carry_access(
+    dplyr::mutate(months, value = 12, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  st2 <- dplyr::mutate(months, value = 9)
+  testthat::local_mocked_bindings(
+    read_lpjml_hydrology = function(var, ...) {
+      if (identical(var, "soiltemp1")) st1 else st2
+    },
+    .package = "whep"
+  )
+  drv_st <- whep::get_soc_climate_drivers(
+    run_dir = "/mock/run",
+    years = 2000L,
+    data = list(
+      temp = cru_tmp,
+      pet = cru_pet,
+      prec = dplyr::mutate(months, value = 60),
+      irrig = dplyr::mutate(months, value = 10),
+      swc = dplyr::mutate(months, layer = 1L, value = 0.45),
+      clay = clay_tbl,
+      cell_polity = cp_tbl,
+      soil_hydraulic = hyd_tbl
+    )
+  )
+  testthat::expect_true("temp_soil_c" %in% names(drv_st))
+  testthat::expect_equal(drv_st$temp_soil_c, rep(11, nrow(drv_st)))
+  testthat::expect_identical(whep::whep_data_access(drv_st), "restricted")
+
+  # If soiltemp2 returns 0 rows, temp_soil_c is omitted (not fabricated as 0).
+  testthat::local_mocked_bindings(
+    read_lpjml_hydrology = function(var, ...) {
+      if (identical(var, "soiltemp1")) st1 else st2[0L, ]
+    },
+    .package = "whep"
+  )
+  drv_no_st <- whep::get_soc_climate_drivers(
+    run_dir = "/mock/run",
+    years = 2000L,
+    data = list(
+      temp = cru_tmp,
+      pet = cru_pet,
+      prec = dplyr::mutate(months, value = 60),
+      irrig = dplyr::mutate(months, value = 10),
+      swc = dplyr::mutate(months, layer = 1L, value = 0.45),
+      clay = clay_tbl,
+      cell_polity = cp_tbl,
+      soil_hydraulic = hyd_tbl
+    )
+  )
+  testthat::expect_false("temp_soil_c" %in% names(drv_no_st))
+
+  # Missing required inputs & invalid partial_year abort cleanly.
+  syn <- .socd_synthetic()
+  testthat::expect_error(
+    whep::get_soc_climate_drivers(
+      data = utils::modifyList(syn, list(clay = NULL))
+    ),
+    "clay"
+  )
+  testthat::expect_error(
+    whep::get_soc_climate_drivers(
+      data = utils::modifyList(syn, list(cell_polity = NULL))
+    ),
+    "cell_polity"
+  )
+  testthat::expect_error(
+    whep::get_soc_climate_drivers(data = syn, partial_year = "ignore"),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("water_balance builders preserve data.table immutability without selfref leaks", {
+  cells <- tibble::tibble(lon = -3.25, lat = 40.25)
+  months <- tidyr::expand_grid(cells, year = 2000L, month = 1L:12L)
+  wb_in <- list(
+    transp = dplyr::mutate(months, value = 20),
+    evap = dplyr::mutate(months, value = 10),
+    interc = dplyr::mutate(months, value = 5),
+    prec = dplyr::mutate(months, value = 55),
+    irrig = dplyr::mutate(months, value = 5),
+    runoff = dplyr::mutate(months, value = 25),
+    seepage = dplyr::mutate(months, value = 10),
+    swc = dplyr::mutate(months, layer = 1L, value = 0.4),
+    cft_consump_water_b = dplyr::mutate(
+      cells,
+      year = 2000L,
+      band_name = "irrigated maize",
+      value = 40
+    ),
+    cft_consump_water_g = dplyr::mutate(
+      cells,
+      year = 2000L,
+      band_name = "irrigated maize",
+      value = 160
+    ),
+    stand_frac = dplyr::mutate(
+      cells,
+      year = 2000L,
+      band_name = "irrigated maize",
+      value = 0.5
+    ),
+    cell_polity = tibble::tibble(
+      lon = -3.25,
+      lat = 40.25,
+      polity_code = "ESP-1978-2025",
+      polity_frac = 1,
+      cell_area_ha = 30000
+    )
+  )
+  wb_dt <- lapply(wb_in, data.table::as.data.table)
+  wb_snaps <- lapply(wb_dt, data.table::copy)
+  for (res in c("grid", "polity")) {
+    out <- whep::build_water_balance(resolution = res, data = wb_dt)
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_false(inherits(out, "data.table"))
+    testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  }
+  for (nm in names(wb_dt)) {
+    testthat::expect_identical(wb_dt[[nm]], wb_snaps[[nm]])
+  }
+
+  sc_in <- list(
+    temp = dplyr::mutate(months, value = 12),
+    pet = dplyr::mutate(months, value = 2),
+    prec = dplyr::mutate(months, value = 50),
+    irrig = dplyr::mutate(months, value = 5),
+    swc = dplyr::mutate(months, layer = 1L, value = 0.45),
+    soil_temp = dplyr::mutate(months, temp_soil_c = 11),
+    clay = dplyr::mutate(cells, clay_pct = 25),
+    cell_polity = tibble::tibble(
+      lon = -3.25,
+      lat = 40.25,
+      polity_code = "ESP-1978-2025"
+    ),
+    soil_hydraulic = dplyr::mutate(
+      cells,
+      t_field = 0.30,
+      t_wilt = 0.12,
+      porosity = 0.42
+    )
+  )
+  sc_dt <- lapply(sc_in, data.table::as.data.table)
+  sc_snaps <- lapply(sc_dt, data.table::copy)
+  out_sc <- whep::get_soc_climate_drivers(data = sc_dt)
+  testthat::expect_s3_class(out_sc, "tbl_df")
+  testthat::expect_false(inherits(out_sc, "data.table"))
+  testthat::expect_null(attr(out_sc, ".internal.selfref", exact = TRUE))
+  for (nm in names(sc_dt)) {
+    testthat::expect_identical(sc_dt[[nm]], sc_snaps[[nm]])
+  }
+})
+
+testthat::test_that("get_soc_climate_drivers returns typed 0-row schema on empty or non-overlapping years (WB-1)", {
+  cells <- tibble::tibble(lon = -3.25, lat = 40.25)
+  m <- tidyr::expand_grid(cells, year = 2000L, month = 1L:12L)
+  sc <- list(
+    temp = dplyr::mutate(m, value = 10),
+    pet = dplyr::mutate(m, value = 2),
+    prec = dplyr::mutate(m, value = 50),
+    irrig = dplyr::mutate(m, value = 5),
+    swc = dplyr::mutate(m, layer = 1L, value = 0.45),
+    clay = dplyr::mutate(cells, clay_pct = 25),
+    cell_polity = dplyr::mutate(cells, polity_code = "ESP-1978-2025"),
+    soil_hydraulic = dplyr::mutate(
+      cells,
+      t_field = 0.3,
+      t_wilt = 0.12,
+      porosity = 0.42
+    )
+  )
+  ref <- whep::get_soc_climate_drivers(years = 2000L, data = sc)
+
+  out_miss <- whep::get_soc_climate_drivers(years = 1999L, data = sc)
+  testthat::expect_s3_class(out_miss, "tbl_df")
+  testthat::expect_identical(nrow(out_miss), 0L)
+  testthat::expect_identical(names(out_miss), names(ref))
+  testthat::expect_identical(
+    vapply(out_miss, typeof, character(1L)),
+    vapply(ref, typeof, character(1L))
+  )
+
+  sc_empty <- lapply(sc, \(df) df[0L, ])
+  out_empty <- whep::get_soc_climate_drivers(data = sc_empty)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(names(out_empty), names(ref))
+
+  sc_res <- sc
+  sc_res$prec <- whep::whep_carry_access(
+    dplyr::mutate(sc$prec, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  out_res <- whep::get_soc_climate_drivers(years = 1999L, data = sc_res)
+  testthat::expect_identical(nrow(out_res), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+})
+
+testthat::test_that("partial_year = drop excludes entire cell-year when any swc layer misses boundary (WB-2)", {
+  cells <- tibble::tibble(lon = -3.25, lat = 40.25)
+  m <- tidyr::expand_grid(cells, year = 2000L:2001L, month = 1L:12L)
+  swc <- tidyr::expand_grid(
+    cells,
+    year = 2000L:2001L,
+    month = c(1L, 12L),
+    layer = 1L:2L
+  ) |>
+    dplyr::mutate(value = ifelse(.data$month == 1L, 0.5, 0.4))
+  d <- list(
+    transp = dplyr::mutate(m, value = 30),
+    evap = dplyr::mutate(m, value = 10),
+    interc = dplyr::mutate(m, value = 5),
+    prec = dplyr::mutate(m, value = 60),
+    irrig = dplyr::mutate(m, value = 5),
+    runoff = dplyr::mutate(m, value = 20),
+    seepage = dplyr::mutate(m, value = 10),
+    swc = dplyr::filter(
+      swc,
+      !(.data$year == 2000L & .data$layer == 1L & .data$month == 12L)
+    ),
+    cell_polity = dplyr::mutate(
+      cells,
+      polity_code = "ESP-1978-2025",
+      polity_frac = 1,
+      cell_area_ha = 30000
+    )
+  )
+  out <- whep::build_water_balance(
+    method = list(blue_green = "irrig_share", partial_year = "drop"),
+    data = d
+  )
+  testthat::expect_identical(out$year, 2001L)
+  testthat::expect_equal(out$soil_water_change_mm, -20)
+})
+
+testthat::test_that(".wb_swc_change falls back to Dec minus Jan across non-consecutive year gaps (WB-3)", {
+  swc_nc <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~month, ~layer, ~value,
+    -3.25, 40.25, 2000L, 1L,     1L,     0.5,
+    -3.25, 40.25, 2000L, 12L,    1L,     0.4,
+    -3.25, 40.25, 2005L, 1L,     1L,     0.6,
+    -3.25, 40.25, 2005L, 12L,    1L,     0.6,
+    -3.25, 40.25, 2006L, 1L,     1L,     0.55,
+    -3.25, 40.25, 2006L, 12L,    1L,     0.5
+  )
+  out <- whep:::.wb_swc_change(swc_nc)
+  # 2000 uses Jan baseline (-8 mm), 2005 resets across the 5-year gap (0 mm),
+  # and 2006 lags consecutive Dec 2005 (-8 mm).
+  testthat::expect_equal(out$soil_water_change_mm, c(-8, 0, -8))
+})
+
+testthat::test_that(".wb_warn_rainfed_blue handles Inf without crashing (WB-4)", {
+  testthat::expect_warning(
+    whep:::.wb_warn_rainfed_blue(
+      tibble::tibble(band_name = "rainfed maize", value = Inf),
+      tibble::tibble(band_name = "rainfed maize", value = 100)
+    ),
+    class = "whep_rainfed_blue_water"
+  )
+  testthat::expect_no_error(
+    whep:::.wb_warn_rainfed_blue(
+      tibble::tibble(band_name = "rainfed maize", value = Inf),
+      tibble::tibble(band_name = "rainfed maize", value = Inf)
+    )
+  )
+  testthat::expect_no_error(
+    whep:::.wb_warn_rainfed_blue(
+      tibble::tibble(band_name = "rainfed maize", value = Inf),
+      tibble::tibble(band_name = "rainfed maize", value = -Inf)
+    )
+  )
+})
+
+testthat::test_that("swc layer validation aborts on invalid layers and topsoil ignores NA layers (WB-5)", {
+  for (bad_lay in list(NA_integer_, 0L, 7L, -1L, 1.5, Inf)) {
+    swc_bad <- tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      year = 2000L,
+      month = c(1L, 12L),
+      layer = rep(bad_lay, 2L),
+      value = c(0.5, 0.4)
+    )
+    testthat::expect_error(
+      whep:::.wb_swc_change(swc_bad),
+      class = "whep_wb_invalid_layer"
+    )
+  }
+
+  top_mix <- whep:::.wb_swc_topsoil(
+    list(
+      swc = tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        year = 2000L,
+        month = 1L,
+        layer = c(1L, NA_integer_),
+        value = c(0.45, 0.3)
+      )
+    ),
+    NULL,
+    NULL
+  )
+  testthat::expect_identical(nrow(top_mix), 1L)
+  testthat::expect_equal(top_mix$swc_topsoil, 0.45)
+
+  top_na <- testthat::expect_no_warning(
+    whep:::.wb_swc_topsoil(
+      list(
+        swc = tibble::tibble(
+          lon = 0.25,
+          lat = 40.25,
+          year = 2000L,
+          month = 1L,
+          layer = NA_integer_,
+          value = 0.3
+        )
+      ),
+      NULL,
+      NULL
+    )
+  )
+  testthat::expect_identical(nrow(top_na), 0L)
+})
+
+testthat::test_that(".socd_soil_temp requires both soil temperature layers per cell-month (WB-6)", {
+  st1 <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 40.25,
+    year = 2000L,
+    month = 1L,
+    value = c(12, 18)
+  )
+  st2 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    year = 2000L,
+    month = 1L,
+    value = 9
+  )
+  out <- testthat::with_mocked_bindings(
+    whep:::.socd_soil_temp(list(), run_dir = "/fake", years = 2000L),
+    read_lpjml_hydrology = function(var, ...) {
+      if (var == "soiltemp1") st1 else st2
+    },
+    .package = "whep"
+  )
+  testthat::expect_identical(nrow(out), 1L)
+  testthat::expect_equal(out$lon, 0.25)
+  testthat::expect_equal(out$temp_soil_c, 11)
+
+  st2_disjoint <- dplyr::mutate(st2, lon = 1.25)
+  out_none <- testthat::with_mocked_bindings(
+    whep:::.socd_soil_temp(list(), run_dir = "/fake", years = 2000L),
+    read_lpjml_hydrology = function(var, ...) {
+      if (var == "soiltemp1") st1 else st2_disjoint
+    },
+    .package = "whep"
+  )
+  testthat::expect_null(out_none)
+})
+
+testthat::test_that(".wb_resolve_method rejects bad shapes/keys and .socd_report_cell_loss guards n_grid == 0 (WB-7)", {
+  testthat::expect_error(
+    whep:::.wb_resolve_method(list(drain = "residual")),
+    class = "whep_wb_invalid_method"
+  )
+  testthat::expect_error(
+    whep:::.wb_resolve_method("seepage"),
+    class = "whep_wb_invalid_method"
+  )
+  testthat::expect_error(
+    whep:::.wb_resolve_method(list("seepage")),
+    class = "whep_wb_invalid_method"
+  )
+  testthat::expect_error(
+    whep:::.wb_resolve_method(tibble::tibble(drainage = "seepage")),
+    class = "whep_wb_invalid_method"
+  )
+
+  sf_zero <- tibble::tibble(
+    year = 2000L:2001L,
+    n_grid = c(0L, 1000L),
+    n_lost = c(0L, 1L),
+    temp = c(0L, 1L),
+    pet = 0L,
+    irrig = 0L
+  )
+  testthat::expect_message(
+    whep:::.socd_report_cell_loss(sf_zero),
+    class = "whep_socd_cell_shortfall"
+  )
+  sf_over <- dplyr::mutate(sf_zero, n_lost = c(0L, 5L))
+  testthat::expect_error(
+    whep:::.socd_report_cell_loss(sf_over),
+    class = "whep_socd_cell_loss"
+  )
+})
+
+testthat::test_that(".wb_aggregate_polity excludes double-negative polity weights (WB-8b)", {
+  grid <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 40.25,
+    year = 2000L,
+    polity_code = "ESP-1978-2025",
+    polity_frac = c(1, -1),
+    cell_area_ha = c(100, -100),
+    water_input_mm = c(500, 1000),
+    prec_mm = c(500, 1000),
+    irrig_mm = c(0, 0),
+    pet_mm = c(NA_real_, NA_real_),
+    aet_mm = c(270, 540),
+    aet_blue_mm = c(0, 0),
+    aet_green_mm = c(270, 540),
+    blue_consump_mm = c(0, 0),
+    green_consump_mm = c(270, 540),
+    cft_nir_mm = c(NA_real_, NA_real_),
+    drainage_mm = c(80, 160),
+    runoff_mm = c(150, 300),
+    soil_water_change_mm = c(0, 0),
+    method_water = "aet:components|drain:seepage|runoff:total_minus_seepage|bg:irrig_share"
+  )
+  out <- whep:::.wb_aggregate_polity(grid)
+  testthat::expect_equal(out$water_input_mm, 500)
+  testthat::expect_equal(out$aet_mm, 270)
 })

@@ -535,3 +535,413 @@ testthat::test_that("a per-regime layer with a foreign regime is named", {
     "cropped_frac"
   )
 })
+
+# ---- mechanical invariant regressions ---------------------------------------
+
+.cal_write_4d <- function(
+  path,
+  var_name,
+  band_names,
+  arr,
+  lon,
+  lat,
+  since = 1901L,
+  layout = c("lon", "lat", "npft", "time")
+) {
+  testthat::skip_if_not_installed("ncdf4")
+  n_year <- dim(arr)[[which(layout == "time")]]
+  dims <- list(
+    lon = ncdf4::ncdim_def("lon", "degrees_east", lon),
+    lat = ncdf4::ncdim_def("lat", "degrees_north", lat),
+    npft = ncdf4::ncdim_def("npft", "", seq_along(band_names)),
+    time = ncdf4::ncdim_def(
+      "time",
+      paste0("days since ", since, "-1-1 0:0:0"),
+      182 + 365 * (seq_len(n_year) - 1L)
+    )
+  )
+  char_len <- max(1L, max(nchar(band_names)))
+  dim_char <- ncdf4::ncdim_def(
+    "len",
+    "",
+    seq_len(char_len),
+    create_dimvar = FALSE
+  )
+  var_pft <- ncdf4::ncvar_def(
+    "NamePFT",
+    "",
+    list(dim_char, dims$npft),
+    prec = "char"
+  )
+  var_dat <- ncdf4::ncvar_def(var_name, "", dims[layout], missval = -9999)
+  nc <- ncdf4::nc_create(path, list(var_pft, var_dat))
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
+  ncdf4::ncvar_put(nc, var_pft, band_names)
+  ncdf4::ncvar_put(nc, var_dat, arr)
+  path
+}
+
+.cal_fixture_dir <- function(
+  lon = c(0.25, 0.75),
+  lat = c(5.25, 10.25),
+  sdate_bands = c("rainfed rice", "irrigated rice"),
+  hdate_bands = sdate_bands,
+  cft_bands = c("rainfed rice", "rainfed others", "irrigated rice"),
+  n_year = 2L,
+  sdate_since = 1901L,
+  hdate_since = sdate_since,
+  cft_since = sdate_since,
+  hdate_lon = lon,
+  hdate_lat = lat,
+  cft_lon = lon,
+  cft_lat = lat,
+  hdate_ny = n_year,
+  cft_ny = n_year,
+  hdate_swap = FALSE
+) {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir(.local_envir = parent.frame())
+  nl <- length(lon)
+  na <- length(lat)
+  nb <- length(sdate_bands)
+  s_arr <- array(0, c(nl, na, nb, n_year))
+  s_arr[,, 1L, ] <- 100
+  if (nb >= 2L) {
+    s_arr[,, 2L, ] <- 300
+  }
+  hl <- length(hdate_lon)
+  ha <- length(hdate_lat)
+  h_arr <- array(0, c(hl, ha, length(hdate_bands), hdate_ny))
+  if (isTRUE(hdate_swap) && length(hdate_bands) >= 2L) {
+    h_arr[,, 1L, ] <- 60
+    h_arr[,, 2L, ] <- 250
+  } else {
+    h_arr[,, 1L, ] <- 250
+    if (length(hdate_bands) >= 2L) {
+      h_arr[,, 2L, ] <- 60
+    }
+  }
+  cl <- length(cft_lon)
+  ca <- length(cft_lat)
+  c_arr <- array(0.2, c(cl, ca, length(cft_bands), cft_ny))
+  c_arr[,, 1L, ] <- 0.3
+  if (length(cft_bands) >= 3L) {
+    c_arr[,, 2L, ] <- 0.5
+    c_arr[,, 3L, ] <- 0.1
+  } else if (length(cft_bands) == 2L) {
+    c_arr[,, 2L, ] <- 0.1
+  }
+  .cal_write_4d(
+    file.path(dir, "sdate.nc"),
+    "sdate",
+    sdate_bands,
+    s_arr,
+    lon,
+    lat,
+    since = sdate_since
+  )
+  .cal_write_4d(
+    file.path(dir, "hdate.nc"),
+    "hdate",
+    hdate_bands,
+    h_arr,
+    hdate_lon,
+    hdate_lat,
+    since = hdate_since
+  )
+  .cal_write_4d(
+    file.path(dir, "cftfrac.nc"),
+    "CFTfrac",
+    cft_bands,
+    c_arr,
+    cft_lon,
+    cft_lat,
+    since = cft_since
+  )
+  dir
+}
+
+testthat::test_that("read_lpjml_crop_cover reads 1x1, 1x2, and 2x1 grids", {
+  testthat::skip_if_not_installed("ncdf4")
+  shapes <- list(
+    list(lon = 0.25, lat = 5.25),
+    list(lon = 0.25, lat = c(5.25, 10.25)),
+    list(lon = c(0.25, 0.75), lat = 5.25)
+  )
+  for (sh in shapes) {
+    dir <- .cal_fixture_dir(lon = sh$lon, lat = sh$lat, n_year = 1L)
+    n_cell <- length(sh$lon) * length(sh$lat)
+    pooled <- whep::read_lpjml_crop_cover(run_dir = dir, by = "cropland")
+    testthat::expect_s3_class(pooled, "tbl_df")
+    testthat::expect_identical(nrow(pooled), as.integer(n_cell * 12L))
+    testthat::expect_equal(
+      pooled$cropland_cover[pooled$month == 6L],
+      rep(0.3 / 0.4, n_cell)
+    )
+    per <- whep::read_lpjml_crop_cover(run_dir = dir, by = "regime")
+    testthat::expect_identical(nrow(per), as.integer(n_cell * 24L))
+    testthat::expect_equal(
+      per$cropland_cover[per$regime == "rainfed" & per$month == 6L],
+      rep(1, n_cell)
+    )
+    testthat::expect_equal(
+      per$cropland_cover[per$regime == "irrigated" & per$month == 1L],
+      rep(1, n_cell)
+    )
+  }
+})
+
+testthat::test_that("hdate bands match by NamePFT; missing/dup bands abort", {
+  testthat::skip_if_not_installed("ncdf4")
+  aligned_dir <- .cal_fixture_dir(n_year = 1L)
+  swapped_dir <- .cal_fixture_dir(
+    hdate_bands = c("irrigated rice", "rainfed rice"),
+    hdate_swap = TRUE,
+    n_year = 1L
+  )
+  aligned <- whep::read_lpjml_crop_cover(run_dir = aligned_dir, by = "regime")
+  swapped <- whep::read_lpjml_crop_cover(run_dir = swapped_dir, by = "regime")
+  testthat::expect_identical(swapped, aligned)
+
+  missing_dir <- .cal_fixture_dir(
+    hdate_bands = c("rainfed rice", "irrigated maize"),
+    n_year = 1L
+  )
+  testthat::expect_error(
+    whep::read_lpjml_crop_cover(run_dir = missing_dir),
+    "hdate\\.nc"
+  )
+
+  dup_dir <- .cal_fixture_dir(
+    sdate_bands = c("rainfed rice", "rainfed rice"),
+    hdate_bands = c("rainfed rice", "irrigated rice"),
+    n_year = 1L
+  )
+  testthat::expect_error(
+    whep::read_lpjml_crop_cover(run_dir = dup_dir),
+    "duplicate"
+  )
+})
+
+testthat::test_that("crop calendar rejects misaligned axes, grids, and time", {
+  testthat::skip_if_not_installed("ncdf4")
+
+  # Transposed axes on sdate.nc.
+  tr_dir <- .cal_fixture_dir(n_year = 1L)
+  tr_arr <- array(100, c(2L, 2L, 2L, 1L))
+  .cal_write_4d(
+    file.path(tr_dir, "sdate.nc"),
+    "sdate",
+    c("rainfed rice", "irrigated rice"),
+    tr_arr,
+    c(0.25, 0.75),
+    c(5.25, 10.25),
+    layout = c("lat", "lon", "npft", "time")
+  )
+  testthat::expect_error(
+    whep::read_lpjml_crop_cover(run_dir = tr_dir),
+    class = "whep_lpjml_band_dimensions"
+  )
+
+  # Reversed latitude in cftfrac.nc.
+  grid_dir <- .cal_fixture_dir(cft_lat = c(10.25, 5.25), n_year = 1L)
+  testthat::expect_error(
+    whep::read_lpjml_crop_cover(run_dir = grid_dir),
+    "grid|coordinate|lat"
+  )
+
+  # Different start year in hdate.nc when first_year = NULL.
+  fy_dir <- .cal_fixture_dir(sdate_since = 1901L, hdate_since = 1750L)
+  testthat::expect_error(
+    whep::read_lpjml_crop_cover(run_dir = fy_dir),
+    "start|year"
+  )
+
+  # Shorter time axis in cftfrac.nc than requested years.
+  short_dir <- .cal_fixture_dir(n_year = 2L, cft_ny = 1L)
+  testthat::expect_error(
+    whep::read_lpjml_crop_cover(run_dir = short_dir),
+    "coverage|step|cftfrac"
+  )
+})
+
+testthat::test_that("calendar NetCDF handles close when later open fails", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  for (f in c("sdate.nc", "hdate.nc", "cftfrac.nc")) {
+    file.create(file.path(dir, f))
+  }
+  state <- new.env(parent = emptyenv())
+  state$opened <- character()
+  state$closed <- character()
+  testthat::local_mocked_bindings(
+    nc_open = function(filename, ...) {
+      nm <- basename(filename)
+      if (identical(nm, "hdate.nc")) {
+        stop("simulated hdate open failure")
+      }
+      state$opened <- c(state$opened, nm)
+      list(id = nm)
+    },
+    nc_close = function(nc) {
+      state$closed <- c(state$closed, nc$id)
+      invisible(NULL)
+    },
+    .package = "ncdf4"
+  )
+  testthat::expect_error(
+    whep::read_lpjml_crop_cover(run_dir = dir),
+    "simulated hdate open failure"
+  )
+  testthat::expect_identical(state$opened, "sdate.nc")
+  testthat::expect_identical(state$closed, "sdate.nc")
+})
+
+testthat::test_that("braces in band names do not trigger cli glue injection", {
+  testthat::expect_error(
+    whep:::.crop_band_groups(c("crop {nonexistent_sym}", "bar"), "regime"),
+    class = "whep_absent_label"
+  )
+})
+
+testthat::test_that("empty bands refuse per-regime; empty acc keeps schema", {
+  testthat::expect_error(
+    whep:::.crop_band_groups(character(0L), "regime"),
+    class = "whep_absent_label"
+  )
+  empty_acc <- list(covered = list(), cropped = list())
+  pooled <- whep:::.crop_cover_rows(
+    empty_acc,
+    year = 2010L,
+    lon = c(0.25, 0.75),
+    lat = 5.25,
+    by = "cropland"
+  )
+  testthat::expect_s3_class(pooled, "tbl_df")
+  testthat::expect_identical(nrow(pooled), 0L)
+  testthat::expect_named(
+    pooled,
+    c("lon", "lat", "year", "month", "cropland_cover")
+  )
+  per <- whep:::.crop_cover_rows(
+    empty_acc,
+    year = 2010L,
+    lon = c(0.25, 0.75),
+    lat = 5.25,
+    by = "regime"
+  )
+  testthat::expect_s3_class(per, "tbl_df")
+  testthat::expect_identical(nrow(per), 0L)
+  testthat::expect_named(
+    per,
+    c("lon", "lat", "year", "month", "regime", "cropped_frac", "cropland_cover")
+  )
+})
+
+testthat::test_that("empty years keep schema and duplicate years dedup", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- .cal_fixture_dir(n_year = 2L)
+
+  empty_pool <- whep::read_lpjml_crop_cover(
+    run_dir = dir,
+    years = integer(0L),
+    by = "cropland"
+  )
+  testthat::expect_s3_class(empty_pool, "tbl_df")
+  testthat::expect_identical(nrow(empty_pool), 0L)
+  testthat::expect_named(
+    empty_pool,
+    c("lon", "lat", "year", "month", "cropland_cover")
+  )
+
+  empty_reg <- whep::read_lpjml_crop_cover(
+    run_dir = dir,
+    years = integer(0L),
+    by = "regime"
+  )
+  testthat::expect_s3_class(empty_reg, "tbl_df")
+  testthat::expect_identical(nrow(empty_reg), 0L)
+  testthat::expect_named(
+    empty_reg,
+    c("lon", "lat", "year", "month", "regime", "cropped_frac", "cropland_cover")
+  )
+
+  one <- whep::read_lpjml_crop_cover(run_dir = dir, years = 1901L)
+  dup <- whep::read_lpjml_crop_cover(run_dir = dir, years = c(1901L, 1901L))
+  testthat::expect_identical(dup, one)
+})
+
+testthat::test_that("crop cover rejects invalid years, first_year, run_dir", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- .cal_fixture_dir(n_year = 2L)
+
+  for (bad_y in list(
+    NA,
+    NaN,
+    Inf,
+    1901.5,
+    1e12,
+    "1901",
+    c(1901L, NA_integer_)
+  )) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_lpjml_crop_cover(run_dir = dir, years = bad_y)
+      )
+    )
+  }
+
+  for (bad_fy in list(
+    NA,
+    NaN,
+    Inf,
+    c(1901L, 1902L),
+    integer(0L),
+    1901.5,
+    1e12,
+    "1901"
+  )) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::read_lpjml_crop_cover(run_dir = dir, first_year = bad_fy)
+      )
+    )
+  }
+
+  for (bad_dir in list(c("a", "b"), character(0L), 123, NA_character_)) {
+    testthat::expect_error(
+      whep::read_lpjml_crop_cover(run_dir = bad_dir)
+    )
+  }
+
+  # Directory named sdate.nc must not pass file.exists() into nc_open().
+  dir_as_file <- withr::local_tempdir()
+  dir.create(file.path(dir_as_file, "sdate.nc"))
+  file.create(file.path(dir_as_file, "hdate.nc"))
+  file.create(file.path(dir_as_file, "cftfrac.nc"))
+  testthat::expect_error(
+    whep::read_lpjml_crop_cover(run_dir = dir_as_file),
+    "sdate\\.nc"
+  )
+})
+
+testthat::test_that("calendar helpers guard ncdf4 while example stays light", {
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      cli::cli_abort("Stubbed missing Suggests.", class = "whep_cal_sg_stub")
+    },
+    .package = "rlang"
+  )
+  testthat::expect_s3_class(
+    whep::read_lpjml_crop_cover(example = TRUE),
+    "tbl_df"
+  )
+  testthat::expect_error(
+    whep:::.lpjml_band_names(list()),
+    class = "whep_cal_sg_stub"
+  )
+  testthat::expect_error(
+    whep:::.crop_cover_slab(list(), 1L, c(1L, 1L)),
+    class = "whep_cal_sg_stub"
+  )
+})

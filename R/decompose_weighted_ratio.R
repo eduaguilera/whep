@@ -151,9 +151,37 @@ decompose_weighted_ratio <- function(
       class = "whep_ratio_input"
     )
   }
+  dup_cols <- column_names[vapply(
+    column_names,
+    function(nm) sum(names(data) == nm, na.rm = TRUE) > 1L,
+    logical(1L)
+  )]
+  if (length(dup_cols) > 0L) {
+    cli::cli_abort(
+      "Duplicate column{?s} in {.arg data}: {.field {dup_cols}}.",
+      class = "whep_ratio_input"
+    )
+  }
+  dim_cols <- column_names[vapply(
+    column_names,
+    function(nm) !is.null(dim(data[[nm]])),
+    logical(1L)
+  )]
+  if (length(dim_cols) > 0L) {
+    cli::cli_abort(
+      "Input column{?s} must be 1D vectors, not matrices or arrays: {.field {dim_cols}}.",
+      class = "whep_ratio_input"
+    )
+  }
   if (anyDuplicated(column_names)) {
     cli::cli_abort(
       "Time, group, numerator, and denominator columns must be distinct.",
+      class = "whep_ratio_input"
+    )
+  }
+  if (group_name %in% .ratio_reserved_output_names()) {
+    cli::cli_abort(
+      "{.arg .by} cannot be named {.field {group_name}}, which collides with an output column.",
       class = "whep_ratio_input"
     )
   }
@@ -171,8 +199,48 @@ decompose_weighted_ratio <- function(
   )
 }
 
+.ratio_reserved_output_names <- function() {
+  c(
+    "method",
+    "component_type",
+    "period_start",
+    "period_end",
+    "ratio_expression",
+    "numerator_start",
+    "numerator_end",
+    "denominator_start",
+    "denominator_end",
+    "weight_start",
+    "weight_end",
+    "within_ratio_start",
+    "within_ratio_end",
+    "ratio_contribution_start",
+    "ratio_contribution_end",
+    "group_change",
+    "between_contribution",
+    "within_contribution",
+    "group_closure_residual",
+    "global_ratio_start",
+    "global_ratio_end",
+    "total_change",
+    "between_share_pct",
+    "within_share_pct",
+    "closure_residual",
+    "closure_tolerance",
+    "max_group_closure_residual",
+    "gross_effect_contribution",
+    "cancellation_index",
+    "effect_opposition",
+    "group_count",
+    "net_change_near_zero",
+    "support_policy",
+    "zero_policy",
+    "status"
+  )
+}
+
 .ratio_bare_column <- function(column, argument) {
-  if (!rlang::quo_is_symbol(column)) {
+  if (rlang::quo_is_missing(column) || !rlang::quo_is_symbol(column)) {
     cli::cli_abort(
       "{.arg {argument}} must be one unquoted column name.",
       class = "whep_ratio_input"
@@ -182,9 +250,16 @@ decompose_weighted_ratio <- function(
 }
 
 .ratio_expression_columns <- function(ratio) {
+  if (rlang::quo_is_missing(ratio)) {
+    cli::cli_abort(
+      "{.arg ratio} must have the form {.code numerator / denominator} using bare column names.",
+      class = "whep_ratio_input"
+    )
+  }
   expression <- rlang::quo_get_expr(ratio)
-  valid <- rlang::is_call(expression, "/") &&
+  valid <- rlang::is_call(expression, "/", ns = "") &&
     length(expression) == 3L &&
+    is.null(names(expression)) &&
     rlang::is_symbol(expression[[2]]) &&
     rlang::is_symbol(expression[[3]])
 
@@ -220,9 +295,17 @@ decompose_weighted_ratio <- function(
   aligned
 }
 
+.has_missing_key <- function(x) {
+  anyNA(x) || (is.factor(x) && anyNA(levels(x)[unclass(x)]))
+}
+
 .validate_ratio_keys <- function(data) {
   n <- length(data$period)
-  if (n == 0L || anyNA(data$period) || anyNA(data$group)) {
+  if (
+    n == 0L ||
+      .has_missing_key(data$period) ||
+      .has_missing_key(data$group)
+  ) {
     cli::cli_abort(
       "Time and group values must be non-missing and data must not be empty.",
       class = "whep_ratio_input"
@@ -236,14 +319,19 @@ decompose_weighted_ratio <- function(
       class = "whep_ratio_periods"
     )
   }
-  if (!is.atomic(data$group)) {
+  if (!is.atomic(data$group) || is.raw(data$group)) {
     cli::cli_abort(
-      "{.arg .by} must identify groups with an atomic vector.",
+      "{.arg .by} must identify groups with a non-raw atomic vector.",
       class = "whep_ratio_input"
     )
   }
   .validate_ratio_time(data$period)
-  if (periods[[2L]] < periods[[1L]]) {
+  out_of_order <- if (is.ordered(periods)) {
+    unclass(periods)[2L] < unclass(periods)[1L]
+  } else {
+    periods[2L] < periods[1L]
+  }
+  if (out_of_order) {
     periods <- periods[c(2L, 1L)]
   }
   periods
@@ -260,9 +348,9 @@ decompose_weighted_ratio <- function(
       class = "whep_ratio_periods"
     )
   }
-  if (is.numeric(period) && any(!is.finite(period))) {
+  if (!is.ordered(period) && any(!is.finite(period))) {
     cli::cli_abort(
-      "Numeric {.arg time} values must be finite.",
+      "{.arg time} values must be finite.",
       class = "whep_ratio_periods"
     )
   }
@@ -293,7 +381,11 @@ decompose_weighted_ratio <- function(
 }
 
 .validate_ratio_support <- function(data, periods) {
-  is_p1 <- data$period == periods[[1L]]
+  is_p1 <- if (is.factor(data$period)) {
+    unclass(data$period) == unclass(periods)[1L]
+  } else {
+    data$period == periods[1L]
+  }
   idx1 <- which(is_p1)
   idx2 <- which(!is_p1)
   g1 <- data$group[idx1]
@@ -307,12 +399,16 @@ decompose_weighted_ratio <- function(
   }
   m <- if (is.character(g1)) {
     data.table::chmatch(g1, g2)
-  } else if (is.factor(g1)) {
+  } else if (
+    is.factor(g1) ||
+      inherits(g1, "Date") ||
+      inherits(g1, "POSIXct")
+  ) {
     match(unclass(g1), unclass(g2))
   } else {
     match(g1, g2)
   }
-  if (length(g1) != length(g2) || anyNA(m)) {
+  if (length(g1) != length(g2) || anyNA(m) || anyDuplicated(m) > 0L) {
     cli::cli_abort(
       "The two periods must have identical group support.",
       class = "whep_ratio_support"
@@ -435,7 +531,7 @@ decompose_weighted_ratio <- function(
     g_resid,
     method
   )
-  .validate_ratio_closure(between_g, within_g, g_change, g_resid, summary)
+  .validate_ratio_closure(v, between_g, within_g, g_resid, summary)
 
   list(
     method = method,
@@ -540,15 +636,27 @@ decompose_weighted_ratio <- function(
 }
 
 .ratio_share <- function(contribution, total_change, near_zero) {
-  if (near_zero) NA_real_ else contribution / total_change * 100
+  if (is.na(near_zero) || near_zero) {
+    NA_real_
+  } else {
+    contribution / total_change * 100
+  }
 }
 
 .ratio_cancellation <- function(gross, total_change) {
-  if (gross == 0) 0 else max(0, 1 - abs(total_change) / gross)
+  if (!is.finite(gross) || !is.finite(total_change)) {
+    NA_real_
+  } else if (gross == 0) {
+    0
+  } else {
+    max(0, 1 - abs(total_change) / gross)
+  }
 }
 
 .ratio_effect_opposition <- function(between, within, tolerance) {
-  if (abs(between) <= tolerance || abs(within) <= tolerance) {
+  if (!is.finite(between) || !is.finite(within) || !is.finite(tolerance)) {
+    NA
+  } else if (abs(between) <= tolerance || abs(within) <= tolerance) {
     FALSE
   } else {
     sign(between) != sign(within)
@@ -560,12 +668,13 @@ decompose_weighted_ratio <- function(
 }
 
 .validate_ratio_closure <- function(
+  v,
   between_g,
   within_g,
-  g_change,
   g_resid,
   summary
 ) {
+  g_change <- v$group_change
   sum_vals <- c(
     summary$global_ratio_start,
     summary$global_ratio_end,
@@ -595,7 +704,13 @@ decompose_weighted_ratio <- function(
   }
   global_failed <- abs(summary$closure_residual) > summary$closure_tolerance
   group_tolerance <- sqrt(.Machine$double.eps) *
-    pmax(abs(g_change), abs(between_g), abs(within_g))
+    pmax(
+      abs(v$ratio_contribution_start),
+      abs(v$ratio_contribution_end),
+      abs(g_change),
+      abs(between_g),
+      abs(within_g)
+    )
   group_failed <- any(abs(g_resid) > group_tolerance)
   if (global_failed || group_failed) {
     cli::cli_abort(

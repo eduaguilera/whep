@@ -14,6 +14,7 @@
 #' @examples
 #' whep_coef_table("residue_feed_fraction")
 whep_coef_table <- function(name) {
+  .validate_coef_name(name)
   available <- .coef_table_names()
   if (!name %in% available) {
     cli::cli_abort(c(
@@ -27,24 +28,44 @@ whep_coef_table <- function(name) {
 .coef_data_cache <- new.env(parent = emptyenv())
 .coef_meta_cache <- new.env(parent = emptyenv())
 
+.validate_coef_name <- function(name) {
+  if (!rlang::is_string(name) || !nzchar(name)) {
+    cli::cli_abort(
+      "{.arg name} must be a single non-empty character string."
+    )
+  }
+  invisible(name)
+}
+
+.coef_detach_tibble <- function(x) {
+  tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+}
+
 .read_coef <- function(name) {
+  .validate_coef_name(name)
+  if (grepl("[/\\\\]|\\.\\.", name)) {
+    cli::cli_abort("Invalid coefficient table name {.val {name}}.")
+  }
   cached <- .coef_data_cache[[name]]
   if (!is.null(cached)) {
-    return(cached)
+    return(.coef_detach_tibble(cached))
   }
-  out <- system.file(
+  path <- system.file(
     "extdata",
     "coefs",
     paste0(name, ".csv"),
     package = "whep"
-  ) |>
-    data.table::fread(na.strings = "") |>
-    tibble::as_tibble()
+  )
+  if (!nzchar(path) || !file.exists(path)) {
+    cli::cli_abort("Coefficient table {.val {name}} not found.")
+  }
+  dt <- data.table::fread(file = path, na.strings = "")
+  out <- .coef_detach_tibble(dt)
   if (rlang::has_name(out, "item_prod_code")) {
     out$item_prod_code <- as.character(out$item_prod_code)
   }
   .coef_data_cache[[name]] <- out
-  out
+  .coef_detach_tibble(out)
 }
 
 .coef_table_names <- function() {
@@ -52,8 +73,11 @@ whep_coef_table <- function(name) {
   if (!is.null(cached)) {
     return(cached)
   }
-  nms <- system.file("extdata", "coefs", package = "whep") |>
-    list.files(pattern = "\\.csv$") |>
+  coef_dir <- system.file("extdata", "coefs", package = "whep")
+  if (!nzchar(coef_dir)) {
+    return(character(0L))
+  }
+  nms <- list.files(coef_dir, pattern = "\\.csv$") |>
     stringr::str_remove("\\.csv$")
   .coef_meta_cache[["names"]] <- nms
   nms

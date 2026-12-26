@@ -832,3 +832,123 @@ test_that(".cbs_tobacco_leaf_use handles no-leaf path, no fao_flag, multi-year i
     class = "rlang_error"
   )
 })
+
+test_that(".cbs_tobacco_leaf_use allocates deductions across duplicate 826 rows without over-deducting (Bug 17)", {
+  dup_eq <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2019L, "NLD-1830-2025", 826L,           "other_uses", 50,
+    2019L, "NLD-1830-2025", 826L,           "other_uses", 50,
+    2019L, "NLD-1830-2025", 831L,           "production", 40
+  )
+  out_eq <- whep:::.cbs_tobacco_leaf_use(dup_eq, "one_to_one")
+  leaf_eq <- out_eq$value[
+    out_eq$item_cbs_code == 826L & out_eq$element == "other_uses"
+  ]
+  diag_eq <- whep::diagnose_tobacco_manufacturing(dup_eq)
+  expect_equal(sum(leaf_eq), 60)
+  expect_equal(sum(leaf_eq), diag_eq$net_leaf_other_uses_after)
+  expect_equal(100 - sum(leaf_eq), diag_eq$deducted_other_uses)
+
+  # Unequal duplicates allocate proportionally and are row-order invariant.
+  dup_un <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2019L, "NLD-1830-2025", 826L,           "other_uses", 30,
+    2019L, "NLD-1830-2025", 826L,           "other_uses", 70,
+    2019L, "NLD-1830-2025", 831L,           "production", 40
+  )
+  out_fwd <- whep:::.cbs_tobacco_leaf_use(dup_un, "one_to_one")
+  out_rev <- whep:::.cbs_tobacco_leaf_use(
+    dup_un[c(2L, 1L, 3L), ],
+    "one_to_one"
+  )
+  leaf_fwd <- out_fwd$value[out_fwd$item_cbs_code == 826L]
+  leaf_rev <- out_rev$value[out_rev$item_cbs_code == 826L]
+  expect_equal(leaf_fwd, c(18, 42))
+  expect_equal(sort(leaf_rev), sort(leaf_fwd))
+
+  # Manufacturing exceeding combined duplicate leaf floors all positive rows at 0.
+  dup_cap <- dplyr::mutate(
+    dup_eq,
+    value = dplyr::if_else(.data$item_cbs_code == 831L, 120, .data$value)
+  )
+  out_cap <- whep:::.cbs_tobacco_leaf_use(dup_cap, "one_to_one")
+  expect_equal(out_cap$value[out_cap$item_cbs_code == 826L], c(0, 0))
+})
+
+test_that(".cbs_tobacco_leaf_use never joins NA polity_code or NA year across unmapped rows (Bug 18)", {
+  d_na_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value, ~fao_flag,
+    2019L, "ESP-1800-2025", 826L,           "other_uses", 10,     "A",
+    2019L, NA_character_,   826L,           "other_uses", 100,    "M",
+    2019L, NA_character_,   831L,           "production", 40,     "A"
+  )
+  out_pol <- whep:::.cbs_tobacco_leaf_use(d_na_pol, "one_to_one")
+  na_pol_row <- out_pol[is.na(polity_code) & item_cbs_code == 826L]
+  expect_equal(na_pol_row$value, 100)
+  expect_identical(na_pol_row$fao_flag, "M")
+
+  d_na_yr <- tibble::tribble(
+    ~year,       ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    NA_integer_, "ESP-1800-2025", 826L,           "other_uses", 100,
+    NA_integer_, "ESP-1800-2025", 831L,           "production", 40
+  )
+  out_yr <- whep:::.cbs_tobacco_leaf_use(d_na_yr, "one_to_one")
+  expect_equal(out_yr$value[out_yr$item_cbs_code == 826L], 100)
+})
+
+test_that("diagnose_tobacco_manufacturing clamps negative manuf_production and avoids NaN ghost rows (Bugs 19, 20)", {
+  # Bug 19: negative manuf_production must not produce negative deductions or inflate leaf.
+  d_neg <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2019L, "NLD-1830-2025", 826L,           "other_uses", 66,
+    2019L, "NLD-1830-2025", 831L,           "production", -10,
+    2019L, "NLD-1830-2025", 831L,           "export",     40
+  )
+  diag_neg <- whep::diagnose_tobacco_manufacturing(
+    d_neg,
+    include_unreported = TRUE
+  )
+  expect_equal(diag_neg$deducted_other_uses, 0)
+  expect_equal(diag_neg$uncovered_manuf_production, 0)
+  expect_equal(diag_neg$net_leaf_other_uses_after, 66)
+  expect_equal(diag_neg$phantom_withdrawal_after, 106)
+
+  # Bug 20: Inf - Inf = NaN in manuf_net_outflow must not inject all-NA ghost rows.
+  d_nan <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2019L, "NLD-1830-2025", 826L,           "other_uses", 66,
+    2019L, "NLD-1830-2025", 831L,           "import",     Inf,
+    2019L, "NLD-1830-2025", 831L,           "export",     Inf
+  )
+  diag_nan <- whep::diagnose_tobacco_manufacturing(
+    d_nan,
+    include_unreported = TRUE
+  )
+  expect_identical(nrow(diag_nan), 0L)
+  expect_identical(attr(diag_nan, "summary")$unreported_polity_years, 0L)
+  expect_identical(attr(diag_nan, "summary")$n_polity_years, 0L)
+  expect_false(is.na(attr(diag_nan, "summary")$total_leaf_other_uses))
+})
+
+test_that(".cbs_tobacco_leaf_use preserves fao_flag on NA/zero/negative leaf rows and keeps negative values (Bug 21)", {
+  d_edge <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,   ~fao_flag,
+    2019L, "NLD-1830-2025", 826L,           "other_uses", NA_real_, "M",
+    2019L, "NLD-1830-2025", 831L,           "production", 40,       "A",
+    2019L, "ESP-1800-2025", 826L,           "other_uses", -10,      "E",
+    2019L, "ESP-1800-2025", 831L,           "production", 5,        "A",
+    2019L, "FRA-1919-2025", 826L,           "other_uses", 0,        "A",
+    2019L, "FRA-1919-2025", 831L,           "production", 15,       "A"
+  )
+  out <- whep:::.cbs_tobacco_leaf_use(d_edge, "one_to_one")
+  nld <- out[polity_code == "NLD-1830-2025" & item_cbs_code == 826L]
+  esp <- out[polity_code == "ESP-1800-2025" & item_cbs_code == 826L]
+  fra <- out[polity_code == "FRA-1919-2025" & item_cbs_code == 826L]
+
+  expect_true(is.na(nld$value))
+  expect_identical(nld$fao_flag, "M")
+  expect_equal(esp$value, -10)
+  expect_identical(esp$fao_flag, "E")
+  expect_equal(fra$value, 0)
+  expect_identical(fra$fao_flag, "A")
+})

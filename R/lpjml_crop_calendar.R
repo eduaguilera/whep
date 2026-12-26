@@ -73,11 +73,16 @@ read_lpjml_crop_cover <- function(
     return(.example_lpjml_crop_cover(by))
   }
   rlang::check_installed("ncdf4")
-  dir <- .resolve_run_dir(run_dir)
+  years <- .crop_check_years(years)
+  first_year <- .crop_check_first_year(first_year)
+  dir <- .resolve_run_dir(.crop_check_dir(run_dir))
   paths <- .crop_cover_paths(dir)
-  nc <- purrr::map(paths, ncdf4::nc_open)
-  on.exit(purrr::walk(nc, ncdf4::nc_close))
-  first_year <- .lpjml_resolve_first_year(nc$sdate, first_year, "sdate.nc")
+  nc <- list()
+  on.exit(purrr::walk(nc, ncdf4::nc_close), add = TRUE)
+  for (nm in names(paths)) {
+    nc[[nm]] <- ncdf4::nc_open(paths[[nm]])
+  }
+  first_year <- .crop_resolve_first_year(nc, first_year)
   .crop_cover_build(nc, years, first_year, by)
 }
 
@@ -87,7 +92,7 @@ read_lpjml_crop_cover <- function(
   files <- c(sdate = "sdate.nc", hdate = "hdate.nc", cftfrac = "cftfrac.nc")
   paths <- file.path(dir, files)
   names(paths) <- names(files)
-  absent <- unname(files[!file.exists(paths)])
+  absent <- unname(files[!file.exists(paths) | dir.exists(paths)])
   if (length(absent) > 0L) {
     cli::cli_abort(c(
       "Crop-calendar inputs not found in {.path {dir}}: {.file {absent}}.",
@@ -99,8 +104,18 @@ read_lpjml_crop_cover <- function(
 }
 
 .crop_cover_build <- function(nc, years, first_year, by = "cropland") {
+  by <- rlang::arg_match(by, c("cropland", "regime"))
+  years <- .crop_check_years(years)
+  first_year <- .crop_check_first_year(first_year)
   cal_bands <- .lpjml_band_names(nc$sdate)
   cft_bands <- .lpjml_band_names(nc$cftfrac)
+  hdate_bands <- .lpjml_band_names(nc$hdate)
+  if (anyDuplicated(cal_bands) > 0L) {
+    cli::cli_abort(
+      "Crop-calendar {.file sdate.nc} contains duplicate band name{?s}:
+       {.val {unique(cal_bands[duplicated(cal_bands)])}}."
+    )
+  }
   band <- match(cal_bands, cft_bands)
   if (anyNA(band)) {
     cli::cli_abort(c(
@@ -109,12 +124,41 @@ read_lpjml_crop_cover <- function(
       i = "Bands are matched by name; only 12 of 24 align by index."
     ))
   }
+  hdate_band <- match(cal_bands, hdate_bands)
+  if (anyNA(hdate_band)) {
+    cli::cli_abort(c(
+      "Crop-calendar band{?s} absent from {.file hdate.nc}:
+       {.val {cal_bands[is.na(hdate_band)]}}.",
+      i = "Bands are matched by name across {.file sdate.nc} and
+           {.file hdate.nc}."
+    ))
+  }
   group <- .crop_band_groups(cal_bands, by)
-  lon <- ncdf4::ncvar_get(nc$sdate, "lon")
-  lat <- ncdf4::ncvar_get(nc$sdate, "lat")
-  keep <- .fpc_year_index(years, first_year, nc$sdate$dim$time$len)
+  if (length(cal_bands) == 0L) {
+    return(.crop_cover_empty(by))
+  }
+  rlang::check_installed("ncdf4")
+  grid <- .crop_check_nc_grid(nc)
+  lon <- grid$lon
+  lat <- grid$lat
+  years_dedup <- if (is.null(years)) NULL else unique(years)
+  keep <- .fpc_year_index(years_dedup, first_year, nc$sdate$dim$time$len)
+  if (length(keep) == 0L || length(lon) == 0L || length(lat) == 0L) {
+    return(.crop_cover_empty(by))
+  }
+  .crop_check_time_len(nc, keep, first_year)
   purrr::list_rbind(purrr::map(keep, \(i) {
-    .crop_cover_year(nc, band, group, i, first_year + i - 1L, lon, lat, by)
+    .crop_cover_year(
+      nc,
+      band,
+      group,
+      i,
+      first_year + i - 1L,
+      lon,
+      lat,
+      by,
+      hdate_band = hdate_band
+    )
   }))
 }
 
@@ -130,8 +174,21 @@ read_lpjml_crop_cover <- function(
   if (by != "regime") {
     return(rep("cropland", length(cal_bands)))
   }
+  if (length(cal_bands) == 0L) {
+    cli::cli_abort(
+      c(
+        "Labels {.val {c('irrigated', 'rainfed')}} are not in the
+         {.field regime} vocabulary.",
+        i = "{.file sdate.nc} carries no calendar bands."
+      ),
+      class = c("whep_absent_label", "whep_absent_input")
+    )
+  }
   group <- .crop_band_regime(cal_bands)
   shown <- utils::head(cal_bands, 4L)
+  shown_line <- .crop_escape_cli(
+    cli::format_inline("Its bands begin {.val {shown}}.")
+  )
   check_labels_supplied(
     tibble::tibble(regime = group),
     "regime",
@@ -140,7 +197,7 @@ read_lpjml_crop_cover <- function(
       i = "Calendar bands are assigned a regime by an {.val irrigated} name
            prefix. Check the {.field NamePFT} spelling of this run's
            {.file sdate.nc}.",
-      i = cli::format_inline("Its bands begin {.val {shown}}.")
+      i = shown_line
     )
   )
   group
@@ -159,30 +216,54 @@ read_lpjml_crop_cover <- function(
 
 # Band names of a per-CFT output.
 .lpjml_band_names <- function(nc) {
+  rlang::check_installed("ncdf4")
+  if (!"NamePFT" %in% names(nc$var)) {
+    cli::cli_abort(
+      "LPJmL NetCDF file is missing the {.field NamePFT} variable."
+    )
+  }
   trimws(as.character(ncdf4::ncvar_get(nc, "NamePFT")))
 }
 
 # One year: accumulate covered and cropped area over the calendar's bands,
 # then divide. Kept as a matrix accumulation rather than a long join because
 # a 720 x 277 x 24 x 12 long table is 55 million rows before the reduction.
-.crop_cover_year <- function(nc, band, group, index, year, lon, lat, by) {
+.crop_cover_year <- function(
+  nc,
+  band,
+  group,
+  index,
+  year,
+  lon,
+  lat,
+  by,
+  hdate_band = NULL
+) {
   n <- c(length(lon), length(lat))
-  slab <- .crop_cover_slab(nc, index, n)
+  slab <- .crop_cover_slab(nc, index, n, hdate_band = hdate_band)
   acc <- .crop_cover_accumulate(slab, band, group, n)
   .crop_cover_rows(acc, year, lon, lat, by)
 }
 
 # A reader of one band of one year from the three open files, so the
 # accumulation below can be driven by in-memory arrays in a test.
-.crop_cover_slab <- function(nc, index, n) {
+.crop_cover_slab <- function(nc, index, n, hdate_band = NULL) {
+  rlang::check_installed("ncdf4")
   vars <- c(cftfrac = "CFTfrac", sdate = "sdate", hdate = "hdate")
   function(file, b) {
-    ncdf4::ncvar_get(
+    band_idx <- if (identical(file, "hdate") && !is.null(hdate_band)) {
+      hdate_band[[b]]
+    } else {
+      b
+    }
+    raw <- ncdf4::ncvar_get(
       nc[[file]],
       vars[[file]],
-      c(1, 1, b, index),
-      c(n[1], n[2], 1, 1)
+      c(1L, 1L, band_idx, index),
+      c(n[1], n[2], 1L, 1L),
+      collapse_degen = FALSE
     )
+    matrix(as.numeric(raw), nrow = n[1], ncol = n[2])
   }
 }
 
@@ -196,10 +277,10 @@ read_lpjml_crop_cover <- function(
   cropped <- purrr::map(groups, \(g) array(0, n))
   for (b in seq_along(band)) {
     g <- group[b]
-    area <- slab("cftfrac", band[b])
+    area <- matrix(as.numeric(slab("cftfrac", band[b])), n[1], n[2])
     area[!is.finite(area) | area < 0] <- 0
-    sow <- slab("sdate", b)
-    harvest <- slab("hdate", b)
+    sow <- matrix(as.numeric(slab("sdate", b)), n[1], n[2])
+    harvest <- matrix(as.numeric(slab("hdate", b)), n[1], n[2])
     live <- is.finite(sow) & is.finite(harvest) & sow > 0 & harvest > 0
     cropped[[g]] <- cropped[[g]] + area
     for (m in seq_len(12L)) {
@@ -216,6 +297,9 @@ read_lpjml_crop_cover <- function(
 # the cell) so a consumer can pool the regimes back by area.
 .crop_cover_rows <- function(acc, year, lon, lat, by) {
   n <- c(length(lon), length(lat))
+  if (length(acc$cropped) == 0L || n[1] == 0L || n[2] == 0L) {
+    return(.crop_cover_empty(by))
+  }
   rows <- purrr::list_rbind(purrr::map(names(acc$cropped), \(g) {
     purrr::list_rbind(purrr::map(seq_len(12L), \(m) {
       tibble::tibble(
@@ -236,6 +320,148 @@ read_lpjml_crop_cover <- function(
   } else {
     dplyr::select(rows, -"regime", -"cropped")
   }
+}
+
+.crop_cover_empty <- function(by = "cropland") {
+  if (identical(by, "regime")) {
+    tibble::tibble(
+      lon = double(),
+      lat = double(),
+      year = integer(),
+      month = integer(),
+      regime = character(),
+      cropped_frac = double(),
+      cropland_cover = double()
+    )
+  } else {
+    tibble::tibble(
+      lon = double(),
+      lat = double(),
+      year = integer(),
+      month = integer(),
+      cropland_cover = double()
+    )
+  }
+}
+
+.crop_check_dir <- function(run_dir) {
+  if (is.null(run_dir)) {
+    return(NULL)
+  }
+  if (!is.character(run_dir) || length(run_dir) != 1L || is.na(run_dir)) {
+    cli::cli_abort(
+      "{.arg run_dir} must be a single non-missing directory path or
+       {.code NULL}."
+    )
+  }
+  run_dir
+}
+
+.crop_check_years <- function(years) {
+  if (is.null(years)) {
+    return(NULL)
+  }
+  if (
+    !is.numeric(years) ||
+      is.logical(years) ||
+      any(!is.finite(years)) ||
+      any(years != trunc(years)) ||
+      any(abs(years) > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "{.arg years} must be a vector of finite whole-number calendar years."
+    )
+  }
+  as.integer(years)
+}
+
+.crop_check_first_year <- function(first_year) {
+  if (is.null(first_year)) {
+    return(NULL)
+  }
+  if (
+    !is.numeric(first_year) ||
+      is.logical(first_year) ||
+      length(first_year) != 1L ||
+      !is.finite(first_year) ||
+      first_year != trunc(first_year) ||
+      abs(first_year) > .Machine$integer.max
+  ) {
+    cli::cli_abort(
+      "{.arg first_year} must be a single finite whole-number calendar year."
+    )
+  }
+  as.integer(first_year)
+}
+
+.crop_resolve_first_year <- function(nc, first_year) {
+  if (!is.null(first_year)) {
+    return(first_year)
+  }
+  fy_sdate <- .lpjml_resolve_first_year(nc$sdate, NULL, "sdate.nc")
+  fy_hdate <- .lpjml_resolve_first_year(nc$hdate, NULL, "hdate.nc")
+  fy_cft <- .lpjml_resolve_first_year(nc$cftfrac, NULL, "cftfrac.nc")
+  if (!identical(fy_hdate, fy_sdate) || !identical(fy_cft, fy_sdate)) {
+    cli::cli_abort(c(
+      "Crop-calendar files do not start in the same calendar year.",
+      i = "{.file sdate.nc} starts in {.val {fy_sdate}}, {.file hdate.nc} in
+           {.val {fy_hdate}}, and {.file cftfrac.nc} in {.val {fy_cft}}."
+    ))
+  }
+  fy_sdate
+}
+
+.crop_check_nc_grid <- function(nc) {
+  vars <- c(sdate = "sdate", hdate = "hdate", cftfrac = "CFTfrac")
+  for (nm in names(vars)) {
+    v <- vars[[nm]]
+    if (!v %in% names(nc[[nm]]$var)) {
+      cli::cli_abort(
+        "Variable {.val {v}} not found in {.file {paste0(nm, '.nc')}}."
+      )
+    }
+    .check_lpjml_axes(nc[[nm]], v, n_dims = 4L)
+  }
+  lon <- as.numeric(ncdf4::ncvar_get(nc$sdate, "lon"))
+  lat <- as.numeric(ncdf4::ncvar_get(nc$sdate, "lat"))
+  for (nm in c("hdate", "cftfrac")) {
+    lon_o <- as.numeric(ncdf4::ncvar_get(nc[[nm]], "lon"))
+    lat_o <- as.numeric(ncdf4::ncvar_get(nc[[nm]], "lat"))
+    same_lon <- length(lon_o) == length(lon) &&
+      all(is.finite(lon_o)) &&
+      isTRUE(all.equal(lon_o, lon, tolerance = 1e-6, check.attributes = FALSE))
+    same_lat <- length(lat_o) == length(lat) &&
+      all(is.finite(lat_o)) &&
+      isTRUE(all.equal(lat_o, lat, tolerance = 1e-6, check.attributes = FALSE))
+    if (!same_lon || !same_lat) {
+      cli::cli_abort(c(
+        "Crop-calendar grid mismatch between {.file sdate.nc} and
+         {.file {paste0(nm, '.nc')}}.",
+        i = "All three calendar inputs must share identical {.field lon} and
+             {.field lat} coordinates."
+      ))
+    }
+  }
+  list(lon = lon, lat = lat)
+}
+
+.crop_check_time_len <- function(nc, keep, first_year) {
+  need <- max(keep)
+  for (nm in c("hdate", "cftfrac")) {
+    steps <- nc[[nm]]$dim[["time"]]$len
+    if (is.null(steps) || need > steps) {
+      cli::cli_abort(c(
+        "Requested years exceed {.file {paste0(nm, '.nc')}} time coverage.",
+        i = "It holds {steps %||% 0L} step{?s} from {first_year}; need index
+             {need}."
+      ))
+    }
+  }
+  invisible(NULL)
+}
+
+.crop_escape_cli <- function(x) {
+  gsub("}", "}}", gsub("{", "{{", x, fixed = TRUE), fixed = TRUE)
 }
 
 # Is a month's mid-point inside the growing season?

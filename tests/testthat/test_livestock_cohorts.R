@@ -818,3 +818,152 @@ testthat::test_that("cohort private helpers satisfy partition and routing invari
     numeric()
   )
 })
+
+# ---- Regression tests for verified mechanical bugs (W669) -----------------
+
+testthat::test_that("aggregate Swine uses default 0.15/0.85 assumed shares while Pigs/Hogs stay reported", {
+  # Bug 13: bare aggregate "Swine" was misrouted 100% to Fattening ("reported"),
+  # making .default_system_shares()'s Swine rows dead code and contradicting
+  # roxygen. Live pipelines emit "Pigs" (1049) and "Hogs" (1051), which keep
+  # reported routing untouched.
+  testthat::expect_identical(
+    whep:::.commodity_subcategory(c(
+      "Swine",
+      "Pigs",
+      "Hogs",
+      "Swine, market",
+      "Swine, breeding"
+    )),
+    c(NA_character_, "Market", "Breeding", "Market", "Breeding")
+  )
+
+  sw <- whep::calculate_cohorts_systems(
+    tibble::tibble(species = "Swine", heads = 1000)
+  )
+  by_sys <- sw |>
+    dplyr::summarise(
+      frac = sum(.data$cohort_fraction),
+      heads = sum(.data$cohort_heads),
+      .by = c("system", "method_system_share")
+    ) |>
+    dplyr::arrange(.data$system)
+  testthat::expect_equal(
+    by_sys,
+    tibble::tribble(
+      ~system,     ~method_system_share, ~frac, ~heads,
+      "Breeding",  "assumed",            0.15,  150,
+      "Fattening", "assumed",            0.85,  850
+    )
+  )
+})
+
+testthat::test_that("restricted provenance on system_shares propagates on non-empty and 0-row inputs", {
+  # Bug 14: restricted provenance on supplied system_shares was silently dropped.
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  sh_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~species_gen, ~system, ~system_share,
+      "Cattle",     "Dairy", 0.4,
+      "Cattle",     "Beef",  0.6
+    ),
+    tag
+  )
+  herd_pub <- tibble::tibble(species = "Cattle", heads = 1000)
+
+  out <- whep::calculate_cohorts_systems(herd_pub, system_shares = sh_r)
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_s3_class(out, "whep_restricted_tbl")
+
+  out0 <- whep::calculate_cohorts_systems(herd_pub[0L, ], system_shares = sh_r)
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_identical(whep::whep_data_access(out0), "restricted")
+  testthat::expect_s3_class(out0, "whep_restricted_tbl")
+})
+
+testthat::test_that("data.table inputs are unmutated and return clean tibbles without selfref", {
+  # Bug 15: data.table input returned a data.table with .internal.selfref leak
+  # on both non-empty and 0-row paths.
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  dt <- data.table::data.table(
+    species = c("Cattle", "Sheep"),
+    heads = c(500, 300)
+  )
+  snap <- serialize(dt, NULL)
+  out <- whep::calculate_cohorts_systems(dt)
+  testthat::expect_identical(serialize(dt, NULL), snap)
+  testthat::expect_true(tibble::is_tibble(out))
+  testthat::expect_false(data.table::is.data.table(out))
+  testthat::expect_null(attr(out, ".internal.selfref"))
+
+  dt0 <- data.table::data.table(species = character(), heads = numeric())
+  out0 <- whep::calculate_cohorts_systems(dt0)
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_true(tibble::is_tibble(out0))
+  testthat::expect_false(data.table::is.data.table(out0))
+  testthat::expect_null(attr(out0, ".internal.selfref"))
+
+  dt_r <- whep::whep_carry_access(
+    data.table::data.table(species = "Cattle", heads = 100),
+    tag
+  )
+  out_r <- whep::calculate_cohorts_systems(dt_r)
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+  testthat::expect_false(data.table::is.data.table(out_r))
+  testthat::expect_null(attr(out_r, ".internal.selfref"))
+})
+
+testthat::test_that("supplied system_shares on cohortless species or unknown systems conserve herd", {
+  # Bug 16: system_share * NA cohort_share produced NA cohort_fraction and
+  # cohort_heads (100% herd loss).
+  sh_horses <- tibble::tribble(
+    ~species_gen, ~system,   ~system_share,
+    "Horses",     "Work",    0.3,
+    "Horses",     "Leisure", 0.7
+  )
+  out_h <- whep::calculate_cohorts_systems(
+    tibble::tibble(species = "Horses", heads = 1000),
+    system_shares = sh_horses
+  )
+  testthat::expect_false(anyNA(out_h$cohort_fraction))
+  testthat::expect_false(anyNA(out_h$cohort_heads))
+  testthat::expect_equal(out_h$cohort_fraction, c(0.3, 0.7))
+  testthat::expect_equal(sum(out_h$cohort_heads), 1000)
+  testthat::expect_true(all(is.na(out_h$method_cohort_share)))
+
+  sh_mixed <- tibble::tribble(
+    ~species_gen, ~system,   ~system_share,
+    "Cattle",     "Feedlot", 0.4,
+    "Cattle",     "Beef",    0.6
+  )
+  out_c <- whep::calculate_cohorts_systems(
+    tibble::tibble(species = "Cattle", heads = 1000),
+    system_shares = sh_mixed
+  )
+  testthat::expect_false(anyNA(out_c$cohort_fraction))
+  testthat::expect_false(anyNA(out_c$cohort_heads))
+  testthat::expect_equal(sum(out_c$cohort_fraction), 1, tolerance = 1e-12)
+  testthat::expect_equal(sum(out_c$cohort_heads), 1000, tolerance = 1e-10)
+  fl <- out_c[out_c$system == "Feedlot", ]
+  testthat::expect_equal(fl$cohort_fraction, 0.4)
+  testthat::expect_true(is.na(fl$method_cohort_share))
+})
+
+testthat::test_that("missing species or heads columns abort cleanly", {
+  # Bug 17: missing species or heads crashed with unguarded internal errors.
+  testthat::expect_error(
+    whep::calculate_cohorts_systems(tibble::tibble(species = "Cattle")),
+    "Missing columns.*heads"
+  )
+  testthat::expect_error(
+    whep::calculate_cohorts_systems(tibble::tibble(heads = 1000)),
+    "Missing columns.*species"
+  )
+  testthat::expect_error(
+    whep::calculate_cohorts_systems(tibble::tibble(species = character())),
+    "Missing columns.*heads"
+  )
+})

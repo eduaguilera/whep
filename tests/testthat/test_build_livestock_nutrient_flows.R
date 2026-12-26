@@ -1555,3 +1555,143 @@ test_that("data.table inputs and selective restricted provenance behave cleanly"
   expect_equal(nrow(sum_empty), 0L)
   expect_null(attr(sum_empty, ".internal.selfref"))
 })
+
+# ---- Regression tests for W666 mechanical bugs (Bugs 6, 7, 8) ----
+
+test_that("0-row intake with logical sub_territory works across resolutions", {
+  intake_lgl <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_quality, ~intake_dm_t,
+    2020L, "ESP", NA, "Cattle_milk", 2513L, "high_quality", 200
+  )
+  g <- list(
+    crops = tibble::tribble(
+      ~year, ~territory, ~sub_territory, ~crop, ~manure_n_receptivity, ~crop_n_cap,
+      2020L, "ESP", NA, "44", 6, 200
+    )
+  )
+  for (res_mode in c("global", "national", "subnational")) {
+    r0 <- whep::build_livestock_nutrient_flows(
+      intake_lgl[0L, ],
+      resolution = res_mode,
+      gridded = g
+    )
+    expect_equal(nrow(r0$applied), 0L)
+    expect_equal(nrow(r0$losses), 0L)
+    expect_equal(nrow(r0$excretion), 0L)
+    expect_identical(typeof(r0$applied$sub_territory), "character")
+    expect_true("excreta_cpp_share" %in% names(r0$applied))
+  }
+})
+
+test_that(".manure_methods rejects unnamed elements and non-list inputs cleanly", {
+  expect_error(
+    whep:::.manure_methods(list(list(cap_method = "fixed_ceiling"))),
+    class = "whep_invalid_manure_methods"
+  )
+  expect_error(
+    whep:::.manure_methods(list(allocation = list(), list(x = 1))),
+    class = "whep_invalid_manure_methods"
+  )
+  for (bad in list("excretion", 1L, NULL, tibble::tibble(allocation = 1))) {
+    expect_error(
+      whep:::.manure_methods(bad),
+      class = "whep_invalid_manure_methods"
+    )
+  }
+  expect_error(
+    whep::build_livestock_nutrient_flows(
+      .toy_intake_nat(),
+      methods = list(list(cap_method = "fixed_ceiling")),
+      gridded = .toy_gridded_nat()
+    ),
+    class = "whep_invalid_manure_methods"
+  )
+})
+
+test_that(".polity_room_landing conserves C and VS when applied_n is zero", {
+  rf <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP",
+    sub_territory = "0.25_0.25",
+    applied_n = 0,
+    applied_c = 10,
+    applied_vs = 5
+  )
+  tr0 <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    land_use = character(),
+    applied_n = numeric()
+  )
+  bt0 <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    manure_type = character(),
+    applied_n = numeric()
+  )
+
+  # Positive remaining room: lands under cap with 100% C and VS conserved.
+  landing_room <- list(
+    room = tibble::tibble(
+      year = 2020L,
+      territory = "ESP",
+      sub_territory = c("10.25_0.25", "15.25_0.25"),
+      room_n = c(25, 75),
+      crop_room_n = c(25, 75),
+      grass_room_n = c(0, 0)
+    ),
+    land_split = "cropland_first",
+    cell_area = tibble::tibble(
+      year = 2020L,
+      territory = "ESP",
+      sub_territory = c("10.25_0.25", "15.25_0.25"),
+      crop_wt = c(100, 100)
+    )
+  )
+  out_room <- whep:::.polity_room_landing(rf, tr0, landing_room, bt0)
+  expect_equal(nrow(out_room), 2L)
+  expect_false(any(is.nan(out_room$applied_c)))
+  expect_false(any(is.nan(out_room$applied_vs)))
+  expect_equal(sum(out_room$applied_n), 0, tolerance = 1e-12)
+  expect_equal(sum(out_room$applied_c), 10, tolerance = 1e-12)
+  expect_equal(sum(out_room$applied_vs), 5, tolerance = 1e-12)
+  expect_true(all(!out_room$over_cap))
+
+  # Zero remaining room with positive crop_wt: overflows proportionally by area.
+  landing_ov <- list(
+    room = tibble::tibble(
+      year = 2020L,
+      territory = "ESP",
+      sub_territory = c("10.25_0.25", "15.25_0.25"),
+      room_n = c(0, 0),
+      crop_room_n = c(0, 0),
+      grass_room_n = c(0, 0)
+    ),
+    land_split = "cropland_first",
+    cell_area = tibble::tibble(
+      year = 2020L,
+      territory = "ESP",
+      sub_territory = c("10.25_0.25", "15.25_0.25"),
+      crop_wt = c(25, 75)
+    )
+  )
+  out_ov <- whep:::.polity_room_landing(rf, tr0, landing_ov, bt0)
+  expect_equal(nrow(out_ov), 2L)
+  expect_equal(sum(out_ov$applied_c), 10, tolerance = 1e-12)
+  expect_equal(sum(out_ov$applied_vs), 5, tolerance = 1e-12)
+  expect_true(all(out_ov$over_cap))
+
+  # Zero-N by_type entry must not zero out C and VS mass.
+  bt_zero <- tibble::tibble(
+    year = 2020L,
+    territory = "ESP",
+    sub_territory = "0.25_0.25",
+    manure_type = "Solid",
+    applied_n = 0
+  )
+  out_bt0 <- whep:::.polity_room_landing(rf, tr0, landing_room, bt_zero)
+  expect_equal(sum(out_bt0$applied_c), 10, tolerance = 1e-12)
+  expect_equal(sum(out_bt0$applied_vs), 5, tolerance = 1e-12)
+})

@@ -407,3 +407,294 @@ test_that(".fabio_polity_bridge matches unfolded .fabio_area_bridge without area
     class = "whep_invalid_polity_key"
   )
 })
+
+test_that(".conservation_rel_error handles NA/NaN, negatives, and bad types", {
+  na_cases <- whep:::.conservation_rel_error(
+    c(NA_real_, 0, 100, NA_real_, NaN, 0, NaN),
+    c(0, NA_real_, NA_real_, NA_real_, 0, NaN, NaN)
+  )
+  testthat::expect_true(all(is.na(na_cases)))
+  testthat::expect_identical(
+    whep:::.conservation_rel_error(NA, 0),
+    NA_real_
+  )
+
+  neg_cases <- whep:::.conservation_rel_error(
+    c(-50, -Inf, 0, -50, -100),
+    c(0, 0, -100, -100, -100)
+  )
+  testthat::expect_equal(neg_cases, c(Inf, Inf, 100, 50, 0))
+
+  testthat::expect_error(
+    whep:::.conservation_rel_error(TRUE, 100),
+    "numeric",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.conservation_rel_error("100", 100),
+    "numeric",
+    class = "rlang_error"
+  )
+})
+
+test_that(".join_conservation keeps NaN, provenance, clean tibble, and guards", {
+  g_nan <- tibble::tibble(
+    polity_code = c("ARM-1991-2025", "ESP-1800-2025"),
+    grid_heads = c(NaN, 100),
+    grid_int = c(10L, 20L)
+  )
+  r_ok <- tibble::tibble(
+    polity_code = c("ARM-1991-2025", "IND-1949-2025"),
+    fao_heads = c(500, 900),
+    fao_int = c(500L, 900L)
+  )
+  out_nan <- whep:::.join_conservation(
+    g_nan,
+    r_ok,
+    by = "polity_code",
+    fill = c("grid_heads", "fao_heads", "grid_int", "fao_int")
+  )
+  arm_val <- out_nan$grid_heads[out_nan$polity_code == "ARM-1991-2025"]
+  ind_val <- out_nan$grid_heads[out_nan$polity_code == "IND-1949-2025"]
+  testthat::expect_true(is.nan(arm_val))
+  testthat::expect_identical(ind_val, 0)
+  testthat::expect_type(out_nan$grid_int, "integer")
+  testthat::expect_identical(
+    out_nan$grid_int[out_nan$polity_code == "IND-1949-2025"],
+    0L
+  )
+
+  pub <- tibble::tibble(polity_code = "ARM-1991-2025", grid_heads = 100)
+  res <- whep::whep_carry_access(
+    tibble::tibble(
+      polity_code = "ARM-1991-2025",
+      fao_heads = 100,
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  out_res <- whep:::.join_conservation(
+    pub,
+    res,
+    by = "polity_code",
+    fill = c("grid_heads", "fao_heads")
+  )
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+
+  dt_g <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    grid_heads = 100
+  )
+  dt_r <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    fao_heads = 100
+  )
+  out_dt <- whep:::.join_conservation(
+    dt_g,
+    dt_r,
+    by = "polity_code",
+    fill = c("grid_heads", "fao_heads")
+  )
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+
+  g_grp <- dplyr::group_by(pub, .data$grid_heads)
+  out_grp <- whep:::.join_conservation(
+    g_grp,
+    tibble::tibble(polity_code = "IND-1949-2025", fao_heads = 900),
+    by = "polity_code",
+    fill = c("grid_heads", "fao_heads")
+  )
+  testthat::expect_false(dplyr::is_grouped_df(out_grp))
+  testthat::expect_identical(nrow(out_grp), 2L)
+
+  testthat::expect_error(
+    whep:::.join_conservation(NULL, r_ok, by = "polity_code"),
+    "data frame",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.join_conservation(pub, r_ok, by = "polity_code", fill = 1L),
+    "fill",
+    class = "rlang_error"
+  )
+})
+
+test_that(".fabio_area_bridge guards types, NA codes, selfref, and access", {
+  regions <- .fabio_regions_fixture()
+  cw <- .fabio_crosswalk_fixture()
+
+  testthat::expect_error(
+    whep:::.fabio_area_bridge(
+      c(code = 1L, iso3c = "ROW"),
+      whep_area_codes = 1L,
+      crosswalk = cw
+    ),
+    "data frame",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.fabio_area_bridge(regions, whep_area_codes = 1L, crosswalk = 1L),
+    "data frame",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.fabio_row_code(
+      tibble::tibble(code = c(1L, NA_integer_), iso3c = c("ARM", "ROW"))
+    ),
+    "ROW",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.fabio_area_bridge(
+      tibble::tibble(
+        code = c(1L, NA_integer_, 999L),
+        iso3c = c("ARM", "ZZZ", "ROW")
+      ),
+      whep_area_codes = 1L,
+      crosswalk = cw
+    ),
+    "code",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.fabio_area_bridge(
+      tibble::tibble(code = c(1L, 1L, 999L), iso3c = c("ARM", "XYZ", "ROW")),
+      whep_area_codes = 1L,
+      crosswalk = cw
+    ),
+    "iso3c",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.fabio_area_bridge(
+      regions,
+      whep_area_codes = c(1.5, 999),
+      crosswalk = cw
+    ),
+    "whep_area_codes",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.fabio_area_bridge(
+      regions,
+      whep_area_codes = c("abc", "1"),
+      crosswalk = cw
+    ),
+    "whep_area_codes",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.fabio_bridge_whep_buckets(tibble::tibble(area_code = 1L), 1L),
+    "polity_area_code",
+    class = "rlang_error"
+  )
+
+  dt_reg <- data.table::as.data.table(regions)
+  dt_cw <- data.table::as.data.table(cw)
+  b_dt <- whep:::.fabio_area_bridge(
+    dt_reg,
+    whep_area_codes = c(1L, 999L),
+    crosswalk = dt_cw
+  )
+  testthat::expect_null(attr(b_dt, ".internal.selfref", exact = TRUE))
+
+  cw_res <- whep::whep_carry_access(
+    dplyr::mutate(cw, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  b_res <- whep:::.fabio_area_bridge(
+    regions,
+    whep_area_codes = c(1L, 999L),
+    crosswalk = cw_res
+  )
+  testthat::expect_identical(whep::whep_data_access(b_res), "restricted")
+})
+
+test_that(".fabio_polity_bridge fixes NA match, paste clash, iso3, and access", {
+  fr_na <- tibble::tibble(
+    code = c(1L, 50L, 999L),
+    iso3c = c("ARM", NA_character_, "ROW")
+  )
+  pb <- whep:::.fabio_polity_bridge(
+    fr_na,
+    whep_polity_codes = c("ZZZ-1900-2000", "ARM-1991-2025")
+  )
+  zzz <- dplyr::filter(
+    pb,
+    .data$side == "whep",
+    .data$polity_code == "ZZZ-1900-2000"
+  )
+  testthat::expect_identical(zzz$compare_fabio_code, 999L)
+  testthat::expect_identical(zzz$bridge_kind, "pooled_into_row")
+
+  fr_na_str <- tibble::tibble(
+    code = c(1L, 2L, 999L),
+    iso3c = c("NA", NA_character_, "ROW")
+  )
+  dr <- whep:::.fabio_distinct_regions(fr_na_str)
+  testthat::expect_identical(nrow(dr), 3L)
+  testthat::expect_identical(dr$iso3c[dr$fabio_code == 1L], "NA")
+  testthat::expect_true(is.na(dr$iso3c[dr$fabio_code == 2L]))
+
+  testthat::expect_error(
+    whep:::.fabio_distinct_regions(
+      tibble::tibble(
+        code = c(1L, 1L, 999L),
+        iso3c = c("NA", NA_character_, "ROW")
+      )
+    ),
+    "iso3c",
+    class = "rlang_error"
+  )
+
+  cw_na_first <- tibble::tibble(
+    polity_code = c("FOO-1900-2000", "FOO-1900-2000"),
+    iso3_code = c(NA_character_, "ARM")
+  )
+  testthat::expect_identical(
+    whep:::.fabio_polity_iso3("FOO-1900-2000", cw_na_first),
+    "ARM"
+  )
+
+  fr_res <- whep::whep_carry_access(
+    tibble::tibble(
+      code = c(1L, 999L),
+      iso3c = c("ARM", "ROW"),
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  pb_res <- whep:::.fabio_polity_bridge(
+    fr_res,
+    whep_polity_codes = "ARM-1991-2025"
+  )
+  testthat::expect_identical(whep::whep_data_access(pb_res), "restricted")
+
+  pb_dt <- whep:::.fabio_polity_bridge(
+    data.table::data.table(code = c(1L, 999L), iso3c = c("ARM", "ROW")),
+    whep_polity_codes = "ARM-1991-2025"
+  )
+  testthat::expect_null(attr(pb_dt, ".internal.selfref", exact = TRUE))
+
+  testthat::expect_error(
+    whep:::.fabio_polity_bridge(
+      c(code = 1L, iso3c = "ROW"),
+      whep_polity_codes = "ARM-1991-2025"
+    ),
+    "data frame",
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.fabio_polity_bridge(
+      tibble::tibble(
+        code = c(1L, NA_integer_, 999L),
+        iso3c = c("ARM", "ZZZ", "ROW")
+      ),
+      whep_polity_codes = "ARM-1991-2025"
+    ),
+    "code",
+    class = "rlang_error"
+  )
+})

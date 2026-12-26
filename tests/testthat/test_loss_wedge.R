@@ -825,21 +825,15 @@ testthat::test_that("loss wedge handles 0-row inputs, empty regions, edge values
   testthat::expect_true(is.na(out_z$omega))
   testthat::expect_true(is.na(out_z$protein_grouped_share))
 
-  ps_inf_nan <- tibble::tribble(
+  ps_nan <- tibble::tribble(
     ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
-    2010L, "AUS-1901-2025", 2511L,          Inf,
     2010L, "BWA-1966-2025", 2511L,          NaN
   )
   testthat::expect_warning(
-    out_in <- whep::build_loss_wedge(data = list(protein_supply = ps_inf_nan)),
+    out_nan <- whep::build_loss_wedge(data = list(protein_supply = ps_nan)),
     "BWA-1966-2025"
   )
-  testthat::expect_true(is.nan(
-    out_in$omega[out_in$polity_code == "AUS-1901-2025"]
-  ))
-  testthat::expect_true(is.na(
-    out_in$omega[out_in$polity_code == "BWA-1966-2025"]
-  ))
+  testthat::expect_true(is.na(out_nan$omega))
 
   # Argument and schema validation guards.
   testthat::expect_error(
@@ -1000,4 +994,177 @@ testthat::test_that("loss wedge carries provenance on cbs_food/items/wedge/group
   testthat::expect_identical(whep::whep_data_access(out_fb), "restricted")
   testthat::expect_false(data.table::is.data.table(out_fb))
   testthat::expect_null(attr(out_fb, ".internal.selfref"))
+})
+
+# ---- Regression tests for verified mechanical bugs (W669) -----------------
+
+testthat::test_that("restricted provenance propagates from food_loss_regions, biomass_coefs, and fallback RHS tables", {
+  # Bug 6: restricted access on food_loss_regions, biomass_coefs, and
+  # right-hand tables in .lw_weight_fallback() used to drop to "unknown".
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  ps <- .lw_cereals("AUS-1901-2025")
+  reg_r <- whep::whep_carry_access(
+    tibble::tribble(~polity_code, ~region, "AUS-1901-2025", "europe"),
+    tag
+  )
+  out_reg <- whep::build_loss_wedge(
+    data = list(protein_supply = ps, food_loss_regions = reg_r),
+    method = "gustavsson_regional_actual"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_reg), "restricted")
+
+  out_reg0 <- whep::build_loss_wedge(
+    data = list(protein_supply = ps[0L, ], food_loss_regions = reg_r),
+    method = "gustavsson_regional_actual"
+  )
+  testthat::expect_identical(nrow(out_reg0), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_reg0), "restricted")
+
+  coefs_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~Name_biomass, ~N_kgN_kgFM, ~Product_kgN_kgDM, ~Product_kgDM_kgFM,
+      "Wheat",       0.02,        0.02,              0.87
+    ) |>
+      dplyr::mutate(
+        Edible_portion = 1,
+        GE_product_edible_portion_MJ_kgFM = 15,
+        GE_product_MJ_kgFM = 15
+      ),
+    tag
+  )
+  items <- tibble::tribble(~item_cbs_code, ~Name_biomass, 2511L, "Wheat")
+  food <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "AUS-1901-2025", 2511L,          1000
+  )
+  out_bc <- whep::build_loss_wedge(
+    data = list(cbs_food = food, biomass_coefs = coefs_r, items_full = items)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_bc), "restricted")
+
+  out_bc0 <- whep::build_loss_wedge(
+    data = list(
+      cbs_food = food[0L, ],
+      biomass_coefs = coefs_r,
+      items_full = items
+    )
+  )
+  testthat::expect_identical(nrow(out_bc0), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_bc0), "restricted")
+
+  # Fallback weighting path: public supply with each RHS table restricted.
+  sup_pub <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          100,
+    2011L, "AUS-1901-2025", 2511L,          100
+  )
+  pol_2yr <- tibble::tribble(
+    ~year, ~polity_code,    ~region,              ~method_region,
+    2010L, "AUS-1901-2025", "europe",             "annex1",
+    2011L, "AUS-1901-2025", "sub_saharan_africa", "annex1"
+  )
+  grps <- whep::whep_coef_table("food_loss_item_groups")
+  rw <- whep:::.lw_region_wedge(
+    whep::whep_coef_table("food_loss_wedge"),
+    "gustavsson_regional_actual"
+  )
+
+  out_fb_g <- whep:::.lw_weight(
+    sup_pub,
+    whep::whep_carry_access(grps, tag),
+    rw,
+    pol_2yr
+  )
+  out_fb_rw <- whep:::.lw_weight(
+    sup_pub,
+    grps,
+    whep::whep_carry_access(rw, tag),
+    pol_2yr
+  )
+  out_fb_p <- whep:::.lw_weight(
+    sup_pub,
+    grps,
+    rw,
+    whep::whep_carry_access(pol_2yr, tag)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_fb_g), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_fb_rw), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_fb_p), "restricted")
+})
+
+testthat::test_that("negative or infinite protein_t aborts cleanly on fast and fallback paths", {
+  # Bug 7: negative protein_t broke omega [0, 1] bounds (omega = 4.92,
+  # floor_divisor = -0.255); Inf produced NaN omega silently.
+  ps_mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          -99,
+    2010L, "AUS-1901-2025", 2605L,          100
+  )
+  ps_neg <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          -10
+  )
+  ps_inf <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          Inf
+  )
+  ps_ninf <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          -Inf
+  )
+
+  for (bad in list(ps_mixed, ps_neg, ps_inf, ps_ninf)) {
+    testthat::expect_error(
+      whep::build_loss_wedge(data = list(protein_supply = bad)),
+      class = "whep_loss_wedge_invalid_protein"
+    )
+  }
+
+  # Also guarded on fallback weighting path.
+  pol_2yr <- tibble::tribble(
+    ~year, ~polity_code,    ~region,              ~method_region,
+    2010L, "AUS-1901-2025", "europe",             "annex1",
+    2011L, "AUS-1901-2025", "sub_saharan_africa", "annex1"
+  )
+  grps <- whep::whep_coef_table("food_loss_item_groups")
+  rw <- whep:::.lw_region_wedge(
+    whep::whep_coef_table("food_loss_wedge"),
+    "gustavsson_regional_actual"
+  )
+  testthat::expect_error(
+    whep:::.lw_weight_fallback(ps_mixed, grps, rw, pol_2yr),
+    class = "whep_loss_wedge_invalid_protein"
+  )
+})
+
+testthat::test_that("out-of-range or non-finite loss_pct in food_loss_wedge aborts cleanly", {
+  # Bug 8: loss_pct = 100 produced floor_divisor = Inf, and < 0 / > 100 / NA
+  # were unvalidated.
+  ps <- .lw_cereals("AUS-1901-2025")
+  mk_w <- function(pct) {
+    tibble::tribble(
+      ~region, ~loss_group, ~step,          ~loss_pct,
+      "r1",    "cereals",   "distribution", pct,
+      "r1",    "cereals",   "consumption",  0
+    )
+  }
+
+  for (bad_pct in c(100, -5, 120, NA_real_, Inf, -Inf)) {
+    for (m in c(
+      "gustavsson_min",
+      "gustavsson_half_min",
+      "gustavsson_regional_actual",
+      "none"
+    )) {
+      testthat::expect_error(
+        whep::build_loss_wedge(
+          data = list(protein_supply = ps, food_loss_wedge = mk_w(bad_pct)),
+          method = m
+        ),
+        class = "whep_loss_wedge_invalid_loss_pct"
+      )
+    }
+  }
 })

@@ -27,11 +27,8 @@
 #' ) |>
 #'   build_residue_bedding_supply()
 build_residue_bedding_supply <- function(x) {
-  req <- c("item_prod_code", "residue_bedding_dm_t", "year", "territory")
-  miss <- req[!purrr::map_lgl(req, ~ rlang::has_name(x, .x))]
-  if (length(miss) > 0) {
-    cli::cli_abort("{.arg x} is missing column{?s}: {.val {miss}}.")
-  }
+  .check_rb_supply_input(x)
+  x_tbl <- .rb_as_tibble(x)
   # A bedding supply built from an identically-zero bedding column is
   # indistinguishable downstream from a build with no bedding at all, and it is
   # exactly what a caller gets under `bedding = "fraction"` with the fraction
@@ -39,7 +36,7 @@ build_residue_bedding_supply <- function(x) {
   # absence is refused here, where it is still visible, rather than travelling
   # on as a zero (see "Absent inputs must not become zeros" in AGENTS.md).
   check_inputs_supplied(
-    x,
+    x_tbl,
     "residue_bedding_dm_t",
     details = c(
       i = "{.fun calculate_residue_destinies} beds only cereal straw under
@@ -48,8 +45,8 @@ build_residue_bedding_supply <- function(x) {
            zero (whep#1005)."
     )
   )
-  keys <- intersect(c("year", "territory", "sub_territory"), names(x))
-  x |>
+  keys <- intersect(c("year", "territory", "sub_territory"), names(x_tbl))
+  out <- x_tbl |>
     .bedding_attach_composition() |>
     dplyr::summarise(
       bedding_dm_t = sum(.data$residue_bedding_dm_t, na.rm = TRUE),
@@ -63,6 +60,7 @@ build_residue_bedding_supply <- function(x) {
       ),
       .by = dplyr::all_of(keys)
     )
+  whep_carry_access(out, x)
 }
 
 #' Add bedding carbon and nitrogen to the housed manure streams.
@@ -114,6 +112,9 @@ build_residue_bedding_supply <- function(x) {
 #' )
 #' add_manure_bedding(split_manure_management(excretion), bedding)
 add_manure_bedding <- function(split, bedding, options = list()) {
+  if (!is.list(options)) {
+    cli::cli_abort("{.arg options} must be a list.")
+  }
   opt <- utils::modifyList(list(mms_bedding = "ipcc_2019"), options)
   mms_bedding <- opt$mms_bedding
   opt$mms_bedding <- rlang::arg_match(
@@ -121,49 +122,74 @@ add_manure_bedding <- function(split, bedding, options = list()) {
     c("ipcc_2019", "with_daily_spread")
   )
   .check_bedding_cols(split, bedding)
-  keys <- intersect(names(bedding), c("year", "territory", "sub_territory"))
+  split_tbl <- .rb_as_tibble(split)
+  bed_tbl <- .rb_as_tibble(bedding)
+  .check_bedding_values(split_tbl, bed_tbl)
+  keys <- intersect(names(bed_tbl), c("year", "territory", "sub_territory"))
+  key_pair <- .bedding_key_frames(split_tbl, bed_tbl, keys)
+  if (vctrs::vec_duplicate_any(key_pair$bed)) {
+    cli::cli_abort(
+      "Duplicate key rows in {.arg bedding} on {.val {keys}}.",
+      class = "whep_bedding_duplicate_keys"
+    )
+  }
+
   litter <- .bedding_litter_mms(opt$mms_bedding)
+  weight <- dplyr::if_else(
+    split_tbl$mms_type %in% litter,
+    as.numeric(split_tbl$n_stream),
+    0
+  )
+  total <- .bedding_key_totals(weight, key_pair$split)
+  .warn_stranded_bedding(key_pair$split, total, key_pair$bed, bed_tbl)
 
-  weighted <- split |>
-    tibble::as_tibble() |>
-    dplyr::mutate(
-      .bedding_weight = dplyr::if_else(
-        .data$mms_type %in% litter,
-        .data$n_stream,
-        0
-      )
-    ) |>
-    dplyr::mutate(
-      .bedding_total = sum(.data$.bedding_weight),
-      .by = dplyr::all_of(keys)
-    )
-  .warn_stranded_bedding(weighted, bedding, keys)
-
-  weighted |>
-    dplyr::left_join(bedding, by = keys) |>
-    dplyr::mutate(
-      .bedding_share = dplyr::if_else(
-        .data$.bedding_total > 0,
-        .data$.bedding_weight / .data$.bedding_total,
-        0
-      ),
-      dm_bedding = .data$.bedding_share *
-        tidyr::replace_na(.data$bedding_dm_t, 0),
-      c_bedding = .data$.bedding_share *
-        tidyr::replace_na(.data$bedding_c_t, 0),
-      n_bedding = .data$.bedding_share *
-        tidyr::replace_na(.data$bedding_n_t, 0),
-      method_bedding_mms = opt$mms_bedding
-    ) |>
-    dplyr::select(
-      -dplyr::any_of(c("bedding_dm_t", "bedding_c_t", "bedding_n_t")),
-      -".bedding_weight",
-      -".bedding_total",
-      -".bedding_share"
-    )
+  idx <- vctrs::vec_match(key_pair$split, key_pair$bed)
+  share <- dplyr::if_else(total > 0, weight / total, 0)
+  out <- split_tbl
+  out$dm_bedding <- share *
+    tidyr::replace_na(as.numeric(bed_tbl$bedding_dm_t)[idx], 0)
+  out$c_bedding <- share *
+    tidyr::replace_na(as.numeric(bed_tbl$bedding_c_t)[idx], 0)
+  out$n_bedding <- share *
+    tidyr::replace_na(as.numeric(bed_tbl$bedding_n_t)[idx], 0)
+  out$method_bedding_mms <- rep(opt$mms_bedding, nrow(out))
+  whep_carry_access(out, split, bedding)
 }
 
 # Private helpers ----
+
+.rb_as_tibble <- function(x) {
+  out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+  whep_carry_access(out, x)
+}
+
+.check_rb_supply_input <- function(x) {
+  if (!is.data.frame(x)) {
+    cli::cli_abort("{.arg x} must be a data frame.")
+  }
+  req <- c("item_prod_code", "residue_bedding_dm_t", "year", "territory")
+  miss <- req[!purrr::map_lgl(req, ~ rlang::has_name(x, .x))]
+  if (length(miss) > 0L) {
+    cli::cli_abort("{.arg x} is missing column{?s}: {.val {miss}}.")
+  }
+  dm <- x[["residue_bedding_dm_t"]]
+  if (!is.numeric(dm) || is.logical(dm)) {
+    cli::cli_abort(
+      "{.arg x} column {.field residue_bedding_dm_t} must be numeric."
+    )
+  }
+  if (any(is.nan(dm) | is.infinite(dm))) {
+    cli::cli_abort(
+      "{.arg x} has non-finite values in {.field residue_bedding_dm_t}."
+    )
+  }
+  if (any(!is.na(dm) & dm < 0)) {
+    cli::cli_abort(
+      "{.arg x} has negative values in {.field residue_bedding_dm_t}."
+    )
+  }
+  invisible(NULL)
+}
 
 .bedding_litter_mms <- function(mms_bedding) {
   ipcc <- c("Solid Storage", "Poultry Manure")
@@ -180,18 +206,25 @@ add_manure_bedding <- function(split, bedding, options = list()) {
 # so it is dropped WITH its dry matter named, the way unrecovered residue is
 # reported in build_cbs.R.
 .bedding_attach_composition <- function(x) {
-  coefs <- whep::whep_coef_table("bio_coefs") |>
+  coefs <- .rb_as_tibble(whep::whep_coef_table("bio_coefs")) |>
     dplyr::transmute(
       item_prod_code = as.character(.data$item_prod_code),
       residue_c_kgdm = .data$residue_c_kgdm,
       residue_n_kgdm = .data$residue_n_kgdm
     ) |>
-    dplyr::filter(!is.na(.data$residue_c_kgdm), !is.na(.data$residue_n_kgdm))
-  joined <- x |>
+    dplyr::filter(
+      !is.na(.data$item_prod_code),
+      !is.na(.data$residue_c_kgdm),
+      !is.na(.data$residue_n_kgdm)
+    ) |>
+    dplyr::distinct(.data$item_prod_code, .keep_all = TRUE)
+  joined <- .rb_as_tibble(x) |>
+    dplyr::select(-dplyr::any_of(c("residue_c_kgdm", "residue_n_kgdm"))) |>
     dplyr::mutate(item_prod_code = as.character(.data$item_prod_code)) |>
-    dplyr::left_join(coefs, by = "item_prod_code")
+    dplyr::left_join(coefs, by = "item_prod_code", na_matches = "never")
   .warn_bedding_no_composition(joined)
-  dplyr::filter(joined, !is.na(.data$residue_c_kgdm))
+  dplyr::filter(joined, !is.na(.data$residue_c_kgdm)) |>
+    whep_carry_access(x)
 }
 
 .warn_bedding_no_composition <- function(joined) {
@@ -201,7 +234,10 @@ add_manure_bedding <- function(split, bedding, options = list()) {
   if (!any(dropped)) {
     return(invisible(NULL))
   }
-  codes <- sort(unique(as.character(joined$item_prod_code[dropped])))
+  codes <- sort(
+    unique(as.character(joined$item_prod_code[dropped])),
+    na.last = TRUE
+  )
   mass <- sum(joined$residue_bedding_dm_t[dropped])
   cli::cli_warn(c(
     "No {.field bio_coefs} residue composition for production
@@ -215,13 +251,17 @@ add_manure_bedding <- function(split, bedding, options = list()) {
 # Bedding whose territory has no litter-using stream at all cannot be placed.
 # That is mass leaving the model, so it is said out loud instead of quietly
 # evaporating in the join.
-.warn_stranded_bedding <- function(weighted, bedding, keys) {
-  placeable <- weighted |>
-    dplyr::filter(.data$.bedding_total > 0) |>
-    dplyr::select(dplyr::all_of(keys)) |>
-    dplyr::distinct()
-  stranded <- dplyr::anti_join(bedding, placeable, by = keys)
-  if (nrow(stranded) == 0) {
+.warn_stranded_bedding <- function(split_keys, total, bed_keys, bed_tbl) {
+  if (nrow(bed_tbl) == 0L) {
+    return(invisible(NULL))
+  }
+  placeable <- split_keys[total > 0, , drop = FALSE]
+  in_placeable <- vctrs::vec_in(bed_keys, placeable)
+  has_mass <- bed_tbl$bedding_dm_t > 0 |
+    bed_tbl$bedding_c_t > 0 |
+    bed_tbl$bedding_n_t > 0
+  stranded <- bed_tbl[!in_placeable & has_mass, , drop = FALSE]
+  if (nrow(stranded) == 0L) {
     return(invisible(NULL))
   }
   cli::cli_warn(c(
@@ -234,16 +274,94 @@ add_manure_bedding <- function(split, bedding, options = list()) {
 }
 
 .check_bedding_cols <- function(split, bedding) {
+  if (!is.data.frame(split)) {
+    cli::cli_abort("{.arg split} must be a data frame.")
+  }
+  if (!is.data.frame(bedding)) {
+    cli::cli_abort("{.arg bedding} must be a data frame.")
+  }
   .check_split_cols(split)
   req <- c("year", "territory", "bedding_dm_t", "bedding_c_t", "bedding_n_t")
   miss <- req[!purrr::map_lgl(req, ~ rlang::has_name(bedding, .x))]
-  if (length(miss) > 0) {
+  if (length(miss) > 0L) {
     cli::cli_abort("{.arg bedding} is missing column{?s}: {.val {miss}}.")
   }
   keys <- intersect(names(bedding), c("year", "territory", "sub_territory"))
   gone <- keys[!purrr::map_lgl(keys, ~ rlang::has_name(split, .x))]
-  if (length(gone) > 0) {
+  if (length(gone) > 0L) {
     cli::cli_abort("{.arg split} is missing key column{?s}: {.val {gone}}.")
   }
   invisible(NULL)
+}
+
+.check_bedding_values <- function(split_tbl, bed_tbl) {
+  .check_rb_num_cols(split_tbl, "n_stream", "split")
+  .check_rb_num_cols(
+    bed_tbl,
+    c("bedding_dm_t", "bedding_c_t", "bedding_n_t"),
+    "bedding"
+  )
+  b_yr <- bed_tbl[["year"]]
+  if (anyNA(b_yr) || (is.numeric(b_yr) && any(!is.finite(b_yr)))) {
+    cli::cli_abort(
+      "{.arg bedding} has missing or non-finite values in {.field year}."
+    )
+  }
+  if (anyNA(bed_tbl[["territory"]])) {
+    cli::cli_abort("{.arg bedding} has missing values in {.field territory}.")
+  }
+  invisible(NULL)
+}
+
+.check_rb_num_cols <- function(df, cols, arg) {
+  for (col in cols) {
+    v <- df[[col]]
+    if (!is.numeric(v) || is.logical(v)) {
+      cli::cli_abort("{.arg {arg}} column {.field {col}} must be numeric.")
+    }
+    if (any(!is.finite(v))) {
+      cli::cli_abort("{.arg {arg}} has non-finite values in {.field {col}}.")
+    }
+    if (any(v < 0)) {
+      cli::cli_abort("{.arg {arg}} has negative values in {.field {col}}.")
+    }
+  }
+  invisible(NULL)
+}
+
+.bedding_key_frames <- function(split_tbl, bed_tbl, keys) {
+  s_yr <- split_tbl[["year"]]
+  b_yr <- bed_tbl[["year"]]
+  if (is.numeric(s_yr) && is.numeric(b_yr)) {
+    s_yr <- as.numeric(s_yr)
+    b_yr <- as.numeric(b_yr)
+  } else {
+    s_yr <- as.character(s_yr)
+    b_yr <- as.character(b_yr)
+  }
+  s_list <- list(
+    year = s_yr,
+    territory = as.character(split_tbl[["territory"]])
+  )
+  b_list <- list(
+    year = b_yr,
+    territory = as.character(bed_tbl[["territory"]])
+  )
+  if ("sub_territory" %in% keys) {
+    s_list[["sub_territory"]] <- as.character(split_tbl[["sub_territory"]])
+    b_list[["sub_territory"]] <- as.character(bed_tbl[["sub_territory"]])
+  }
+  list(
+    split = tibble::new_tibble(s_list, nrow = nrow(split_tbl)),
+    bed = tibble::new_tibble(b_list, nrow = nrow(bed_tbl))
+  )
+}
+
+.bedding_key_totals <- function(weight, split_keys) {
+  if (length(weight) == 0L) {
+    return(numeric(0L))
+  }
+  grp <- vctrs::vec_group_id(split_keys)
+  grp_sum <- rowsum(weight, grp, reorder = TRUE)[, 1L]
+  unname(grp_sum[grp])
 }

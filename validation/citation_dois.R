@@ -28,9 +28,11 @@
 # Usage:
 #   Rscript validation/citation_dois.R
 
-suppressPackageStartupMessages({
-  library(jsonlite)
-})
+if (sys.nframe() == 0L) {
+  suppressPackageStartupMessages({
+    library(jsonlite)
+  })
+}
 
 # Where citations live. `man/` is included even though `--as-cran` covers it, so
 # this script's count is the whole repo rather than the remainder.
@@ -90,7 +92,9 @@ main <- function() {
     "{nrow(found)} distinct DOI{?s} across {length(unique(unlist(found$files)))} file{?s}."
   )
   found$registered <- vapply(found$doi, doi_is_registered, logical(1))
-  report(found)
+  if (!isTRUE(report(found))) {
+    quit(status = 1L)
+  }
 }
 
 # ---- Collecting -------------------------------------------------------------
@@ -109,33 +113,43 @@ main <- function() {
 # the assertion fails loudly instead of the exclusion silently missing.
 SELF <- "validation/citation_dois.R" # nolint: object_name_linter.
 
-collect_dois <- function() {
-  if (!file.exists(SELF)) {
+collect_dois <- function(search_dirs = SEARCH_DIRS, self_path = SELF) {
+  if (!file.exists(self_path)) {
     cli::cli_abort(c(
-      "{.path {SELF}} not found, so this script cannot exclude itself.",
+      "{.path {self_path}} not found, so this script cannot exclude itself.",
       i = "If it was renamed, update {.code SELF}: without the exclusion the
            script reads its own {.code KNOWN_UNREGISTERED} list as citations."
     ))
   }
-  files <- unlist(lapply(
-    SEARCH_DIRS[dir.exists(SEARCH_DIRS)],
-    list.files,
-    recursive = TRUE,
-    full.names = TRUE,
-    all.files = FALSE
-  ))
-  files <- files[
-    normalizePath(files, mustWork = FALSE) !=
-      normalizePath(SELF, mustWork = FALSE)
-  ]
-  # Binary blobs cannot carry a citation and reading them warns.
-  files <- files[
-    !grepl(
-      "[.](rda|rds|gpkg|parquet|nc|xlsx|png|zip|so|o)$",
-      files,
-      ignore.case = TRUE
+  existing_dirs <- search_dirs[dir.exists(search_dirs)]
+  files <- if (length(existing_dirs) == 0L) {
+    character()
+  } else {
+    unlist(
+      lapply(
+        existing_dirs,
+        list.files,
+        recursive = TRUE,
+        full.names = TRUE,
+        all.files = FALSE
+      ),
+      use.names = FALSE
     )
-  ]
+  }
+  if (length(files) > 0L) {
+    files <- files[
+      normalizePath(files, mustWork = FALSE) !=
+        normalizePath(self_path, mustWork = FALSE)
+    ]
+    # Binary blobs cannot carry a citation and reading them warns.
+    files <- files[
+      !grepl(
+        "[.](rda|rds|gpkg|parquet|nc|xlsx|png|zip|so|o)$",
+        files,
+        ignore.case = TRUE
+      )
+    ]
+  }
   hits <- list()
   for (f in files) {
     txt <- tryCatch(
@@ -147,11 +161,17 @@ collect_dois <- function() {
     }
     m <- regmatches(txt, gregexpr(DOI_PATTERN, txt))
     for (d in unique(unlist(m))) {
-      hits[[strip_trailing(d)]] <- unique(c(hits[[strip_trailing(d)]], f))
+      cleaned <- strip_trailing(d)
+      if (is.na(cleaned) || !nzchar(cleaned) || endsWith(cleaned, "/")) {
+        next
+      }
+      hits[[cleaned]] <- unique(c(hits[[cleaned]], f))
     }
   }
   if (length(hits) == 0L) {
-    return(data.frame(doi = character(), stringsAsFactors = FALSE))
+    out <- data.frame(doi = character(), stringsAsFactors = FALSE)
+    out$files <- list()
+    return(out)
   }
   out <- data.frame(doi = names(hits), stringsAsFactors = FALSE)
   out$files <- unname(hits[out$doi])
@@ -164,13 +184,17 @@ collect_dois <- function() {
 # fails to strip `)` -- which left `10.5281/zenodo.14946695)` in the sweep and
 # reported it as unregistered. The loop has no escaping to get wrong.
 #
-# `;` is in the set and that is safe: the ICBM DOI ends `...2.0.CO;2`, so its
-# last character is `2` and the loop stops at once. Verified as a control below.
+# `;` and `:` are in the set and that is safe: the ICBM DOI ends `...2.0.CO;2`,
+# so its last character is `2` and the loop stops at once, while prose ending
+# `doi:10.1038/...):` strips both `:` and `)`.
 strip_trailing <- function(x) {
-  drop <- c(".", ",", ";", ")", "]")
+  drop <- c(".", ",", ";", ":", ")", "]")
   vapply(
     x,
     function(s) {
+      if (is.na(s)) {
+        return(NA_character_)
+      }
       while (nchar(s) > 0L && substring(s, nchar(s)) %in% drop) {
         s <- substring(s, 1L, nchar(s) - 1L)
       }
@@ -182,6 +206,13 @@ strip_trailing <- function(x) {
 }
 
 # ---- Checking ---------------------------------------------------------------
+
+.doi_handle_url <- function(doi) {
+  encoded <- utils::URLencode(doi, reserved = FALSE)
+  encoded <- gsub("\\?", "%3F", encoded)
+  encoded <- gsub("#", "%23", encoded)
+  paste0("https://doi.org/api/handles/", encoded)
+}
 
 # Registration via the DOI HANDLE API, deliberately not by fetching the DOI and
 # not via Crossref. Both alternatives were measured on this repo and both are
@@ -195,33 +226,35 @@ strip_trailing <- function(x) {
 #
 # The handle API answers from the registry itself: responseCode 1 = registered,
 # 100 = no such handle.
-doi_is_registered <- function(doi) {
-  url <- paste0(
-    "https://doi.org/api/handles/",
-    utils::URLencode(doi, reserved = FALSE)
-  )
+doi_is_registered <- function(doi, fetcher = jsonlite::fromJSON) {
+  if (length(doi) != 1L || is.na(doi) || !nzchar(doi)) {
+    return(FALSE)
+  }
+  url <- .doi_handle_url(doi)
   # `suppressWarnings`, not laziness: an unregistered DOI is a 404, and
   # `fromJSON` warns about it before erroring. The 404 IS the answer here, so
   # the warning is noise that would bury the finding it accompanies.
   res <- suppressWarnings(tryCatch(
-    jsonlite::fromJSON(url),
+    fetcher(url),
     error = function(e) NULL
   ))
-  isTRUE(res$responseCode == 1L)
+  is.list(res) && isTRUE(res$responseCode == 1L)
 }
 
 # ---- Reporting -------------------------------------------------------------
 
-report <- function(found) {
-  unreg <- found[!found$registered, , drop = FALSE]
-  declared <- names(KNOWN_UNREGISTERED)
+report <- function(found, known_unregistered = KNOWN_UNREGISTERED) {
+  is_unreg <- is.na(found$registered) | !found$registered
+  unreg <- found[is_unreg, , drop = FALSE]
+  unreg_dois <- unreg$doi[!is.na(unreg$doi)]
+  declared <- names(known_unregistered)
 
-  new_bad <- setdiff(unreg$doi, declared)
-  fixed <- setdiff(declared, unreg$doi)
+  new_bad <- setdiff(unreg_dois, declared)
+  fixed <- setdiff(declared, unreg_dois)
 
-  for (d in intersect(declared, unreg$doi)) {
+  for (d in intersect(declared, unreg_dois)) {
     cli::cli_alert_info(
-      "KNOWN unregistered: {.val {d}} -- {KNOWN_UNREGISTERED[[d]]}"
+      "KNOWN unregistered: {.val {d}} -- {known_unregistered[[d]]}"
     )
   }
 
@@ -229,15 +262,16 @@ report <- function(found) {
     cli::cli_alert_success(
       "All {nrow(found)} DOIs are registered, bar {length(declared)} declared."
     )
-    return(invisible(NULL))
+    return(invisible(TRUE))
   }
   for (d in new_bad) {
     cli::cli_alert_danger(
       "NOT REGISTERED and not declared: {.val {d}}"
     )
-    cli::cli_alert_info(
-      "  cited in: {.file {found$files[found$doi == d][[1]]}}"
-    )
+    hits_d <- found$files[!is.na(found$doi) & found$doi == d]
+    if (length(hits_d) > 0L) {
+      cli::cli_alert_info("  cited in: {.file {hits_d[[1L]]}}")
+    }
   }
   for (d in fixed) {
     cli::cli_alert_warning(
@@ -245,7 +279,7 @@ report <- function(found) {
        Remove it from {.code KNOWN_UNREGISTERED} in this file."
     )
   }
-  quit(status = 1L)
+  invisible(FALSE)
 }
 
 if (sys.nframe() == 0L) {

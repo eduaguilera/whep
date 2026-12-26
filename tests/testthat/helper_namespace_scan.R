@@ -6,6 +6,12 @@
 # Names of the functions called anywhere inside `expr`. A `pkg::fun()` call
 # contributes `fun`, so namespace-prefixing a banned call cannot hide it.
 .called_fun_names <- function(expr) {
+  if (is.pairlist(expr) || is.expression(expr)) {
+    return(unlist(
+      purrr::map(as.list(expr), .called_fun_names),
+      use.names = FALSE
+    ))
+  }
   if (!is.call(expr)) {
     return(character())
   }

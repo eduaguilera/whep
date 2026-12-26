@@ -975,3 +975,103 @@ testthat::test_that("build_n_loss_drivers works with mocked external climate/reg
   j_empty_y <- whep:::.nld_left_join(x_tbl, y_tbl[0L, ], by = "k")
   testthat::expect_identical(j_empty_y$v, rep(NA_character_, 3L))
 })
+
+# Regression tests for mechanical bugs (W679 Bugs 5-7) -----------------------
+
+testthat::test_that("build_n_loss_drivers and .nld_check_row_values accept native polity_code data.table", {
+  pol_tbl <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~water_regime, ~n_input_t,
+    9.25, 47.75, "DEU-1990-2025", 2514L,          2010L, "rainfed",     3,
+    9.25, 47.75, "DEU-1990-2025", 2514L,          2010L, "irrigated",   2,
+    9.75, 47.75, "DEU-1990-2025", NA_integer_,    2010L, "rainfed",     0
+  )
+  pol_dt <- data.table::as.data.table(pol_tbl)
+  snap_names <- names(pol_dt)
+
+  testthat::expect_no_error(whep:::.nld_check_row_values(pol_dt))
+
+  inp <- .nld_inputs(2010L)
+  inp$regime_areas <- inp$regime_areas |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  out_tbl <- suppressMessages(whep::build_n_loss_drivers(
+    pol_tbl,
+    window = "annual",
+    data = inp
+  ))
+  out_dt <- suppressMessages(whep::build_n_loss_drivers(
+    pol_dt,
+    window = "annual",
+    data = inp
+  ))
+  testthat::expect_identical(out_dt, out_tbl)
+  testthat::expect_identical(names(pol_dt), snap_names)
+  for (tbl in out_dt) {
+    testthat::expect_s3_class(tbl, "tbl_df")
+    testthat::expect_false(inherits(tbl, "data.table"))
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+  }
+})
+
+testthat::test_that(".nld_check_row_values and build_n_loss_drivers reject Inf/-Inf coordinates and years", {
+  base_row <- tibble::tibble(
+    lon = 9.25,
+    lat = 47.75,
+    polity_code = "DEU-1990-2025",
+    item_cbs_code = 2514L,
+    year = 2010L,
+    water_regime = "rainfed",
+    n_input_t = 3
+  )
+  for (col in c("lon", "lat", "year")) {
+    for (bad_v in c(Inf, -Inf)) {
+      bad_row <- base_row
+      bad_row[[col]] <- bad_v
+      testthat::expect_error(
+        whep:::.nld_check_row_values(bad_row),
+        class = "whep_n_loss_drivers_rows"
+      )
+      testthat::expect_error(
+        whep::build_n_loss_drivers(bad_row, window = "annual"),
+        class = "whep_n_loss_drivers_rows"
+      )
+    }
+  }
+})
+
+testthat::test_that(".nld_left_join handles data.table inputs without mutation or .internal.selfref", {
+  x_tbl <- tibble::tibble(a = c(1L, 2L, 3L), keep = c("p", "q", "r"))
+  y_tbl <- tibble::tibble(a = c(1L, 2L), b = c(10L, 11L))
+  x_dt <- data.table::as.data.table(x_tbl)
+  y_dt <- data.table::as.data.table(y_tbl)
+  snap_x <- names(x_dt)
+  snap_y <- names(y_dt)
+
+  ref <- whep:::.nld_left_join(x_tbl, y_tbl, by = "a")
+  res_both <- whep:::.nld_left_join(x_dt, y_dt, by = "a")
+  res_x <- whep:::.nld_left_join(x_dt, y_tbl, by = "a")
+  res_y <- whep:::.nld_left_join(x_tbl, y_dt, by = "a")
+
+  testthat::expect_identical(res_both, ref)
+  testthat::expect_identical(res_x, ref)
+  testthat::expect_identical(res_y, ref)
+  testthat::expect_s3_class(res_both, "tbl_df")
+  testthat::expect_false(inherits(res_both, "data.table"))
+  testthat::expect_null(attr(res_both, ".internal.selfref"))
+  testthat::expect_identical(names(x_dt), snap_x)
+  testthat::expect_identical(names(y_dt), snap_y)
+
+  # 0-row data.table x still returns clean tibble without .internal.selfref
+  res_empty <- whep:::.nld_left_join(x_dt[0L, ], y_dt, by = "a")
+  testthat::expect_identical(nrow(res_empty), 0L)
+  testthat::expect_s3_class(res_empty, "tbl_df")
+  testthat::expect_false(inherits(res_empty, "data.table"))
+  testthat::expect_null(attr(res_empty, ".internal.selfref"))
+
+  # Duplicate keys in data.table y still abort cleanly
+  dup_y <- data.table::rbindlist(list(y_dt, y_dt[1L, ]))
+  testthat::expect_error(
+    whep:::.nld_left_join(x_dt, dup_y, by = "a"),
+    "Duplicate join keys"
+  )
+})

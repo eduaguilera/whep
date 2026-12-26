@@ -204,15 +204,28 @@ build_n_boundary_country <- function(
     return(.example_n_boundary_country())
   }
   .nbc_check_cut(beyond_share_cut)
-  ex_in <- .nbc_enter_input(exceedance)
-  su_in <- .nbc_enter_input(surplus)
-  ag_in <- .nbc_enter_input(ag_land)
-  no_in <- .nbc_enter_input(nourishment)
+  raw_ex <- exceedance
+  raw_su <- surplus
+  raw_ag <- ag_land
+  raw_no <- nourishment
+  .nbc_check_frame(exceedance, "exceedance")
+  .nbc_check_frame(surplus, "surplus")
+  .nbc_check_frame(ag_land, "ag_land")
+  if (!is.null(nourishment)) {
+    .nbc_check_frame(nourishment, "nourishment")
+  }
+  ex_in <- .nbc_enter_input(.nbc_as_tibble(exceedance))
+  su_in <- .nbc_enter_input(.nbc_as_tibble(surplus))
+  ag_in <- .nbc_enter_input(.nbc_as_tibble(ag_land))
+  no_in <- .nbc_enter_input(
+    if (is.null(nourishment)) NULL else .nbc_as_tibble(nourishment)
+  )
   entered <- list(
     legacy = isTRUE(ex_in$legacy),
     map = .nb_merge_polity_maps(ex_in$map, su_in$map, ag_in$map, no_in$map)
   )
   exceedance <- ex_in$data
+  .check_columns(exceedance, .nbc_grid_cols(), "exceedance")
   surplus <- .nbc_collapse_regimes(su_in$data, exceedance)
   crop <- .nbc_crop_rows(exceedance, surplus)
   country <- .nbc_country(crop, ag_in$data, beyond_share_cut) |>
@@ -222,11 +235,41 @@ build_n_boundary_country <- function(
   if (isTRUE(entered$legacy)) {
     country <- dplyr::arrange(country, .data$year, .data$area_code)
   }
-  country <- .add_polity_columns_if_keyed(country)
+  country <- .add_polity_columns_if_keyed(country) |>
+    whep_carry_access(raw_ex, raw_su, raw_ag, raw_no)
+  diagnostics <- whep_carry_access(
+    diagnostics,
+    raw_ex,
+    raw_su,
+    raw_ag,
+    raw_no
+  )
   list(
     country = country,
     diagnostics = diagnostics
   )
+}
+
+.nbc_check_frame <- function(x, arg) {
+  if (!is.data.frame(x)) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a data frame or tibble.",
+      class = "whep_nbc_invalid_input"
+    )
+  }
+  invisible(x)
+}
+
+.nbc_as_tibble <- function(x) {
+  if (!data.table::is.data.table(x)) {
+    return(x)
+  }
+  tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x)) |>
+    whep_carry_access(x)
+}
+
+.nbc_dt_to_tibble <- function(dt) {
+  tibble::new_tibble(.subset(dt, seq_along(dt)), nrow = nrow(dt))
 }
 
 .nbc_enter_input <- function(df) {
@@ -301,6 +344,16 @@ build_n_boundary_country <- function(
     c("lon", "lat", "polity_code", "item_cbs_code", "year", "n_input_std_t"),
     "surplus"
   )
+  if (nrow(exceedance) == 0L) {
+    cli::cli_abort(
+      c(
+        "{.arg exceedance} has no crop rows in valid cells.",
+        i = "Pass a {.fn build_n_boundary_exceedance} result at
+             {.code resolution = \"grid\"}."
+      ),
+      class = "whep_nbc_no_crop_rows"
+    )
+  }
   .nbc_check_stamps(exceedance)
   keep <- !is.na(exceedance$coverage_state) &
     exceedance$coverage_state == "valid" &
@@ -323,8 +376,19 @@ build_n_boundary_country <- function(
       class = "whep_nbc_missing_area"
     )
   }
-  .nbc_join_inputs(crop, surplus) |>
+  crop <- .nbc_join_inputs(crop, surplus) |>
     .nbc_add_units()
+  if (
+    any(is.infinite(crop$actual_n_t)) ||
+      any(is.infinite(crop$unit_actual_n_t)) ||
+      any(is.infinite(crop$unit_positive_overshoot_n_t))
+  ) {
+    cli::cli_abort(
+      "{.arg exceedance} contains non-finite surplus or unit overshoot values.",
+      class = "whep_nbc_nonfinite_input"
+    )
+  }
+  crop
 }
 
 # The comparison unit of a row: its cell, or under the grassland split its
@@ -335,36 +399,54 @@ build_n_boundary_country <- function(
 .nbc_add_units <- function(x) {
   part <- !is.na(x$water_regime)
   if (all(part)) {
-    x$unit_actual_n_t <- x$regime_actual_n_t
-    x$unit_positive_overshoot_n_t <- x$regime_positive_overshoot_n_t
+    x$unit_actual_n_t <- as.double(x$regime_actual_n_t)
+    x$unit_positive_overshoot_n_t <- as.double(x$regime_positive_overshoot_n_t)
     return(x)
   }
   no_comp <- is.na(x$boundary_component)
   if (!any(part) && all(no_comp)) {
-    x$unit_actual_n_t <- x$cell_actual_n_t
-    x$unit_positive_overshoot_n_t <- x$cell_positive_overshoot_n_t
+    x$unit_actual_n_t <- as.double(x$cell_actual_n_t)
+    x$unit_positive_overshoot_n_t <- as.double(x$cell_positive_overshoot_n_t)
     return(x)
+  }
+  needs_comp <- !part & !no_comp
+  bad_comp <- needs_comp &
+    !(x$boundary_component %in% c("managed", "extensive"))
+  if (any(bad_comp)) {
+    found <- unique(x$boundary_component[bad_comp])
+    cli::cli_abort(
+      c(
+        "{.arg exceedance} has invalid {.field boundary_component}
+         value{?s}: {.val {found}}.",
+        i = "Expected {.val managed}, {.val extensive}, or {.code NA}."
+      ),
+      class = "whep_nbc_invalid_component"
+    )
   }
   is_man <- x$boundary_component == "managed"
   x$unit_actual_n_t <- data.table::fifelse(
     part,
-    x$regime_actual_n_t,
+    as.double(x$regime_actual_n_t),
     data.table::fifelse(
       no_comp,
-      x$cell_actual_n_t,
-      data.table::fifelse(is_man, x$managed_actual_n_t, x$extensive_actual_n_t)
+      as.double(x$cell_actual_n_t),
+      data.table::fifelse(
+        is_man,
+        as.double(x$managed_actual_n_t),
+        as.double(x$extensive_actual_n_t)
+      )
     )
   )
   x$unit_positive_overshoot_n_t <- data.table::fifelse(
     part,
-    x$regime_positive_overshoot_n_t,
+    as.double(x$regime_positive_overshoot_n_t),
     data.table::fifelse(
       no_comp,
-      x$cell_positive_overshoot_n_t,
+      as.double(x$cell_positive_overshoot_n_t),
       data.table::fifelse(
         is_man,
-        x$managed_positive_overshoot_n_t,
-        x$extensive_positive_overshoot_n_t
+        as.double(x$managed_positive_overshoot_n_t),
+        as.double(x$extensive_positive_overshoot_n_t)
       )
     )
   )
@@ -375,7 +457,7 @@ build_n_boundary_country <- function(
 # one value so that the table can carry it: a bound-together clamp and keep
 # run would read as one series.
 .nbc_check_stamps <- function(exceedance) {
-  if (!all(exceedance$metric == "surplus")) {
+  if (!all(!is.na(exceedance$metric) & exceedance$metric == "surplus")) {
     cli::cli_abort(
       c(
         "{.arg exceedance} must be a surplus-mode result.",
@@ -384,22 +466,44 @@ build_n_boundary_country <- function(
       class = "whep_nbc_metric"
     )
   }
-  purrr::walk(
-    c("negative_critical", "land_use", "grassland_split", "regime_comparison"),
-    \(col) {
-      found <- unique(exceedance[[col]])
-      if (length(found) != 1L) {
-        cli::cli_abort(
-          c(
-            "{.arg exceedance} mixes runs: {.field {col}} is
-             {.val {found}}.",
-            i = "Summarise one run at a time."
-          ),
-          class = "whep_nbc_mixed_runs"
-        )
-      }
-    }
+  stamps <- c(
+    "negative_critical",
+    "land_use",
+    "grassland_split",
+    "regime_comparison"
   )
+  uniques <- lapply(stamps, \(col) unique(exceedance[[col]]))
+  bad_mix <- vapply(uniques, \(u) length(u) != 1L, logical(1L))
+  if (any(bad_mix)) {
+    idx <- which(bad_mix)[[1L]]
+    col <- stamps[[idx]]
+    found <- uniques[[idx]]
+    cli::cli_abort(
+      c(
+        "{.arg exceedance} mixes runs: {.field {col}} is {.val {found}}.",
+        i = "Summarise one run at a time."
+      ),
+      class = "whep_nbc_mixed_runs"
+    )
+  }
+  bad_na <- vapply(uniques, anyNA, logical(1L))
+  if (any(bad_na)) {
+    col <- stamps[[which(bad_na)[[1L]]]]
+    cli::cli_abort(
+      "{.arg exceedance} has a missing {.field {col}} stamp.",
+      class = "whep_nbc_invalid_stamp"
+    )
+  }
+  lu <- uniques[[2L]]
+  if (!(lu %in% c("all", "ara", "igl"))) {
+    cli::cli_abort(
+      c(
+        "{.arg exceedance} has invalid {.field land_use} stamp {.val {lu}}.",
+        i = "Expected one of {.val all}, {.val ara}, or {.val igl}."
+      ),
+      class = "whep_nbc_invalid_stamp"
+    )
+  }
   invisible(exceedance)
 }
 
@@ -422,20 +526,40 @@ build_n_boundary_country <- function(
   }
   key <- .nbc_input_key()
   .check_columns(surplus, c(key, "n_input_std_t"), "surplus")
-  if (nrow(surplus) == 0L) {
-    return(tibble::new_tibble(
-      as.list(surplus[c(key, "n_input_std_t")]),
-      nrow = 0L
-    ))
+  keep <- !is.na(surplus$item_cbs_code)
+  if (rlang::has_name(exceedance, "year")) {
+    keep <- keep & (surplus$year %in% unique(exceedance$year))
+  }
+  if (!any(keep)) {
+    empty <- lapply(.subset(surplus, c(key, "n_input_std_t")), \(v) v[0L])
+    empty$n_input_std_t <- as.double(empty$n_input_std_t)
+    return(
+      tibble::new_tibble(empty, nrow = 0L) |>
+        whep_carry_access(surplus)
+    )
+  }
+  cols <- c(key, "water_regime", "n_input_std_t")
+  sub <- if (all(keep)) {
+    .subset(surplus, cols)
+  } else {
+    lapply(.subset(surplus, cols), `[`, keep)
   }
   reg_key <- c(key, "water_regime")
-  reg_dt <- data.table::setDT(as.list(surplus[reg_key]))
+  reg_dt <- data.table::setDT(as.list(sub[reg_key]))
   if (anyDuplicated(reg_dt, by = reg_key) > 0L) {
-    return(surplus)
+    return(
+      tibble::new_tibble(
+        sub[c(key, "n_input_std_t")],
+        nrow = length(sub[[1L]])
+      ) |>
+        whep_carry_access(surplus)
+    )
   }
-  dt <- data.table::setDT(as.list(surplus[c(key, "n_input_std_t")]))
-  out <- dt[, lapply(.SD, sum), by = key, .SDcols = "n_input_std_t"]
-  tibble::new_tibble(as.list(out), nrow = nrow(out))
+  dt_list <- c(sub[key], list(n_input_std_t = as.double(sub$n_input_std_t)))
+  dt <- data.table::setDT(dt_list)
+  out <- dt[, lapply(.SD, base::sum), by = key, .SDcols = "n_input_std_t"]
+  .nbc_dt_to_tibble(out) |>
+    whep_carry_access(surplus)
 }
 
 .nbc_input_key <- function(separate = FALSE) {
@@ -455,23 +579,35 @@ build_n_boundary_country <- function(
   .check_columns(surplus, key, "surplus")
   keep <- surplus$year %in% unique(crop$year) & !is.na(surplus$item_cbs_code)
   all_keep <- all(keep)
-  in_dt <- if (all_keep) {
-    data.table::setDT(as.list(surplus[key]))
+  in_cols <- if (all_keep) {
+    .subset(surplus, key)
   } else {
-    data.table::setDT(lapply(surplus[key], `[`, keep))
+    lapply(.subset(surplus, key), `[`, keep)
   }
+  in_dt <- data.table::setDT(as.list(in_cols))
   if (anyDuplicated(in_dt, by = key) > 0L) {
     cli::cli_abort(
       "{.arg surplus} has more than one row for a grid, crop and year key.",
       class = "whep_nbc_duplicate_surplus"
     )
   }
-  c_dt <- data.table::setDT(as.list(crop[key]))
+  c_dt <- data.table::setDT(as.list(.subset(crop, key)))
+  if (anyDuplicated(c_dt, by = key) > 0L) {
+    cli::cli_abort(
+      "{.arg exceedance} has duplicate crop rows for a grid, crop and year
+       key.",
+      class = "whep_nbc_duplicate_exceedance"
+    )
+  }
+  c_has_na <- Reduce(`|`, lapply(c_dt, is.na))
   idx <- in_dt[c_dt, on = key, which = TRUE]
+  if (any(c_has_na)) {
+    idx[c_has_na] <- NA_integer_
+  }
   inp_val <- if (all_keep) {
-    surplus$n_input_std_t[idx]
+    as.double(surplus$n_input_std_t)[idx]
   } else {
-    surplus$n_input_std_t[keep][idx]
+    as.double(surplus$n_input_std_t[keep])[idx]
   }
   if (anyNA(inp_val)) {
     cli::cli_abort(
@@ -485,15 +621,22 @@ build_n_boundary_country <- function(
       class = "whep_nbc_missing_input"
     )
   }
+  if (any(!is.finite(inp_val))) {
+    cli::cli_abort(
+      "{sum(!is.finite(inp_val))} crop row{?s} of {.arg exceedance}
+       matched a non-finite {.field n_input_std_t} in {.arg surplus}.",
+      class = "whep_nbc_nonfinite_input"
+    )
+  }
   crop$n_input_std_t <- inp_val
   crop
 }
 
 .nbc_country <- function(crop, ag_land, cut) {
   by <- c("polity_code", "year")
-  u_act <- crop$unit_actual_n_t
-  u_os <- crop$unit_positive_overshoot_n_t
-  act <- crop$actual_n_t
+  u_act <- as.double(crop$unit_actual_n_t)
+  u_os <- as.double(crop$unit_positive_overshoot_n_t)
+  act <- as.double(crop$actual_n_t)
   pos_val <- data.table::fifelse(u_act > 0, act, 0, na = NA_real_)
   exc_val <- data.table::fifelse(
     (u_act > 0) & (u_os > 0),
@@ -504,7 +647,7 @@ build_n_boundary_country <- function(
   dt <- data.table::setDT(list(
     polity_code = crop$polity_code,
     year = crop$year,
-    input_std_n_t = crop$n_input_std_t,
+    input_std_n_t = as.double(crop$n_input_std_t),
     positive_surplus_n_t = pos_val,
     exceeding_surplus_n_t = exc_val
   ))
@@ -517,7 +660,15 @@ build_n_boundary_country <- function(
       "exceeding_surplus_n_t"
     )
   ]
-  exc_agg <- .nbrp_sum_if_any_dt(crop, "exceedance_n_t", by)
+  exc_in <- tibble::new_tibble(
+    list(
+      polity_code = crop$polity_code,
+      year = crop$year,
+      exceedance_n_t = as.double(crop$exceedance_n_t)
+    ),
+    nrow = nrow(crop)
+  )
+  exc_agg <- .nbrp_sum_if_any_dt(exc_in, "exceedance_n_t", by)
   n_out <- nrow(agg)
   out <- tibble::tibble(
     polity_code = agg$polity_code,
@@ -584,8 +735,11 @@ build_n_boundary_country <- function(
       .data$beyond_share > .env$cut ~ "Exceedance",
       .default = "Within_boundary"
     ),
-    signed_denominator_nonpositive = .data$positive_surplus_n_t <= 0 |
-      .data$input_std_n_t <= 0,
+    signed_denominator_nonpositive = dplyr::coalesce(
+      .data$positive_surplus_n_t <= 0,
+      FALSE
+    ) |
+      dplyr::coalesce(.data$input_std_n_t <= 0, FALSE),
     ratio_outside_unit = .nbc_outside_unit(.data$beyond_share) |
       .nbc_outside_unit(.data$exceedance_share_of_positive_surplus) |
       .nbc_outside_unit(.data$excess_share_of_inputs),
@@ -611,15 +765,22 @@ build_n_boundary_country <- function(
   area <- ag_land |>
     dplyr::filter(.data$year %in% unique(x$year)) |>
     dplyr::summarise(
-      ag_area_ha = sum(.data$area_ha),
+      ag_area_ha = sum(as.double(.data$area_ha)),
       .by = c("polity_code", "year")
     )
   out <- dplyr::left_join(
     x,
     area,
     by = c("polity_code", "year"),
-    relationship = "one-to-one"
+    relationship = "one-to-one",
+    na_matches = "never"
   )
+  if (any(is.infinite(out$ag_area_ha))) {
+    cli::cli_abort(
+      "{.arg ag_land} contains non-finite {.field area_ha} values.",
+      class = "whep_nbc_nonfinite_input"
+    )
+  }
   if (all(is.na(out$ag_area_ha))) {
     cli::cli_abort(
       "{.arg ag_land} has no row for any country-year of {.arg exceedance}.",
@@ -652,7 +813,8 @@ build_n_boundary_country <- function(
     dplyr::left_join(
       dplyr::select(nourishment, "year", "polity_code", "nourish"),
       by = c("year", "polity_code"),
-      relationship = "many-to-one"
+      relationship = "many-to-one",
+      na_matches = "never"
     ) |>
     dplyr::mutate(
       # The same levels as classify_sjos_n(); a missing side or class gives
@@ -681,20 +843,29 @@ build_n_boundary_country <- function(
   first_cell <- !duplicated(cell_dt, by = c("cell_id", "year"))
   c_agg <- data.table::setDT(list(
     year = valid$year[first_cell],
-    cell_exceedance_n_t = valid$cell_positive_overshoot_n_t[first_cell]
+    cell_exceedance_n_t = as.double(
+      valid$cell_positive_overshoot_n_t[first_cell]
+    )
   ))[, lapply(.SD, base::sum), by = "year", .SDcols = "cell_exceedance_n_t"]
-  cells <- tibble::new_tibble(as.list(c_agg), nrow = nrow(c_agg))
+  cells <- .nbc_dt_to_tibble(c_agg)
   .nbc_world(country) |>
-    dplyr::left_join(cells, by = "year", relationship = "one-to-one") |>
+    dplyr::left_join(
+      cells,
+      by = "year",
+      relationship = "one-to-one",
+      na_matches = "never"
+    ) |>
     dplyr::left_join(
       .nbc_residual(valid, crop),
       by = "year",
-      relationship = "one-to-one"
+      relationship = "one-to-one",
+      na_matches = "never"
     ) |>
     dplyr::left_join(
       .nbc_all_input(surplus, unique(crop$year), unique(crop$land_use)),
       by = "year",
-      relationship = "one-to-one"
+      relationship = "one-to-one",
+      na_matches = "never"
     ) |>
     dplyr::mutate(
       valid_input_fraction = dplyr::if_else(
@@ -746,7 +917,7 @@ build_n_boundary_country <- function(
   u_sub <- .nbc_add_units(valid[first_unit, , drop = FALSE])
   u_val <- data.table::fifelse(
     u_sub$unit_actual_n_t <= 0,
-    u_sub$unit_positive_overshoot_n_t,
+    as.double(u_sub$unit_positive_overshoot_n_t),
     0,
     na = NA_real_
   )
@@ -759,12 +930,16 @@ build_n_boundary_country <- function(
     .SDcols = "overshoot_without_surplus_n_t"
   ]
   unalloc_flag <- as.integer(
-    valid$attribution_record_type == "cell_residual" &
+    !is.na(valid$attribution_record_type) &
+      valid$attribution_record_type == "cell_residual" &
+      !is.na(valid$unallocated_positive_overshoot_n_t) &
       valid$unallocated_positive_overshoot_n_t > 0
   )
   res_dt <- data.table::setDT(list(
     year = valid$year,
-    unallocated_exceedance_n_t = valid$unallocated_positive_overshoot_n_t,
+    unallocated_exceedance_n_t = as.double(
+      valid$unallocated_positive_overshoot_n_t
+    ),
     n_unallocated_units = unalloc_flag
   ))[,
     lapply(.SD, base::sum),
@@ -774,23 +949,25 @@ build_n_boundary_country <- function(
   crop_dt <- data.table::setDT(list(
     year = crop$year,
     n_undefined_attribution_rows = as.integer(
-      crop$attribution_status != "defined"
+      is.na(crop$attribution_status) | crop$attribution_status != "defined"
     )
   ))[,
     lapply(.SD, base::sum),
     by = "year",
     .SDcols = "n_undefined_attribution_rows"
   ]
-  tibble::new_tibble(as.list(res_dt), nrow = nrow(res_dt)) |>
+  .nbc_dt_to_tibble(res_dt) |>
     dplyr::left_join(
-      tibble::new_tibble(as.list(units_dt), nrow = nrow(units_dt)),
+      .nbc_dt_to_tibble(units_dt),
       by = "year",
-      relationship = "one-to-one"
+      relationship = "one-to-one",
+      na_matches = "never"
     ) |>
     dplyr::left_join(
-      tibble::new_tibble(as.list(crop_dt), nrow = nrow(crop_dt)),
+      .nbc_dt_to_tibble(crop_dt),
       by = "year",
-      relationship = "one-to-one"
+      relationship = "one-to-one",
+      na_matches = "never"
     )
 }
 
@@ -832,7 +1009,8 @@ build_n_boundary_country <- function(
     dplyr::left_join(
       .nbc_unclassified(country),
       by = "year",
-      relationship = "one-to-one"
+      relationship = "one-to-one",
+      na_matches = "never"
     )
 }
 
@@ -864,12 +1042,19 @@ build_n_boundary_country <- function(
   } else if (land_use == "igl") {
     keep <- keep & surplus$item_cbs_code %in% grass
   }
+  vals <- as.double(surplus$n_input_std_t[keep])
+  if (any(is.infinite(vals))) {
+    cli::cli_abort(
+      "{.arg surplus} contains non-finite {.field n_input_std_t} values.",
+      class = "whep_nbc_nonfinite_input"
+    )
+  }
   dt <- data.table::setDT(list(
     year = surplus$year[keep],
-    all_input_n_t = surplus$n_input_std_t[keep]
+    all_input_n_t = vals
   ))
   out <- dt[, lapply(.SD, base::sum), by = "year", .SDcols = "all_input_n_t"]
-  tibble::new_tibble(as.list(out), nrow = nrow(out))
+  .nbc_dt_to_tibble(out)
 }
 
 # The crop attribution reconciles to each cell inside
@@ -877,8 +1062,9 @@ build_n_boundary_country <- function(
 # country result is read from, so a grid that was filtered or edited after that
 # check cannot pass unnoticed.
 .nbc_assert_reconciled <- function(x, tolerance = 1e-8) {
-  bad <- abs(x$exceedance_gap_n_t) >
-    tolerance * pmax(1, abs(x$cell_exceedance_n_t))
+  bad <- !is.finite(x$exceedance_gap_n_t) |
+    !is.finite(x$cell_exceedance_n_t) |
+    abs(x$exceedance_gap_n_t) > tolerance * pmax(1, abs(x$cell_exceedance_n_t))
   if (any(bad)) {
     cli::cli_abort(
       c(

@@ -208,11 +208,12 @@ glwd_water_fraction <- function(glwd_dir, cells = NULL) {
     terra::cellFromXY(frac, as.matrix(cells[, c("lon", "lat")])),
     1L
   ]
-  tibble::tibble(
+  out <- tibble::tibble(
     lon = cells$lon,
     lat = cells$lat,
     water_frac = pmin(1, pmax(0, dplyr::coalesce(values, 0)))
   )
+  whep_carry_access(out, cells)
 }
 
 #' Read the Natural Earth glaciated-areas ice layer
@@ -513,6 +514,9 @@ read_polycell_support <- function(
 # `inland_water_ha` column at all is not a support this check can speak about
 # and is left to the consumers that name the column.
 .polycell_missing_layers <- function(support) {
+  if (nrow(support) == 0L) {
+    return(character(0))
+  }
   stamp <- support[["layers_supplied"]]
   if (!is.null(stamp)) {
     u_stamp <- unique(stamp)

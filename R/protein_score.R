@@ -201,6 +201,7 @@ build_protein_score <- function(data = list()) {
     return(NULL)
   }
   u_aa <- unique(aa_nm)
+  u_aa <- u_aa[vctrs::vec_order(u_aa)]
   k_aa <- length(u_aa)
   if (k_aa > 25L) {
     return(NULL)
@@ -402,7 +403,12 @@ build_protein_score <- function(data = list()) {
   }
   tibble::tibble(
     amino_acid = names(wide),
-    mg_per_g_protein = as.numeric(pattern[1L, unname(wide)])
+    mg_per_g_protein = vapply(
+      unname(wide),
+      function(col) as.numeric(pattern[[col]][1L]),
+      numeric(1L),
+      USE.NAMES = FALSE
+    )
   )
 }
 
@@ -571,12 +577,21 @@ build_protein_score <- function(data = list()) {
 # the limiting acid is named because which one binds is the diagnostic a reader
 # wants. Truncation happens in the caller, after this and before digestibility.
 .ps_score <- function(profile, pattern) {
-  profile |>
+  scored <- profile |>
     dplyr::inner_join(
       dplyr::select(pattern, "amino_acid", ref_mg_per_g = "mg_per_g_protein"),
       by = "amino_acid"
     ) |>
-    dplyr::mutate(ratio = .data$profile_mg_per_g / .data$ref_mg_per_g) |>
+    dplyr::mutate(ratio = .data$profile_mg_per_g / .data$ref_mg_per_g)
+  if (nrow(scored) > 1L) {
+    grp_id <- vctrs::vec_group_id(scored[c("year", "polity_code")])
+    ord <- vctrs::vec_order(tibble::new_tibble(
+      list(g = grp_id, a = scored[["amino_acid"]]),
+      nrow = nrow(scored)
+    ))
+    scored <- vctrs::vec_slice(scored, ord)
+  }
+  scored |>
     dplyr::slice_min(
       .data$ratio,
       n = 1L,

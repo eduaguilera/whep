@@ -1271,3 +1271,80 @@ test_that("diagnose_grass_shortage handles 0-row local + national, polity keys, 
     class = "whep_grass_shortage_schema"
   )
 })
+
+test_that("BUG-GS-1: non-finite grass_avail_dm_t aborts instead of losing unmet grass", {
+  res_gap <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand,
+    2010L, "IND-1949-2025", "75.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          40,           0.4,             "6_grassland_unlimited", NA_integer_,     "75.25_25.25",       TRUE
+  )
+  for (bad_val in c(Inf, -Inf, NaN)) {
+    ga_bad <- tibble::tribble(
+      ~year, ~territory,      ~sub_territory, ~grass_avail_dm_t,
+      2010L, "IND-1949-2025", "75.25_25.25",  40,
+      2010L, "IND-1949-2025", "76.25_25.25",  bad_val
+    )
+    expect_error(
+      whep:::.apply_grass_shortage(res_gap, ga_bad, "polity_room_and_beyond"),
+      class = "whep_grass_shortage_schema"
+    )
+    expect_error(
+      whep:::.apply_grass_shortage(res_gap, ga_bad, "polity_room"),
+      class = "whep_grass_shortage_schema"
+    )
+    expect_error(
+      whep::diagnose_grass_shortage(res_gap, grass_availability = ga_bad),
+      class = "whep_grass_shortage_schema"
+    )
+  }
+})
+
+test_that("BUG-GS-2: .apply_grass_shortage returns clean tibble on every early-return path", {
+  dt_base <- data.table::data.table(
+    year = 2010L,
+    territory = "IND-1949-2025",
+    sub_territory = "75.25_25.25",
+    livestock_category = "Cattle_meat",
+    item_cbs_code = NA_integer_,
+    feed_group = "grass",
+    feed_quality = "grass",
+    demand_dm_t = 100,
+    intake_dm_t = 40,
+    scaling_factor = 0.4,
+    hierarchy_level = "6_grassland_unlimited"
+  )
+  dt_nograss <- data.table::data.table(
+    year = 2010L,
+    territory = "IND-1949-2025",
+    sub_territory = "75.25_25.25",
+    livestock_category = "Pigs",
+    item_cbs_code = 2511L,
+    feed_group = "crops",
+    feed_quality = "high_quality",
+    demand_dm_t = 100,
+    intake_dm_t = 60,
+    scaling_factor = 0.6,
+    hierarchy_level = "3_concentrates_capped"
+  )
+  dt_met <- data.table::copy(dt_base)
+  dt_met[, c("intake_dm_t", "scaling_factor") := list(100, 1.0)]
+  ga_none <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~grass_avail_dm_t,
+    2010L, "IND-1949-2025", "75.25_25.25",  40
+  )
+
+  cases <- list(
+    list(dt = dt_base, ga = NULL, method = "drop"),
+    list(dt = dt_base[0L], ga = ga_none, method = "polity_room"),
+    list(dt = dt_nograss, ga = ga_none, method = "polity_room_and_beyond"),
+    list(dt = dt_met, ga = ga_none, method = "polity_room_and_beyond"),
+    list(dt = dt_base, ga = ga_none, method = "polity_room")
+  )
+  for (cs in cases) {
+    snap <- data.table::copy(cs$dt)
+    out <- whep:::.apply_grass_shortage(cs$dt, cs$ga, method = cs$method)
+    expect_identical(cs$dt, snap)
+    expect_s3_class(out, "tbl_df")
+    expect_false(data.table::is.data.table(out))
+    expect_null(attr(out, ".internal.selfref"))
+  }
+})

@@ -1047,3 +1047,263 @@ testthat::test_that("NASS conversion and shaping strip selfref and keep restrict
   testthat::expect_null(attr(conv, ".internal.selfref"))
   testthat::expect_null(attr(shaped, ".internal.selfref"))
 })
+
+# ---- Regression tests for W666 mechanical bugs (Bugs 2, 3, 4, 5) -------
+
+testthat::test_that("0-row NASS outputs preserve character types and empty COUNTY labels", {
+  nass_local_dump()
+  empty_hogs <- suppressWarnings(
+    whep::read_admin_stats_nass("animals", short_desc = "HOGS - INVENTORY")
+  )
+  testthat::expect_equal(nrow(empty_hogs), 0L)
+  testthat::expect_identical(typeof(empty_hogs$treatment_value), "character")
+  testthat::expect_identical(typeof(empty_hogs$value_flag), "character")
+
+  empty_county <- suppressWarnings(whep::read_admin_stats_nass(
+    "animals",
+    short_desc = "HOGS - INVENTORY",
+    agg_level = "COUNTY"
+  ))
+  testthat::expect_equal(nrow(empty_county), 0L)
+  testthat::expect_identical(typeof(empty_county$treatment_value), "character")
+  testthat::expect_identical(typeof(empty_county$value_flag), "character")
+
+  raw0 <- whep:::.nass_empty_raw(names(whep:::.nass_col_types()$cols))
+  conv0 <- whep:::.nass_convert(raw0)
+  testthat::expect_identical(typeof(conv0$value_flag), "character")
+  testthat::expect_identical(
+    whep:::.nass_value_code(character(0L)),
+    character(0L)
+  )
+  testthat::expect_identical(
+    whep:::.nass_unit_name(raw0, "COUNTY"),
+    character(0L)
+  )
+  testthat::expect_identical(
+    whep:::.nass_unit_id(raw0, "COUNTY"),
+    character(0L)
+  )
+})
+
+testthat::test_that("missing required TSV columns abort loudly in scan and convert", {
+  hdr_no_val <- paste(
+    c(
+      "SOURCE_DESC",
+      "PRODN_PRACTICE_DESC",
+      "STATISTICCAT_DESC",
+      "UNIT_DESC",
+      "SHORT_DESC",
+      "DOMAIN_DESC",
+      "AGG_LEVEL_DESC",
+      "STATE_FIPS_CODE",
+      "STATE_NAME",
+      "COUNTY_CODE",
+      "COUNTY_NAME",
+      "YEAR",
+      "FREQ_DESC",
+      "REFERENCE_PERIOD_DESC"
+    ),
+    collapse = "\t"
+  )
+  row_no_val <- paste(
+    "SURVEY",
+    "ALL PRODUCTION PRACTICES",
+    "AREA HARVESTED",
+    "ACRES",
+    "WHEAT - ACRES HARVESTED",
+    "TOTAL",
+    "STATE",
+    "19",
+    "IOWA",
+    "",
+    "",
+    "2020",
+    "ANNUAL",
+    "YEAR",
+    sep = "\t"
+  )
+  tsv_bad <- nass_write_tsv(row_no_val, header = hdr_no_val)
+
+  testthat::expect_error(
+    whep:::.nass_scan_dump(tsv_bad, "WHEAT - ACRES HARVESTED", "STATE"),
+    class = "whep_nass_missing_columns"
+  )
+  testthat::expect_error(
+    testthat::with_mocked_bindings(
+      whep::read_admin_stats_nass(
+        "crops",
+        short_desc = "WHEAT - ACRES HARVESTED"
+      ),
+      .fetch_nass_dump = function(domain, nass_dir) {
+        list(path = tsv_bad, source_version = "20260902")
+      },
+      .package = "whep"
+    ),
+    class = "whep_nass_missing_columns"
+  )
+  testthat::expect_error(
+    whep:::.nass_convert(tibble::tibble(
+      STATISTICCAT_DESC = "AREA HARVESTED",
+      UNIT_DESC = "ACRES"
+    )),
+    "VALUE"
+  )
+})
+
+testthat::test_that("national check keeps NA on suppressed sums, NA FIPS, and Inf/NaN VALUE", {
+  s_sup <- "WHEAT - ACRES HARVESTED"
+  s_all_na <- "BARLEY - ACRES HARVESTED"
+  s_nonfin <- "OATS - ACRES HARVESTED"
+  rows <- c(
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_sup,
+      "TOTAL",
+      "NATIONAL",
+      "99",
+      "US TOTAL",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "(D)",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_sup,
+      "TOTAL",
+      "STATE",
+      "19",
+      "IOWA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "500",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_all_na,
+      "TOTAL",
+      "NATIONAL",
+      "99",
+      "US TOTAL",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "1,000",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_all_na,
+      "TOTAL",
+      "STATE",
+      "19",
+      "IOWA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "(D)",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_nonfin,
+      "TOTAL",
+      "STATE",
+      "19",
+      "IOWA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "Inf",
+      sep = "\t"
+    ),
+    paste(
+      "SURVEY",
+      "ALL PRODUCTION PRACTICES",
+      "AREA HARVESTED",
+      "ACRES",
+      s_nonfin,
+      "TOTAL",
+      "STATE",
+      "06",
+      "CALIFORNIA",
+      "",
+      "",
+      "2020",
+      "ANNUAL",
+      "YEAR",
+      "NaN",
+      sep = "\t"
+    )
+  )
+  tsv <- nass_write_tsv(rows)
+  testthat::local_mocked_bindings(
+    .fetch_nass_dump = function(domain, nass_dir) {
+      list(path = tsv, source_version = "20260902")
+    },
+    .package = "whep"
+  )
+
+  chk <- whep:::.nass_national_check("crops", short_desc = c(s_sup, s_all_na))
+  sup_row <- chk[chk$source_native_item_name == s_sup, ]
+  all_na_row <- chk[chk$source_native_item_name == s_all_na, ]
+  testthat::expect_true(is.na(sup_row$national_value))
+  testthat::expect_true(is.na(sup_row$ratio))
+  testthat::expect_true(is.na(all_na_row$state_sum))
+  testthat::expect_true(is.na(all_na_row$ratio))
+
+  # NA STATE_FIPS_CODE must not poison n_residual to NA.
+  st_na <- whep:::.nass_state_side(tibble::tibble(
+    AGG_LEVEL_DESC = c("STATE", "STATE"),
+    SHORT_DESC = c("W", "W"),
+    YEAR = c(2020L, 2020L),
+    STATE_FIPS_CODE = c("19", NA_character_),
+    quantity = c("area", "area"),
+    value_unit = c("ha", "ha"),
+    value = c(100, 50)
+  ))
+  testthat::expect_identical(st_na$n_residual, 0L)
+
+  # Inf/-Inf/NaN parse as NA_real_, never as observed finite values or NaN.
+  parsed <- whep:::.nass_parse_number(c("Inf", "-Inf", "NaN", "1,200"))
+  testthat::expect_identical(parsed, c(NA_real_, NA_real_, NA_real_, 1200))
+  testthat::expect_false(is.nan(parsed[[3L]]))
+  testthat::expect_identical(
+    whep:::.nass_value_code(c("Inf", "-Inf", "NaN", "1,200")),
+    c("Inf", "-Inf", "NaN", NA_character_)
+  )
+
+  out_nf <- whep::read_admin_stats_nass("crops", short_desc = s_nonfin)
+  testthat::expect_true(all(is.na(out_nf$value)))
+  testthat::expect_false(any(is.nan(out_nf$value)))
+  testthat::expect_true(all(is.na(out_nf$treatment_value)))
+  testthat::expect_identical(out_nf$value_flag, c("NaN", "Inf"))
+})

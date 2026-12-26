@@ -212,6 +212,8 @@ reconcile_admin_allocation <- function(
   tolerance_relative = 0.1,
   tolerance_absolute = 1000
 ) {
+  .recon_check_tolerance(tolerance_relative, "tolerance_relative")
+  .recon_check_tolerance(tolerance_absolute, "tolerance_absolute")
   alloc <- .recon_prepare_allocation(allocation)
   extras <- .recon_split_intensity(intensity)
   shares <- .recon_prepare_shares(admin_shares)
@@ -308,7 +310,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   years <- sort(unique(crop_yr[!is.na(crop_yr)]))
   if (length(years) == 0L) {
     return(whep_carry_access(
-      tibble::tibble(),
+      .recon_empty_extent(),
       allocation_layer,
       gridded_cropland
     ))
@@ -318,14 +320,18 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   whep_carry_access(out, allocation_layer, gridded_cropland)
 }
 
-.recon_unit_cropland_dt <- function(layer, cropland, crop_yr, years) {
-  empty_out <- tibble::tibble(
+.recon_empty_extent <- function() {
+  tibble::tibble(
     year = integer(),
     polity_code = character(),
     level_polity_code = character(),
     cropland_ha = numeric(),
     n_cells = integer()
   )
+}
+
+.recon_unit_cropland_dt <- function(layer, cropland, crop_yr, years) {
+  empty_out <- .recon_empty_extent()
   if (nrow(layer) == 0L) {
     return(empty_out)
   }
@@ -499,6 +505,21 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 
 # --- Input contract ----------------------------------------------------------
 
+.recon_check_tolerance <- function(value, arg_name) {
+  if (
+    !is.numeric(value) ||
+      length(value) != 1L ||
+      !is.finite(value) ||
+      value < 0
+  ) {
+    cli::cli_abort(
+      "{.arg {arg_name}} must be a single finite non-negative number.",
+      class = "whep_recon_bad_tolerance"
+    )
+  }
+  invisible(value)
+}
+
 .recon_prepare_allocation <- function(allocation) {
   needed <- c("targets", "coverage", "breach")
   missing <- needed[!rlang::has_name(allocation, needed)]
@@ -510,6 +531,20 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
         x = "Missing element{?s}: {.field {missing}}.",
         i = "Pass its return value, or the stored {.field targets},
              {.field coverage} and {.field breach} tables."
+      ),
+      class = "whep_recon_missing_table"
+    )
+  }
+  bad_tbl <- needed[
+    !vapply(needed, \(k) is.data.frame(allocation[[k]]), logical(1L))
+  ]
+  if (length(bad_tbl) > 0L) {
+    cli::cli_abort(
+      c(
+        "{.arg allocation} element{?s} {.field {bad_tbl}} must be data
+         frame{?s}.",
+        i = "Pass the return value of {.fn allocate_level_crops}, or stored
+             {.field targets}, {.field coverage} and {.field breach} tables."
       ),
       class = "whep_recon_missing_table"
     )

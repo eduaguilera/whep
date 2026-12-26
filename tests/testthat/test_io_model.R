@@ -2176,3 +2176,277 @@ testthat::test_that("build_io_model validates arguments, schemas, and calls mock
   )
   testthat::expect_equal(io_mock$X[[1L]], io_ref$X[[1L]])
 })
+
+testthat::test_that("NA processing/seed leftovers do not wipe food demand (BUG-IO-1)", {
+  su <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2000L, "AFG-1919-2025", "crop_production", 10L,            10L,            "supply", 100,
+    2000L, "AFG-1919-2025", "crop_production", 10L,            10L,            "use",    5
+  )
+  btd <- tibble::tibble(
+    year = 2000L,
+    item_cbs_code = 10L,
+    bilateral_trade = list(matrix(
+      0,
+      1L,
+      1L,
+      dimnames = list("AFG-1919-2025", "AFG-1919-2025")
+    ))
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition, ~processing, ~seed,
+    2000L, "AFG-1919-2025", 10L,            100,         0,       0,       20,    5,           0,                 0,               NA_real_,    NA_real_
+  )
+  io <- suppressMessages(whep::build_io_model(su, btd, cbs))
+  testthat::expect_equal(io$Y[[1L]][1L, 1L], 20, tolerance = 1e-12)
+  testthat::expect_equal(io$Y[[1L]][1L, 2L], 5, tolerance = 1e-12)
+
+  # Supply-only su and unrelated use proc_group branches also coalesce NA
+  su_sup <- dplyr::filter(su, .data$type == "supply")
+  adj_sup <- whep:::.adjust_food_for_leftovers(cbs, su_sup)
+  testthat::expect_equal(adj_sup$food, 20)
+
+  su_husb <- dplyr::mutate(
+    dplyr::filter(su, .data$type == "use"),
+    proc_group = "husbandry"
+  )
+  adj_husb <- whep:::.adjust_food_for_leftovers(cbs, su_husb)
+  testthat::expect_equal(adj_husb$food, 20)
+
+  # NA food with positive processing leftover still receives the leftover
+  cbs_na_food <- dplyr::mutate(cbs, food = NA_real_, processing = 12)
+  adj_na_food <- whep:::.adjust_food_for_leftovers(cbs_na_food, su_sup)
+  testthat::expect_equal(adj_na_food$food, 12)
+})
+
+testthat::test_that("NA production, export, or bilateral trade do not crash or leak NA (BUG-IO-2)", {
+  su <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2000L, "AFG-1919-2025", "crop_production", 10L,            10L,            "supply", 100,
+    2000L, "AFG-1919-2025", "crop_production", 10L,            10L,            "use",    5
+  )
+  btd <- tibble::tibble(
+    year = 2000L,
+    item_cbs_code = 10L,
+    bilateral_trade = list(matrix(
+      0,
+      1L,
+      1L,
+      dimnames = list("AFG-1919-2025", "AFG-1919-2025")
+    ))
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2000L, "AFG-1919-2025", 10L,            100,         0,       0,       20,    5,           0,                 0
+  )
+
+  # NA production matches 0 production without crashing on if (n_neg > 0)
+  io_na_prod <- suppressMessages(whep::build_io_model(
+    su,
+    btd,
+    dplyr::mutate(cbs, production = NA_real_)
+  ))
+  io_zero_prod <- suppressMessages(whep::build_io_model(
+    su,
+    btd,
+    dplyr::mutate(cbs, production = 0)
+  ))
+  testthat::expect_false(anyNA(as.numeric(io_na_prod$Z[[1L]])))
+  testthat::expect_false(anyNA(as.numeric(io_na_prod$Y[[1L]])))
+  testthat::expect_false(anyNA(io_na_prod$X[[1L]]))
+  testthat::expect_equal(
+    as.matrix(io_na_prod$Z[[1L]]),
+    as.matrix(io_zero_prod$Z[[1L]])
+  )
+  testthat::expect_equal(
+    as.matrix(io_na_prod$Y[[1L]]),
+    as.matrix(io_zero_prod$Y[[1L]])
+  )
+  testthat::expect_equal(io_na_prod$X[[1L]], io_zero_prod$X[[1L]])
+
+  # NA export matches 0 export without populating Z/Y with NA
+  io_na_exp <- suppressMessages(whep::build_io_model(
+    su,
+    btd,
+    dplyr::mutate(cbs, export = NA_real_)
+  ))
+  io_ref <- suppressMessages(whep::build_io_model(su, btd, cbs))
+  testthat::expect_false(anyNA(as.numeric(io_na_exp$Z[[1L]])))
+  testthat::expect_false(anyNA(as.numeric(io_na_exp$Y[[1L]])))
+  testthat::expect_equal(
+    as.matrix(io_na_exp$Z[[1L]]),
+    as.matrix(io_ref$Z[[1L]])
+  )
+  testthat::expect_equal(
+    as.matrix(io_na_exp$Y[[1L]]),
+    as.matrix(io_ref$Y[[1L]])
+  )
+
+  # NA entry inside a bilateral_trade matrix matches 0 without leaking NA
+  pols <- c("AFG-1919-2025", "ARM-1991-2025")
+  su2 <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2000L, "AFG-1919-2025", "crop_production", 10L,            10L,            "supply", 100,
+    2000L, "AFG-1919-2025", "crop_production", 10L,            10L,            "use",    5,
+    2000L, "ARM-1991-2025", "crop_production", 10L,            10L,            "supply", 50,
+    2000L, "ARM-1991-2025", "crop_production", 10L,            10L,            "use",    2
+  )
+  cbs2 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2000L, "AFG-1919-2025", 10L,            100,         0,       10,      80,    5,           0,                 0,
+    2000L, "ARM-1991-2025", 10L,            50,          10,      0,       55,    3,           0,                 0
+  )
+  btd_na <- tibble::tibble(
+    year = 2000L,
+    item_cbs_code = 10L,
+    bilateral_trade = list(matrix(
+      c(0, NA_real_, 10, 0),
+      2L,
+      2L,
+      dimnames = list(pols, pols)
+    ))
+  )
+  btd_ok <- tibble::tibble(
+    year = 2000L,
+    item_cbs_code = 10L,
+    bilateral_trade = list(matrix(
+      c(0, 0, 10, 0),
+      2L,
+      2L,
+      dimnames = list(pols, pols)
+    ))
+  )
+  io_btd_na <- suppressMessages(whep::build_io_model(su2, btd_na, cbs2))
+  io_btd_ok <- suppressMessages(whep::build_io_model(su2, btd_ok, cbs2))
+  testthat::expect_false(anyNA(as.numeric(io_btd_na$Z[[1L]])))
+  testthat::expect_false(anyNA(as.numeric(io_btd_na$Y[[1L]])))
+  testthat::expect_equal(
+    as.matrix(io_btd_na$Z[[1L]]),
+    as.matrix(io_btd_ok$Z[[1L]])
+  )
+  testthat::expect_equal(
+    as.matrix(io_btd_na$Y[[1L]]),
+    as.matrix(io_btd_ok$Y[[1L]])
+  )
+})
+
+testthat::test_that(".build_io_sparse_years binds unknown_stock_accounts and restricted provenance across all years (BUG-IO-3)", {
+  f <- io_multi_output_fixture()
+  su_sp <- dplyr::bind_rows(f$su, dplyr::mutate(f$su, year = 2002L))
+  btd_sp <- dplyr::bind_rows(f$btd, dplyr::mutate(f$btd, year = 2002L))
+  cbs_2002 <- dplyr::mutate(
+    f$cbs,
+    year = 2002L,
+    stock_withdrawal = dplyr::if_else(
+      .data$item_cbs_code == 10L,
+      NA_real_,
+      .data$stock_withdrawal
+    )
+  )
+  cbs_sp <- dplyr::bind_rows(f$cbs, cbs_2002)
+
+  io_sp <- suppressMessages(suppressWarnings(
+    whep:::.build_io_sparse_years(
+      su_sp,
+      btd_sp,
+      cbs_sp,
+      years = c(2000L, 2002L),
+      endogenize_losses = FALSE
+    )
+  ))
+  unk <- attr(io_sp, "unknown_stock_accounts")
+  testthat::expect_s3_class(unk, "tbl_df")
+  testthat::expect_identical(nrow(unk), 1L)
+  testthat::expect_identical(unk$year, 2002L)
+  testthat::expect_identical(unk$item_cbs_code, 10L)
+
+  # Restricted provenance present only in year 2002 propagates to output
+  pr_sp <- dplyr::bind_rows(
+    dplyr::mutate(f$prices, data_access = "public"),
+    dplyr::mutate(f$prices, year = 2002L, data_access = "restricted")
+  )
+  io_sp_pr <- suppressMessages(whep:::.build_io_sparse_years(
+    su_sp,
+    btd_sp,
+    dplyr::bind_rows(f$cbs, dplyr::mutate(f$cbs, year = 2002L)),
+    years = c(2000L, 2002L),
+    endogenize_losses = FALSE,
+    method = "value",
+    prices = pr_sp
+  ))
+  testthat::expect_identical(whep::whep_data_access(io_sp_pr), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(io_sp_pr),
+    class = "whep_restricted_publish"
+  )
+})
+
+testthat::test_that("empty inputs, disjoint years, and empty years return 0-row tibble without warnings (BUG-IO-4)", {
+  f <- io_multi_output_fixture()
+
+  # 0-row inputs emit zero warnings
+  io_0 <- testthat::expect_no_warning(suppressMessages(
+    whep::build_io_model(f$su[0L, ], f$btd[0L, ], f$cbs[0L, ])
+  ))
+  testthat::expect_s3_class(io_0, "tbl_df")
+  testthat::expect_identical(nrow(io_0), 0L)
+  testthat::expect_true(all(
+    c("year", "Z", "Y", "X", "labels", "fd_labels") %in% names(io_0)
+  ))
+
+  # Disjoint years with years = NULL emit zero warnings
+  io_disj <- testthat::expect_no_warning(suppressMessages(
+    whep::build_io_model(
+      f$su,
+      dplyr::mutate(f$btd, year = 2005L),
+      f$cbs
+    )
+  ))
+  testthat::expect_identical(nrow(io_disj), 0L)
+
+  # years = numeric(0) returns clean 0-row tibble without crashing in .build_years()
+  io_empty_yr <- testthat::expect_no_warning(suppressMessages(
+    whep::build_io_model(f$su, f$btd, f$cbs, years = numeric(0L))
+  ))
+  testthat::expect_s3_class(io_empty_yr, "tbl_df")
+  testthat::expect_identical(nrow(io_empty_yr), 0L)
+
+  # years = integer(0) with NULL defaults does not trigger pipeline build or crash
+  io_empty_null <- testthat::expect_no_warning(suppressMessages(
+    whep::build_io_model(years = integer(0L))
+  ))
+  testthat::expect_s3_class(io_empty_null, "tbl_df")
+  testthat::expect_identical(nrow(io_empty_null), 0L)
+
+  # NA year aborts cleanly with zero warnings
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::build_io_model(f$su, f$btd, f$cbs, years = NA_real_)
+    )
+  )
+})
+
+testthat::test_that("malformed prices schema aborts with whep_error_schema_violation and no warnings (BUG-IO-5)", {
+  f <- io_multi_output_fixture()
+  bad_cases <- list(
+    dplyr::select(f$prices, -"element"),
+    dplyr::select(f$prices, -"year"),
+    dplyr::select(f$prices, -"item_cbs_code"),
+    dplyr::select(f$prices, -"price"),
+    list(year = 2000L, element = "export", item_cbs_code = 10L, price = 1)
+  )
+  for (bad_pr in bad_cases) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::build_io_model(
+          f$su,
+          f$btd,
+          f$cbs,
+          method = "value",
+          prices = bad_pr
+        ),
+        class = "whep_error_schema_violation"
+      )
+    )
+  }
+})

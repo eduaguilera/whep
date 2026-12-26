@@ -543,3 +543,295 @@ testthat::test_that(".load_polity_crop_inputs handles type constraints and rejec
     class = "whep_polity_input_schema"
   )
 })
+
+testthat::test_that(".check_polity_run_mode and .check_polity_run_dir reject coerced and non-scalar values", {
+  cfg <- .spm_valid_config()
+  bad_modes <- list(
+    vec_level = utils::modifyList(cfg, list(level = c(0L, 1L))),
+    char_level = utils::modifyList(cfg, list(level = "0")),
+    lgl_level = utils::modifyList(cfg, list(level = FALSE)),
+    vec_out = utils::modifyList(cfg, list(output_level = c(0L, 0L))),
+    char_out = utils::modifyList(cfg, list(output_level = "0")),
+    lgl_out = utils::modifyList(cfg, list(output_level = FALSE))
+  )
+  purrr::iwalk(bad_modes, function(bad, nm) {
+    testthat::expect_error(
+      whep:::.check_polity_run_mode(bad, "landuse"),
+      class = "whep_polity_run_mode",
+      label = nm
+    )
+  })
+
+  dir <- withr::local_tempdir()
+  purrr::walk(list(character(0), c(dir, dir), 123), function(bad_dir) {
+    testthat::expect_error(
+      whep:::.check_polity_run_dir(cfg, bad_dir),
+      class = "whep_polity_run_mode"
+    )
+  })
+})
+
+testthat::test_that("manifest read, write, and schema checks reject bad paths and containers", {
+  dir <- withr::local_tempdir()
+  man <- .spm_valid_manifest("luh2")
+
+  purrr::walk(list(character(0), c(dir, dir), 123), function(bad_dir) {
+    testthat::expect_error(
+      whep:::.read_polity_input_manifest(bad_dir),
+      class = "whep_polity_input_manifest"
+    )
+  })
+
+  # A directory sitting at polity_input_manifest.json aborts before JSON parse.
+  dir_manifest <- withr::local_tempdir()
+  dir.create(file.path(dir_manifest, "polity_input_manifest.json"))
+  cnd <- testthat::expect_error(
+    whep:::.read_polity_input_manifest(dir_manifest),
+    class = "whep_polity_input_manifest"
+  )
+  testthat::expect_null(cnd$parent)
+
+  reg_file <- file.path(dir, "not_a_dir.txt")
+  writeLines("x", reg_file)
+  bad_out_dirs <- list(
+    NULL,
+    character(0),
+    c(dir, dir),
+    NA_character_,
+    123,
+    file.path(dir, "missing"),
+    reg_file
+  )
+  purrr::walk(bad_out_dirs, function(bad_dir) {
+    testthat::expect_error(
+      whep:::.write_polity_run_manifest(man, bad_dir),
+      class = "whep_polity_input_manifest"
+    )
+  })
+
+  # data.frame and lists with unnamed or NA-named entries are rejected.
+  req <- c("a", "b")
+  testthat::expect_false(
+    whep:::.polity_manifest_strings(data.frame(a = "ok", b = "ok"), req)
+  )
+  testthat::expect_false(
+    whep:::.polity_manifest_strings(list(a = "ok", b = "ok", "stray"), req)
+  )
+  na_named <- stats::setNames(list("ok", "ok", "x"), c("a", "b", NA_character_))
+  testthat::expect_false(whep:::.polity_manifest_strings(na_named, req))
+
+  unnamed_man <- c(man, list("stray"))
+  testthat::expect_error(
+    whep:::.check_polity_manifest(unnamed_man),
+    class = "whep_polity_input_manifest"
+  )
+})
+
+testthat::test_that(".check_polity_target_amounts and basis handle data.table and missing fields", {
+  good <- tibble::tribble(
+    ~year, ~start_year, ~end_year, ~harvested_area_ha, ~irrigated_area_ha, ~method_irrigation,
+    1900L, 1900L,       1950L,     25,                 10,                 "luh2_proportional"
+  )
+  man <- .spm_valid_manifest("luh2")
+
+  dt_good <- data.table::as.data.table(good)
+  testthat::expect_no_error(whep:::.check_polity_target_amounts(dt_good))
+  testthat::expect_no_error(whep:::.check_polity_target_basis(dt_good, man))
+
+  testthat::expect_error(
+    whep:::.check_polity_target_amounts(dplyr::select(
+      good,
+      -"harvested_area_ha"
+    )),
+    class = "whep_polity_input_schema"
+  )
+  testthat::expect_error(
+    whep:::.check_polity_target_amounts(dplyr::select(
+      good,
+      -"irrigated_area_ha"
+    )),
+    class = "whep_polity_input_schema"
+  )
+
+  bad_basis_tbl <- list(
+    missing_method = dplyr::select(good, -"method_irrigation"),
+    missing_year = dplyr::select(good, -"year"),
+    na_year = dplyr::mutate(good, year = NA_integer_),
+    frac_year = dplyr::mutate(good, year = 1900.5),
+    char_year = dplyr::mutate(good, year = "1900"),
+    factor_method = dplyr::mutate(
+      good,
+      method_irrigation = factor(.data$method_irrigation)
+    )
+  )
+  purrr::iwalk(bad_basis_tbl, function(df, nm) {
+    testthat::expect_error(
+      whep:::.check_polity_target_basis(df, man),
+      class = "whep_polity_input_schema",
+      label = nm
+    )
+  })
+
+  bad_manifests <- list(
+    unknown = list(method_irrigation = "bogus"),
+    null_method = list(method_irrigation = NULL),
+    vec_method = list(method_irrigation = c("luh2", "mirca")),
+    not_list = "luh2"
+  )
+  purrr::iwalk(bad_manifests, function(m, nm) {
+    testthat::expect_error(
+      whep:::.check_polity_target_basis(good, m),
+      class = "whep_polity_input_schema",
+      label = nm
+    )
+  })
+})
+
+testthat::test_that(".check_native_prepared_tables handles data.table and checks item_prod_code type", {
+  prep <- whep::prepare_polity_crop_inputs(
+    .polity_preparation_data(),
+    method = "luh2"
+  )
+  dt_inputs <- prep
+  dt_inputs$country_areas <- data.table::as.data.table(prep$country_areas)
+  dt_inputs$country_grid <- data.table::as.data.table(prep$country_grid)
+  dt_inputs$gridded_cropland <- data.table::as.data.table(prep$gridded_cropland)
+  dt_inputs$crop_patterns <- data.table::as.data.table(prep$crop_patterns)
+  testthat::expect_no_error(
+    whep:::.check_native_prepared_tables(dt_inputs, prep$manifest)
+  )
+
+  bad_char_item <- prep
+  bad_char_item$country_areas <- dplyr::mutate(
+    prep$country_areas,
+    item_prod_code = as.character(.data$item_prod_code)
+  )
+  testthat::expect_error(
+    whep:::.check_native_prepared_tables(bad_char_item, prep$manifest),
+    class = "whep_polity_input_schema"
+  )
+
+  bad_na_item <- prep
+  bad_na_item$country_areas <- dplyr::mutate(
+    prep$country_areas,
+    item_prod_code = NA_integer_,
+    harvested_area_ha = 0,
+    irrigated_area_ha = 0
+  )
+  testthat::expect_error(
+    whep:::.check_native_prepared_tables(bad_na_item, prep$manifest),
+    class = "whep_polity_input_schema"
+  )
+
+  bad_factor_basis <- prep
+  bad_factor_basis$country_areas <- dplyr::mutate(
+    prep$country_areas,
+    territorial_basis = factor(.data$territorial_basis)
+  )
+  testthat::expect_error(
+    whep:::.check_native_prepared_tables(bad_factor_basis, prep$manifest),
+    class = "whep_polity_input_schema"
+  )
+})
+
+testthat::test_that(".attach_polity_input_source handles grouped/dt inputs, provenance, and NA keys", {
+  out <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~lon, ~lat, ~source,
+    1900L, "AAA-1800-1950", 15L,             0.25, 0.25, "existing",
+    1900L, NA_character_,   15L,             0.75, 0.25, "existing"
+  )
+  targets <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha, ~source,   ~source_area_code,
+    1900L, "AAA-1800-1950", 15L,             30,                 10,                 "fixture", "reg_a",
+    1900L, NA_character_,   15L,             10,                 0,                  "fixture", "bad_na"
+  )
+
+  # Grouped targets must not re-add excluded columns (source or harvested_area_ha).
+  g_src <- dplyr::group_by(targets, .data$source)
+  res_g1 <- whep:::.attach_polity_input_source(out, g_src)
+  testthat::expect_identical(res_g1$source, c("existing", "existing"))
+  testthat::expect_false("source.x" %in% names(res_g1))
+  testthat::expect_identical(res_g1$source_area_code, c("reg_a", NA_character_))
+
+  g_harv <- dplyr::group_by(targets, .data$harvested_area_ha)
+  res_g2 <- whep:::.attach_polity_input_source(out, g_harv)
+  testthat::expect_false("harvested_area_ha" %in% names(res_g2))
+
+  # data.table out returns a clean tibble with no .internal.selfref attribute.
+  dt_out <- data.table::as.data.table(out)
+  res_dt <- whep:::.attach_polity_input_source(dt_out, targets)
+  testthat::expect_s3_class(res_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(res_dt))
+  testthat::expect_null(attr(res_dt, ".internal.selfref", exact = TRUE))
+
+  # Restricted provenance on targets without a data_access column propagates.
+  marker <- structure(
+    tibble::tibble(x = 1L),
+    whep_access = "restricted",
+    class = c("whep_restricted_tbl", "tbl_df", "tbl", "data.frame")
+  )
+  r_targets <- whep::whep_carry_access(targets, marker)
+  res_r <- whep:::.attach_polity_input_source(out, r_targets)
+  testthat::expect_identical(whep::whep_data_access(res_r), "restricted")
+  testthat::expect_s3_class(res_r, "whep_restricted_tbl")
+})
+
+testthat::test_that(".check_polity_prepared_water handles grouped/dt inputs, years validation, and NA keys", {
+  inputs <- .spm_water_inputs()
+  inputs$country_areas <- dplyr::filter(
+    inputs$country_areas,
+    .data$year == 1900L
+  )
+  inputs$gridded_cropland <- dplyr::filter(
+    inputs$gridded_cropland,
+    .data$year == 1900L
+  )
+
+  # Grouped cells and grouped grid (with colliding column) must pass.
+  grp_cells <- inputs
+  grp_cells$gridded_cropland <- dplyr::group_by(
+    inputs$gridded_cropland,
+    .data$year
+  )
+  testthat::expect_null(whep:::.check_polity_prepared_water(grp_cells))
+
+  grp_grid <- inputs
+  grp_grid$country_grid <- dplyr::mutate(
+    inputs$country_grid,
+    irrigated_ha = 999
+  ) |>
+    dplyr::group_by(.data$irrigated_ha)
+  testthat::expect_null(whep:::.check_polity_prepared_water(grp_grid))
+
+  # data.table inputs must pass cleanly.
+  dt_inputs <- list(
+    country_areas = data.table::as.data.table(inputs$country_areas),
+    country_grid = data.table::as.data.table(inputs$country_grid),
+    gridded_cropland = data.table::as.data.table(inputs$gridded_cropland)
+  )
+  testthat::expect_null(whep:::.check_polity_prepared_water(dt_inputs))
+
+  # Fractional, NA, empty, or non-numeric years abort with whep_polity_input_year.
+  bad_years <- list(1900.5, c(1900L, NA_integer_), integer(0), "1900", Inf)
+  purrr::walk(bad_years, function(yrs) {
+    testthat::expect_error(
+      whep:::.check_polity_prepared_water(inputs, years = yrs),
+      class = "whep_polity_input_year"
+    )
+  })
+
+  # NA polity_code must not match NA polity_code in country_grid.
+  na_pol <- inputs
+  na_pol$country_areas <- dplyr::mutate(
+    inputs$country_areas,
+    polity_code = NA_character_
+  )
+  na_pol$country_grid <- dplyr::mutate(
+    inputs$country_grid,
+    polity_code = NA_character_
+  )
+  testthat::expect_error(
+    whep:::.check_polity_prepared_water(na_pol),
+    class = "whep_polity_input_irrigation"
+  )
+})

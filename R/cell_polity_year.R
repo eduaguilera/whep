@@ -102,6 +102,10 @@
     is.na(map$target_polity_code) |
     !nzchar(trimws(map$target_polity_code)) |
     bad_area |
+    is.na(map$start_year) |
+    is.na(map$end_year) |
+    !is.finite(map$start_year) |
+    !is.finite(map$end_year) |
     !(map$start_year < map$end_year)
   if (any(bad)) {
     cli::cli_abort(c(
@@ -140,6 +144,7 @@
       relationship = "many-to-many"
     ) |>
     dplyr::filter(
+      .data$from < .data$to,
       .data$from >= .data$map_start,
       .data$to <= .data$map_end
     )
@@ -186,19 +191,30 @@
     )
 }
 
+.cpy_valid_year <- function(year) {
+  length(year) == 1L &&
+    is.numeric(year) &&
+    !is.na(year) &&
+    is.finite(year) &&
+    abs(year) <= .Machine$integer.max &&
+    year == round(year)
+}
+
 .cpy_check_args <- function(year, reporting_areas) {
-  if (
-    length(year) != 1L ||
-      !is.numeric(year) ||
-      is.na(year) ||
-      year != round(year)
-  ) {
+  if (!.cpy_valid_year(year)) {
     cli::cli_abort(
       "{.arg year} must be one whole year; the support is read per year.",
       class = "whep_cell_polity_year"
     )
   }
-  if (length(reporting_areas) == 0L || !is.numeric(reporting_areas)) {
+  if (
+    length(reporting_areas) == 0L ||
+      !is.numeric(reporting_areas) ||
+      anyNA(reporting_areas) ||
+      !all(is.finite(reporting_areas)) ||
+      !all(abs(reporting_areas) <= .Machine$integer.max) ||
+      !all(reporting_areas == trunc(reporting_areas))
+  ) {
     cli::cli_abort(
       c(
         "{.arg reporting_areas} is required with {.arg year}.",
@@ -227,6 +243,7 @@
       containment_overlap = containment_overlap
     ))
   }
+  .cpy_check_args(year, reporting_areas)
   .check_columns(
     support,
     c(
@@ -274,13 +291,26 @@
     .pcd_warn_carved(overlaps, carved$summary, carved$n_cells, yr)
   }
   rows <- .cpy_mark_removed(rows, reporting)
-  out <- .cpy_shares(rows, area_key)
+  out <- .cpy_shares(rows, area_key) |>
+    whep_carry_access(rows, support)
   if (carve) {
     out$method_containment_overlap <- "carve_children"
-    attr(out, "containment_carved") <- carved_summary
+    attr(out, "containment_carved") <- whep_carry_access(
+      carved_summary,
+      rows,
+      support
+    )
   }
-  attr(out, "deduplicated") <- .cpy_removed(rows)
-  attr(out, "overlap_kept") <- .cpy_overlap_kept(rows)
+  attr(out, "deduplicated") <- whep_carry_access(
+    .cpy_removed(rows),
+    rows,
+    support
+  )
+  attr(out, "overlap_kept") <- whep_carry_access(
+    .cpy_overlap_kept(rows),
+    rows,
+    support
+  )
   .cpy_inform(rows, yr)
   .cpy_warn_unplaced(out, reporting, yr, "area_code")
   out
@@ -551,9 +581,19 @@
   yr <- as.integer(year)
   if (identical(key_col, "polity_code")) {
     pol <- whep::polities
-    known <- pol$polity_code[!is.na(pol$polity_code)]
-    active <- pol$polity_code[
-      !is.na(pol$polity_code) & pol$start_year <= yr & yr < pol$end_year
+    pcode <- as.character(pol$polity_code)
+    known <- pcode[!is.na(pcode)]
+    jend <- .polity_join_end_year(
+      pol$end_year,
+      NA_integer_,
+      pcode %in% .open_polity_codes()
+    )
+    active <- pcode[
+      !is.na(pcode) &
+        !is.na(pol$start_year) &
+        !is.na(jend) &
+        pol$start_year <= yr &
+        yr < jend
     ]
     return(setdiff(intersect(codes, known), active))
   }
@@ -674,9 +714,9 @@
 }
 
 .cpy_mark_removed_by <- function(rows, key_col, reporting, missing_reason) {
-  if (anyNA(rows$land_area_ha) || any(rows$land_area_ha < 0)) {
+  if (any(!is.finite(rows$land_area_ha)) || any(rows$land_area_ha < 0)) {
     cli::cli_abort(
-      "{.field polycell_support$land_area_ha} must be non-negative and
+      "{.field polycell_support$land_area_ha} must be finite, non-negative and
        non-missing."
     )
   }
@@ -947,8 +987,13 @@
   m_end <- map$end_year
   m_target <- map$target_polity_code
   for (i in matched) {
+    fi <- from[i]
+    ti <- to[i]
+    if (is.na(fi) || is.na(ti) || !(fi < ti)) {
+      next
+    }
     cand <- map_idx$grp[[gid[i]]]
-    hit <- cand[from[i] >= m_start[cand] & to[i] <= m_end[cand]]
+    hit <- cand[which(fi >= m_start[cand] & ti <= m_end[cand])]
     if (length(hit) > 1L) {
       cli::cli_abort(
         "Two rows of {.file polity_cell_support_map.csv} cover
@@ -1029,25 +1074,33 @@
     .pcd_warn_carved(overlaps, carved$summary, carved$n_cells, yr)
   }
   rows <- .cpy_mark_removed_polity(rows, wanted)
-  out <- .cpy_shares_polity(rows)
+  out <- .cpy_shares_polity(rows) |>
+    whep_carry_access(rows, support)
   if (carve) {
     out$method_containment_overlap <- "carve_children"
-    attr(out, "containment_carved") <- carved_summary
+    attr(out, "containment_carved") <- whep_carry_access(
+      carved_summary,
+      rows,
+      support
+    )
   }
-  attr(out, "deduplicated") <- .cpy_removed_polity(rows)
-  attr(out, "overlap_kept") <- .cpy_overlap_kept_polity(rows)
+  attr(out, "deduplicated") <- whep_carry_access(
+    .cpy_removed_polity(rows),
+    rows,
+    support
+  )
+  attr(out, "overlap_kept") <- whep_carry_access(
+    .cpy_overlap_kept_polity(rows),
+    rows,
+    support
+  )
   .cpy_inform(rows, yr)
   .cpy_warn_unplaced(out, wanted, yr, "polity_code")
   out
 }
 
 .cpy_check_polity_args <- function(year, reporting_polities) {
-  if (
-    length(year) != 1L ||
-      !is.numeric(year) ||
-      is.na(year) ||
-      year != round(year)
-  ) {
+  if (!.cpy_valid_year(year)) {
     cli::cli_abort(
       "{.arg year} must be one whole year; the support is read per year.",
       class = "whep_cell_polity_year"

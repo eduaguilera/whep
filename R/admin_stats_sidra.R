@@ -140,6 +140,9 @@ read_admin_stats_sidra <- function(
   years_per_request = NULL,
   example = FALSE
 ) {
+  if (!rlang::is_bool(example)) {
+    cli::cli_abort("{.arg example} must be {.code TRUE} or {.code FALSE}.")
+  }
   if (example) {
     ex <- .example_admin_stats_sidra()
     ex$treatment_value <- dplyr::if_else(
@@ -258,9 +261,16 @@ read_admin_stats_sidra <- function(
 .sidra_resolve_years <- function(years) {
   resolved <- years %||%
     seq.int(.sidra_first_year(), as.integer(format(Sys.Date(), "%Y")))
-  if (!is.numeric(resolved) || length(resolved) == 0 || anyNA(resolved)) {
+  if (
+    !is.numeric(resolved) ||
+      length(resolved) == 0L ||
+      anyNA(resolved) ||
+      !all(is.finite(resolved)) ||
+      any(resolved != floor(resolved)) ||
+      any(abs(resolved) > .Machine$integer.max)
+  ) {
     cli::cli_abort(
-      "{.arg years} must be a non-missing numeric vector, or {.code NULL}."
+      "{.arg years} must be a vector of finite whole-number years, or {.code NULL}."
     )
   }
   sort(unique(as.integer(resolved)))
@@ -276,8 +286,15 @@ read_admin_stats_sidra <- function(
       i = "Pass {.code items = NULL} for table {.val 94} (milked cows)."
     ))
   }
-  if (!is.character(items) || length(items) == 0) {
-    cli::cli_abort("{.arg items} must be a character vector, or {.code NULL}.")
+  if (
+    !is.character(items) ||
+      length(items) == 0L ||
+      anyNA(items) ||
+      any(!nzchar(trimws(items)))
+  ) {
+    cli::cli_abort(
+      "{.arg items} must be a non-empty character vector without missing or blank values, or {.code NULL}."
+    )
   }
   invisible(NULL)
 }
@@ -297,15 +314,23 @@ read_admin_stats_sidra <- function(
 }
 
 .sidra_year_blocks <- function(years, block_size) {
-  if (!is.numeric(block_size) || length(block_size) != 1 || block_size < 1) {
-    cli::cli_abort("{.arg years_per_request} must be a positive number.")
+  if (
+    !is.numeric(block_size) ||
+      length(block_size) != 1L ||
+      !is.finite(block_size) ||
+      block_size < 1 ||
+      block_size != floor(block_size) ||
+      block_size > .Machine$integer.max
+  ) {
+    cli::cli_abort("{.arg years_per_request} must be a positive whole number.")
   }
-  years <- sort(unique(as.integer(years)))
+  years <- .sidra_resolve_years(years)
   unname(split(years, ceiling(seq_along(years) / as.integer(block_size))))
 }
 
 .sidra_values_url <- function(table, years, items = NULL) {
   spec <- .sidra_table_spec(table)
+  .sidra_check_items(items, spec)
   path <- paste(
     .sidra_base_url(),
     "t",
@@ -472,6 +497,7 @@ read_admin_stats_sidra <- function(
   joined <- .sidra_add_variable_spec(raw, spec)
   .sidra_check_units(joined)
   parsed <- .sidra_parse_value_codes(joined$value_raw)
+  years_parsed <- .sidra_parse_years(joined$year_raw)
   n <- nrow(joined)
   item_name <- joined$item_name
   na_in <- is.na(item_name)
@@ -487,7 +513,7 @@ read_admin_stats_sidra <- function(
       source_native_item_name = item_name,
       indicator_used = joined$indicator_used,
       quantity = joined$quantity,
-      year = as.integer(joined$year_raw),
+      year = years_parsed,
       value = parsed$value,
       value_unit = joined$value_unit,
       value_flag = parsed$flag,
@@ -495,16 +521,41 @@ read_admin_stats_sidra <- function(
       nuts_version = rep(NA_character_, n),
       source_version = rep(NA_character_, n),
       recorded_at = rep(recorded_at, n),
-      treatment_value = ifelse(is.na(parsed$value), NA_character_, "observed"),
+      treatment_value = dplyr::if_else(
+        is.na(parsed$value),
+        NA_character_,
+        "observed"
+      ),
       variable_code = joined$variable_code
     ),
     nrow = n
   )
 }
 
+.sidra_parse_years <- function(x) {
+  if (length(x) == 0L) {
+    return(integer(0L))
+  }
+  ok <- !is.na(x) & grepl("^[0-9]+$", x, perl = TRUE)
+  parsed <- rep(NA_integer_, length(x))
+  if (any(ok)) {
+    parsed[ok] <- suppressWarnings(as.integer(x[ok]))
+  }
+  bad_mask <- !ok | is.na(parsed)
+  if (any(bad_mask)) {
+    bad <- unique(x[bad_mask])
+    cli::cli_abort(c(
+      "SIDRA served non-integer year value{?s} {.val {bad}}.",
+      i = "Expected integer calendar years in {.field D3C}."
+    ))
+  }
+  parsed
+}
+
 .sidra_add_variable_spec <- function(raw, spec) {
   known <- .sidra_variable_spec()
-  idx <- match(raw$variable_code, known$variable_code)
+  allowed <- known[known$variable_code %in% spec$variables, , drop = FALSE]
+  idx <- match(raw$variable_code, allowed$variable_code)
   if (anyNA(idx)) {
     unknown <- unique(raw$variable_code[is.na(idx)])
     cli::cli_abort(c(
@@ -514,10 +565,10 @@ read_admin_stats_sidra <- function(
     ))
   }
   cols <- as.list(raw)
-  cols$indicator_used <- known$indicator_used[idx]
-  cols$quantity <- known$quantity[idx]
-  cols$value_unit <- known$value_unit[idx]
-  cols$sidra_unit_code <- known$sidra_unit_code[idx]
+  cols$indicator_used <- allowed$indicator_used[idx]
+  cols$quantity <- allowed$quantity[idx]
+  cols$value_unit <- allowed$value_unit[idx]
+  cols$sidra_unit_code <- allowed$sidra_unit_code[idx]
   whep_carry_access(tibble::new_tibble(cols, nrow = nrow(raw)), raw)
 }
 

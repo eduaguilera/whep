@@ -897,3 +897,800 @@ testthat::test_that("active_grazing splits capped total across multiple grass it
   # ESP total capped at 1000 / 2 = 500 ha, split 600:400 -> 300 and 200; FRA has 0 intake -> 0.
   testthat::expect_equal(res$impact_u, c(300, 200, 0), tolerance = 1e-12)
 })
+
+# ---- Invariants and mechanical bug regression suite -------------------------
+
+testthat::test_that("luh2 occupation and active_grazing satisfy conservation and cap invariants", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    2019L, "ESP-1800-2025", 3000L,          "ha",     600,
+    2019L, "ESP-1800-2025", 3000L,          "ha",     300,
+    2019L, "ESP-1800-2025", 3002L,          "ha",     300,
+    2019L, "ESP-1800-2025", 3003L,          "ha",     888,
+    2019L, "ESP-1800-2025", 2511L,          "ha",     777,
+    2019L, "ESP-1800-2025", 3000L,          "tonnes", 999,
+    2019L, "FRA-1919-2025", 3000L,          "ha",     400,
+    2019L, "FRA-1919-2025", 3002L,          "ha",     100,
+    2019L, "SDN-2011-2025", 3000L,          "ha",     750,
+    2020L, "ESP-1800-2025", 3000L,          "ha",     950,
+    2020L, "ESP-1800-2025", 3002L,          "ha",     250
+  )
+  feed <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2019L, "ESP-1800-2025", "grass",    800,
+    2019L, "ESP-1800-2025", "grass",    400,
+    2019L, "ESP-1800-2025", "crop",     5000,
+    2019L, "FRA-1919-2025", "grass",    3000,
+    2020L, "ESP-1800-2025", "grass",    1200
+  )
+
+  occ <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "occupation",
+    data = list(primary_prod = prod)
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$item_cbs_code)
+
+  # Key uniqueness, finiteness, non-negativity, and exact grass-ha conservation
+  testthat::expect_identical(
+    anyDuplicated(occ[, c("year", "polity_code", "item_cbs_code")]),
+    0L
+  )
+  testthat::expect_true(all(is.finite(occ$impact_u) & occ$impact_u >= 0))
+  expected_total <- prod |>
+    dplyr::filter(
+      .data$unit == "ha",
+      .data$item_cbs_code %in% c(3000L, 3002L)
+    ) |>
+    dplyr::pull(.data$value) |>
+    sum()
+  testthat::expect_equal(sum(occ$impact_u), expected_total)
+
+  act_low_y <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "active_grazing",
+    usable_grass_yield_dm_t_ha = 2,
+    data = list(primary_prod = prod, feed_intake = feed)
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$item_cbs_code)
+  act_high_y <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "active_grazing",
+    usable_grass_yield_dm_t_ha = 4,
+    data = list(primary_prod = prod, feed_intake = feed)
+  ) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$item_cbs_code)
+
+  # Bounds: 0 <= active_grazing <= occupation, monotone non-increasing in yield
+  testthat::expect_true(all(act_low_y$impact_u >= 0))
+  testthat::expect_true(all(act_low_y$impact_u <= occ$impact_u + 1e-12))
+  testthat::expect_true(all(act_high_y$impact_u <= act_low_y$impact_u + 1e-12))
+
+  # Per (year, polity_code) cap identity and proportional item split
+  occ_by_p <- dplyr::summarise(
+    occ,
+    occ_tot = sum(.data$impact_u),
+    .by = c("year", "polity_code")
+  )
+  act_by_p <- dplyr::summarise(
+    act_low_y,
+    act_tot = sum(.data$impact_u),
+    .by = c("year", "polity_code")
+  )
+  fi_by_p <- feed |>
+    dplyr::filter(.data$feed_type == "grass") |>
+    dplyr::summarise(
+      in_tot = sum(.data$intake_dry_matter),
+      .by = c("year", "polity_code")
+    )
+  joined <- occ_by_p |>
+    dplyr::left_join(act_by_p, by = c("year", "polity_code")) |>
+    dplyr::left_join(fi_by_p, by = c("year", "polity_code")) |>
+    dplyr::mutate(
+      in_tot = dplyr::coalesce(.data$in_tot, 0),
+      expected = pmin(.data$occ_tot, .data$in_tot / 2)
+    )
+  testthat::expect_equal(joined$act_tot, joined$expected, tolerance = 1e-12)
+
+  esp19_occ <- dplyr::filter(
+    occ,
+    .data$year == 2019L,
+    .data$polity_code == "ESP-1800-2025"
+  )
+  esp19_act <- dplyr::filter(
+    act_low_y,
+    .data$year == 2019L,
+    .data$polity_code == "ESP-1800-2025"
+  )
+  testthat::expect_equal(
+    esp19_act$impact_u / sum(esp19_act$impact_u),
+    esp19_occ$impact_u / sum(esp19_occ$impact_u),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("duplicate/unsorted years are idempotent and empty years return typed 0-row schema", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2021L, "ESP-1800-2025", 3000L,          "ha",  1000,
+    2022L, "ESP-1800-2025", 3000L,          "ha",  950
+  )
+
+  r_clean <- suppressWarnings(whep::build_grassland_land_extension(
+    source = "luh2",
+    years = c(2021L, 2023L),
+    beyond_horizon = "hold_last",
+    data = list(primary_prod = prod)
+  )) |>
+    dplyr::arrange(.data$year)
+  r_dups <- suppressWarnings(whep::build_grassland_land_extension(
+    source = "luh2",
+    years = c(2023L, 2021L, 2023L),
+    beyond_horizon = "hold_last",
+    data = list(primary_prod = prod)
+  )) |>
+    dplyr::arrange(.data$year)
+  testthat::expect_identical(r_dups, r_clean)
+
+  testthat::expect_no_warning(
+    r_empty <- whep::build_grassland_land_extension(
+      source = "luh2",
+      years = integer(0L),
+      data = list(primary_prod = prod)
+    )
+  )
+  testthat::expect_equal(nrow(r_empty), 0L)
+  testthat::expect_identical(typeof(r_empty$impact_u), "double")
+  testthat::expect_identical(attr(r_empty, "held_years"), integer(0L))
+})
+
+testthat::test_that("active_grazing rejects non-finite usable_grass_yield and validates before remote reads", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  1000
+  )
+  feed <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2020L, "ESP-1800-2025", "grass",    1000
+  )
+
+  for (bad_yield in list(Inf, -Inf, NaN, NA_real_, 0, -2, c(2, 3), "2")) {
+    testthat::expect_error(
+      whep::build_grassland_land_extension(
+        source = "luh2",
+        grassland_metric = "active_grazing",
+        usable_grass_yield_dm_t_ha = bad_yield,
+        data = list(primary_prod = prod, feed_intake = feed)
+      )
+    )
+  }
+
+  # Invalid yield must abort before invoking get_primary_production() or pin IO.
+  calls <- new.env(parent = emptyenv())
+  calls$n <- 0L
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) {
+      calls$n <- calls$n + 1L
+      prod
+    },
+    get_feed_intake = function(...) {
+      calls$n <- calls$n + 1L
+      feed
+    },
+    whep_read_file = function(...) {
+      calls$n <- calls$n + 1L
+      tibble::tibble()
+    }
+  )
+  testthat::expect_error(
+    whep::build_grassland_land_extension(
+      source = "luh2",
+      grassland_metric = "active_grazing",
+      usable_grass_yield_dm_t_ha = -1,
+      data = list()
+    )
+  )
+  testthat::expect_identical(calls$n, 0L)
+  testthat::expect_error(
+    whep::build_grassland_land_extension(
+      source = "luh2",
+      grassland_metric = "active_grazing",
+      usable_grass_yield_dm_t_ha = Inf,
+      data = list()
+    )
+  )
+  testthat::expect_identical(calls$n, 0L)
+})
+
+testthat::test_that("0-row occupation in active_grazing keeps double impact_u (not logical)", {
+  prod_2022 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2022L, "ESP-1800-2025", 3000L,          "ha",  1000,
+    2023L, "ESP-1800-2025", 2511L,          "ha",  500
+  )
+  feed <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2022L, "ESP-1800-2025", "grass",    1000
+  )
+
+  testthat::expect_warning(
+    res_zero <- whep::build_grassland_land_extension(
+      source = "luh2",
+      grassland_metric = "active_grazing",
+      years = 2023L,
+      beyond_horizon = "warn",
+      data = list(primary_prod = prod_2022, feed_intake = feed)
+    ),
+    class = "whep_luh2_areas_horizon"
+  )
+  testthat::expect_equal(nrow(res_zero), 0L)
+  testthat::expect_identical(typeof(res_zero$impact_u), "double")
+
+  res_nonempty <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "active_grazing",
+    years = 2022L,
+    data = list(primary_prod = prod_2022, feed_intake = feed)
+  )
+  testthat::expect_identical(
+    vapply(res_zero, typeof, character(1)),
+    vapply(res_nonempty, typeof, character(1))
+  )
+  combined <- dplyr::bind_rows(res_zero, res_nonempty)
+  testthat::expect_identical(nrow(combined), 1L)
+})
+
+testthat::test_that("active_grazing never matches NA polity_code keys across tables", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  1000,
+    2020L, NA_character_,   3000L,          "ha",  800
+  )
+  feed_both <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2020L, "ESP-1800-2025", "grass",    1000,
+    2020L, NA_character_,   "grass",    600
+  )
+
+  res <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "active_grazing",
+    usable_grass_yield_dm_t_ha = 2,
+    data = list(primary_prod = prod, feed_intake = feed_both)
+  )
+  testthat::expect_equal(
+    res$impact_u[is.na(res$polity_code)],
+    0
+  )
+  testthat::expect_equal(
+    res$impact_u[!is.na(res$polity_code)],
+    500
+  )
+
+  # Disjoint real polities plus shared NA must NOT bypass whep_absent_input.
+  feed_disjoint <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2020L, "FRA-1919-2025", "grass",    1000,
+    2020L, NA_character_,   "grass",    600
+  )
+  testthat::expect_error(
+    whep::build_grassland_land_extension(
+      source = "luh2",
+      grassland_metric = "active_grazing",
+      usable_grass_yield_dm_t_ha = 2,
+      data = list(primary_prod = prod, feed_intake = feed_disjoint)
+    ),
+    class = "whep_absent_input"
+  )
+})
+
+testthat::test_that("integer area and intake columns sum as double without overflow warnings", {
+  prod_big_int <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  2000000000L,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  2000000000L
+  )
+  testthat::expect_no_warning(
+    res_big <- whep::build_grassland_land_extension(
+      source = "luh2",
+      data = list(primary_prod = prod_big_int)
+    )
+  )
+  testthat::expect_identical(typeof(res_big$impact_u), "double")
+  testthat::expect_equal(res_big$impact_u, 4e9)
+
+  prod_small_int <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value, ~source,
+    2022L, "ESP-1800-2025", 3000L,          "ha",  1000L,  "LUH2_grassland",
+    2023L, "ESP-1800-2025", 3000L,          "ha",  1000L,  "LUH2_grassland_held"
+  )
+  res_small <- whep::build_grassland_land_extension(
+    source = "luh2",
+    data = list(primary_prod = prod_small_int)
+  )
+  testthat::expect_identical(typeof(res_small$impact_u), "double")
+  res_small_obs <- whep::build_grassland_land_extension(
+    source = "luh2",
+    data = list(primary_prod = prod_small_int[1L, ])
+  )
+  testthat::expect_identical(typeof(res_small_obs$impact_u), "double")
+
+  feed_big_int <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2020L, "ESP-1800-2025", "grass",    2000000000L,
+    2020L, "ESP-1800-2025", "grass",    2000000000L
+  )
+  testthat::expect_no_warning(
+    res_fi <- whep::build_grassland_land_extension(
+      source = "luh2",
+      grassland_metric = "active_grazing",
+      usable_grass_yield_dm_t_ha = 2,
+      data = list(primary_prod = prod_big_int, feed_intake = feed_big_int)
+    )
+  )
+  testthat::expect_equal(res_fi$impact_u, 2e9)
+
+  fao_int <- tibble::tibble(
+    year = c(2000L, 2000L),
+    area_code = c(10L, 10L),
+    item_cbs_code = c(3000L, 3000L),
+    impact_u = c(2000000000L, 2000000000L)
+  )
+  testthat::expect_no_warning(
+    res_fao_int <- whep:::.grassland_faostat_to_polities(fao_int)
+  )
+  testthat::expect_identical(typeof(res_fao_int$impact_u), "double")
+  testthat::expect_equal(res_fao_int$impact_u, 4e9)
+})
+
+testthat::test_that("active_grazing does not overflow to Inf on large finite areas", {
+  prod_huge <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  1e200,
+    2020L, "FRA-1919-2025", 3000L,          "ha",  1e200
+  )
+  feed_huge <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2020L, "ESP-1800-2025", "grass",    1e201,
+    2020L, "FRA-1919-2025", "grass",    1e200
+  )
+
+  res <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "active_grazing",
+    usable_grass_yield_dm_t_ha = 2,
+    data = list(primary_prod = prod_huge, feed_intake = feed_huge)
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_true(all(is.finite(res$impact_u)))
+  testthat::expect_equal(res$impact_u, c(1e200, 5e199))
+})
+
+testthat::test_that("horizon planners reject non-finite, out-of-range, and fractional years", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  1000
+  )
+  luh2_dt <- data.table::data.table(
+    ISO3 = "ESP",
+    Year = 2020L,
+    Land_Use = "pastr",
+    Area_Mha = 5.0
+  )
+
+  for (bad_yr in list(Inf, -Inf, 3e9, c(2020, Inf), 2020.5, NA_real_)) {
+    testthat::expect_error(
+      whep::build_grassland_land_extension(
+        source = "luh2",
+        years = bad_yr,
+        data = list(primary_prod = prod)
+      )
+    )
+    testthat::expect_error(
+      whep:::.luh2_areas_plan_horizon(bad_yr, 2020L, "warn")
+    )
+    testthat::expect_error(
+      whep:::.luh2_areas_apply_horizon(
+        luh2_dt,
+        years = bad_yr,
+        beyond_horizon = "warn",
+        read_all = function() luh2_dt
+      )
+    )
+  }
+})
+
+testthat::test_that("non-finite, negative, and logical area or intake values are rejected", {
+  base_pp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  1000
+  )
+  base_fi <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2020L, "ESP-1800-2025", "grass",    1000
+  )
+  base_lu <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Element, ~Year, ~Value,
+    10,           6655,         "Area",   2020,  50
+  )
+
+  for (bad_v in list(Inf, -Inf, NaN, -500, TRUE)) {
+    pp_bad <- dplyr::mutate(base_pp, value = bad_v)
+    testthat::expect_error(
+      whep::build_grassland_land_extension(
+        source = "luh2",
+        data = list(primary_prod = pp_bad)
+      )
+    )
+
+    lu_bad <- dplyr::mutate(base_lu, Value = bad_v)
+    testthat::expect_error(
+      whep::build_grassland_land_extension(
+        source = "faostat_pasture",
+        data = list(landuse = lu_bad)
+      )
+    )
+
+    fi_bad <- dplyr::mutate(base_fi, intake_dry_matter = bad_v)
+    testthat::expect_error(
+      whep::build_grassland_land_extension(
+        source = "luh2",
+        grassland_metric = "active_grazing",
+        data = list(primary_prod = base_pp, feed_intake = fi_bad)
+      )
+    )
+  }
+
+  # Non-grass or non-ha rows with negative/Inf values do not break grassland.
+  pp_unrelated <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    2020L, "ESP-1800-2025", 3000L,          "ha",     1000,
+    2020L, "ESP-1800-2025", 2511L,          "ha",     -999,
+    2020L, "ESP-1800-2025", 3000L,          "tonnes", Inf
+  )
+  res_ok <- whep::build_grassland_land_extension(
+    source = "luh2",
+    data = list(primary_prod = pp_unrelated)
+  )
+  testthat::expect_equal(res_ok$impact_u, 1000)
+
+  # Direct .grassland_active_grazing rejects non-finite / negative occupation.
+  occ_bad <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 3000L,
+    impact_u = Inf,
+    luh2_horizon_source = "observed"
+  )
+  testthat::expect_error(
+    whep:::.grassland_active_grazing(occ_bad, base_fi, 2)
+  )
+})
+
+testthat::test_that("restricted provenance is preserved across helpers without cross-source taint", {
+  marker <- tibble::tibble(x = 1, data_access = "restricted")
+  pp_pub <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2022L, "ESP-1800-2025", 3000L,          "ha",  1000
+  )
+  lu_pub <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Element, ~Year, ~Value,
+    10,           6655,         "Area",   2022,  50
+  )
+  pp_rest <- whep::whep_carry_access(pp_pub, marker)
+  lu_rest <- whep::whep_carry_access(lu_pub, marker)
+
+  # Unused key in shared data list must NOT taint public output.
+  r_luh2_pub <- whep::build_grassland_land_extension(
+    source = "luh2",
+    data = list(primary_prod = pp_pub, landuse = lu_rest)
+  )
+  testthat::expect_identical(whep::whep_data_access(r_luh2_pub), "unknown")
+
+  r_fao_pub <- whep::build_grassland_land_extension(
+    source = "faostat_pasture",
+    data = list(primary_prod = pp_rest, landuse = lu_pub)
+  )
+  testthat::expect_identical(whep::whep_data_access(r_fao_pub), "unknown")
+
+  # Used restricted inputs propagate provenance even on 0-row outputs.
+  r_0_rest <- whep::build_grassland_land_extension(
+    source = "luh2",
+    data = list(primary_prod = whep::whep_carry_access(pp_pub[0, ], marker))
+  )
+  testthat::expect_identical(whep::whep_data_access(r_0_rest), "restricted")
+
+  # .grassland_faostat_to_polities preserves restricted provenance.
+  fao_in <- whep::whep_carry_access(
+    tibble::tibble(
+      year = 2022L,
+      area_code = 10L,
+      item_cbs_code = 3000L,
+      impact_u = 50000
+    ),
+    marker
+  )
+  fao_out <- whep:::.grassland_faostat_to_polities(fao_in)
+  testthat::expect_identical(whep::whep_data_access(fao_out), "restricted")
+  testthat::expect_s3_class(fao_out, "whep_restricted_tbl")
+
+  # .luh2_areas_apply_horizon preserves whep_restricted_dt class & access.
+  luh2_base <- data.table::data.table(
+    ISO3 = "ESP",
+    Year = c(2021L, 2022L),
+    Land_Use = "pastr",
+    Area_Mha = c(5.5, 5.0)
+  )
+  luh2_rest_dt <- whep::whep_carry_access(data.table::copy(luh2_base), marker)
+  luh2_rest_tbl <- whep::whep_carry_access(tibble::as_tibble(luh2_base), marker)
+
+  h_in <- whep:::.luh2_areas_apply_horizon(
+    luh2_rest_dt,
+    years = 2022L,
+    beyond_horizon = "warn",
+    read_all = function() luh2_rest_dt
+  )
+  testthat::expect_s3_class(h_in$dt, "whep_restricted_dt")
+  testthat::expect_identical(whep::whep_data_access(h_in$dt), "restricted")
+
+  h_hold_dt <- suppressWarnings(whep:::.luh2_areas_apply_horizon(
+    luh2_rest_dt[0L],
+    years = 2023L,
+    beyond_horizon = "hold_last",
+    read_all = function() luh2_rest_dt
+  ))
+  testthat::expect_s3_class(h_hold_dt$dt, "whep_restricted_dt")
+  testthat::expect_identical(whep::whep_data_access(h_hold_dt$dt), "restricted")
+
+  h_hold_tbl <- suppressWarnings(whep:::.luh2_areas_apply_horizon(
+    luh2_rest_tbl[0L, ],
+    years = 2023L,
+    beyond_horizon = "hold_last",
+    read_all = function() luh2_rest_tbl
+  ))
+  testthat::expect_s3_class(h_hold_tbl$dt, "whep_restricted_dt")
+  testthat::expect_identical(
+    whep::whep_data_access(h_hold_tbl$dt),
+    "restricted"
+  )
+})
+
+testthat::test_that("data.table inputs never mutate callers or leak .internal.selfref, and empty years filter dt", {
+  luh2_dt <- data.table::data.table(
+    ISO3 = "ESP",
+    Year = c(2021L, 2022L),
+    Land_Use = "pastr",
+    Area_Mha = c(5.5, 5.0)
+  )
+  snap_names <- names(luh2_dt)
+
+  # years = integer(0L) must return 0 rows, not all rows of dt.
+  h_empty <- whep:::.luh2_areas_apply_horizon(
+    luh2_dt,
+    years = integer(0L),
+    beyond_horizon = "warn",
+    read_all = function() luh2_dt
+  )
+  testthat::expect_equal(nrow(h_empty$dt), 0L)
+  testthat::expect_identical(h_empty$held_years, integer(0L))
+
+  # Mutating returned dt must never mutate caller dt.
+  h_null <- whep:::.luh2_areas_apply_horizon(
+    luh2_dt,
+    years = NULL,
+    beyond_horizon = "warn",
+    read_all = function() luh2_dt
+  )
+  data.table::setnames(h_null$dt, "Year", "yr_mutated")
+  testthat::expect_identical(names(luh2_dt), snap_names)
+
+  # .grassland_apply_horizon returns clean tibble (no DT class / selfref).
+  occ_dt <- data.table::data.table(
+    year = 2022L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 3000L,
+    impact_u = 1000,
+    luh2_horizon_source = "observed"
+  )
+  res_ah <- suppressWarnings(whep:::.grassland_apply_horizon(
+    occ_dt,
+    target_years = 2022L:2023L,
+    filter_years = TRUE,
+    beyond_horizon = "hold_last",
+    context = "test"
+  ))
+  testthat::expect_s3_class(res_ah, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(res_ah))
+  testthat::expect_null(attr(res_ah, ".internal.selfref", exact = TRUE))
+
+  # data.table inputs to build_grassland_land_extension match tibble outputs
+  # bit-exact without leaking DT attributes.
+  pp_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  1000,
+    2020L, "ESP-1800-2025", 3002L,          "ha",  400
+  )
+  fi_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2020L, "ESP-1800-2025", "grass",    1200
+  )
+  lu_tbl <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Element, ~Year, ~Value,
+    10,           6655,         "Area",   2020,  50
+  )
+  pp_dt <- data.table::as.data.table(pp_tbl)
+  fi_dt <- data.table::as.data.table(fi_tbl)
+  lu_dt <- data.table::as.data.table(lu_tbl)
+
+  r_occ_tbl <- whep::build_grassland_land_extension(
+    source = "luh2",
+    data = list(primary_prod = pp_tbl)
+  )
+  r_occ_dt <- whep::build_grassland_land_extension(
+    source = "luh2",
+    data = list(primary_prod = pp_dt)
+  )
+  testthat::expect_identical(r_occ_dt, r_occ_tbl)
+  testthat::expect_null(attr(r_occ_dt, ".internal.selfref", exact = TRUE))
+
+  r_act_tbl <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "active_grazing",
+    data = list(primary_prod = pp_tbl, feed_intake = fi_tbl)
+  )
+  r_act_dt <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "active_grazing",
+    data = list(primary_prod = pp_dt, feed_intake = fi_dt)
+  )
+  testthat::expect_identical(r_act_dt, r_act_tbl)
+  testthat::expect_null(attr(r_act_dt, ".internal.selfref", exact = TRUE))
+
+  r_fao_tbl <- whep::build_grassland_land_extension(
+    source = "faostat_pasture",
+    data = list(landuse = lu_tbl)
+  )
+  r_fao_dt <- whep::build_grassland_land_extension(
+    source = "faostat_pasture",
+    data = list(landuse = lu_dt)
+  )
+  testthat::expect_identical(r_fao_dt, r_fao_tbl)
+  testthat::expect_null(attr(r_fao_dt, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("NA years in primary_prod do not leak into luh2 occupation output", {
+  prod <- tibble::tribble(
+    ~year,       ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L,       "ESP-1800-2025", 3000L,          "ha",  1000,
+    NA_integer_, "ESP-1800-2025", 3000L,          "ha",  500
+  )
+  res <- whep::build_grassland_land_extension(
+    source = "luh2",
+    data = list(primary_prod = prod)
+  )
+  testthat::expect_false(anyNA(res$year))
+  testthat::expect_equal(nrow(res), 1L)
+  testthat::expect_equal(res$impact_u, 1000)
+
+  prod_only_na <- prod[2L, ]
+  res_only_na <- whep::build_grassland_land_extension(
+    source = "luh2",
+    data = list(primary_prod = prod_only_na)
+  )
+  testthat::expect_equal(nrow(res_only_na), 0L)
+})
+
+testthat::test_that("malformed data argument and missing required columns abort cleanly", {
+  pp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  1000
+  )
+  lu <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Element, ~Year, ~Value,
+    10,           6655,         "Area",   2020,  50
+  )
+  fi <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2020L, "ESP-1800-2025", "grass",    1000
+  )
+
+  # Bare data.frame or atomic data must abort before remote reads.
+  calls <- new.env(parent = emptyenv())
+  calls$n <- 0L
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) {
+      calls$n <- calls$n + 1L
+      pp
+    },
+    get_feed_intake = function(...) {
+      calls$n <- calls$n + 1L
+      fi
+    },
+    whep_read_file = function(...) {
+      calls$n <- calls$n + 1L
+      lu
+    }
+  )
+  testthat::expect_error(whep::build_grassland_land_extension(data = pp))
+  testthat::expect_error(whep::build_grassland_land_extension(data = "bad"))
+  testthat::expect_error(whep::build_grassland_land_extension(data = list(pp)))
+  testthat::expect_identical(calls$n, 0L)
+
+  # Non-data.frame landuse aborts cleanly (not misleading whep_absent_label).
+  err_lu <- tryCatch(
+    whep::build_grassland_land_extension(
+      source = "faostat_pasture",
+      data = list(landuse = 123)
+    ),
+    error = function(e) e
+  )
+  testthat::expect_s3_class(err_lu, "error")
+  testthat::expect_false(inherits(err_lu, "whep_absent_label"))
+
+  # Missing required columns in primary_prod
+  testthat::expect_error(
+    whep::build_grassland_land_extension(
+      source = "luh2",
+      data = list(primary_prod = dplyr::select(pp, -"value"))
+    )
+  )
+  testthat::expect_error(
+    whep::build_grassland_land_extension(
+      source = "luh2",
+      data = list(primary_prod = dplyr::select(pp, -"item_cbs_code"))
+    )
+  )
+  testthat::expect_error(
+    whep::build_grassland_land_extension(
+      source = "luh2",
+      data = list(primary_prod = dplyr::select(pp, -"year"))
+    )
+  )
+
+  # Missing required columns in landuse
+  for (col in c("Value", "Year", "Area Code")) {
+    testthat::expect_error(
+      whep::build_grassland_land_extension(
+        source = "faostat_pasture",
+        data = list(landuse = dplyr::select(lu, -dplyr::all_of(col)))
+      )
+    )
+  }
+
+  # Missing required columns in feed_intake (must not raise whep_absent_input)
+  for (col in c("feed_type", "intake_dry_matter", "year")) {
+    err_fi <- tryCatch(
+      whep::build_grassland_land_extension(
+        source = "luh2",
+        grassland_metric = "active_grazing",
+        data = list(
+          primary_prod = pp,
+          feed_intake = dplyr::select(fi, -dplyr::all_of(col))
+        )
+      ),
+      error = function(e) e
+    )
+    testthat::expect_s3_class(err_fi, "error")
+    testthat::expect_false(inherits(err_fi, "whep_absent_input"))
+  }
+
+  # Missing required column in direct .grassland_active_grazing(occupation)
+  occ_no_lhs <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 3000L,
+    impact_u = 1000
+  )
+  testthat::expect_error(whep:::.grassland_active_grazing(occ_no_lhs, fi, 2))
+
+  # Missing Year column in .luh2_areas_apply_horizon
+  testthat::expect_error(
+    whep:::.luh2_areas_apply_horizon(
+      data.table::data.table(ISO3 = "ESP", Area_Mha = 5.0),
+      years = 2020L,
+      beyond_horizon = "warn",
+      read_all = function() data.table::data.table(ISO3 = "ESP", Year = 2020L)
+    )
+  )
+})

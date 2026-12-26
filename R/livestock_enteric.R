@@ -140,7 +140,7 @@
     shipped_miss <- miss_tbl |>
       .join_enteric_ef_as_shipped() |>
       dplyr::arrange(.data$.ef_row)
-    ef_final_u[miss_u] <- shipped_miss$enteric_ef_kgch4
+    ef_final_u[shipped_miss$.ef_row] <- shipped_miss$enteric_ef_kgch4
   }
 
   has_2019 <- !is.na(ef_2019_u)[km$idx]
@@ -203,12 +203,17 @@
     dplyr::filter(region == "All", productivity == "All") |>
     dplyr::select(.ef_category = "category", .ef_flat = "ef_kg_head_yr")
   keyed |>
-    dplyr::left_join(regional, by = c(".ef_region", ".ef_category")) |>
+    dplyr::left_join(
+      regional,
+      by = c(".ef_region", ".ef_category"),
+      na_matches = "never"
+    ) |>
     dplyr::left_join(
       by_productivity,
-      by = c(".ef_category", ".ef_productivity")
+      by = c(".ef_category", ".ef_productivity"),
+      na_matches = "never"
     ) |>
-    dplyr::left_join(flat, by = ".ef_category") |>
+    dplyr::left_join(flat, by = ".ef_category", na_matches = "never") |>
     dplyr::mutate(
       ef_2019 = dplyr::coalesce(.ef_regional, .ef_split, .ef_flat)
     )
@@ -248,22 +253,36 @@
     data <- .add_ipcc_region(data)
   }
 
-  # Buffalo uses Table 10.11 (other), not Table 10.10 (cattle)
-  cattle_rows <- data |>
-    dplyr::filter(species_gen == "Cattle")
+  n <- nrow(data)
+  if (n == 0L) {
+    out <- data
+    if (!rlang::has_name(out, "enteric_ef_kgch4")) {
+      out$enteric_ef_kgch4 <- numeric(0L)
+    }
+    if (region_added) {
+      out <- out |> dplyr::select(-dplyr::any_of("region"))
+    }
+    return(whep_carry_access(out, data))
+  }
 
-  other_rows <- data |>
-    dplyr::filter(species_gen != "Cattle")
+  # Buffalo uses Table 10.11 (other), not Table 10.10 (cattle); keep NA
+  # species rows in `other_rows` so they stay aligned with NA_real_ EF.
+  is_cattle <- !is.na(data$species_gen) & data$species_gen == "Cattle"
+  cattle_idx <- which(is_cattle)
+  other_idx <- which(!is_cattle)
+  cattle_rows <- vctrs::vec_slice(data, cattle_idx)
+  other_rows <- vctrs::vec_slice(data, other_idx)
 
-  if (nrow(cattle_rows) > 0) {
+  if (nrow(cattle_rows) > 0L) {
     cattle_rows <- .join_cattle_ef(cattle_rows, cattle_ef)
   }
 
-  if (nrow(other_rows) > 0) {
+  if (nrow(other_rows) > 0L) {
     other_rows <- .join_other_ef(other_rows, other_ef)
   }
 
-  out <- dplyr::bind_rows(cattle_rows, other_rows) |>
+  out <- dplyr::bind_rows(cattle_rows, other_rows)
+  out <- vctrs::vec_slice(out, order(c(cattle_idx, other_idx))) |>
     dplyr::rename(
       enteric_ef_kgch4 = dplyr::any_of(
         c("ef_cattle", "ef_other", "enteric_ef_kgch4")
@@ -272,7 +291,7 @@
   if (region_added) {
     out <- out |> dplyr::select(-dplyr::any_of("region"))
   }
-  out
+  whep_carry_access(out, data)
 }
 
 #' Derive the IPCC Tier-1 EF region from the row's territory.
@@ -557,11 +576,13 @@
   other_rows |>
     dplyr::left_join(
       ef_tbl,
-      by = c("species_gen" = "category")
+      by = c("species_gen" = "category"),
+      na_matches = "never"
     ) |>
     dplyr::left_join(
       ef_agg,
-      by = c("species_gen" = "species_base")
+      by = c("species_gen" = "species_base"),
+      na_matches = "never"
     ) |>
     dplyr::mutate(
       enteric_ef_kgch4 = dplyr::coalesce(ef_other, ef_agg)
@@ -592,7 +613,10 @@
 
   feed_sit <- data$diet_quality
   sys <- data$system
-  is_feedlot <- !is.na(sys) & sys == "Feedlot"
+  feedlot_cats <- ym_tbl$category[ym_tbl$feed_situation == "Feedlot"]
+  is_feedlot <- !is.na(sys) &
+    sys == "Feedlot" &
+    data$species_gen %in% feedlot_cats
   if (any(is_feedlot)) {
     feed_sit[is_feedlot] <- "Feedlot"
   }

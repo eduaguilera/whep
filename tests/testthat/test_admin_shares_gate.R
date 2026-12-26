@@ -2274,3 +2274,322 @@ test_that("seam_gate validates all bad arguments, handles 0-row/data.table input
     }
   }
 })
+
+test_that("BUG-ASG-1: seam_gate_tolerances rejects non-finite holdout_k and cell_ratio_bounds", {
+  expect_error(whep::seam_gate_tolerances(holdout_k = Inf))
+  expect_error(whep::seam_gate_tolerances(holdout_k = -Inf))
+  expect_error(whep::seam_gate_tolerances(holdout_k = 1e12))
+  expect_error(whep::seam_gate_tolerances(cell_ratio_bounds = c(0.5, Inf)))
+  expect_error(whep::seam_gate_tolerances(cell_ratio_bounds = c(0.5, NaN)))
+})
+
+test_that("BUG-ASG-2: min_gated solves above 1000L and NA min_gated withholds verdict", {
+  tol_dyad <- whep::seam_gate_tolerances(
+    reference_quantile = 1 - 1 / 2048,
+    binomial_sigma = 0
+  )
+  expect_identical(tol_dyad$min_gated, 2048L)
+
+  tol_hi <- whep::seam_gate_tolerances(
+    reference_quantile = 0.9999,
+    binomial_sigma = 0
+  )
+  expect_false(is.na(tol_hi$min_gated))
+  expect_gt(tol_hi$min_gated, 1000L)
+  expect_gt(
+    1 / (tol_hi$min_gated - 1L),
+    whep:::.sg_binomial_band(tol_hi$min_gated - 1L, tol_hi)
+  )
+  expect_lte(
+    1 / tol_hi$min_gated,
+    whep:::.sg_binomial_band(tol_hi$min_gated, tol_hi)
+  )
+
+  sh_2u <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    level_polity_code = rep(c("U1", "U2"), each = 20L),
+    year = rep(seq.int(1900L, 1919L), times = 2L),
+    share = rep(c(0.4, 0.6), each = 20L) + rep(c(0.01, -0.01), 20L),
+    treatment = "observed"
+  )
+  sh_2u$share[sh_2u$year == 1910L] <- c(0.8, 0.2)
+  sm_2u <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    seam_year = 1910L,
+    seam_kind = "source_switch"
+  )
+  out_hi <- suppressMessages(whep::seam_gate(
+    sh_2u,
+    sm_2u,
+    tolerances = tol_hi
+  ))
+  expect_identical(unique(out_hi$tier_b$gate_status), "too_few_pairs")
+  expect_true(all(is.na(out_hi$tier_b$pass)))
+
+  tol_ovf <- whep::seam_gate_tolerances(
+    reference_quantile = 1 - 1e-12,
+    binomial_sigma = 0
+  )
+  expect_true(is.na(tol_ovf$min_gated))
+  out_ovf <- suppressMessages(whep::seam_gate(
+    sh_2u,
+    sm_2u,
+    tolerances = tol_ovf
+  ))
+  expect_identical(unique(out_ovf$tier_b$gate_status), "too_few_pairs")
+  expect_true(all(is.na(out_ovf$tier_b$pass)))
+
+  sh_ho <- dplyr::mutate(
+    sh_2u,
+    indicator_used = "area_harvested",
+    treatment_year = "observed"
+  )
+  ext_ho <- dplyr::transmute(
+    sh_ho,
+    polity_code = .data$polity_code,
+    level = .data$level,
+    level_polity_code = .data$level_polity_code,
+    year = .data$year,
+    extent_ha = .data$share * 1000
+  )
+  sm_ho <- dplyr::mutate(sm_2u, seam_year = 1900L, seam_kind = "start")
+  tol_ho_ovf <- whep::seam_gate_tolerances(
+    reference_quantile = 1 - 1e-12,
+    binomial_sigma = 0,
+    holdout_k = 3L,
+    min_reference = 10L
+  )
+  out_ho_ovf <- suppressMessages(whep::seam_gate(
+    sh_ho,
+    sm_ho,
+    holdout = list(extent = ext_ho),
+    tolerances = tol_ho_ovf
+  ))
+  expect_identical(
+    unique(out_ho_ovf$tier_b_holdout$gate_status),
+    "too_few_units"
+  )
+  expect_true(all(is.na(out_ho_ovf$tier_b_holdout$pass)))
+})
+
+test_that("BUG-ASG-3: Inf shares do not poison q_reference or misclassify as zero_share", {
+  expect_true(all(is.na(whep:::.sg_log_ratio(
+    c(Inf, 0.5, Inf, -Inf),
+    c(0.5, Inf, Inf, 0.5)
+  ))))
+  sh_2u <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    level_polity_code = rep(c("U1", "U2"), each = 20L),
+    year = rep(seq.int(1900L, 1919L), times = 2L),
+    share = rep(c(0.4, 0.6), each = 20L) + rep(c(0.01, -0.01), 20L),
+    treatment = "observed"
+  )
+  sm_2u <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    seam_year = 1910L,
+    seam_kind = "source_switch"
+  )
+  sh_inf_ref <- sh_2u
+  sh_inf_ref$share[
+    sh_inf_ref$year == 1905L & sh_inf_ref$level_polity_code == "U1"
+  ] <- Inf
+  out_inf_ref <- suppressMessages(whep::seam_gate(sh_inf_ref, sm_2u))
+  expect_true(all(is.finite(out_inf_ref$tier_b$q_reference)))
+
+  sh_inf_seam <- sh_2u
+  sh_inf_seam$share[
+    sh_inf_seam$year %in%
+      c(1909L, 1910L) &
+      sh_inf_seam$level_polity_code == "U1"
+  ] <- Inf
+  out_inf_seam <- suppressMessages(whep::seam_gate(sh_inf_seam, sm_2u))
+  u1_row <- dplyr::filter(
+    out_inf_seam$tier_b,
+    .data$level_polity_code == "U1"
+  )
+  expect_identical(u1_row$status, "na_share")
+  expect_true(is.na(u1_row$log_ratio))
+  expect_true(is.na(u1_row$beyond_quantile))
+})
+
+test_that("BUG-ASG-4: NA or non-finite year / seam_year aborts loudly", {
+  sh_nayr <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    level_polity_code = rep(c("U1", "U2"), each = 3L),
+    year = c(NA_integer_, 1901L, 1902L, 1900L, 1901L, 1902L),
+    share = rep(c(0.4, 0.6), each = 3L),
+    treatment = "observed"
+  )
+  sh_ok <- dplyr::mutate(sh_nayr, year = rep(seq.int(1900L, 1902L), times = 2L))
+  sm_ok <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    seam_year = 1900L,
+    seam_kind = "start"
+  )
+  expect_error(whep::seam_gate(sh_nayr, sm_ok), "finite numeric")
+  expect_error(
+    whep::seam_gate(
+      dplyr::mutate(sh_nayr, year = c(Inf, 1901, 1902, 1900, 1901, 1902)),
+      sm_ok
+    ),
+    "finite numeric"
+  )
+  expect_error(
+    whep::seam_gate(
+      sh_ok,
+      dplyr::mutate(sm_ok, seam_year = NA_integer_)
+    ),
+    "finite numeric"
+  )
+  expect_error(
+    whep::seam_gate(
+      sh_ok,
+      dplyr::mutate(sm_ok, seam_year = Inf)
+    ),
+    "finite numeric"
+  )
+})
+
+test_that("BUG-ASG-5: character item_prod_code works with empty tier prototypes", {
+  sh_chr <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = "15",
+    level_polity_code = rep(c("U1", "U2"), each = 3L),
+    year = rep(seq.int(1900L, 1902L), times = 2L),
+    share = rep(c(0.4, 0.6), each = 3L),
+    treatment = "observed",
+    indicator_used = "area_harvested",
+    treatment_year = "observed"
+  )
+  sm_chr_sw <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = "15",
+    seam_year = 1901L,
+    seam_kind = "source_switch"
+  )
+  out_chr_sw <- suppressMessages(whep::seam_gate(sh_chr, sm_chr_sw))
+  expect_identical(
+    typeof(out_chr_sw$tier_b_holdout$item_prod_code),
+    "character"
+  )
+  expect_identical(nrow(out_chr_sw$tier_b_holdout), 0L)
+
+  out_chr_0sm <- suppressMessages(whep::seam_gate(sh_chr, sm_chr_sw[0L, ]))
+  expect_identical(typeof(out_chr_0sm$tier_b$item_prod_code), "character")
+  expect_identical(nrow(out_chr_0sm$tier_b), 0L)
+
+  out_chr_0all <- suppressMessages(whep::seam_gate(
+    sh_chr[0L, ],
+    sm_chr_sw[0L, ]
+  ))
+  expect_identical(typeof(out_chr_0all$tier_a$item_prod_code), "character")
+  expect_identical(typeof(out_chr_0all$tier_b$item_prod_code), "character")
+  expect_identical(
+    typeof(out_chr_0all$tier_b_holdout$item_prod_code),
+    "character"
+  )
+
+  sh_chr_ho <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = "15",
+    level_polity_code = rep(c("U1", "U2"), each = 20L),
+    year = rep(seq.int(1900L, 1919L), times = 2L),
+    share = rep(c(0.4, 0.6), each = 20L) + rep(c(0.01, -0.01), 20L),
+    treatment = "observed",
+    indicator_used = "area_harvested",
+    treatment_year = "observed"
+  )
+  ext_ho <- dplyr::transmute(
+    sh_chr_ho,
+    polity_code = .data$polity_code,
+    level = .data$level,
+    level_polity_code = .data$level_polity_code,
+    year = .data$year,
+    extent_ha = .data$share * 1000
+  )
+  sm_chr_ho <- dplyr::mutate(sm_chr_sw, seam_year = 1900L, seam_kind = "start")
+  out_chr_ho <- suppressMessages(whep::seam_gate(
+    sh_chr_ho,
+    sm_chr_ho,
+    holdout = list(extent = ext_ho),
+    tolerances = whep::seam_gate_tolerances(holdout_k = 3L, min_reference = 10L)
+  ))
+  expect_identical(
+    typeof(out_chr_ho$tier_b_holdout$item_prod_code),
+    "character"
+  )
+})
+
+test_that("BUG-ASG-6: unnamed or partially named tolerances list aborts loudly", {
+  sh_min <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    level_polity_code = rep(c("U1", "U2"), each = 3L),
+    year = rep(seq.int(1900L, 1902L), times = 2L),
+    share = rep(c(0.4, 0.6), each = 3L),
+    treatment = "observed"
+  )
+  sm_min <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    seam_year = 1900L,
+    seam_kind = "start"
+  )
+  expect_error(
+    whep:::.sg_validate_tolerances(list(1e-2)),
+    "named list"
+  )
+  expect_error(
+    whep:::.sg_validate_tolerances(list(identity_rel = 1e-6, 1e-2)),
+    "named list"
+  )
+  expect_error(
+    whep::seam_gate(sh_min, sm_min, tolerances = list(1e-2)),
+    "named list"
+  )
+  expect_identical(
+    whep:::.sg_validate_tolerances(list()),
+    whep::seam_gate_tolerances()
+  )
+})
+
+test_that("BUG-ASG-7: data.table inputs do not leak .internal.selfref onto returned tiers", {
+  sh_dt <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    level_polity_code = rep(c("U1", "U2"), each = 3L),
+    year = rep(seq.int(1900L, 1902L), times = 2L),
+    share = rep(c(0.4, 0.6), each = 3L),
+    treatment = "observed"
+  )
+  sm_dt <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    seam_year = 1900L,
+    seam_kind = "start"
+  )
+  out_dt <- suppressMessages(whep::seam_gate(sh_dt, sm_dt))
+  for (nm in c("tier_a", "tier_b", "tier_b_holdout", "tier_c")) {
+    expect_s3_class(out_dt[[nm]], "tbl_df")
+    expect_null(attr(out_dt[[nm]], ".internal.selfref"))
+  }
+})

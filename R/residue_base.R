@@ -207,6 +207,13 @@ build_crop_residues <- function(
     return(whep_carry_access(tibble::tibble(), production))
   }
   val <- as.numeric(dt$value)
+  bad_val <- is.nan(val) | (!is.na(val) & !is.finite(val))
+  if (any(bad_val)) {
+    cli::cli_abort(
+      "{.fn build_crop_residues}: {.field value} contains {sum(bad_val)} non-finite value{?s}.",
+      class = "whep_residue_bad_value"
+    )
+  }
   dt[, `:=`(
     .rb_prod = data.table::fifelse(unit == "tonnes", val, 0),
     .rb_area = data.table::fifelse(unit == "ha", val, 0)
@@ -230,6 +237,12 @@ build_crop_residues <- function(
     ),
     nrow = nrow(agg)
   )
+  if (any(!is.finite(wide$production_t) | !is.finite(wide$area_ha))) {
+    cli::cli_abort(
+      "{.fn build_crop_residues}: aggregated production or harvested area is non-finite.",
+      class = "whep_residue_bad_value"
+    )
+  }
 
   # Check oil palm per-hectare rows before dropping zero-area co-products:
   # oil palm fruit (254) with production but zero area must abort loudly rather
@@ -238,7 +251,7 @@ build_crop_residues <- function(
     palm_no_ha <- wide$item_prod_code == "254" &
       wide$production_t > 0 &
       (is.na(wide$area_ha) | wide$area_ha <= 0)
-    if (any(palm_no_ha)) {
+    if (isTRUE(any(palm_no_ha))) {
       cli::cli_abort(
         c(
           "{sum(palm_no_ha)} oil palm row(s) have no harvested area for
@@ -262,7 +275,9 @@ build_crop_residues <- function(
     oil_palm_residue == "per_product") |
     (wide$item_prod_code == "156" &
       sugar_cane_residue %in% c("per_product", "supplied"))
-  keep_w <- wide$production_t > 0 & (wide$area_ha > 0 | product_only_ok)
+  keep_w <- !is.na(wide$production_t) &
+    wide$production_t > 0 &
+    ((!is.na(wide$area_ha) & wide$area_ha > 0) | product_only_ok)
   wide[keep_w, , drop = FALSE] |>
     whep_carry_access(production)
 }
@@ -421,16 +436,25 @@ build_crop_residues <- function(
 
 .live_sugar_cane_supplied <- function(cane, supplied) {
   .check_cane_supplied_data(supplied)
-  if (anyDuplicated(cane[c("year", "polity_code")]) > 0L) {
+  cane_key <- tibble::new_tibble(
+    .subset(cane, c("year", "polity_code")),
+    nrow = nrow(cane)
+  )
+  if (anyDuplicated(cane_key) > 0L) {
     cli::cli_abort(
       "Multiple rows identify the same sugar cane polity-year; totals are ambiguous.",
       class = "whep_residue_anchor_duplicate",
       duplicate_rows = cane
     )
   }
+  sup_cols <- c("reporting_polity_code", "year", "residue_dm_t", "source")
+  sup_tbl <- tibble::new_tibble(
+    .subset(supplied, sup_cols),
+    nrow = nrow(supplied)
+  )
   missing <- dplyr::anti_join(
     cane,
-    supplied,
+    sup_tbl,
     by = c("polity_code" = "reporting_polity_code", "year"),
     na_matches = "never"
   )
@@ -443,13 +467,7 @@ build_crop_residues <- function(
   }
   cane |>
     dplyr::left_join(
-      dplyr::select(
-        supplied,
-        "reporting_polity_code",
-        "year",
-        "residue_dm_t",
-        "source"
-      ),
+      sup_tbl,
       by = c("polity_code" = "reporting_polity_code", "year"),
       relationship = "many-to-one",
       na_matches = "never"
@@ -878,6 +896,18 @@ build_crop_residues <- function(
   rs <- as.character(region_un_sub)
   n_h <- length(rh)
   n_s <- length(rs)
+  if (n_h == 0L && n_s == 0L) {
+    return(character(0L))
+  }
+  if (n_h != n_s && n_h != 1L && n_s != 1L) {
+    cli::cli_abort(
+      c(
+        "{.arg region_hanpp} and {.arg region_un_sub} must have compatible lengths.",
+        "i" = "Got lengths {n_h} and {n_s}."
+      ),
+      class = "whep_residue_region_length"
+    )
+  }
   if (n_h == 0L || n_s == 0L) {
     return(character(0L))
   }
@@ -1241,18 +1271,24 @@ build_crop_residues <- function(
 # unit of the crop's `anchor$basis` (tonnes of product or hectares).
 .residue_anchored <- function(residues, products, anchor) {
   if (!rlang::has_name(residues, "name_biomass")) {
-    return(residues)
+    return(whep_carry_access(residues, products))
   }
   is_crop <- residues$name_biomass %in% anchor$name_biomass
   if (!any(is_crop)) {
-    return(residues)
+    return(whep_carry_access(residues, products))
   }
+  rest <- tibble::new_tibble(
+    .subset(residues[!is_crop, , drop = FALSE], names(residues)),
+    nrow = sum(!is_crop)
+  )
   crop <- .residue_anchored_rows(
-    residues[is_crop, ],
+    residues[is_crop, , drop = FALSE],
     dplyr::filter(products, .data$name_biomass %in% anchor$name_biomass),
     anchor
   )
-  dplyr::bind_rows(residues[!is_crop, ], crop)
+  out <- dplyr::bind_rows(rest, crop)
+  tibble::new_tibble(.subset(out, names(out)), nrow = nrow(out)) |>
+    whep_carry_access(residues, products)
 }
 
 .residue_anchored_rows <- function(residue, products, anchor) {
@@ -1383,6 +1419,7 @@ build_crop_residues <- function(
 
 .residue_anchor_identity <- function(x, labels) {
   .check_anchor_year(x)
+  x <- tibble::new_tibble(.subset(x, names(x)), nrow = nrow(x))
   if (!rlang::has_name(x, "area")) {
     x <- ensure_columns(x, tibble::tibble(area = character()))
   }
@@ -1425,7 +1462,8 @@ build_crop_residues <- function(
 
 .check_anchor_unique <- function(residue) {
   keys <- c("year", "anchor_polity_code", "anchor_source_code")
-  if (anyDuplicated(residue[keys])) {
+  key_tbl <- tibble::new_tibble(.subset(residue, keys), nrow = nrow(residue))
+  if (anyDuplicated(key_tbl) > 0L) {
     cli::cli_abort(
       "Multiple rows identify the same crop anchor; their totals are ambiguous.",
       class = "whep_residue_anchor_duplicate",
@@ -1456,9 +1494,14 @@ build_crop_residues <- function(
       class = "whep_cane_invalid_data"
     )
   }
+  req_tbl <- tibble::new_tibble(.subset(x, required), nrow = nrow(x))
+  key_tbl <- tibble::new_tibble(
+    .subset(x, c("reporting_polity_code", "year")),
+    nrow = nrow(x)
+  )
   invalid <- !is.numeric(x$residue_dm_t) ||
     !is.numeric(x$year) ||
-    anyNA(x[required]) ||
+    anyNA(req_tbl) ||
     any(!is.finite(x$residue_dm_t)) ||
     any(!is.finite(x$year)) ||
     any(x$year != floor(x$year)) ||
@@ -1467,7 +1510,7 @@ build_crop_residues <- function(
     any(x$residue_dm_t < 0) ||
     any(!nzchar(stringr::str_trim(x$source))) ||
     any(!nzchar(stringr::str_trim(x$reporting_polity_code))) ||
-    anyDuplicated(x[c("reporting_polity_code", "year")]) > 0L
+    anyDuplicated(key_tbl) > 0L
   if (invalid) {
     cli::cli_abort(
       "Supplied cane data needs unique polity-years, nonnegative finite DM and sources.",
@@ -1481,13 +1524,18 @@ build_crop_residues <- function(
   .check_cane_supplied_data(supplied)
   cane <- residues$name_biomass %in% "Sugarcane"
   if (!any(cane)) {
-    return(residues)
+    return(whep_carry_access(residues, supplied))
   }
   rows <- .residue_anchor_identity(residues[cane, ], unique(residues[["area"]]))
   .check_anchor_unique(rows)
+  sup_cols <- c("reporting_polity_code", "year", "residue_dm_t", "source")
+  sup_tbl <- tibble::new_tibble(
+    .subset(supplied, sup_cols),
+    nrow = nrow(supplied)
+  )
   missing <- dplyr::anti_join(
     rows,
-    supplied,
+    sup_tbl,
     by = c("anchor_polity_code" = "reporting_polity_code", "year"),
     na_matches = "never"
   )
@@ -1498,8 +1546,14 @@ build_crop_residues <- function(
       missing_rows = missing
     )
   }
-  out <- .residue_cane_join(rows, supplied)
-  dplyr::bind_rows(residues[!cane, ], out)
+  out <- .residue_cane_join(rows, sup_tbl)
+  rest <- tibble::new_tibble(
+    .subset(residues[!cane, , drop = FALSE], names(residues)),
+    nrow = sum(!cane)
+  )
+  bound <- dplyr::bind_rows(rest, out)
+  tibble::new_tibble(.subset(bound, names(bound)), nrow = nrow(bound)) |>
+    whep_carry_access(residues, supplied)
 }
 
 .residue_cane_join <- function(rows, supplied) {

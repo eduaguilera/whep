@@ -1341,3 +1341,170 @@ test_that("aggregate_grass_to_polity handles empty, boundary-year, data.table, a
     class = "rlang_error"
   )
 })
+
+# ---- Regression tests for W666 mechanical bugs (Bugs 1, 9, 10) ----
+
+test_that("run_dir readers treat years = NULL as all years and clip n_time = 0 cleanly", {
+  testthat::skip_if_not_installed("ncdf4")
+
+  tmp_dir <- withr::local_tempdir()
+  pfts <- c(
+    "Tropical C4 grass",
+    "Temperate C3 grass",
+    "Polar C3 grass",
+    "rainfed grassland",
+    "irrigated grassland"
+  )
+  d_chr <- ncdf4::ncdim_def("nchar", "", seq_len(25L), create_dimvar = FALSE)
+  d_pft <- ncdf4::ncdim_def("pft", "", seq_along(pfts))
+  d_time <- ncdf4::ncdim_def("time", "years since 2000-01-01", c(0L, 1L))
+  d_lon <- ncdf4::ncdim_def("lon", "degrees_east", c(0.25, 0.75))
+  d_lat <- ncdf4::ncdim_def("lat", "degrees_north", c(40.25, 40.75))
+  v_npp <- ncdf4::ncvar_def(
+    "NPP",
+    "gC/m2/yr",
+    list(d_lon, d_lat, d_pft, d_time),
+    missval = NA_real_,
+    prec = "double"
+  )
+  v_frac <- ncdf4::ncvar_def(
+    "CFTfrac",
+    "1",
+    list(d_lon, d_lat, d_pft, d_time),
+    missval = NA_real_,
+    prec = "double"
+  )
+  v_pft <- ncdf4::ncvar_def("NamePFT", "", list(d_chr, d_pft), prec = "char")
+
+  nc1 <- ncdf4::nc_create(file.path(tmp_dir, "pft_npp.nc"), list(v_npp, v_pft))
+  ncdf4::ncvar_put(nc1, v_npp, array(200, dim = c(2, 2, 5, 2)))
+  ncdf4::ncvar_put(nc1, v_pft, pfts)
+  ncdf4::nc_close(nc1)
+
+  nc2 <- ncdf4::nc_create(file.path(tmp_dir, "cftfrac.nc"), list(v_frac, v_pft))
+  ncdf4::ncvar_put(nc2, v_frac, array(0.5, dim = c(2, 2, 5, 2)))
+  ncdf4::ncvar_put(nc2, v_pft, pfts)
+  ncdf4::nc_close(nc2)
+
+  av_null <- whep::build_grass_availability_lpjml(
+    run_dir = tmp_dir,
+    years = NULL
+  )
+  av_exp <- whep::build_grass_availability_lpjml(
+    run_dir = tmp_dir,
+    years = 2000:2001
+  )
+  expect_equal(nrow(av_null), 8L)
+  expect_identical(av_null, av_exp)
+
+  pr_null <- whep::read_lpjml_grass_productivity(
+    run_dir = tmp_dir,
+    years = NULL
+  )
+  pr_exp <- whep::read_lpjml_grass_productivity(
+    run_dir = tmp_dir,
+    years = 2000:2001
+  )
+  expect_equal(nrow(pr_null), 8L)
+  expect_identical(pr_null, pr_exp)
+
+  # n_time == 0L with years = NULL returns integer(0L) with zero warnings.
+  expect_no_warning(
+    empty_null <- whep:::.clip_run_years(NULL, 1901L, 0L, "pft_npp.nc")
+  )
+  expect_identical(empty_null, integer(0L))
+
+  # n_time == 0L with requested year emits 1 clean cli warning, no Inf/-Inf.
+  ws <- testthat::capture_warnings(
+    empty_req <- whep:::.clip_run_years(2000L, 1901L, 0L, "pft_npp.nc")
+  )
+  expect_identical(empty_req, integer(0L))
+  expect_equal(length(ws), 1L)
+  expect_false(any(grepl("Inf", ws, fixed = TRUE)))
+})
+
+test_that("read_lpjml_grass_productivity strips data.table selfref and keeps access", {
+  dt <- data.table::data.table(
+    lon = c(0.25, 0.75),
+    lat = c(50.25, 50.25),
+    year = c(2000L, 2001L),
+    grass_npp = c(500, 600)
+  )
+  attr(dt, "whep_access") <- "restricted"
+  dt <- whep::whep_carry_access(dt)
+
+  out <- whep::read_lpjml_grass_productivity(productivity = dt)
+  expect_s3_class(out, "tbl_df")
+  expect_null(attr(out, ".internal.selfref"))
+  expect_identical(whep::whep_data_access(out), "restricted")
+
+  rds_path <- withr::local_tempfile(fileext = ".rds")
+  saveRDS(dt, rds_path)
+  out_rds <- whep::read_lpjml_grass_productivity(productivity_path = rds_path)
+  expect_s3_class(out_rds, "tbl_df")
+  expect_null(attr(out_rds, ".internal.selfref"))
+  expect_identical(whep::whep_data_access(out_rds), "restricted")
+})
+
+test_that("aggregate_grass_to_polity checks columns and keeps NA on all-NA groups", {
+  cp <- tibble::tibble(
+    lon = c(0.25, 0.75, 1.25, 1.75),
+    lat = c(0.25, 0.25, 0.25, 0.25),
+    polity_code = c(
+      "ARM-1991-2025",
+      "ESP-1800-2025",
+      "ESP-1800-2025",
+      "FRA-1945-2025"
+    ),
+    polity_frac = c(1, 1, 1, NA_real_)
+  )
+  # Missing required columns abort cleanly via .check_columns().
+  expect_error(
+    whep::aggregate_grass_to_polity(
+      tibble::tibble(lon = 0.25, year = 2000L, grass_avail_dm_t = 100),
+      cp
+    ),
+    "Missing columns"
+  )
+  expect_error(
+    whep::aggregate_grass_to_polity(
+      tibble::tibble(
+        lon = 0.25,
+        lat = 0.25,
+        year = 2000L,
+        grass_avail_dm_t = 100
+      ),
+      tibble::tibble(lon = 0.25, lat = 0.25, polity_code = "ARM-1991-2025")
+    ),
+    "Missing columns"
+  )
+  expect_error(
+    whep::aggregate_grass_to_polity(
+      tibble::tibble(
+        lon = 0.25,
+        lat = 0.25,
+        year = 2000L,
+        grass_avail_dm_t = 100
+      ),
+      tibble::tibble(lon = 0.25, lat = 0.25, polity_frac = 1)
+    ),
+    "Missing columns"
+  )
+
+  # All-NA groups (from grass_avail_dm_t or polity_frac) stay NA_real_ (whep#972),
+  # while partial-NA groups sum their observed cells.
+  g_na <- tibble::tibble(
+    lon = c(0.25, 0.75, 1.25, 1.75),
+    lat = c(0.25, 0.25, 0.25, 0.25),
+    year = rep(2000L, 4L),
+    grass_avail_dm_t = c(NA_real_, 100, NA_real_, 50)
+  )
+  agg <- whep::aggregate_grass_to_polity(g_na, cp)
+  expect_true(is.na(agg$grass_avail_dm_t[agg$polity_code == "ARM-1991-2025"]))
+  expect_true(is.na(agg$grass_avail_dm_t[agg$polity_code == "FRA-1945-2025"]))
+  expect_equal(
+    agg$grass_avail_dm_t[agg$polity_code == "ESP-1800-2025"],
+    100,
+    tolerance = 1e-12
+  )
+})

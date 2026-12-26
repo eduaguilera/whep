@@ -59,3 +59,57 @@ testthat::test_that(".parallel_workers runs serially on Windows", {
   testthat::expect_equal(.parallel_workers(), 1L)
   testthat::expect_equal(.parallel_workers(16L), 1L)
 })
+
+testthat::test_that(".parallel_workers handles integer overflow, non-finite cores, factors, and lists", {
+  testthat::skip_on_os("windows")
+
+  withr::with_envvar(c("_R_CHECK_LIMIT_CORES_" = "TRUE"), {
+    # Overflowing finite request must clamp to 2L under core limit, not 1L
+    w_lim <- testthat::expect_no_warning(whep:::.parallel_workers(3e9))
+    testthat::expect_identical(w_lim, 2L)
+  })
+
+  withr::with_envvar(c("_R_CHECK_LIMIT_CORES_" = "false"), {
+    # Overflowing finite request clamps to integer.max without warning or NA
+    w_big <- testthat::expect_no_warning(whep:::.parallel_workers(3e9))
+    testthat::expect_identical(w_big, .Machine$integer.max)
+
+    # Non-finite and non-atomic inputs never crash or warn
+    purrr::walk(
+      list(
+        Inf,
+        -Inf,
+        NaN,
+        TRUE,
+        FALSE,
+        list(1L, 2L),
+        new.env(parent = emptyenv())
+      ),
+      function(bad) {
+        w <- testthat::expect_no_warning(whep:::.parallel_workers(bad))
+        testthat::expect_identical(w, 1L)
+      }
+    )
+
+    # Factor label parses numerically instead of reading level index
+    testthat::expect_identical(whep:::.parallel_workers(factor("4")), 4L)
+
+    # Overflowing or non-finite detectCores() never warns or returns NA
+    testthat::with_mocked_bindings(
+      detectCores = function(...) 5e9,
+      .package = "parallel",
+      {
+        w_dc <- testthat::expect_no_warning(whep:::.parallel_workers())
+        testthat::expect_identical(w_dc, .Machine$integer.max)
+      }
+    )
+    testthat::with_mocked_bindings(
+      detectCores = function(...) Inf,
+      .package = "parallel",
+      {
+        w_inf <- testthat::expect_no_warning(whep:::.parallel_workers())
+        testthat::expect_identical(w_inf, 1L)
+      }
+    )
+  })
+})

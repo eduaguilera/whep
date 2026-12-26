@@ -262,13 +262,24 @@ resolve_admin_shares <- function(
     rlang::has_name(df, "area_code")
 }
 
+.admin_as_clean_tibble <- function(x) {
+  src <- x
+  if (inherits(x, "data.table")) {
+    x <- data.table::copy(x)
+  }
+  cols <- .subset(x, seq_along(x))
+  names(cols) <- names(x)
+  tibble::new_tibble(cols, nrow = nrow(x)) |>
+    whep_carry_access(src)
+}
+
 # Boundary-1 territorial key normaliser shared by the admin-shares subsystem:
 # trusts native `polity_code`, promotes `reporting_polity_code`, or resolves
 # legacy `(area_code, year_col)` once via `.ensure_polity_key()`. Synthetic /
 # unmapped integer container codes keep a deterministic `"AREA-<code>"` token
 # so distinct fixtures never collide on `NA`.
 .admin_to_polity <- function(df, year_col = "year", drop_area = TRUE) {
-  out <- tibble::as_tibble(.ensure_polity_key(df, year_col = year_col))
+  out <- .admin_as_clean_tibble(.ensure_polity_key(df, year_col = year_col))
   raw_area <- out[["area_code"]]
   if (!is.null(raw_area) && nrow(out) > 0L) {
     unmapped <- is.na(out$polity_code) & !is.na(raw_area)
@@ -355,9 +366,16 @@ resolve_admin_shares <- function(
       class = "whep_error_admin_resolve_input"
     )
   }
-  shares <- tibble::as_tibble(shares)
+  shares <- .admin_as_clean_tibble(shares)
   legacy_area <- .admin_is_legacy_area(shares)
   geo_col <- if (legacy_area) "area_code" else "polity_code"
+  if (
+    !legacy_area &&
+      !rlang::has_name(shares, "polity_code") &&
+      rlang::has_name(shares, "reporting_polity_code")
+  ) {
+    shares <- dplyr::rename(shares, polity_code = "reporting_polity_code")
+  }
   # COMPLETED BEFORE IT IS ASSERTED, the order `ensure_admin_shares()` uses.
   # The two disagreed: this one validated the caller's raw table, so a
   # producer had to supply every optional column by hand or fail on presence
@@ -455,17 +473,23 @@ resolve_admin_shares <- function(
         dplyr::distinct()
     )
   }
-  codes <- suppressWarnings(as.integer(names(constraint_exclude)))
-  if (anyNA(codes)) {
+  nms <- names(constraint_exclude)
+  nums <- suppressWarnings(as.numeric(nms))
+  valid <- grepl("^[+-]?[0-9]+$", trimws(nms)) &
+    !is.na(nums) &
+    is.finite(nums) &
+    abs(nums) <= .Machine$integer.max
+  if (!all(valid)) {
     cli::cli_abort(
       c(
         "{.arg constraint_exclude} must be keyed by {.field area_code}.",
-        "x" = "{.val {names(constraint_exclude)[is.na(codes)]}} {?is/are} not a whole
+        "x" = "{.val {nms[!valid]}} {?is/are} not a whole
                number."
       ),
       class = "whep_error_admin_exclude"
     )
   }
+  codes <- as.integer(nums)
   purrr::map2(codes, constraint_exclude, .admin_exclude_rows) |>
     dplyr::bind_rows() |>
     dplyr::distinct()
@@ -506,7 +530,11 @@ resolve_admin_shares <- function(
 }
 
 .abort_bad_exclude_years <- function(code, years) {
-  whole <- is.numeric(years) && !anyNA(years) && all(years == trunc(years))
+  whole <- is.numeric(years) &&
+    !anyNA(years) &&
+    all(is.finite(years)) &&
+    all(abs(years) <= .Machine$integer.max) &&
+    all(years == trunc(years))
   if (whole) {
     return(invisible(NULL))
   }
@@ -778,12 +806,23 @@ resolve_admin_shares <- function(
     return(prototype)
   }
   geo_col <- .abort_bad_override_shape(overrides)
+  if (identical(geo_col, "area_code") && is.null(area_map)) {
+    cli::cli_abort(
+      c(
+        "{.arg overrides} uses legacy {.field area_code} while {.arg shares}
+         uses native {.field polity_code}.",
+        "i" = "Key {.arg overrides} on {.field polity_code} to match
+               {.arg shares}."
+      ),
+      class = "whep_error_admin_overrides"
+    )
+  }
   raw_proto <- .admin_prepend_geo(
     tibble::tibble(item_prod_code = integer(), source = character()),
     geo_col
   )
   parsed <- overrides |>
-    tibble::as_tibble() |>
+    .admin_as_clean_tibble() |>
     ensure_columns(raw_proto, extra = "drop") |>
     dplyr::distinct()
   .abort_bad_override_values(parsed, geo_col)
@@ -1054,6 +1093,7 @@ resolve_admin_shares <- function(
     cov_cols$polity_code,
     cov_cols$level,
     cov_cols$item_prod_code,
+    cov_cols$species_group,
     cov_cols$year,
     method = "radix"
   )
@@ -1156,6 +1196,7 @@ resolve_admin_shares <- function(
     coverage$polity_code,
     coverage$level,
     coverage$item_prod_code,
+    coverage$species_group,
     coverage$year,
     method = "radix"
   )
@@ -1227,6 +1268,7 @@ resolve_admin_shares <- function(
     out_dt$polity_code,
     out_dt$level,
     out_dt$item_prod_code,
+    out_dt$species_group,
     out_dt$seam_year,
     out_dt$seam_kind,
     method = "radix"

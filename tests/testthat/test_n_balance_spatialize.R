@@ -3320,3 +3320,368 @@ testthat::test_that("grid surface, vocabulary, item-map, and polity-year uncelle
   kept_sum <- sum(whep:::.synthetic_n_polity(dropped$fertilizer)$synthetic_n_t)
   testthat::expect_equal(kept_sum + sum(dropped$removed$synthetic_n_t), 900)
 })
+
+# ---- Bugfix regression tests (whep#2168 bugs 1-8) ----------------------------
+
+testthat::test_that(".n_drop_uncelled_fertilizer conserves mass on multi-year raw FAOSTAT rows", {
+  fert <- tibble::tribble(
+    ~Element,           ~Item,                             ~Year, ~`Area Code`, ~Value,
+    "Agricultural Use", "Nutrient nitrogen N (total)",     1990L,          10L,    200,
+    "Agricultural Use", "Nutrient phosphate P2O5 (total)", 1990L,          10L,     25,
+    "Agricultural Use", "Nutrient nitrogen N (total)",     2015L,          10L,    500,
+    "Agricultural Use", "Nutrient nitrogen N (total)",     1990L,          20L,    100,
+    "Agricultural Use", "Nutrient nitrogen N (total)",     2015L,          20L,    100
+  )
+  sup_leg <- tibble::tribble(
+    ~year, ~area_code,
+    1990L,        20L,
+    2015L,        10L,
+    2015L,        20L
+  )
+  out_leg <- whep:::.n_drop_uncelled_fertilizer(fert, sup_leg, action = "drop")
+  kept_leg <- whep:::.synthetic_n_country(out_leg$fertilizer)
+  testthat::expect_equal(
+    sum(kept_leg$synthetic_n_t) + sum(out_leg$removed$synthetic_n_t),
+    900
+  )
+  testthat::expect_identical(out_leg$removed$year, 1990L)
+  testthat::expect_identical(out_leg$removed$area_code, 10L)
+  testthat::expect_true(any(
+    out_leg$fertilizer$Year == 2015L & out_leg$fertilizer[["Area Code"]] == 10L
+  ))
+  testthat::expect_false(any(
+    out_leg$fertilizer$Year == 1990L & out_leg$fertilizer[["Area Code"]] == 10L
+  ))
+
+  sup_pol <- tibble::tribble(
+    ~year, ~polity_code,
+    1990L, "BWA-1966-2025",
+    2015L, "AUS-1901-2025",
+    2015L, "BWA-1966-2025"
+  )
+  out_pol <- whep:::.n_drop_uncelled_fertilizer(fert, sup_pol, action = "drop")
+  kept_pol <- whep:::.synthetic_n_polity(out_pol$fertilizer)
+  testthat::expect_equal(
+    sum(kept_pol$synthetic_n_t) + sum(out_pol$removed$synthetic_n_t),
+    900
+  )
+  testthat::expect_identical(out_pol$removed$year, 1990L)
+  testthat::expect_identical(out_pol$removed$polity_code, "AUS-1901-2025")
+  testthat::expect_true(any(
+    out_pol$fertilizer$Year == 2015L & out_pol$fertilizer[["Area Code"]] == 10L
+  ))
+})
+
+testthat::test_that(".n_land_share normalises cell_frac per (lon, lat, year) on multi-year support", {
+  sup <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~polity_code,    ~land_area_ha, ~cell_area_ha,
+    0.25, 50.25, 2010L, "AUS-1901-2025",          1000,          3000,
+    0.25, 50.25, 2011L, "AUS-1901-2025",          1000,          3000,
+    0.75, 50.25, 2010L, "AUS-1901-2025",           600,          3000,
+    0.75, 50.25, 2010L, "ESP-1978-2025",           400,          3000,
+    0.75, 50.25, 2011L, "AUS-1901-2025",           200,          3000,
+    0.75, 50.25, 2011L, "ESP-1978-2025",           800,          3000
+  )
+  out <- whep:::.n_cell_frac(sup, "land_area_ha")
+  testthat::expect_equal(out$cell_frac, c(1, 1, 0.6, 0.4, 0.2, 0.8))
+  sums <- dplyr::summarise(
+    out,
+    s = sum(.data$cell_frac),
+    .by = c("lon", "lat", "year")
+  )
+  testthat::expect_equal(sums$s, rep(1, nrow(sums)))
+})
+
+testthat::test_that(".n_check_polity_key and .n_cell_frac accept data.table cell_polity cleanly", {
+  sup_dt <- data.table::data.table(
+    lon = c(0.25, 0.75),
+    lat = c(50.25, 50.25),
+    polity_code = c("AUS-1901-2025", "AUS-1901-2025"),
+    land_area_ha = c(1000, 2000),
+    cell_area_ha = c(3000, 3000)
+  )
+  snap <- serialize(sup_dt, NULL)
+  out <- whep:::.n_cell_frac(sup_dt, "land_area_ha")
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out))
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(out$cell_frac, c(1, 1))
+  testthat::expect_identical(serialize(sup_dt, NULL), snap)
+
+  dup_dt <- data.table::data.table(
+    lon = c(0.25, 0.25),
+    lat = c(50.25, 50.25),
+    polity_code = c("AUS-1901-2025", "AUS-1901-2025"),
+    land_area_ha = c(1000, 1000),
+    cell_area_ha = c(3000, 3000)
+  )
+  testthat::expect_error(
+    whep:::.n_cell_frac(dup_dt, "land_area_ha"),
+    class = "whep_crop_allocation_identity"
+  )
+})
+
+testthat::test_that("spatialize_country_n_to_crops and helpers carry restricted provenance", {
+  mk_res <- function(tbl) {
+    whep::whep_carry_access(
+      tbl,
+      tibble::tibble(data_access = "restricted")
+    )
+  }
+  tot_pub <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    n_t = 100
+  )
+  sh_pub <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    area_share = 1
+  )
+  cp_pub <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    land_area_ha = 2000,
+    cell_area_ha = 3000
+  )
+  alloc_pub <- list(
+    weights = tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      polity_code = "AUS-1901-2025",
+      item_prod_code = 15L,
+      year = 2010L,
+      crop_area_ha = 500,
+      area_weight = 1
+    ),
+    fallback = tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      polity_code = "AUS-1901-2025",
+      year = 2010L,
+      cropland_weight = 1
+    ),
+    share = "land_area_ha"
+  )
+
+  # polity_crop with restricted country_totals or crop_shares
+  pc_t <- whep::spatialize_country_n_to_crops(
+    mk_res(tot_pub),
+    sh_pub,
+    NULL,
+    resolution = "polity_crop"
+  )
+  pc_s <- whep::spatialize_country_n_to_crops(
+    tot_pub,
+    mk_res(sh_pub),
+    NULL,
+    resolution = "polity_crop"
+  )
+  testthat::expect_identical(whep::whep_data_access(pc_t), "restricted")
+  testthat::expect_identical(whep::whep_data_access(pc_s), "restricted")
+
+  # grid with restricted totals, cell_polity, or crop_allocation
+  g_t <- whep::spatialize_country_n_to_crops(
+    mk_res(tot_pub),
+    sh_pub,
+    cp_pub,
+    resolution = "grid",
+    data = list(crop_allocation = alloc_pub)
+  )
+  g_cp <- whep::spatialize_country_n_to_crops(
+    tot_pub,
+    sh_pub,
+    mk_res(cp_pub),
+    resolution = "grid",
+    data = list(crop_allocation = alloc_pub)
+  )
+  alloc_res <- list(
+    weights = mk_res(alloc_pub$weights),
+    fallback = alloc_pub$fallback,
+    share = "land_area_ha"
+  )
+  g_al <- whep::spatialize_country_n_to_crops(
+    tot_pub,
+    sh_pub,
+    cp_pub,
+    resolution = "grid",
+    data = list(crop_allocation = alloc_res)
+  )
+  testthat::expect_identical(whep::whep_data_access(g_t), "restricted")
+  testthat::expect_identical(whep::whep_data_access(g_cp), "restricted")
+  testthat::expect_identical(whep::whep_data_access(g_al), "restricted")
+
+  # Helpers: .nbsp_allocation_cbs, .n_crop_area_shares, .n_cropland_cell_weights
+  map1 <- tibble::tibble(item_prod_code = 15L, item_cbs_code = 2511L)
+  cbs_w <- whep:::.nbsp_allocation_cbs(alloc_res, map1)
+  testthat::expect_identical(whep::whep_data_access(cbs_w), "restricted")
+
+  prod_res <- mk_res(tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    unit = "ha",
+    value = 500
+  ))
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.n_crop_area_ha(prod_res)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.n_crop_area_shares(prod_res)),
+    "restricted"
+  )
+  crop_ha <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2010L,
+    type_ha = 500
+  )
+  cw <- whep:::.n_cropland_cell_weights(
+    mk_res(crop_ha),
+    whep:::.n_cell_frac(cp_pub, "land_area_ha")
+  )
+  testthat::expect_identical(whep::whep_data_access(cw), "restricted")
+})
+
+testthat::test_that("spatialize_country_n_to_crops handles 0-row and all-zero totals with engine_inputs", {
+  tz <- tibble::tibble(year = 2010L, area_code = 10L, n_t = 0)
+  t0 <- tibble::tibble(year = integer(), area_code = integer(), n_t = double())
+  sz <- tibble::tibble(
+    year = 2010L,
+    area_code = 10L,
+    item_cbs_code = 2511L,
+    area_share = 1
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    area_code = 10L,
+    polity_frac = 1,
+    cell_area_ha = 3000
+  )
+  d <- list(
+    engine_inputs = list(
+      country_areas = tibble::tibble(
+        year = 2010L,
+        area_code = 10L,
+        item_prod_code = 15L,
+        harvested_area_ha = 100
+      ),
+      crop_patterns = tibble::tibble(
+        lon = 0.25,
+        lat = 50.25,
+        item_prod_code = 15L,
+        harvest_fraction = 0.5
+      ),
+      gridded_cropland = tibble::tibble(
+        lon = 0.25,
+        lat = 50.25,
+        year = 2010L,
+        cropland_ha = 500
+      )
+    ),
+    fodder_patterns = tibble::tibble(
+      lon = double(),
+      lat = double(),
+      item_prod_code = integer(),
+      crop_area_ha = double()
+    )
+  )
+  for (tot in list(tz, t0)) {
+    out <- whep::spatialize_country_n_to_crops(
+      tot,
+      sz,
+      cp,
+      resolution = "grid",
+      data = d
+    )
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_identical(nrow(out), 0L)
+    testthat::expect_named(
+      out,
+      c(
+        "lon",
+        "lat",
+        "area_code",
+        "year",
+        "item_cbs_code",
+        "n_t",
+        "method_polity_split",
+        "method_crop_components"
+      )
+    )
+  }
+})
+
+testthat::test_that("spatialize_country_n_to_crops returns clean tbl_df on data.table inputs", {
+  t_dt <- data.table::data.table(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    n_t = 100
+  )
+  s_dt <- data.table::data.table(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    area_share = 1
+  )
+  out <- whep::spatialize_country_n_to_crops(
+    t_dt,
+    s_dt,
+    NULL,
+    resolution = "polity_crop"
+  )
+  testthat::expect_identical(class(out), c("tbl_df", "tbl", "data.frame"))
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(out$n_t, 100)
+})
+
+testthat::test_that("NA area_code is caught by cell_polity vintage and off-bucket guards", {
+  raw_na <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = c(50.25, 50.25),
+    area_code = c(NA_integer_, 10L),
+    polity_frac = c(0.5, 0.5)
+  )
+  testthat::expect_true(anyNA(whep:::.cell_polity_retired_codes(raw_na)))
+  testthat::expect_true(anyNA(whep:::.cell_polity_off_bucket(raw_na)))
+  testthat::expect_warning(
+    whep:::.warn_cell_polity_off_bucket(raw_na),
+    "cannot join"
+  )
+  pq <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(raw_na, pq)
+  testthat::expect_error(
+    whep::build_cell_polity(polity_fraction_path = pq),
+    class = "whep_stale_cell_polity_grid"
+  )
+  bkt <- whep:::.cell_polity_to_bucket(raw_na[1L, ])
+  testthat::expect_true(is.na(bkt$grid_area_code))
+})
+
+testthat::test_that(".n_crop_area_ha excludes Inf and .n_polity_crop_totals rejects infinite n_t", {
+  prod <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = c(2511L, 2807L),
+    unit = "ha",
+    value = c(Inf, 100)
+  )
+  sh <- whep:::.n_crop_area_shares(prod)
+  testthat::expect_identical(sh$item_cbs_code, 2807L)
+  testthat::expect_equal(sh$area_share, 1)
+  testthat::expect_true(all(is.finite(sh$area_share)))
+
+  tot_inf <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    n_t = Inf
+  )
+  testthat::expect_error(
+    whep:::.n_polity_crop_totals(tot_inf, sh),
+    class = "whep_invalid_n_total"
+  )
+})

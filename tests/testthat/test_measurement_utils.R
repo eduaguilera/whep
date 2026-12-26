@@ -730,3 +730,429 @@ testthat::test_that("fast unit matching and bounds handle special-value extremes
     c("nonfinite_value", "below_lower")
   )
 })
+
+# Offline invariant and edge-case tests ----------------------------------------
+
+testthat::test_that("convert_area_to_kha satisfies inter-unit identities, linearity, invertibility, and idempotency", {
+  all_units <- c(
+    "m2",
+    "ha",
+    "km2",
+    "kha",
+    "Mha",
+    "acre",
+    "kacre",
+    "mu",
+    "wan_mu",
+    "feddan"
+  )
+
+  # Exact statutory/SI inter-unit equivalences.
+  testthat::expect_equal(
+    whep::convert_area_to_kha(1e4, "m2"),
+    whep::convert_area_to_kha(1, "ha"),
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::convert_area_to_kha(100, "ha"),
+    whep::convert_area_to_kha(1, "km2"),
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::convert_area_to_kha(10, "km2"),
+    whep::convert_area_to_kha(1, "kha"),
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::convert_area_to_kha(1000, "kha"),
+    whep::convert_area_to_kha(1, "Mha"),
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::convert_area_to_kha(1000, "acre"),
+    whep::convert_area_to_kha(1, "kacre"),
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::convert_area_to_kha(4046.8564224, "m2"),
+    whep::convert_area_to_kha(1, "acre"),
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::convert_area_to_kha(15, "mu"),
+    whep::convert_area_to_kha(1, "ha"),
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::convert_area_to_kha(10000, "mu"),
+    whep::convert_area_to_kha(1, "wan_mu"),
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::convert_area_to_kha(25205 / 6, "m2"),
+    whep::convert_area_to_kha(1, "feddan"),
+    tolerance = 1e-15
+  )
+
+  # Invertibility, linearity, and idempotency through "kha" for all 10 units.
+  x <- c(-12.5, 0, 1, 7.25, 1e5)
+  y <- c(4.5, -3.2, 2.5, 0, 250)
+  a <- 2.5
+  b <- -1.25
+  specials <- c(-Inf, -5, 0, 5, Inf, NA_real_, NaN)
+
+  for (u in all_units) {
+    unit_scale <- whep::convert_area_to_kha(1, u)
+    converted <- whep::convert_area_to_kha(x, u)
+    testthat::expect_gt(unit_scale, 0)
+    testthat::expect_equal(converted / unit_scale, x, tolerance = 1e-12)
+    testthat::expect_equal(
+      whep::convert_area_to_kha(a * x + b * y, u),
+      a * whep::convert_area_to_kha(x, u) + b * whep::convert_area_to_kha(y, u),
+      tolerance = 1e-11
+    )
+    sp_out <- whep::convert_area_to_kha(specials, u)
+    testthat::expect_identical(
+      whep::convert_area_to_kha(sp_out, "kha"),
+      sp_out
+    )
+  }
+
+  # Scalar broadcast parity, scalar NA broadcast, and named-vector stripping.
+  testthat::expect_identical(
+    whep::convert_area_to_kha(12.5, all_units),
+    whep::convert_area_to_kha(rep(12.5, length(all_units)), all_units)
+  )
+  testthat::expect_identical(
+    whep::convert_area_to_kha(NA, all_units),
+    rep(NA_real_, length(all_units))
+  )
+  named_out <- whep::convert_area_to_kha(
+    c(first = 1000, second = 2500),
+    c(u = "ha")
+  )
+  testthat::expect_identical(named_out, c(1, 2.5))
+  testthat::expect_null(attributes(named_out))
+
+  # Classed numeric vectors abort cleanly.
+  testthat::expect_error(
+    whep::convert_area_to_kha(structure(100, class = "area_box"), "ha"),
+    class = "whep_error_measurement_input"
+  )
+})
+
+testthat::test_that("convert_to_share satisfies synonym parity, invertibility, linearity, and idempotency", {
+  vals <- c(-50, -0.5, 0, 0.25, 1, 50, 125, NA_real_, Inf, -Inf, NaN)
+
+  # Exact synonym equivalence across finite and non-finite inputs.
+  pct_a <- whep::convert_to_share(vals, "percent")
+  pct_b <- whep::convert_to_share(vals, "%")
+  testthat::expect_identical(pct_a, pct_b)
+
+  frac_units <- c("fraction", "share", "ratio", "proportion")
+  base_frac <- whep::convert_to_share(vals, "fraction")
+  for (u in frac_units) {
+    out_u <- whep::convert_to_share(vals, u)
+    testthat::expect_identical(out_u, base_frac)
+    testthat::expect_identical(whep::convert_to_share(out_u, "share"), out_u)
+  }
+  testthat::expect_identical(whep::convert_to_share(pct_a, "share"), pct_a)
+
+  # Invertibility between percent and fraction and exact linearity.
+  fin <- c(-1.5, -0.01, 0, 0.01, 0.37, 1, 2.5)
+  fin_y <- c(0.4, 0.2, 0, -0.5, 1.1, 0.75, -0.25)
+  testthat::expect_equal(
+    whep::convert_to_share(100 * fin, "percent"),
+    whep::convert_to_share(fin, "fraction"),
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::convert_to_share(fin, "%") * 100,
+    fin,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    whep::convert_to_share(3 * fin - 2 * fin_y, "%"),
+    3 *
+      whep::convert_to_share(fin, "%") -
+      2 * whep::convert_to_share(fin_y, "%"),
+    tolerance = 1e-14
+  )
+
+  # Integer, named, and scalar-NA broadcast inputs return plain unnamed double.
+  int_out <- whep::convert_to_share(
+    c(a = 0L, b = 50L, c = 100L, d = NA_integer_),
+    "%"
+  )
+  testthat::expect_identical(int_out, c(0, 0.5, 1, NA_real_))
+  testthat::expect_null(attributes(int_out))
+  testthat::expect_identical(
+    whep::convert_to_share(NA, c("%", "share", "proportion")),
+    rep(NA_real_, 3L)
+  )
+
+  # Classed numeric vector aborts cleanly.
+  testthat::expect_error(
+    whep::convert_to_share(structure(50, class = "pct_box"), "%"),
+    class = "whep_error_measurement_input"
+  )
+})
+
+testthat::test_that("check_numeric_bounds obeys idempotency, monotonicity, permutation, and order invariants", {
+  df <- tibble::tibble(
+    label = c("a", "b", "c", "d", "e", "f", "g"),
+    area_kha = c(-2, 0, 5, 10, NA_real_, Inf, NaN),
+    share = c(-0.1, 0, 0.5, 1, 1.2, -Inf, NA_real_)
+  )
+  rules_loose <- tibble::tribble(
+    ~column,    ~lower, ~upper, ~lower_inclusive, ~upper_inclusive, ~allow_na, ~allow_nonfinite, ~severity,
+    "area_kha", 0,      10,     TRUE,             TRUE,             TRUE,      TRUE,             "warning",
+    "share",    0,      1,      TRUE,             TRUE,             TRUE,      TRUE,             "error"
+  )
+  rules_tight <- tibble::tribble(
+    ~column,    ~lower, ~upper, ~lower_inclusive, ~upper_inclusive, ~allow_na, ~allow_nonfinite, ~severity,
+    "area_kha", 0,      10,     FALSE,            FALSE,            FALSE,     FALSE,            "warning",
+    "share",    0,      1,      FALSE,            FALSE,            FALSE,     FALSE,            "error"
+  )
+
+  d_loose <- whep::check_numeric_bounds(df, rules_loose)
+  d_tight <- whep::check_numeric_bounds(df, rules_tight)
+
+  # Idempotency: repeated evaluation yields identical diagnostics.
+  testthat::expect_identical(
+    whep::check_numeric_bounds(df, rules_tight),
+    d_tight
+  )
+
+  # Bound-tightening monotonicity: every (column, row) violation under loose
+  # bounds also appears under tighter bounds.
+  key_loose <- paste(d_loose$column, d_loose$row, sep = ":")
+  key_tight <- paste(d_tight$column, d_tight$row, sep = ":")
+  testthat::expect_true(all(key_loose %in% key_tight))
+  testthat::expect_gt(nrow(d_tight), nrow(d_loose))
+
+  # Row-permutation equivariance: permuting rows remaps diag$row through the
+  # inverse permutation while keeping identical rule/value/severity/detail.
+  perm <- c(6L, 2L, 7L, 1L, 5L, 3L, 4L)
+  d_perm <- whep::check_numeric_bounds(df[perm, ], rules_tight)
+  expected_perm <- d_tight |>
+    dplyr::mutate(row = match(.data$row, perm)) |>
+    dplyr::arrange(match(.data$column, rules_tight$column), .data$row)
+  testthat::expect_identical(d_perm, expected_perm)
+
+  # Rule-order preservation: reversing rules swaps column blocks cleanly.
+  d_rev <- whep::check_numeric_bounds(df, rules_tight[c(2L, 1L), ])
+  testthat::expect_identical(
+    unique(d_rev$column),
+    c("share", "area_kha")
+  )
+  testthat::expect_identical(
+    dplyr::filter(d_rev, .data$column == "area_kha"),
+    dplyr::filter(d_tight, .data$column == "area_kha")
+  )
+  testthat::expect_identical(
+    dplyr::filter(d_rev, .data$column == "share"),
+    dplyr::filter(d_tight, .data$column == "share")
+  )
+
+  # data.table inputs for both data and rules work without mutating either
+  # and never leak .internal.selfref onto the returned tibble.
+  dt_df <- data.table::as.data.table(df)
+  dt_rules <- data.table::as.data.table(rules_tight)
+  dt_df_snap <- data.table::copy(dt_df)
+  dt_rules_snap <- data.table::copy(dt_rules)
+  d_dt <- whep::check_numeric_bounds(dt_df, dt_rules)
+  testthat::expect_identical(d_dt, d_tight)
+  testthat::expect_identical(dt_df, dt_df_snap)
+  testthat::expect_identical(dt_rules, dt_rules_snap)
+  testthat::expect_null(attr(d_dt, ".internal.selfref"))
+})
+
+testthat::test_that("check_numeric_bounds covers unbounded, upper-only, single-row, and detail contracts", {
+  # Unbounded rule (lower = NA, upper = NA) checks only NA and non-finite.
+  df_unb <- tibble::tibble(x = c(-1e9, 0, 1e9, NA_real_, NaN, Inf, -Inf))
+  d_unb <- whep::check_numeric_bounds(
+    df_unb,
+    tibble::tibble(column = "x", allow_na = FALSE, allow_nonfinite = FALSE)
+  )
+  testthat::expect_identical(d_unb$row, c(4L, 5L, 6L, 7L))
+  testthat::expect_identical(
+    d_unb$rule,
+    c("missing_value", "nan_value", "nonfinite_value", "nonfinite_value")
+  )
+  testthat::expect_true(grepl("\\(Inf\\)", d_unb$detail[[3L]]))
+  testthat::expect_true(grepl("\\(-Inf\\)", d_unb$detail[[4L]]))
+
+  # allow_na = FALSE with allow_nonfinite = TRUE flags NA_real_ but allows NaN.
+  d_na_only <- whep::check_numeric_bounds(
+    tibble::tibble(x = c(1, NA_real_, NaN, Inf)),
+    tibble::tibble(column = "x", allow_na = FALSE, allow_nonfinite = TRUE)
+  )
+  testthat::expect_identical(d_na_only$row, 2L)
+  testthat::expect_identical(d_na_only$rule, "missing_value")
+
+  # Upper-only strict rule and strict vs inclusive detail strings.
+  d_up <- whep::check_numeric_bounds(
+    tibble::tibble(x = c(-100, 9.9, 10, 10.1)),
+    tibble::tibble(column = "x", upper = 10, upper_inclusive = FALSE)
+  )
+  testthat::expect_identical(d_up$row, c(3L, 4L))
+  testthat::expect_identical(d_up$rule, c("above_upper", "above_upper"))
+  testthat::expect_true(all(grepl(
+    "strict upper bound \\(< 10\\)",
+    d_up$detail
+  )))
+
+  d_lo <- whep::check_numeric_bounds(
+    tibble::tibble(x = c(0, 1)),
+    tibble::tibble(column = "x", lower = 0, lower_inclusive = FALSE)
+  )
+  testthat::expect_identical(d_lo$row, 1L)
+  testthat::expect_true(grepl("strict lower bound \\(> 0\\)", d_lo$detail))
+
+  # Single-row clean and violating tables, plus 0-row rules with integer lower.
+  testthat::expect_identical(
+    nrow(whep::check_numeric_bounds(
+      tibble::tibble(x = 5),
+      tibble::tibble(column = "x", lower = 0, upper = 10)
+    )),
+    0L
+  )
+  d_single <- whep::check_numeric_bounds(
+    tibble::tibble(x = -5),
+    tibble::tibble(column = "x", lower = 0, upper = 10)
+  )
+  testthat::expect_identical(d_single$row, 1L)
+  testthat::expect_identical(d_single$value, -5)
+  testthat::expect_identical(
+    nrow(whep::check_numeric_bounds(
+      tibble::tibble(x = 1),
+      tibble::tibble(column = character(), lower = integer())
+    )),
+    0L
+  )
+
+  # Additional contract guards: -Inf upper, factor severity, empty rule name,
+  # and all-NA logical data column.
+  testthat::expect_error(
+    whep::check_numeric_bounds(
+      tibble::tibble(x = 1),
+      tibble::tibble(column = "x", upper = -Inf)
+    ),
+    class = "whep_error_bounds_rule"
+  )
+  testthat::expect_error(
+    whep::check_numeric_bounds(
+      tibble::tibble(x = 1),
+      tibble::tibble(column = "x", severity = factor("error"))
+    ),
+    class = "whep_error_bounds_rule"
+  )
+  bad_name_rules <- data.frame(column = "x", b = 0, stringsAsFactors = FALSE)
+  names(bad_name_rules) <- c("column", "")
+  testthat::expect_error(
+    whep::check_numeric_bounds(tibble::tibble(x = 1), bad_name_rules),
+    class = "whep_error_bounds_rule"
+  )
+  testthat::expect_error(
+    whep::check_numeric_bounds(
+      tibble::tibble(x = c(NA, NA)),
+      tibble::tibble(column = "x", lower = 0)
+    ),
+    class = "whep_error_bounds_column"
+  )
+})
+
+# Mechanical bug regression tests (PR #2155 catalog) ---------------------------
+
+testthat::test_that("check_numeric_bounds propagates restricted-input provenance", {
+  r_tag <- tibble::tibble(data_access = "restricted")
+  rules_one <- tibble::tibble(column = "area_kha", lower = 0, upper = 10)
+  rules_two <- tibble::tribble(
+    ~column,    ~lower, ~upper,
+    "area_kha", 0,      10,
+    "share",    0,      1
+  )
+
+  df_viol <- whep::whep_carry_access(
+    tibble::tibble(area_kha = c(-10, 5, 25), share = c(-0.2, 0.5, 1.5)),
+    r_tag
+  )
+  df_clean <- whep::whep_carry_access(
+    tibble::tibble(area_kha = c(1, 5), share = c(0.2, 0.8)),
+    r_tag
+  )
+  df_empty <- df_clean[0L, ]
+  df_col_r <- tibble::tibble(
+    area_kha = c(-5, 5),
+    data_access = "restricted"
+  )
+  dt_r <- whep::whep_carry_access(
+    data.table::data.table(area_kha = c(-5, 5)),
+    r_tag
+  )
+
+  # Single-chunk, multi-chunk, clean, 0-row data, 0-row rules, col-tagged, DT.
+  restricted_diags <- list(
+    whep::check_numeric_bounds(df_viol, rules_one),
+    whep::check_numeric_bounds(df_viol, rules_two),
+    whep::check_numeric_bounds(df_clean, rules_one),
+    whep::check_numeric_bounds(df_empty, rules_one),
+    whep::check_numeric_bounds(df_viol, rules_one[0L, ]),
+    whep::check_numeric_bounds(df_col_r, rules_one),
+    whep::check_numeric_bounds(dt_r, rules_one)
+  )
+  for (diag in restricted_diags) {
+    testthat::expect_identical(whep::whep_data_access(diag), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(diag),
+      class = "whep_restricted_publish"
+    )
+    testthat::expect_null(attr(diag, ".internal.selfref"))
+  }
+
+  # Subsequent unmarked call must stay publishable (no prototype mutation).
+  diag_pub_empty <- whep::check_numeric_bounds(
+    tibble::tibble(area_kha = numeric()),
+    rules_one
+  )
+  diag_pub_viol <- whep::check_numeric_bounds(
+    tibble::tibble(area_kha = c(-1, 2)),
+    rules_one
+  )
+  testthat::expect_identical(whep::whep_data_access(diag_pub_empty), "unknown")
+  testthat::expect_identical(whep::whep_data_access(diag_pub_viol), "unknown")
+  testthat::expect_no_error(whep::whep_assert_publishable(diag_pub_empty))
+  testthat::expect_no_error(whep::whep_assert_publishable(diag_pub_viol))
+})
+
+testthat::test_that("check_numeric_bounds strips names and attributes from diag$value consistently", {
+  df <- tibble::tibble(
+    d = c(a = -1, b = 2),
+    i = c(a = -1L, b = 2L),
+    labeled = structure(c(-1, 2), label = "area")
+  )
+  diag_d <- whep::check_numeric_bounds(
+    df,
+    tibble::tibble(column = "d", lower = 0)
+  )
+  diag_i <- whep::check_numeric_bounds(
+    df,
+    tibble::tibble(column = "i", lower = 0)
+  )
+  diag_lab <- whep::check_numeric_bounds(
+    df,
+    tibble::tibble(column = "labeled", lower = 0)
+  )
+  diag_multi <- whep::check_numeric_bounds(
+    tibble::tibble(d = c(a = -1, b = 15)),
+    tibble::tibble(column = "d", lower = 0, upper = 10)
+  )
+
+  testthat::expect_null(names(diag_d$value))
+  testthat::expect_null(attributes(diag_d$value))
+  testthat::expect_null(names(diag_i$value))
+  testthat::expect_null(attributes(diag_lab$value))
+  testthat::expect_null(names(diag_multi$value))
+  testthat::expect_identical(diag_d$value, diag_i$value)
+})

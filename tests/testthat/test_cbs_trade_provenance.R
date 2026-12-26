@@ -314,3 +314,153 @@ test_that("trade provenance aggregation and sources run natively on polity_code"
   )
   expect_identical(res_mixed, res_pol)
 })
+
+test_that(".sum_trade_provenance strips .internal.selfref and carries access", {
+  tr <- tibble::tibble(
+    year = 2017L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    element = "import",
+    value = 5,
+    source = "a_trade",
+    fao_flag = "A"
+  )
+  out_pub <- whep:::.sum_trade_provenance(tr)
+  expect_null(attr(out_pub, ".internal.selfref", exact = TRUE))
+
+  out_empty <- whep:::.sum_trade_provenance(tr[0L, ])
+  expect_null(attr(out_empty, ".internal.selfref", exact = TRUE))
+
+  tr_r <- whep::whep_carry_access(
+    tr,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_r <- whep:::.sum_trade_provenance(tr_r)
+  expect_null(attr(out_r, ".internal.selfref", exact = TRUE))
+  expect_identical(whep::whep_data_access(out_r), "restricted")
+})
+
+test_that(".sum_trade_provenance validates keys, value, and collisions", {
+  tr <- tibble::tibble(
+    year = 2017L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    element = "import",
+    value = 5,
+    source = "a_trade",
+    fao_flag = "A"
+  )
+  expect_error(
+    whep:::.sum_trade_provenance(
+      tr,
+      keys = c("year", "polity_code", "item_cbs_code", "bogus_col")
+    ),
+    class = "whep_missing_column"
+  )
+  expect_error(
+    whep:::.sum_trade_provenance(tr, keys = c("year", "year")),
+    "duplicate"
+  )
+  expect_error(
+    whep:::.sum_trade_provenance(tr, keys = character(0)),
+    "keys"
+  )
+  expect_error(
+    whep:::.sum_trade_provenance(dplyr::select(tr, -"value")),
+    class = "whep_missing_column"
+  )
+  expect_error(
+    whep:::.cbs_trade_keys("not_a_df"),
+    "data frame"
+  )
+
+  # Key columns named .source_bit or .source_mask must not collide.
+  tr_col <- dplyr::mutate(tr, .source_bit = 99L, .source_mask = 77L)
+  out_col <- whep:::.sum_trade_provenance(
+    tr_col,
+    keys = c("year", ".source_bit", ".source_mask")
+  )
+  expect_identical(out_col$.source_bit, 99L)
+  expect_identical(out_col$.source_mask, 77L)
+  expect_identical(out_col$source, "a_trade")
+})
+
+test_that(".trade_source_label and labels handle factor and empty input", {
+  fac <- factor(c("b_src", "a_src"), levels = c("b_src", "a_src"))
+  expect_identical(whep:::.trade_source_label(fac), "a_src + b_src")
+  expect_identical(whep:::.trade_source_label(character(0)), NA_character_)
+
+  dt_fac <- data.table::data.table(
+    year = 2017L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    element = "import",
+    source = fac
+  )
+  lbl <- whep:::.trade_source_labels(dt_fac, whep:::.cbs_trade_keys())
+  expect_identical(lbl$source, "a_src + b_src")
+})
+
+test_that(".cbs_all_trade carries restricted provenance from fishstat_trade", {
+  fao <- tibble::tribble(
+    ~year, ~polity_code,    ~unit, ~element, ~item_code_trade, ~value, ~fao_flag,
+    2017L, "PER-1942-2025", "t",   "import", 15L,              30,     "A"
+  )
+  fish_r <- .trade_provenance_record() |>
+    dplyr::select(-"source", -"fao_flag") |>
+    dplyr::mutate(unit = "tonnes") |>
+    whep::whep_carry_access(tibble::tibble(data_access = "restricted"))
+
+  out_both <- whep:::.cbs_all_trade(fao, fish_r)
+  expect_identical(whep::whep_data_access(out_both), "restricted")
+
+  out_empty_fish <- whep:::.cbs_all_trade(fao, fish_r[0L, ])
+  expect_identical(whep::whep_data_access(out_empty_fish), "restricted")
+})
+
+test_that(".cbs_trade_sources handles grouped frames, lookup cols, access", {
+  out_g <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~extra,
+    2017L, "PER-1942-2025", 2764L,          "export", 100,    "x"
+  ) |>
+    dplyr::group_by(.data$extra)
+  before_g <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~extra,
+    2017L, "PER-1942-2025", 2764L,          "export", 0,      "y"
+  ) |>
+    dplyr::group_by(.data$extra)
+  lookup_extra <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~source,           ~fao_flag, ~extra,
+    2017L, "PER-1942-2025", 2764L,          "export", "FAOSTAT_FBS_New", "I",       "z"
+  ) |>
+    dplyr::group_by(.data$extra)
+  trade_r <- .trade_provenance_record() |>
+    whep::whep_carry_access(tibble::tibble(data_access = "restricted"))
+
+  res <- testthat::expect_no_message(
+    whep:::.cbs_trade_sources(
+      out_g,
+      before_g,
+      trade_r,
+      lookup_extra,
+      trade_zero = "prefer_record"
+    )
+  )
+  expect_true("extra" %in% names(res))
+  expect_false("extra.x" %in% names(res))
+  expect_false("extra.y" %in% names(res))
+  expect_identical(res$extra, "x")
+  expect_identical(res$source, "FishStat_trade")
+  expect_identical(whep::whep_data_access(res), "restricted")
+
+  expect_error(
+    whep:::.cbs_trade_sources(
+      dplyr::ungroup(out_g),
+      dplyr::ungroup(before_g),
+      trade_r,
+      dplyr::ungroup(lookup_extra),
+      trade_zero = "bogus"
+    ),
+    class = "rlang_error"
+  )
+})

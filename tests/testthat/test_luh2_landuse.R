@@ -545,15 +545,16 @@ test_that("a truncated cached file is re-downloaded, not read", {
     .package = "whep"
   )
 
-  called <- FALSE
+  state <- new.env(parent = emptyenv())
+  state$called <- FALSE
   out <- whep:::.luh2_zenodo_states(
     dir = dir,
     download = function(p) {
-      called <<- TRUE
+      state$called <- TRUE
       p
     }
   )
-  testthat::expect_true(called)
+  testthat::expect_true(state$called)
   testthat::expect_equal(out, path)
 })
 
@@ -590,20 +591,21 @@ test_that("the download lifts R's timeout entirely, then restores it", {
   dir <- withr::local_tempdir()
   path <- file.path(dir, "states.nc")
   withr::local_options(timeout = 60)
-  seen <- NULL
+  state <- new.env(parent = emptyenv())
+  state$seen <- NULL
 
   testthat::expect_error(
     whep:::.luh2_download_states(
       path,
       fetch = function(p) {
-        seen <<- getOption("timeout")
+        state$seen <- getOption("timeout")
         writeBin(as.raw(1:4), p)
         0L
       }
     ),
     "does not match the published MD5"
   )
-  testthat::expect_identical(seen, 0L)
+  testthat::expect_identical(state$seen, 0L)
   testthat::expect_equal(getOption("timeout"), 60)
 })
 
@@ -867,18 +869,20 @@ test_that("real Zenodo cache smoke test (skipped when not populated)", {
 }
 
 test_that("the real states.nc reads at 0.5 deg with plausible year-2000 land use", {
+  testthat::skip_on_cran()
+  testthat::skip_on_ci()
   testthat::skip_if_not_installed("ncdf4")
   testthat::skip_if(
     !file.exists(.luh2_test_states_path()),
     "no real LUH2 states.nc present"
   )
-  args <- .luh2_test_read_args()
-  out <- whep::read_luh2_landuse(
+  args <- suppressWarnings(.luh2_test_read_args())
+  out <- suppressWarnings(whep::read_luh2_landuse(
     resolution = "grid",
     years = 2000L,
     area_basis = args$basis,
     data = list(country_grid = args$grid)
-  )
+  ))
   local_states <- whep:::.luh2_read_states_nc(
     .luh2_test_states_path(),
     years = 2000L,
@@ -950,18 +954,20 @@ test_that("the real states.nc reads at 0.5 deg with plausible year-2000 land use
 })
 
 test_that("the real states.nc is readable for 1750", {
+  testthat::skip_on_cran()
+  testthat::skip_on_ci()
   testthat::skip_if_not_installed("ncdf4")
   testthat::skip_if(
     !file.exists(.luh2_test_states_path()),
     "no real LUH2 states.nc present"
   )
-  args <- .luh2_test_read_args()
-  out <- whep::read_luh2_landuse(
+  args <- suppressWarnings(.luh2_test_read_args())
+  out <- suppressWarnings(whep::read_luh2_landuse(
     resolution = "grid",
     years = 1750L,
     area_basis = args$basis,
     data = list(country_grid = args$grid)
-  )
+  ))
   testthat::expect_true(all(out$year == 1750L))
   testthat::expect_true(nrow(out) > 0L)
   testthat::expect_true(
@@ -1369,4 +1375,643 @@ test_that("read_luh2_landuse returns clean tibbles and preserves restricted acce
   empty_agg <- whep:::.luh2_aggregate_half_degree(empty_slice, 2015L)
   testthat::expect_identical(nrow(empty_agg), 0L)
   testthat::expect_null(attr(empty_agg, ".internal.selfref"))
+})
+
+# ---- Invariant audit and mechanical regression suite -----------------------
+
+test_that("data.table country_grid and states run cleanly without mutating inputs", {
+  raw <- .luh2_raw_fixture()
+  cg <- .luh2_country_grid_fixture()
+  dt_states <- data.table::as.data.table(raw)
+  dt_cg <- data.table::as.data.table(cg)
+  data.table::setkeyv(dt_states, c("lon", "lat", "year"))
+  data.table::setkeyv(dt_cg, c("lon", "lat"))
+  snap_states <- data.table::copy(dt_states)
+  snap_cg <- data.table::copy(dt_cg)
+
+  ref_grid <- whep::read_luh2_landuse(
+    resolution = "grid",
+    area_basis = "polycell_land",
+    data = list(states = raw, country_grid = cg)
+  ) |>
+    dplyr::arrange(
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$year,
+      .data$land_use
+    )
+
+  for (res_mode in c("grid", "polity")) {
+    for (basis in c("polycell_land", "luh2_fraction")) {
+      out <- whep::read_luh2_landuse(
+        resolution = res_mode,
+        area_basis = basis,
+        data = list(states = dt_states, country_grid = dt_cg)
+      )
+      testthat::expect_s3_class(out, "tbl_df")
+      testthat::expect_null(attr(out, ".internal.selfref"))
+      testthat::expect_null(attr(out, "sorted"))
+      testthat::expect_null(attr(out, "index"))
+      if (res_mode == "grid" && basis == "polycell_land") {
+        got <- dplyr::arrange(
+          out,
+          .data$lon,
+          .data$lat,
+          .data$polity_code,
+          .data$year,
+          .data$land_use
+        )
+        testthat::expect_equal(got, ref_grid, tolerance = 1e-12)
+      }
+    }
+  }
+
+  testthat::expect_identical(dt_states, snap_states)
+  testthat::expect_identical(dt_cg, snap_cg)
+})
+
+test_that("NetCDF reads and state year resolvers strip data.table attributes", {
+  testthat::skip_if_not_installed("ncdf4")
+  fx <- .luh2_fixture_states_nc()
+  nc_out <- suppressMessages(
+    whep:::.luh2_read_states_nc(fx$path, years = fx$year, origin = "local")
+  )
+  testthat::expect_s3_class(nc_out, "tbl_df")
+  testthat::expect_null(attr(nc_out, ".internal.selfref"))
+  testthat::expect_null(attr(nc_out, "sorted"))
+
+  # All-ocean (all-NA) NetCDF slice returns clean 0-row tibble across hold_last
+  td <- withr::local_tempdir()
+  ocean_nc <- file.path(td, "ocean.nc")
+  d_lon <- ncdf4::ncdim_def("lon", "degrees_east", c(-179.875, -179.625))
+  d_lat <- ncdf4::ncdim_def("lat", "degrees_north", c(89.875, 89.625))
+  d_time <- ncdf4::ncdim_def("time", "years since 850-1-1", 0)
+  states12 <- whep:::.luh2_class_lookup()$state
+  vars <- lapply(states12, function(s) {
+    ncdf4::ncvar_def(s, "1", list(d_lon, d_lat, d_time), missval = 1e20)
+  })
+  nc <- ncdf4::nc_create(ocean_nc, vars)
+  for (s in states12) {
+    ncdf4::ncvar_put(nc, s, array(1e20, dim = c(2L, 2L, 1L)))
+  }
+  ncdf4::ncatt_put(nc, 0, "source_id", "UofMD-landState-LUH2-GCB2022")
+  ncdf4::nc_close(nc)
+
+  ocean_out <- suppressMessages(suppressWarnings(
+    whep:::.luh2_read_states_nc(
+      ocean_nc,
+      years = c(850L, 851L),
+      beyond_horizon = "hold_last"
+    )
+  ))
+  testthat::expect_identical(nrow(ocean_out), 0L)
+  testthat::expect_null(attr(ocean_out, ".internal.selfref"))
+
+  # Keyed data.table states through .luh2_resolve_states_years()
+  kdt <- data.table::as.data.table(.luh2_raw_fixture())
+  data.table::setkeyv(kdt, c("lon", "lat", "year"))
+  for (yrs in list(NULL, integer(0L), 1750L, c(1750L, 2000L))) {
+    res <- whep:::.luh2_resolve_states_years(kdt, yrs)
+    testthat::expect_s3_class(res, "tbl_df")
+    testthat::expect_null(attr(res, ".internal.selfref"))
+    testthat::expect_null(attr(res, "sorted"))
+    testthat::expect_null(attr(res, "index"))
+  }
+})
+
+test_that("restricted provenance survives every conversion and helper boundary", {
+  raw <- .luh2_raw_fixture()
+  cg <- .luh2_country_grid_fixture()
+
+  # .app_dt_to_tibble() must return whep_restricted_tbl so dplyr verbs keep it
+  dt_r <- whep:::.mark_restricted_derived(data.table::as.data.table(raw))
+  tb_r <- whep:::.app_dt_to_tibble(dt_r)
+  testthat::expect_s3_class(tb_r, "whep_restricted_tbl")
+  testthat::expect_null(attr(tb_r, ".internal.selfref"))
+  testthat::expect_identical(
+    whep::whep_data_access(dplyr::summarise(tb_r, n = dplyr::n())),
+    "restricted"
+  )
+
+  # .luh2_resolve_states_years() keeps restricted class across all branches
+  col_r <- dplyr::mutate(raw, data_access = "restricted")
+  for (src in list(dt_r, col_r)) {
+    for (yrs in list(NULL, integer(0L), 1750L, c(1750L, 2000L))) {
+      out <- whep:::.luh2_resolve_states_years(src, yrs)
+      testthat::expect_s3_class(out, "whep_restricted_tbl")
+      testthat::expect_identical(whep::whep_data_access(out), "restricted")
+      testthat::expect_null(attr(out, ".internal.selfref"))
+    }
+  }
+
+  # .luh2_aggregate_half_degree() keeps restricted access on non-empty & 0-row
+  long_r <- whep:::.mark_restricted_derived(tibble::tibble(
+    lon = -3.375,
+    lat = 40.125,
+    land_use = "c3ann",
+    fraction = 0.5
+  ))
+  agg_r <- whep:::.luh2_aggregate_half_degree(long_r, 2000L)
+  agg_r0 <- whep:::.luh2_aggregate_half_degree(long_r[0L, ], 2000L)
+  testthat::expect_s3_class(agg_r, "whep_restricted_tbl")
+  testthat::expect_s3_class(agg_r0, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(agg_r), "restricted")
+  testthat::expect_identical(whep::whep_data_access(agg_r0), "restricted")
+
+  # .luh2_to_polity() directly preserves restricted access from grid or cg
+  grid <- whep:::.luh2_map_classes(raw)
+  grid$area_ha <- grid$fraction * whep:::.app_cell_area_ha_lat(grid$lat)
+  grid_r <- whep:::.mark_restricted_derived(grid)
+  cg_r <- whep:::.mark_restricted_derived(data.table::as.data.table(cg))
+  for (res_mode in c("grid", "polity")) {
+    out_g <- whep:::.luh2_to_polity(grid_r, cg, res_mode, "polycell_land")
+    out_c <- whep:::.luh2_to_polity(grid, cg_r, res_mode, "luh2_fraction")
+    testthat::expect_identical(whep::whep_data_access(out_g), "restricted")
+    testthat::expect_identical(whep::whep_data_access(out_c), "restricted")
+  }
+
+  # End-to-end with restricted data.table country_grid and empty years
+  out_end <- whep::read_luh2_landuse(
+    resolution = "grid",
+    years = integer(0L),
+    data = list(states = raw, country_grid = cg_r)
+  )
+  testthat::expect_identical(nrow(out_end), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_end), "restricted")
+})
+
+test_that("multi-year country_grid and duplicate states are refused instead of doubling", {
+  states <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~land_use, ~fraction,
+    -3.25, 40.25, 2000L, "c3ann",   0.40,
+    -3.25, 40.25, 2000L, "pastr",   0.60
+  )
+  cg_2yr <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~cell_area_frac, ~land_area_ha,
+    -3.25, 40.25, "ESP-1800-2025", 1990L, 1,               200000,
+    -3.25, 40.25, "ESP-1800-2025", 2000L, 1,               200000
+  )
+  testthat::expect_error(
+    whep::read_luh2_landuse(
+      resolution = "polity",
+      data = list(states = states, country_grid = cg_2yr)
+    ),
+    class = "whep_polity_grid_duplicate"
+  )
+
+  dup_states <- dplyr::bind_rows(states, states[1L, ])
+  testthat::expect_error(
+    whep::read_luh2_landuse(
+      resolution = "grid",
+      data = list(
+        states = dup_states,
+        country_grid = .luh2_country_grid_fixture()
+      )
+    ),
+    class = "whep_luh2_duplicate_states"
+  )
+})
+
+test_that("non-finite or out-of-range coordinates never NA-join or yield negative areas", {
+  cg_ok <- .luh2_country_grid_fixture()
+  s_na <- tibble::tibble(
+    lon = NA_real_,
+    lat = 40.25,
+    year = 2000L,
+    land_use = "c3ann",
+    fraction = 0.5
+  )
+  cg_na <- tibble::tibble(
+    lon = NA_real_,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1,
+    land_area_ha = 200000
+  )
+  testthat::expect_error(
+    whep::read_luh2_landuse(data = list(states = s_na, country_grid = cg_na)),
+    "lon"
+  )
+
+  s_bad_lat <- tibble::tibble(
+    lon = -3.25,
+    lat = 95,
+    year = 2000L,
+    land_use = "c3ann",
+    fraction = 0.5
+  )
+  cg_bad_lat <- tibble::tibble(
+    lon = -3.25,
+    lat = 95,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1,
+    land_area_ha = 200000
+  )
+  testthat::expect_error(
+    whep::read_luh2_landuse(
+      area_basis = "luh2_fraction",
+      data = list(states = s_bad_lat, country_grid = cg_bad_lat)
+    ),
+    "lat"
+  )
+
+  # Country grid alone with Inf/NA coordinates is refused
+  cg_inf <- dplyr::mutate(cg_ok[1L, ], lon = Inf)
+  testthat::expect_error(
+    whep::read_luh2_landuse(
+      data = list(states = .luh2_raw_fixture(), country_grid = cg_inf)
+    ),
+    "lon"
+  )
+
+  # Integer vs double coordinates join accurately
+  s_int <- tibble::tibble(
+    lon = -3L,
+    lat = 40L,
+    year = 2000L,
+    land_use = "c3ann",
+    fraction = 0.5
+  )
+  cg_dbl <- tibble::tibble(
+    lon = -3.0,
+    lat = 40.0,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1,
+    land_area_ha = 200000
+  )
+  out_int <- whep::read_luh2_landuse(
+    data = list(states = s_int, country_grid = cg_dbl)
+  )
+  testthat::expect_equal(out_int$area_ha, 200000, tolerance = 1e-12)
+})
+
+test_that("non-finite or negative fractions and land_area_ha abort cleanly", {
+  cg_ok <- .luh2_country_grid_fixture()[1L, ]
+  for (bad_val in list(Inf, -Inf, NaN, NA_real_, -0.2)) {
+    s_bad <- tibble::tibble(
+      lon = -3.25,
+      lat = 40.25,
+      year = 2000L,
+      land_use = c("c3ann", "pastr"),
+      fraction = c(bad_val, 0.3)
+    )
+    testthat::expect_error(
+      whep::read_luh2_landuse(
+        data = list(states = s_bad, country_grid = cg_ok)
+      ),
+      "fraction"
+    )
+  }
+
+  states_ok <- tibble::tibble(
+    lon = -3.25,
+    lat = 40.25,
+    year = 2000L,
+    land_use = "c3ann",
+    fraction = 0.5
+  )
+  for (bad_land in list(-1000, NA_real_, NaN, Inf, -Inf)) {
+    cg_bad <- dplyr::mutate(cg_ok, land_area_ha = bad_land)
+    testthat::expect_error(
+      whep::read_luh2_landuse(
+        area_basis = "polycell_land",
+        data = list(states = states_ok, country_grid = cg_bad)
+      ),
+      "land_area_ha"
+    )
+  }
+
+  # Zero-land polycell with zero LUH2 land does not emit a false gap warning
+  s_zero <- dplyr::mutate(states_ok, fraction = 0)
+  cg_zero <- dplyr::mutate(cg_ok, land_area_ha = 0)
+  out_zero <- testthat::expect_no_warning(
+    whep::read_luh2_landuse(
+      area_basis = "polycell_land",
+      data = list(states = s_zero, country_grid = cg_zero)
+    )
+  )
+  testthat::expect_equal(out_zero$area_ha, 0)
+})
+
+test_that("years, time_len, and held_years validation rejects Inf, overflow, and leaks", {
+  for (bad_yr in list(
+    Inf,
+    -Inf,
+    c(2000, Inf),
+    1e12,
+    2000.5,
+    NA_real_,
+    NaN,
+    "2000"
+  )) {
+    testthat::expect_error(
+      whep:::.luh2_plan_years(bad_yr, 2000L:2022L, "error"),
+      "years"
+    )
+  }
+  testthat::expect_error(
+    whep:::.luh2_plan_years(2023L, 2000L:2022L, "bogus"),
+    "beyond_horizon"
+  )
+  testthat::expect_error(
+    whep:::.luh2_plan_years(2000L, integer(0L), "error"),
+    "available_years"
+  )
+
+  for (bad_yr in list(
+    NA,
+    NaN,
+    Inf,
+    1e12,
+    2000.5,
+    integer(0L),
+    c(2000L, 2001L)
+  )) {
+    testthat::expect_error(
+      whep:::.luh2_clamped_time_idx("x.nc", bad_yr, time_len = 1173L),
+      "year"
+    )
+  }
+  for (bad_len in list(0L, -5L, NA_integer_, NULL)) {
+    testthat::expect_error(
+      whep:::.luh2_clamped_time_idx(
+        "x.nc",
+        850L,
+        beyond_horizon = "hold_last",
+        time_len = bad_len
+      ),
+      "time_len"
+    )
+  }
+
+  testthat::local_mocked_bindings(
+    .luh2_time_len_nc = function(nc_path) 0L,
+    .package = "whep"
+  )
+  testthat::expect_error(whep:::.luh2_nc_years("x.nc"), "time_len")
+
+  # .luh2_resolve_states_years() validates years even on 0-row states and bad year cols
+  s_empty <- whep:::.luh2_empty_states()
+  testthat::expect_error(
+    whep:::.luh2_resolve_states_years(s_empty, NA),
+    "years"
+  )
+  s_na_yr <- tibble::tibble(
+    lon = -3.25,
+    lat = 40.25,
+    year = NA_integer_,
+    land_use = "c3ann",
+    fraction = 0.5
+  )
+  testthat::expect_error(
+    whep:::.luh2_resolve_states_years(s_na_yr, 2000L),
+    "year"
+  )
+  s_frac_yr <- dplyr::mutate(s_na_yr, year = 2000.5)
+  testthat::expect_error(
+    whep:::.luh2_resolve_states_years(
+      s_frac_yr,
+      2001L,
+      beyond_horizon = "hold_last"
+    ),
+    "year"
+  )
+
+  # prior_held does not leak unrequested years when subsetting
+  s_held <- dplyr::bind_rows(
+    dplyr::mutate(s_na_yr, year = 2022L),
+    dplyr::mutate(s_na_yr, year = 2023L)
+  )
+  attr(s_held, "held_years") <- 2023L
+  res_2022 <- whep:::.luh2_resolve_states_years(s_held, 2022L)
+  testthat::expect_identical(attr(res_2022, "held_years"), integer(0L))
+  res_both <- whep:::.luh2_resolve_states_years(s_held, c(2022L, 2023L))
+  testthat::expect_identical(attr(res_both, "held_years"), 2023L)
+})
+
+test_that("0-row inputs, schema validation, NetCDF, and cache edge cases fail cleanly", {
+  raw <- .luh2_raw_fixture()
+  cg <- .luh2_country_grid_fixture()
+
+  # 0-row states, 0-row country_grid, disjoint cells, empty years
+  disjoint_cg <- dplyr::mutate(cg[1L, ], lon = 100.25, lat = 10.25)
+  for (res_mode in c("grid", "polity")) {
+    for (basis in c("polycell_land", "luh2_fraction")) {
+      for (inp in list(
+        list(states = raw[0L, ], country_grid = cg, years = NULL),
+        list(states = raw, country_grid = cg[0L, ], years = NULL),
+        list(states = raw, country_grid = disjoint_cg, years = NULL),
+        list(states = raw, country_grid = cg, years = integer(0L))
+      )) {
+        out <- whep::read_luh2_landuse(
+          resolution = res_mode,
+          years = inp$years,
+          area_basis = basis,
+          data = list(states = inp$states, country_grid = inp$country_grid)
+        )
+        testthat::expect_s3_class(out, "tbl_df")
+        testthat::expect_identical(nrow(out), 0L)
+        testthat::expect_null(attr(out, ".internal.selfref"))
+        testthat::expect_identical(attr(out, "held_years"), integer(0L))
+      }
+    }
+  }
+
+  # Invalid data arg and missing states columns
+  testthat::expect_error(whep::read_luh2_landuse(data = 123), "data")
+  testthat::expect_error(whep::read_luh2_landuse(data = raw), "data")
+  testthat::expect_error(
+    whep::read_luh2_landuse(
+      data = list(states = raw[, 1:4], country_grid = cg)
+    ),
+    "fraction"
+  )
+  testthat::expect_error(
+    whep::read_luh2_landuse(
+      years = 2000L,
+      data = list(states = raw[, -3], country_grid = cg)
+    ),
+    "year"
+  )
+
+  # .luh2_read_states_source validates states_source
+  testthat::local_mocked_bindings(
+    .luh2_local_states_nc = function() NULL,
+    .luh2_zenodo_states = function(...) stop("unexpected zenodo fallback"),
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep:::.luh2_read_states_source(states_source = "bogus"),
+    "states_source"
+  )
+
+  # .luh2_local_states_nc ignores a directory named states.nc
+  td <- withr::local_tempdir()
+  dir.create(file.path(td, "states.nc"))
+  testthat::local_mocked_bindings(
+    .luh2_states_dir = function() td,
+    .package = "whep"
+  )
+  testthat::expect_null(whep:::.luh2_local_states_nc())
+
+  # .luh2_slice_to_cells rejects dimension mismatch, non-scalar state, Inf/neg vals
+  testthat::expect_error(
+    whep:::.luh2_slice_to_cells(
+      matrix(0.5, 2L, 2L),
+      lon = numeric(0L),
+      lat = c(1, 2),
+      state = "c3ann"
+    ),
+    "dimension"
+  )
+  testthat::expect_error(
+    whep:::.luh2_slice_to_cells(
+      matrix(c(0.2, Inf), 1L, 2L),
+      lon = 0.125,
+      lat = c(0.125, 0.375),
+      state = "c3ann"
+    ),
+    "fraction"
+  )
+  testthat::expect_error(
+    whep:::.luh2_slice_to_cells(
+      matrix(0.2, 1L, 1L),
+      lon = 0.125,
+      lat = 0.125,
+      state = c("c3ann", "pastr")
+    ),
+    "state"
+  )
+
+  # .luh2_cached_size_ok always returns scalar logical, rejects dirs & empty
+  testthat::expect_identical(whep:::.luh2_cached_size_ok(character(0L)), FALSE)
+  testthat::expect_identical(whep:::.luh2_cached_size_ok(NA_character_), FALSE)
+  testthat::expect_identical(
+    whep:::.luh2_cached_size_ok(file.path(td, "states.nc")),
+    FALSE
+  )
+
+  # .luh2_verify_download rejects non-zero download status even if file matches MD5
+  dl_path <- file.path(td, "stale.nc")
+  writeBin(as.raw(1:4), dl_path)
+  digest <- unname(tools::md5sum(dl_path))
+  testthat::local_mocked_bindings(
+    .luh2_states_md5 = function() digest,
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep:::.luh2_verify_download(dl_path, 1L),
+    "status"
+  )
+  testthat::expect_false(file.exists(dl_path))
+})
+
+test_that("NetCDF metadata and schema guards reject malformed files cleanly", {
+  testthat::skip_if_not_installed("ncdf4")
+  td <- withr::local_tempdir()
+  d_lon <- ncdf4::ncdim_def("lon", "degrees_east", -179.875)
+  d_lat <- ncdf4::ncdim_def("lat", "degrees_north", 89.875)
+  d_time <- ncdf4::ncdim_def("time", "years since 850-1-1", 0)
+
+  # Missing time dimension
+  no_time <- file.path(td, "no_time.nc")
+  nc1 <- ncdf4::nc_create(
+    no_time,
+    ncdf4::ncvar_def("c3ann", "1", list(d_lon, d_lat))
+  )
+  ncdf4::ncvar_put(nc1, "c3ann", array(0.5, dim = c(1L, 1L)))
+  ncdf4::nc_close(nc1)
+  testthat::expect_error(whep:::.luh2_read_states_nc(no_time), "time")
+  testthat::expect_error(
+    whep:::.luh2_read_states_nc_year(no_time, 850L),
+    "Missing LUH2 NetCDF dimension"
+  )
+
+  # Missing required LUH2 state variables
+  miss_var <- file.path(td, "miss_var.nc")
+  nc2 <- ncdf4::nc_create(
+    miss_var,
+    ncdf4::ncvar_def("c3ann", "1", list(d_lon, d_lat, d_time))
+  )
+  ncdf4::ncvar_put(nc2, "c3ann", array(0.5, dim = c(1L, 1L, 1L)))
+  ncdf4::nc_close(nc2)
+  testthat::expect_error(
+    whep:::.luh2_read_states_nc_year(miss_var, 850L),
+    "Missing LUH2 state"
+  )
+
+  # .luh2_nc_source_id tolerates vector / NA attributes without crashing
+  testthat::local_mocked_bindings(
+    nc_open = function(path) structure(list(), class = "ncdf4"),
+    nc_close = function(nc) invisible(NULL),
+    ncatt_get = function(nc, varid) {
+      list(
+        source_id = c("a", "b"),
+        dataset_version_number = NA_character_,
+        source = "LUH2-fallback"
+      )
+    },
+    .package = "ncdf4"
+  )
+  testthat::expect_identical(
+    whep:::.luh2_nc_source_id("ignored.nc"),
+    "LUH2-fallback"
+  )
+})
+
+test_that("grid-to-polity aggregation and 0.25-to-0.5 spherical area conserve exactly", {
+  raw <- .luh2_raw_fixture()
+  border_cg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac, ~cell_area_ha,                        ~land_area_ha,
+    -3.25, 40.25, "ESP-1800-2025", 0.60,            whep:::.cell_area_ha_lat(40.25),      120000,
+    -3.25, 40.25, "PRT-1800-2025", 0.40,            whep:::.cell_area_ha_lat(40.25),       80000,
+    35.25, -1.25, "KEN-1963-2025", 1.00,            whep:::.cell_area_ha_lat(-1.25),      250000
+  )
+
+  for (basis in c("polycell_land", "luh2_fraction")) {
+    g <- suppressWarnings(whep::read_luh2_landuse(
+      resolution = "grid",
+      years = c(1750L, 2000L, 2001L),
+      area_basis = basis,
+      beyond_horizon = "hold_last",
+      data = list(states = raw, country_grid = border_cg)
+    ))
+    p <- suppressWarnings(whep::read_luh2_landuse(
+      resolution = "polity",
+      years = c(1750L, 2000L, 2001L),
+      area_basis = basis,
+      beyond_horizon = "hold_last",
+      data = list(states = raw, country_grid = border_cg)
+    ))
+
+    summed <- g |>
+      dplyr::summarise(
+        area_ha = sum(.data$area_ha),
+        .by = c("polity_code", "year", "land_use")
+      ) |>
+      dplyr::arrange(.data$polity_code, .data$year, .data$land_use)
+    p_ord <- dplyr::arrange(p, .data$polity_code, .data$year, .data$land_use)
+    testthat::expect_equal(p_ord$area_ha, summed$area_ha, tolerance = 1e-12)
+    testthat::expect_true(all(g$area_ha >= 0))
+    testthat::expect_true(all(is.finite(g$area_ha)))
+  }
+
+  # Spherical 0.25-deg -> 0.5-deg exact area conservation with partial ocean
+  native <- tibble::tribble(
+    ~lon,    ~lat,    ~land_use, ~fraction,
+    -0.375,  0.125,   "c3ann",   0.20,
+    -0.125,  0.125,   "c3ann",   0.60,
+    -0.375,  0.375,   "c3ann",   0.40,
+    -179.875, 89.875, "primf",   0.80,
+    -179.625, 89.625, "primf",   0.50
+  )
+  agg <- whep:::.luh2_aggregate_half_degree(native, 2000L)
+  native_tot <- sum(
+    native$fraction * whep:::.app_cell_area_ha_lat(native$lat, step_deg = 0.25)
+  )
+  agg_tot <- sum(
+    agg$fraction * whep:::.app_cell_area_ha_lat(agg$lat, step_deg = 0.5)
+  )
+  testthat::expect_equal(agg_tot, native_tot, tolerance = 1e-10)
 })

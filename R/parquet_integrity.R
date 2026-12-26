@@ -50,12 +50,12 @@
 #' check_parquet_integrity(path)
 #' unlink(path)
 check_parquet_integrity <- function(path, deep = FALSE) {
-  if (!file.exists(path)) {
-    cli::cli_abort("Parquet file not found: {.path {path}}.")
-  }
+  path <- .parquet_check_path(path, must_exist = TRUE)
+  deep <- .parquet_check_deep(deep)
+  data_end <- .parquet_data_end(path)
   chunks <- nanoparquet::read_parquet_metadata(path)$column_chunks
-  anomalies <- .parquet_offset_anomalies(chunks, .parquet_data_end(path))
-  if (isTRUE(deep)) {
+  anomalies <- .parquet_offset_anomalies(chunks, data_end)
+  if (deep) {
     anomalies <- dplyr::bind_rows(anomalies, .parquet_read_anomalies(path))
   }
   anomalies
@@ -91,10 +91,15 @@ assert_parquet_integrity <- function(path, deep = FALSE) {
   kinds <- unique(anomalies$issue)
   first_group <- anomalies$row_group[[1]]
   first_detail <- anomalies$detail[[1]]
+  first_msg <- if (is.na(first_group)) {
+    "File unreadable: {first_detail}."
+  } else {
+    "First at row group {first_group}: {first_detail}."
+  }
   cli::cli_abort(c(
     "Parquet file {.path {path}} ({size_gib} GiB) is corrupt.",
     "x" = "{cli::qty(n_bad)}{n_bad} anomal{?y/ies}: {.val {kinds}}.",
-    "i" = "First at row group {first_group}: {first_detail}.",
+    "i" = first_msg,
     "i" = "Offsets that jump backwards past 4 GiB are the 32-bit \\
            overflow fixed in nanoparquet 0.5.0."
   ))
@@ -124,30 +129,45 @@ assert_parquet_integrity <- function(path, deep = FALSE) {
 #' write_parquet_checked(data.frame(x = 1:10), path)
 #' unlink(path)
 write_parquet_checked <- function(data, path, deep = FALSE, ...) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort("{.arg data} must be a data frame.")
+  }
+  path <- .parquet_check_path(path, must_exist = FALSE)
+  deep <- .parquet_check_deep(deep)
+  parent <- dirname(path)
+  if (!dir.exists(parent)) {
+    cli::cli_abort("Parent directory does not exist: {.path {parent}}.")
+  }
   nanoparquet::write_parquet(data, path, ...)
   assert_parquet_integrity(path, deep = deep)
 }
 
-.parquet_data_end <- function(path) {
-  size <- file.size(path)
-  if (size < 12) {
-    cli::cli_abort("{.path {path}} is too short to be a Parquet file.")
+.parquet_check_path <- function(path, must_exist = TRUE) {
+  ok <- is.character(path) &&
+    length(path) == 1L &&
+    !is.na(path) &&
+    nzchar(path)
+  if (!ok) {
+    cli::cli_abort("{.arg path} must be a single non-empty character string.")
   }
-  # Seek, never read: this must stay O(1) on a 15 GB file.
-  con <- file(path, "rb")
-  on.exit(close(con), add = TRUE)
-  seek(con, size - 8)
-  tail <- readBin(con, "raw", n = 8)
-  # Compare raws, not strings: rawToChar() can abort on arbitrary bytes.
-  if (!identical(tail[5:8], charToRaw("PAR1"))) {
-    cli::cli_abort("{.path {path}} does not end with the Parquet magic.")
+  if (dir.exists(path)) {
+    cli::cli_abort("{.path {path}} is a directory, not a Parquet file.")
   }
-  footer_len <- readBin(tail[1:4], "integer", size = 4, endian = "little")
-  size - 8 - footer_len
+  if (must_exist && !file.exists(path)) {
+    cli::cli_abort("Parquet file not found: {.path {path}}.")
+  }
+  path
 }
 
-.parquet_offset_anomalies <- function(chunks, data_end) {
-  empty <- tibble::tibble(
+.parquet_check_deep <- function(deep) {
+  if (!is.logical(deep) || length(deep) != 1L || is.na(deep)) {
+    cli::cli_abort("{.arg deep} must be {.code TRUE} or {.code FALSE}.")
+  }
+  deep
+}
+
+.parquet_empty_anomalies <- function() {
+  tibble::tibble(
     row_group = integer(),
     column = integer(),
     issue = character(),
@@ -155,6 +175,50 @@ write_parquet_checked <- function(data, path, deep = FALSE, ...) {
     chunk_end = numeric(),
     detail = character()
   )
+}
+
+.parquet_data_end <- function(path) {
+  path <- .parquet_check_path(path, must_exist = TRUE)
+  size <- file.size(path)
+  if (is.na(size) || size < 12) {
+    cli::cli_abort("{.path {path}} is too short to be a Parquet file.")
+  }
+  # Seek, never read: this must stay O(1) on a 15 GB file.
+  con <- file(path, "rb")
+  on.exit(close(con), add = TRUE)
+  head <- readBin(con, "raw", n = 4)
+  if (!identical(head, charToRaw("PAR1"))) {
+    cli::cli_abort("{.path {path}} does not start with the Parquet magic.")
+  }
+  seek(con, size - 8)
+  tail <- readBin(con, "raw", n = 8)
+  # Compare raws, not strings: rawToChar() can abort on arbitrary bytes.
+  if (!identical(tail[5:8], charToRaw("PAR1"))) {
+    cli::cli_abort("{.path {path}} does not end with the Parquet magic.")
+  }
+  # Decode uint32 in double precision to avoid signed 32-bit NA/negative wrap.
+  b <- as.numeric(tail[1:4])
+  footer_len <- b[1] + b[2] * 256 + b[3] * 65536 + b[4] * 16777216
+  if (!is.finite(footer_len) || footer_len > size - 12) {
+    cli::cli_abort(
+      "{.path {path}} has an invalid footer length ({footer_len} bytes)."
+    )
+  }
+  size - 8 - footer_len
+}
+
+.parquet_offset_anomalies <- function(chunks, data_end) {
+  if (!is.data.frame(chunks)) {
+    cli::cli_abort("{.arg chunks} must be a data frame.")
+  }
+  ok_end <- is.numeric(data_end) &&
+    length(data_end) == 1L &&
+    is.finite(data_end) &&
+    data_end >= 4
+  if (!ok_end) {
+    cli::cli_abort("{.arg data_end} must be a single finite number >= 4.")
+  }
+  empty <- .parquet_empty_anomalies()
   needed <- c(
     "row_group",
     "column",
@@ -171,14 +235,39 @@ write_parquet_checked <- function(data, path, deep = FALSE, ...) {
   if (nrow(chunks) == 0) {
     return(empty)
   }
-  chunks |>
-    tibble::as_tibble() |>
+  tbl <- tibble::as_tibble(chunks)
+  rg <- tbl$row_group
+  col <- tbl$column
+  if (anyNA(rg) || any(!is.finite(rg)) || anyNA(col) || any(!is.finite(col))) {
+    cli::cli_abort(
+      "Parquet metadata has missing or non-finite {.field row_group} or
+       {.field column} indices."
+    )
+  }
+  c_start <- dplyr::coalesce(
+    as.numeric(tbl$dictionary_page_offset),
+    as.numeric(tbl$data_page_offset)
+  )
+  c_size <- as.numeric(tbl$total_compressed_size)
+  if (anyNA(c_start) || any(!is.finite(c_start))) {
+    cli::cli_abort(
+      "Parquet metadata has missing or non-finite chunk offsets."
+    )
+  }
+  if (anyNA(c_size) || any(!is.finite(c_size))) {
+    cli::cli_abort(
+      "Parquet metadata has missing or non-finite chunk sizes."
+    )
+  }
+  if (any(c_size < 0)) {
+    cli::cli_abort(
+      "Parquet metadata has negative {.field total_compressed_size}."
+    )
+  }
+  tbl |>
     dplyr::mutate(
-      chunk_start = dplyr::coalesce(
-        as.numeric(dictionary_page_offset),
-        as.numeric(data_page_offset)
-      ),
-      chunk_end = chunk_start + as.numeric(total_compressed_size)
+      chunk_start = c_start,
+      chunk_end = chunk_start + c_size
     ) |>
     dplyr::arrange(row_group, column) |>
     # The 4-byte "PAR1" magic precedes the first chunk.
@@ -223,9 +312,22 @@ write_parquet_checked <- function(data, path, deep = FALSE, ...) {
 }
 
 .parquet_read_anomalies <- function(path) {
-  reader <- arrow::ParquetFileReader$create(path)
+  reader <- tryCatch(
+    arrow::ParquetFileReader$create(path),
+    error = function(cnd) cnd
+  )
+  if (inherits(reader, "error")) {
+    return(tibble::tibble(
+      row_group = NA_integer_,
+      column = NA_integer_,
+      issue = "row_group_unreadable",
+      chunk_start = NA_real_,
+      chunk_end = NA_real_,
+      detail = conditionMessage(reader)
+    ))
+  }
   groups <- seq_len(reader$num_row_groups) - 1L
-  purrr::map(groups, function(group) {
+  out <- purrr::map(groups, function(group) {
     tryCatch(
       {
         reader$ReadRowGroup(group)
@@ -244,4 +346,8 @@ write_parquet_checked <- function(data, path, deep = FALSE, ...) {
     )
   }) |>
     purrr::list_rbind()
+  if (nrow(out) == 0L) {
+    return(.parquet_empty_anomalies())
+  }
+  out
 }

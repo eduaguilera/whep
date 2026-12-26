@@ -298,6 +298,24 @@ aggregate_grass_to_polity <- function(
   polity_validity = c("keep", "flag", "drop")
 ) {
   polity_validity <- rlang::arg_match(polity_validity)
+  .check_columns(
+    grass,
+    c("lon", "lat", "year", "grass_avail_dm_t"),
+    "grass"
+  )
+  .check_columns(
+    cell_polity,
+    c("lon", "lat", "polity_frac"),
+    "cell_polity"
+  )
+  if (
+    !any(
+      c("polity_code", "reporting_polity_code", "area_code") %in%
+        names(cell_polity)
+    )
+  ) {
+    .check_columns(cell_polity, "polity_code", "cell_polity")
+  }
   has_direct_pol <- (.has_populated_polity_key(cell_polity, "polity_code") &&
     !anyNA(cell_polity$polity_code)) ||
     (.has_populated_polity_key(cell_polity, "reporting_polity_code") &&
@@ -363,10 +381,23 @@ aggregate_grass_to_polity <- function(
     j = ".fi_x",
     value = joined$grass_avail_dm_t * joined$polity_frac
   )
-  agg_dt <- joined[,
-    .(grass_avail_dm_t = sum(.fi_x, na.rm = TRUE)),
-    by = c("polity_code", "year")
-  ]
+  if (!anyNA(joined$.fi_x)) {
+    agg_dt <- joined[,
+      .(grass_avail_dm_t = sum(.fi_x)),
+      by = c("polity_code", "year")
+    ]
+  } else {
+    agg_dt <- joined[,
+      .(
+        grass_avail_dm_t = if (all(is.na(.fi_x))) {
+          NA_real_
+        } else {
+          sum(.fi_x, na.rm = TRUE)
+        }
+      ),
+      by = c("polity_code", "year")
+    ]
+  }
   out <- .grass_polity_validity(.rf_dt_to_tibble(agg_dt), polity_validity)
   whep_carry_access(out, grass, cell_polity)
 }
@@ -637,6 +668,15 @@ read_lpjml_grass_productivity <- function(
   .normalise_grass_prod(out, years, "custom productivity")
 }
 
+.lpjml_clean_tibble <- function(x) {
+  x_in <- x
+  if (data.table::is.data.table(x)) {
+    x <- data.table::copy(x)
+  }
+  res <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+  whep_carry_access(res, x_in)
+}
+
 .normalise_grass_prod <- function(out, years, source) {
   .check_columns(
     out,
@@ -644,7 +684,7 @@ read_lpjml_grass_productivity <- function(
     source
   )
   out_in <- out
-  out <- .filter_years_if_present(tibble::as_tibble(out), years)
+  out <- .filter_years_if_present(.lpjml_clean_tibble(out), years)
   keep <- !is.na(out$grass_npp) & out$grass_npp > 0
   if (all(keep)) {
     return(whep_carry_access(out, out_in))
@@ -662,7 +702,7 @@ read_lpjml_grass_productivity <- function(
     if (!is.data.frame(data)) {
       cli::cli_abort("{.arg {label}} must be a data frame or tibble.")
     }
-    return(tibble::as_tibble(data))
+    return(.lpjml_clean_tibble(data))
   }
   if (is.null(path) || !file.exists(path)) {
     cli::cli_abort("{.arg {paste0(label, '_path')}} must be an existing file.")
@@ -670,9 +710,9 @@ read_lpjml_grass_productivity <- function(
   ext <- tolower(fs::path_ext(path))
   switch(
     ext,
-    parquet = nanoparquet::read_parquet(path) |> tibble::as_tibble(),
+    parquet = nanoparquet::read_parquet(path) |> .lpjml_clean_tibble(),
     csv = readr::read_csv(path, show_col_types = FALSE),
-    rds = readRDS(path) |> tibble::as_tibble(),
+    rds = readRDS(path) |> .lpjml_clean_tibble(),
     cli::cli_abort(
       "{.arg {paste0(label, '_path')}} must be a .parquet, .csv, or .rds file."
     )
@@ -993,13 +1033,25 @@ read_lpjml_grass_productivity <- function(
 # skipping) any outside it, so an out-of-coverage year does not abort the read
 # with an out-of-bounds index. Skipped years simply carry no LPJmL grass.
 .clip_run_years <- function(years, first_year, n_time, path) {
-  avail <- first_year + seq_len(n_time) - 1L
+  avail <- if (length(n_time) == 1L && !is.na(n_time) && n_time > 0L) {
+    as.integer(first_year) + seq_len(n_time) - 1L
+  } else {
+    integer(0L)
+  }
+  if (is.null(years)) {
+    return(avail)
+  }
   dropped <- setdiff(years, avail)
-  if (length(dropped) > 0) {
+  if (length(dropped) > 0L) {
     n <- length(dropped)
+    cov_txt <- if (length(avail) == 0L) {
+      "no time steps"
+    } else {
+      paste0(min(avail), "-", max(avail))
+    }
     cli::cli_warn(c(
       "{n} requested year{?s} fall outside the run's coverage
-       ({min(avail)}-{max(avail)}) in {.file {basename(path)}} and are skipped.",
+       ({cov_txt}) in {.file {basename(path)}} and are skipped.",
       i = "Cells in {cli::qty(n)}{?that year/those years} carry no LPJmL grass."
     ))
   }

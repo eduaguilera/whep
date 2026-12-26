@@ -148,3 +148,173 @@ test_that("removing the back-cast floor introduces zero prefix-inferred polities
     c(901L, 902L, 903L, 904L, 905L, 906L, 999L)
   )
 })
+
+test_that("polity_mapping_provenance preserves restricted provenance", {
+  r_tbl <- whep::whep_carry_access(
+    tibble::tibble(
+      area_code = 238L,
+      year = 2000L,
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  out <- whep::polity_mapping_provenance(r_tbl)
+  expect_equal(whep::whep_data_access(out), "restricted")
+  expect_true(inherits(out, "whep_restricted_tbl"))
+
+  out_zero <- whep::polity_mapping_provenance(r_tbl[0L, ])
+  expect_equal(whep::whep_data_access(out_zero), "restricted")
+
+  plain_r <- tibble::tibble(
+    area_code = 238L,
+    year = 2000L,
+    data_access = "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep::polity_mapping_provenance(plain_r)),
+    "restricted"
+  )
+
+  r_dt <- whep::whep_carry_access(
+    data.table::data.table(
+      area_code = 238L,
+      year = 2000L,
+      data_access = "restricted"
+    )
+  )
+  r_dt[, data_access := NULL]
+  out_dt <- whep::polity_mapping_provenance(r_dt)
+  expect_equal(whep::whep_data_access(out_dt), "restricted")
+  expect_null(attr(out_dt, ".internal.selfref"))
+})
+
+test_that("polity_mapping_provenance validates args and rejects collisions", {
+  tbl <- tibble::tibble(area_code = 238L, year = 2000L)
+
+  expect_error(
+    whep::polity_mapping_provenance(list(area_code = 238L, year = 2000L)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_mapping_provenance(tbl, code_column = c("area_code", "year")),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_mapping_provenance(tbl, year_column = c("year", "other")),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_mapping_provenance(
+      tibble::tibble(x = 238L),
+      code_column = "x",
+      year_column = "x"
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_mapping_provenance(tbl, backcast_anchor = NA_integer_),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_mapping_provenance(tbl, backcast_anchor = Inf),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_mapping_provenance(tbl, backcast_anchor = c(1961L, 2000L)),
+    class = "rlang_error"
+  )
+})
+
+test_that("factor/character keys abort and 0-row logical schema is integer", {
+  expect_error(
+    whep::polity_mapping_provenance(
+      tibble::tibble(area_code = 238L, year = factor("2000"))
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_mapping_provenance(
+      tibble::tibble(area_code = factor("238"), year = 2000L)
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::polity_mapping_provenance(
+      tibble::tibble(area_code = "238", year = 2000L)
+    ),
+    class = "rlang_error"
+  )
+
+  empty_lgl <- whep::polity_mapping_provenance(
+    tibble::tibble(area_code = logical(), year = logical())
+  )
+  expect_equal(nrow(empty_lgl), 0L)
+  expect_type(empty_lgl$area_code, "integer")
+  expect_type(empty_lgl$year, "integer")
+})
+
+test_that(".provenance_grid handles empty, NA, and pre-1850 crosswalks", {
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::data.table(
+        area_code = integer(),
+        polity_code = character(),
+        polity_start_year = integer(),
+        polity_end_year = integer(),
+        mapping_source = character()
+      )
+    },
+    .package = "whep"
+  )
+  expect_no_warning(g_empty <- whep:::.provenance_grid())
+  expect_equal(nrow(g_empty), 0L)
+  expect_named(g_empty, c("area_code", "year"))
+
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::data.table(
+        area_code = 238L,
+        polity_code = "ETH-1700-1800",
+        polity_start_year = 1700L,
+        polity_end_year = 1800L,
+        mapping_source = "upstream_map"
+      )
+    },
+    .package = "whep"
+  )
+  expect_no_warning(g_early <- whep:::.provenance_grid())
+  expect_equal(nrow(g_early), 0L)
+})
+
+test_that(".attach_mapping_source handles duplicate and conflicting rows", {
+  cw <- data.table::as.data.table(whep::polity_area_crosswalk)
+  dup_cw <- rbind(cw, cw[area_code == 238L][1L])
+
+  testthat::with_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) dup_cw,
+    .package = "whep",
+    {
+      res <- whep::polity_mapping_provenance(
+        tibble::tibble(area_code = 238L, year = 2000L)
+      )
+      expect_equal(sum(res$n_rows), 1L)
+    }
+  )
+
+  conflict_row <- data.table::copy(cw[area_code == 238L][1L])
+  conflict_row[, mapping_source := "prefix_fallback"]
+  conflict_cw <- rbind(cw, conflict_row)
+
+  testthat::with_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) conflict_cw,
+    .package = "whep",
+    {
+      expect_error(
+        whep::polity_mapping_provenance(
+          tibble::tibble(area_code = 238L, year = 2000L)
+        ),
+        class = "rlang_error"
+      )
+    }
+  )
+})

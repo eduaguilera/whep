@@ -74,17 +74,32 @@ RADIATION_PINS <- list(
 )
 
 download_climate <- function(dest_dir, timeout = 7200) {
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
+  }
   # download_all() raises the timeout for the whole run, but this is also
   # called on its own, and the default 60 s cannot fetch a ~450 MB CRU file.
   old_timeout <- getOption("timeout")
   on.exit(options(timeout = old_timeout), add = TRUE)
-  options(timeout = timeout)
+  if (
+    !is.numeric(old_timeout) ||
+      length(old_timeout) != 1L ||
+      is.na(old_timeout) ||
+      (old_timeout > 0 && old_timeout < timeout)
+  ) {
+    options(timeout = timeout)
+  }
 
-  .download_cru_ts(dest_dir)
-  .download_co2(dest_dir)
-  .download_wind_pins(dest_dir)
+  cru_ok <- .download_cru_ts(dest_dir)
+  co2_ok <- .download_co2(dest_dir)
+  wind_ok <- .download_wind_pins(dest_dir)
   .download_radiation_pins(dest_dir)
-  invisible()
+  invisible(isTRUE(cru_ok) && isTRUE(co2_ok) && isTRUE(wind_ok))
 }
 
 # Fetches the pinned wind artefacts into the L_files tree, so the prepare step
@@ -104,8 +119,9 @@ download_climate <- function(dest_dir, timeout = 7200) {
 # are a warning, not an error: 5.x does not read these at all, so a 5.x-only
 # setup must still complete.
 .download_radiation_pins <- function(dest_dir) {
+  all_ok <- TRUE
   for (variable in names(RADIATION_PINS)) {
-    .download_climate_pins(
+    ok <- .download_climate_pins(
       dest_dir,
       subdir = "radiation",
       label = variable,
@@ -115,8 +131,9 @@ download_climate <- function(dest_dir, timeout = 7200) {
         era5 = sprintf("^era5_%s.*\\.nc$", variable)
       )
     )
+    all_ok <- all_ok && isTRUE(ok)
   }
-  invisible()
+  invisible(all_ok)
 }
 
 # Shared pin fetcher for the climate artefacts that cannot be rebuilt from this
@@ -126,12 +143,16 @@ download_climate <- function(dest_dir, timeout = 7200) {
 .download_climate_pins <- function(dest_dir, subdir, label, pins, patterns) {
   out_dir <- file.path(dest_dir, subdir)
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  all_ok <- TRUE
 
   for (nm in names(pins)) {
     alias <- pins[[nm]]
-    existing <- list.files(out_dir, pattern = patterns[[nm]])
+    existing <- list.files(out_dir, pattern = patterns[[nm]], full.names = TRUE)
+    existing <- existing[file.size(existing) > 0]
     if (length(existing) > 0L) {
-      cli::cli_alert_info("{label} {nm}: already exists ({existing[[1L]]})")
+      cli::cli_alert_info(
+        "{label} {nm}: already exists ({basename(existing[[1L]])})"
+      )
       next
     }
     cli::cli_alert("Fetching pin {alias}...")
@@ -142,26 +163,42 @@ download_climate <- function(dest_dir, timeout = 7200) {
         NULL
       }
     )
-    if (is.null(src) || !file.exists(src[[1L]])) {
+    if (
+      length(src) == 0L ||
+        is.na(src[[1L]]) ||
+        !nzchar(src[[1L]]) ||
+        !file.exists(src[[1L]])
+    ) {
+      all_ok <- FALSE
       next
     }
     # The pins cache is not a stable location to point a pipeline at.
-    if (!file.copy(src[[1L]], file.path(out_dir, basename(src[[1L]])))) {
+    dst <- file.path(out_dir, basename(src[[1L]]))
+    tmp_dst <- paste0(dst, ".tmp")
+    copied <- isTRUE(file.copy(src[[1L]], tmp_dst, overwrite = TRUE)) &&
+      file.exists(tmp_dst) &&
+      file.size(tmp_dst) > 0 &&
+      isTRUE(file.rename(tmp_dst, dst))
+    if (!copied) {
+      unlink(tmp_dst)
       cli::cli_warn("{label} {nm}: could not copy into {.path {out_dir}}")
+      all_ok <- FALSE
       next
     }
     cli::cli_alert_success("{label} {nm}: {basename(src[[1L]])}")
   }
 
-  invisible()
+  invisible(all_ok)
 }
 
 # download.file() signals an error rather than returning non-zero on most
 # failures, so every call here goes through this: one slow mirror should
 # leave the rest of the pipeline runnable instead of aborting the run.
 .try_download <- function(url, out_path, label) {
+  tmp_path <- paste0(out_path, ".tmp")
+  on.exit(unlink(tmp_path), add = TRUE)
   status <- tryCatch(
-    utils::download.file(url, out_path, mode = "wb", quiet = TRUE),
+    utils::download.file(url, tmp_path, mode = "wb", quiet = TRUE),
     error = function(e) {
       cli::cli_warn("{label}: {conditionMessage(e)}")
       1L
@@ -171,14 +208,18 @@ download_climate <- function(dest_dir, timeout = 7200) {
       1L
     }
   )
-  ok <- identical(as.integer(status), 0L) && file.exists(out_path)
+  ok <- identical(as.integer(status), 0L) &&
+    file.exists(tmp_path) &&
+    file.size(tmp_path) > 0
   if (!ok) {
-    # Never leave a truncated file behind: it would be indistinguishable
-    # from a complete one on the next run's skip check.
-    unlink(out_path)
+    return(FALSE)
+  }
+  if (!isTRUE(file.rename(tmp_path, out_path))) {
+    cli::cli_warn("{label}: could not move download into {.path {out_path}}")
+    return(FALSE)
   }
 
-  ok
+  TRUE
 }
 
 # ---- CRU TS ------------------------------------------------------------
@@ -200,38 +241,51 @@ download_climate <- function(dest_dir, timeout = 7200) {
     "/",
     release$build
   )
+  all_ok <- TRUE
 
   for (variable in CRU_TS_VARIABLES) {
     fname <- paste0(tag, ".", variable, ".dat.nc")
     out_path <- file.path(cru_dir, fname)
-    if (file.exists(out_path)) {
+    if (file.exists(out_path) && file.size(out_path) > 0) {
       cli::cli_alert_info("CRU {variable}: already exists")
       next
     }
-    .download_and_gunzip(
+    ok <- .download_and_gunzip(
       url = paste0(base_url, "/", variable, "/", fname, ".gz"),
       out_path = out_path,
       label = paste("CRU", variable)
     )
+    all_ok <- all_ok && isTRUE(ok)
   }
 
-  invisible()
+  invisible(all_ok)
 }
 
 # CRU serves gzipped NetCDF. Unpacking here rather than in the prepare step
 # keeps the prepare step reading plain files like every other section.
 .download_and_gunzip <- function(url, out_path, label) {
   gz_path <- paste0(out_path, ".gz")
-  on.exit(unlink(gz_path), add = TRUE)
+  tmp_out <- paste0(out_path, ".tmp")
+  on.exit(unlink(c(gz_path, tmp_out)), add = TRUE)
   cli::cli_alert("Downloading {label} (this one is large)...")
   if (!.try_download(url, gz_path, label)) {
     return(invisible(FALSE))
   }
 
   cli::cli_alert("Unpacking {label}...")
-  if (!.gunzip(gz_path, out_path)) {
+  unpacked <- tryCatch(
+    .gunzip(gz_path, tmp_out),
+    error = function(e) {
+      cli::cli_warn("{label}: {conditionMessage(e)}")
+      FALSE
+    },
+    warning = function(w) {
+      cli::cli_warn("{label}: {conditionMessage(w)}")
+      FALSE
+    }
+  )
+  if (!isTRUE(unpacked) || !isTRUE(file.rename(tmp_out, out_path))) {
     cli::cli_warn("{label}: could not unpack {.path {gz_path}}")
-    unlink(out_path)
     return(invisible(FALSE))
   }
   cli::cli_alert_success("{label}: saved")
@@ -243,7 +297,8 @@ download_climate <- function(dest_dir, timeout = 7200) {
   con_in <- gzfile(gz_path, "rb")
   on.exit(close(con_in), add = TRUE)
   con_out <- file(out_path, "wb")
-  on.exit(close(con_out), add = TRUE)
+  closed <- FALSE
+  on.exit(if (!closed) close(con_out), add = TRUE)
 
   repeat {
     chunk <- readBin(con_in, "raw", n = 16L * 1024L^2)
@@ -253,6 +308,8 @@ download_climate <- function(dest_dir, timeout = 7200) {
     writeBin(chunk, con_out)
   }
 
+  close(con_out)
+  closed <- TRUE
   file.exists(out_path) && file.size(out_path) > 0L
 }
 

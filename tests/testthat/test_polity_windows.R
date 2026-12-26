@@ -178,3 +178,172 @@ test_that("the off-window CBS guard retains its policy without inferring territo
     class = "whep_error_off_window_area_year"
   )
 })
+
+test_that(".area_reporting_windows keeps integer schema on edge crosswalks", {
+  testthat::with_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = FALSE) {
+      data.table::data.table(
+        area_code = integer(),
+        map_year_start = double(),
+        map_year_end = double()
+      )
+    },
+    .package = "whep",
+    {
+      expect_no_warning(w0 <- whep:::.area_reporting_windows())
+      expect_equal(nrow(w0), 0L)
+      expect_type(w0$area_code, "integer")
+      expect_type(w0$window_start, "integer")
+      expect_type(w0$window_end, "integer")
+    }
+  )
+
+  testthat::with_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = FALSE) {
+      data.table::data.table(
+        area_code = c(255, 255),
+        map_year_start = c(2000, Inf),
+        map_year_end = c(2024, 2024)
+      )
+    },
+    .package = "whep",
+    {
+      expect_no_warning(w1 <- whep:::.area_reporting_windows())
+      expect_type(w1$window_start, "integer")
+      expect_type(w1$window_end, "integer")
+      expect_equal(w1$window_start, 2000L)
+      expect_equal(w1$window_end, 2024L)
+    }
+  )
+})
+
+test_that(".reported_bucket_years deduplicates and guards input types", {
+  single <- whep:::.reported_bucket_years(2000L)
+  duped <- whep:::.reported_bucket_years(c(2000L, 2000L))
+  expect_identical(duped, single)
+
+  expect_error(
+    whep:::.reported_bucket_years(factor("2000")),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.reported_bucket_years("2000"),
+    class = "rlang_error"
+  )
+  expect_no_warning(
+    mixed <- whep:::.reported_bucket_years(c(2000, Inf, -Inf, NaN, NA))
+  )
+  expect_identical(mixed, single)
+})
+
+test_that(".off_window_area_keys guards inputs, types and access", {
+  expect_error(
+    whep:::.off_window_area_keys(list(area_code = 255L, year = 1990L)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.off_window_area_keys(
+      tibble::tibble(area_code = factor("255"), year = 1990L)
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.off_window_area_keys(
+      tibble::tibble(area_code = 255L, year = factor("1990"))
+    ),
+    class = "rlang_error"
+  )
+  expect_no_warning(
+    off_nf <- whep:::.off_window_area_keys(
+      tibble::tibble(area_code = c(255, 255, Inf), year = c(1990, Inf, 1990))
+    )
+  )
+  expect_equal(nrow(off_nf), 1L)
+  expect_equal(off_nf$area_code, 255L)
+  expect_equal(off_nf$year, 1990L)
+
+  r_plain <- tibble::tibble(
+    area_code = 255L,
+    year = 1990L,
+    data_access = "restricted"
+  )
+  k_r <- whep:::.off_window_area_keys(r_plain)
+  y_r <- whep:::.off_window_area_years(r_plain)
+  expect_equal(whep::whep_data_access(k_r), "restricted")
+  expect_equal(whep::whep_data_access(y_r), "restricted")
+  expect_no_warning(k_r[, extra := 1L])
+})
+
+test_that(".warn_off_window_area_years resists glue injection and validates", {
+  withr::local_options(whep.warn_area_vintage = TRUE)
+  one <- tibble::tribble(~area_code, ~year, ~value, 255L, 1990L, 1)
+
+  cnd_brace <- rlang::catch_cnd(
+    whep:::.warn_off_window_area_years(one, "feed_{nonexistent}"),
+    classes = "warning"
+  )
+  expect_s3_class(cnd_brace, "warning")
+  expect_true(grepl(
+    "feed_{nonexistent}",
+    conditionMessage(cnd_brace),
+    fixed = TRUE
+  ))
+
+  cnd_expr <- rlang::catch_cnd(
+    whep:::.warn_off_window_area_years(one, "{stop('boom')}"),
+    classes = "warning"
+  )
+  expect_s3_class(cnd_expr, "warning")
+  expect_true(grepl("{stop('boom')}", conditionMessage(cnd_expr), fixed = TRUE))
+
+  two <- tibble::tribble(
+    ~area_code, ~year, ~value,
+    255L,       1990L, 1,
+    206L,       2015L, 1
+  )
+  cnd_two <- rlang::catch_cnd(
+    whep:::.warn_off_window_area_years(two, "fishstat-trade"),
+    classes = "warning"
+  )
+  expect_match(
+    stringr::str_squish(conditionMessage(cnd_two)),
+    "2 reporting areas in fishstat-trade carry rows"
+  )
+
+  expect_error(
+    whep:::.warn_off_window_area_years(one, c("a", "b")),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.warn_off_window_area_years(one, character(0)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.warn_off_window_area_years(one, NA_character_),
+    class = "rlang_error"
+  )
+})
+
+test_that(".abort_if_off_window_areas pluralizes and validates what", {
+  multi <- tibble::tribble(
+    ~area_code, ~year, ~value,
+    255L,       1990L, 1,
+    255L,       1991L, 1,
+    206L,       2015L, 1
+  )
+  cnd <- rlang::catch_cnd(whep:::.abort_if_off_window_areas(multi))
+  expect_s3_class(cnd, "whep_error_off_window_area_year")
+  msg <- stringr::str_squish(conditionMessage(cnd))
+  expect_match(msg, "3 rows would be created")
+  expect_match(msg, "Areas 255, 206\\.")
+
+  expect_error(
+    whep:::.abort_if_off_window_areas(multi[1L, ], what = c("a", "b")),
+    class = "rlang_error"
+  )
+  cnd_bad <- rlang::catch_cnd(
+    whep:::.abort_if_off_window_areas(multi[1L, ], what = character(0))
+  )
+  expect_false(inherits(cnd_bad, "whep_error_off_window_area_year"))
+  expect_s3_class(cnd_bad, "rlang_error")
+})

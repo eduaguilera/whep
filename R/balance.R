@@ -36,7 +36,8 @@ balance_ras <- function(
   max_iter = 1000L,
   tol = 1e-9
 ) {
-  .validate_ras_inputs(x, target_rows, target_cols, tol)
+  .validate_ras_inputs(x, target_rows, target_cols, tol, max_iter)
+  max_iter <- as.integer(max_iter)
   res <- .ras_iterate(
     x,
     target_rows,
@@ -101,10 +102,7 @@ balance_io_flows <- function(
   tol = 1e-6
 ) {
   .validate_io_flows(z_mat, x_vec, y_mat)
-  z0 <- z_mat
-  if (any(z0 < 0)) {
-    z0[z0 < 0] <- 0
-  }
+  z0 <- .clip_negative_flows(z_mat)
   y_total <- if (is.null(dim(y_mat))) {
     as.numeric(y_mat)
   } else {
@@ -131,18 +129,26 @@ balance_io_flows <- function(
   tol = 1e-9,
   relative = FALSE
 ) {
+  dn <- dimnames(m)
   sparse <- methods::is(m, "sparseMatrix")
   nr <- nrow(m)
+  nc <- ncol(m)
   # Relative convergence (scaled by the margin total) is needed for the
   # large input-output matrix, whose margins span many orders of
   # magnitude; the trade path keeps the original absolute tolerance.
   err_scale <- if (relative) max(sum(target_rows), sum(target_cols), 1) else 1
+  if (nr == 0L || nc == 0L) {
+    row_err <- if (nr == 0L) 0 else max(abs(target_rows))
+    col_err <- if (nc == 0L) 0 else max(abs(target_cols))
+    converged <- row_err < tol * err_scale && col_err < tol * err_scale
+    return(list(m = m, converged = converged))
+  }
   converged <- FALSE
   for (i in seq_len(max_iter)) {
     rs <- Matrix::rowSums(m)
-    m <- .ras_scale_rows(m, ifelse(rs > 0, target_rows / rs, 1), sparse)
+    m <- .ras_scale_rows(m, .ras_ratio(target_rows, rs), sparse)
     cs <- Matrix::colSums(m)
-    m <- .ras_scale_cols(m, ifelse(cs > 0, target_cols / cs, 1), sparse, nr)
+    m <- .ras_scale_cols(m, .ras_ratio(target_cols, cs), sparse, nr)
     # Checking every 5th iteration keeps the per-iteration cost down on the
     # large IO matrix, but skipping the check on `max_iter` itself when
     # `max_iter` is not a multiple of 5 meant a matrix that had genuinely
@@ -157,7 +163,17 @@ balance_io_flows <- function(
       break
     }
   }
+  if (!is.null(dn)) {
+    dimnames(m) <- dn
+  }
   list(m = m, converged = converged)
+}
+
+.ras_ratio <- function(target, current) {
+  ratio <- rep(1, length(current))
+  pos <- current > 0
+  ratio[pos] <- target[pos] / current[pos]
+  ratio
 }
 
 .ras_scale_rows <- function(m, r, sparse) {
@@ -168,22 +184,88 @@ balance_io_flows <- function(
   if (sparse) m %*% Matrix::Diagonal(x = s) else m * rep(s, each = nr)
 }
 
+.clip_negative_flows <- function(z0) {
+  if (methods::is(z0, "diagonalMatrix")) {
+    if (identical(z0@diag, "N") && any(z0@x < 0)) {
+      z0@x[z0@x < 0] <- 0
+    }
+    return(z0)
+  }
+  if (any(z0 < 0)) {
+    z0[z0 < 0] <- 0
+  }
+  z0
+}
+
 # --- Validation ---
 
-.validate_ras_inputs <- function(x, target_rows, target_cols, tol) {
+.matrix_has_nonfinite <- function(x) {
+  if (methods::is(x, "Matrix")) {
+    if (methods::.hasSlot(x, "x")) {
+      return(any(!is.finite(x@x)))
+    }
+    return(FALSE)
+  }
+  any(!is.finite(x))
+}
+
+.check_numeric_matrix <- function(x, arg) {
   if (!is.matrix(x) && !methods::is(x, "Matrix")) {
-    cli::cli_abort("{.arg x} must be a matrix.")
+    cli::cli_abort("{.arg {arg}} must be a matrix.")
+  }
+  is_num <- (is.matrix(x) && is.numeric(x)) || methods::is(x, "dMatrix")
+  if (!is_num) {
+    cli::cli_abort("{.arg {arg}} must be a numeric matrix.")
   }
   if (anyNA(x)) {
-    cli::cli_abort("{.arg x} must not contain missing values.")
+    cli::cli_abort("{.arg {arg}} must not contain missing values.")
   }
+  if (.matrix_has_nonfinite(x)) {
+    cli::cli_abort("{.arg {arg}} must contain only finite values.")
+  }
+  invisible(x)
+}
+
+.validate_ras_inputs <- function(
+  x,
+  target_rows,
+  target_cols,
+  tol,
+  max_iter = 1000L
+) {
+  .check_numeric_matrix(x, "x")
   if (any(x < 0)) {
     cli::cli_abort(
       "{.arg x} must be non-negative (use GRAS for signed matrices)."
     )
   }
+  ok_tol <- is.numeric(tol) &&
+    length(tol) == 1L &&
+    is.finite(tol) &&
+    tol > 0
+  if (!ok_tol) {
+    cli::cli_abort("{.arg tol} must be a single finite positive number.")
+  }
+  ok_iter <- is.numeric(max_iter) &&
+    length(max_iter) == 1L &&
+    is.finite(max_iter) &&
+    max_iter >= 1 &&
+    max_iter == trunc(max_iter) &&
+    max_iter <= .Machine$integer.max
+  if (!ok_iter) {
+    cli::cli_abort("{.arg max_iter} must be a single finite positive integer.")
+  }
+  if (!is.numeric(target_rows) || !is.numeric(target_cols)) {
+    cli::cli_abort("Targets must be numeric.")
+  }
   if (length(target_rows) != nrow(x) || length(target_cols) != ncol(x)) {
     cli::cli_abort("Target lengths must match {.arg x} dimensions.")
+  }
+  if (anyNA(target_rows) || any(!is.finite(target_rows))) {
+    cli::cli_abort("{.arg target_rows} must contain only finite values.")
+  }
+  if (anyNA(target_cols) || any(!is.finite(target_cols))) {
+    cli::cli_abort("{.arg target_cols} must contain only finite values.")
   }
   if (any(target_rows < 0) || any(target_cols < 0)) {
     cli::cli_abort("Targets must be non-negative.")
@@ -200,14 +282,32 @@ balance_io_flows <- function(
 }
 
 .validate_io_flows <- function(z_mat, x_vec, y_mat) {
-  if (!is.matrix(z_mat) && !methods::is(z_mat, "Matrix")) {
-    cli::cli_abort("{.arg z_mat} must be a matrix.")
+  .check_numeric_matrix(z_mat, "z_mat")
+  if (!is.numeric(x_vec) || !is.null(dim(x_vec))) {
+    cli::cli_abort("{.arg x_vec} must be a numeric vector.")
+  }
+  if (anyNA(x_vec) || any(!is.finite(x_vec))) {
+    cli::cli_abort("{.arg x_vec} must contain only finite values.")
   }
   n <- length(x_vec)
   if (nrow(z_mat) != n || ncol(z_mat) != n) {
     cli::cli_abort("{.arg z_mat} must be square matching {.arg x_vec}.")
   }
-  y_rows <- if (is.null(dim(y_mat))) length(y_mat) else nrow(y_mat)
+  if (is.null(dim(y_mat))) {
+    if (!is.numeric(y_mat)) {
+      cli::cli_abort("{.arg y_mat} must be numeric.")
+    }
+    if (anyNA(y_mat) || any(!is.finite(y_mat))) {
+      cli::cli_abort("{.arg y_mat} must contain only finite values.")
+    }
+    y_rows <- length(y_mat)
+  } else {
+    if (length(dim(y_mat)) != 2L) {
+      cli::cli_abort("{.arg y_mat} must be a vector or 2D matrix.")
+    }
+    .check_numeric_matrix(y_mat, "y_mat")
+    y_rows <- nrow(y_mat)
+  }
   if (y_rows != n) {
     cli::cli_abort("{.arg y_mat} must have {n} rows to match {.arg x_vec}.")
   }

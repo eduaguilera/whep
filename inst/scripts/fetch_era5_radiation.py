@@ -52,7 +52,9 @@ import argparse
 import calendar
 import concurrent.futures as cf
 import datetime as dt
+import os
 import sys
+import tempfile
 
 import fsspec
 import numpy as np
@@ -111,43 +113,57 @@ def monthly_mean_flux(arr, year: int, month: int, day_step: int, workers: int):
 
 def write_netcdf(out_path, months, data, lat, lon, var_name, long_name,
                  day_step):
-    with Dataset(out_path, "w", format="NETCDF4") as nc:
-        nc.createDimension("time", len(months))
-        nc.createDimension("latitude", len(lat))
-        nc.createDimension("longitude", len(lon))
+    parent = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=parent,
+        prefix=f".{os.path.basename(out_path)}.",
+        suffix=".tmp",
+    )
+    os.close(fd)
+    try:
+        with Dataset(tmp_path, "w", format="NETCDF4") as nc:
+            nc.createDimension("time", len(months))
+            nc.createDimension("latitude", len(lat))
+            nc.createDimension("longitude", len(lon))
 
-        v_lat = nc.createVariable("latitude", "f8", ("latitude",))
-        v_lat.units = "degrees_north"
-        v_lat.standard_name = "latitude"
-        v_lat[:] = lat
+            v_lat = nc.createVariable("latitude", "f8", ("latitude",))
+            v_lat.units = "degrees_north"
+            v_lat.standard_name = "latitude"
+            v_lat[:] = lat
 
-        v_lon = nc.createVariable("longitude", "f8", ("longitude",))
-        v_lon.units = "degrees_east"
-        v_lon.standard_name = "longitude"
-        v_lon[:] = lon
+            v_lon = nc.createVariable("longitude", "f8", ("longitude",))
+            v_lon.units = "degrees_east"
+            v_lon.standard_name = "longitude"
+            v_lon[:] = lon
 
-        v_time = nc.createVariable("time", "f8", ("time",))
-        v_time.units = "days since 1900-01-01"
-        v_time.calendar = "standard"
-        v_time.long_name = "time"
-        # Mid-month stamps, so `cdo selyear`/`monmean` bucket them correctly.
-        v_time[:] = [(dt.datetime(y, m, 15) - EPOCH).days for y, m in months]
+            v_time = nc.createVariable("time", "f8", ("time",))
+            v_time.units = "days since 1900-01-01"
+            v_time.calendar = "standard"
+            v_time.long_name = "time"
+            # Mid-month stamps, so `cdo selyear`/`monmean` bucket them correctly.
+            v_time[:] = [(dt.datetime(y, m, 15) - EPOCH).days for y, m in months]
 
-        v = nc.createVariable(
-            var_name, "f4", ("time", "latitude", "longitude"), zlib=True,
-            complevel=1,
-        )
-        v.units = "W m-2"
-        v.long_name = long_name
-        v[:] = data
+            v = nc.createVariable(
+                var_name, "f4", ("time", "latitude", "longitude"), zlib=True,
+                complevel=1,
+            )
+            v.units = "W m-2"
+            v.long_name = long_name
+            v[:] = data
 
-        nc.Conventions = "CF-1.4"
-        nc.source = ARCO_ERA5
-        nc.method = (
-            "hourly J m-2 accumulations divided by "
-            f"{ACCUM_SECONDS:.0f} s to give W m-2; all 24 hours read on every "
-            f"{day_step}th day of each month, averaged per calendar month"
-        )
+            nc.Conventions = "CF-1.4"
+            nc.source = ARCO_ERA5
+            nc.method = (
+                "hourly J m-2 accumulations divided by "
+                f"{ACCUM_SECONDS:.0f} s to give W m-2; all 24 hours read on every "
+                f"{day_step}th day of each month, averaged per calendar month"
+            )
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 
 def main() -> int:
@@ -163,6 +179,13 @@ def main() -> int:
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
+    if args.start_year > args.end_year:
+        parser.error("--start-year must be <= --end-year")
+    if args.day_step < 1:
+        parser.error("--day-step must be >= 1")
+    if args.workers < 1:
+        parser.error("--workers must be >= 1")
+
     era5_name, long_name = VARS[args.var]
     root = zarr.open(fsspec.get_mapper(ARCO_ERA5), mode="r")
     arr = root[era5_name]
@@ -176,7 +199,14 @@ def main() -> int:
     ]
     data = np.empty((len(months), len(lat), len(lon)), dtype=np.float32)
     for k, (y, m) in enumerate(months):
-        data[k] = monthly_mean_flux(arr, y, m, args.day_step, args.workers)
+        field = monthly_mean_flux(arr, y, m, args.day_step, args.workers)
+        if not np.isfinite(field).all():
+            print(
+                f"ERROR: {args.var} {y}-{m:02d} has non-finite cells",
+                flush=True,
+            )
+            return 1
+        data[k] = field
         print(
             f"{args.var} {y}-{m:02d}  mean {float(data[k].mean()):7.2f} W m-2",
             flush=True,

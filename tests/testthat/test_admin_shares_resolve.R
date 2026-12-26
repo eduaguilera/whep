@@ -1648,3 +1648,138 @@ testthat::test_that("restricted provenance propagates from overrides and 0-row s
     )
   }
 })
+
+# --- Mechanical bug regressions (W672 bugs 1-6) ------------------------------
+
+testthat::test_that("data.table shares leaks no .internal.selfref and preserves restricted access", {
+  tbl <- dplyr::bind_rows(
+    .asr_polity_rows(year = 2010L, source = "S1", tier = 1L),
+    .asr_polity_rows(year = 2010L, source = "S2", tier = 2L),
+    .asr_polity_rows(year = 2011L, source = "S1", tier = 1L)
+  )
+  ref <- whep::resolve_admin_shares(
+    tbl,
+    constraint_exclude = list("ESP-1800-2025" = 2011L)
+  )
+  dt_in <- data.table::as.data.table(tbl)
+  res_dt <- whep::resolve_admin_shares(
+    dt_in,
+    constraint_exclude = list("ESP-1800-2025" = 2011L)
+  )
+  for (nm in names(res_dt)) {
+    testthat::expect_s3_class(res_dt[[nm]], "tbl_df")
+    testthat::expect_false(inherits(res_dt[[nm]], "data.table"))
+    testthat::expect_null(
+      attr(res_dt[[nm]], ".internal.selfref", exact = TRUE)
+    )
+    testthat::expect_identical(res_dt[[nm]], ref[[nm]])
+  }
+
+  # Restricted data.table shares keeps restricted provenance without selfref.
+  dt_res <- data.table::as.data.table(tbl) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  dt_res[, data_access := NULL]
+  res_r <- whep::resolve_admin_shares(dt_res)
+  for (nm in names(res_r)) {
+    testthat::expect_null(attr(res_r[[nm]], ".internal.selfref", exact = TRUE))
+    testthat::expect_identical(
+      whep::whep_data_access(res_r[[nm]]),
+      "restricted"
+    )
+  }
+})
+
+testthat::test_that("constraint_exclude rejects Inf, -Inf, out-of-int-range years and decimal area_code keys", {
+  base_pol <- .asr_polity_rows()
+  for (bad_yr in list(Inf, -Inf, 1e20, -1e20, 2147483648, -2147483648)) {
+    testthat::expect_error(
+      whep::resolve_admin_shares(
+        base_pol,
+        constraint_exclude = list("ESP-1800-2025" = bad_yr)
+      ),
+      class = "whep_error_admin_exclude"
+    )
+  }
+
+  base_leg <- base_pol |>
+    dplyr::mutate(area_code = 203L, .before = 1L) |>
+    dplyr::select(-"polity_code")
+  for (bad_yr in list(Inf, -Inf, 1e20)) {
+    testthat::expect_error(
+      whep::resolve_admin_shares(
+        base_leg,
+        constraint_exclude = list("203" = bad_yr)
+      ),
+      class = "whep_error_admin_exclude"
+    )
+  }
+  for (bad_key in c("203.5", "203.0", "1e20", "203e-1")) {
+    excl <- stats::setNames(list(2010L), bad_key)
+    testthat::expect_error(
+      whep::resolve_admin_shares(base_leg, constraint_exclude = excl),
+      class = "whep_error_admin_exclude"
+    )
+  }
+})
+
+testthat::test_that("reporting_polity_code-only shares promotes cleanly to polity_code", {
+  base_pol <- dplyr::bind_rows(
+    .asr_polity_rows(year = 2010L, source = "S1", tier = 1L, grain = "admin1"),
+    .asr_polity_rows(year = 2010L, source = "S2", tier = 2L, grain = "admin2")
+  )
+  rep_only <- dplyr::rename(base_pol, reporting_polity_code = "polity_code")
+  ref <- whep::resolve_admin_shares(base_pol)
+  res <- whep::resolve_admin_shares(rep_only)
+  testthat::expect_identical(res, ref)
+
+  # 0-row reporting_polity_code-only shares returns typed polity_code prototypes.
+  res_zero <- whep::resolve_admin_shares(rep_only[0L, , drop = FALSE])
+  testthat::expect_equal(
+    vapply(res_zero, nrow, integer(1L)),
+    c(shares = 0L, seams = 0L, coverage = 0L, excluded = 0L, dropped = 0L)
+  )
+  testthat::expect_true("polity_code" %in% names(res_zero$shares))
+})
+
+testthat::test_that("livestock coverage and seams order is canonical and invariant to input row order", {
+  pigs <- .asr_polity_rows(
+    year = 2010L,
+    source = "S1",
+    indicator = "head_count",
+    item_prod_code = NA_integer_,
+    species_group = "pigs"
+  )
+  cattle <- .asr_polity_rows(
+    year = 2010L,
+    source = "S1",
+    indicator = "head_count",
+    item_prod_code = NA_integer_,
+    species_group = "cattle_dairy"
+  )
+  res_pc <- whep::resolve_admin_shares(dplyr::bind_rows(pigs, cattle))
+  res_cp <- whep::resolve_admin_shares(dplyr::bind_rows(cattle, pigs))
+
+  testthat::expect_identical(res_pc$coverage, res_cp$coverage)
+  testthat::expect_identical(res_pc$seams, res_cp$seams)
+  testthat::expect_identical(
+    res_pc$coverage$species_group,
+    c("cattle_dairy", "pigs")
+  )
+  testthat::expect_identical(
+    res_pc$seams$species_group,
+    c("cattle_dairy", "pigs")
+  )
+})
+
+testthat::test_that("native polity_code shares aborts loudly on legacy area_code overrides", {
+  pol_shares <- dplyr::bind_rows(
+    .asr_polity_rows(source = "S1", tier = 1L),
+    .asr_polity_rows(source = "S2", tier = 2L)
+  )
+  leg_ov <- tibble::tibble(area_code = 203L, source = "S2")
+  testthat::expect_error(
+    whep::resolve_admin_shares(pol_shares, overrides = leg_ov),
+    class = "whep_error_admin_overrides"
+  )
+})
