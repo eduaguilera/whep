@@ -821,9 +821,13 @@ testthat::test_that("export_hwsd_attributes closes DB and writes atomically", {
 
   td <- withr::local_tempdir()
   sq <- file.path(td, "HWSD.SQLite")
-  con <- DBI::dbConnect(RSQLite::SQLite(), sq)
-  withr::defer(DBI::dbDisconnect(con))
-  DBI::dbExecute(
+  db_connect <- getExportedValue("DBI", "dbConnect")
+  db_disconnect <- getExportedValue("DBI", "dbDisconnect")
+  db_execute <- getExportedValue("DBI", "dbExecute")
+  sqlite_drv <- getExportedValue("RSQLite", "SQLite")
+  con <- db_connect(sqlite_drv(), sq)
+  withr::defer(db_disconnect(con))
+  db_execute(
     con,
     paste0(
       "CREATE TABLE hwsd_data (id INT, mu_global INT, ",
@@ -833,17 +837,17 @@ testthat::test_that("export_hwsd_attributes closes DB and writes atomically", {
       "su_code74 INT, su_code90 INT)"
     )
   )
-  DBI::dbExecute(con, "CREATE TABLE d_symbol74 (code INT, symbol TEXT)")
-  DBI::dbExecute(con, "CREATE TABLE d_symbol90 (code INT, symbol TEXT)")
-  DBI::dbExecute(
+  db_execute(con, "CREATE TABLE d_symbol74 (code INT, symbol TEXT)")
+  db_execute(con, "CREATE TABLE d_symbol90 (code INT, symbol TEXT)")
+  db_execute(
     con,
     paste0(
       "INSERT INTO hwsd_data VALUES ",
       "(1, 10, 9, 100, 20, 6.5, 40, 40, 1.2, 1.3, 1.4, 5, 4, 1, 2)"
     )
   )
-  DBI::dbExecute(con, "INSERT INTO d_symbol74 VALUES (1, 'Ao')")
-  DBI::dbExecute(con, "INSERT INTO d_symbol90 VALUES (2, 'CMu')")
+  db_execute(con, "INSERT INTO d_symbol74 VALUES (1, 'Ao')")
+  db_execute(con, "INSERT INTO d_symbol90 VALUES (2, 'CMu')")
 
   out_csv <- file.path(td, "sub", "hwsd_data.csv")
   tbl <- env$.export_hwsd_sqlite(sq, out_csv)
