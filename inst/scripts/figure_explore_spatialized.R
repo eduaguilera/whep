@@ -25,7 +25,21 @@ library(patchwork)
 library(viridis)
 library(tidyr)
 
-devtools::load_all(".")
+if (!isNamespaceLoaded("whep")) {
+  devtools::load_all(".")
+}
+
+.fig_area_lookup <- function() {
+  whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      area_name = .data$area_name,
+      continent = .data$continent
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+}
 
 # ---- Configuration ---------------------------------------------------
 
@@ -371,9 +385,7 @@ cli::cli_alert_success("Saved trend_cft_area.png")
 
 cli::cli_h2("Figure 6: Top country trends")
 
-polities <- whep::polities |>
-  dplyr::select(area_code, area_name, continent) |>
-  dplyr::distinct()
+polities <- .fig_area_lookup()
 
 # Aggregate gridded to country-year
 country_totals <- gridded |>
@@ -432,7 +444,13 @@ irr_share <- summary_tbl |>
     irrigated = sum(total_irrigated_ha, na.rm = TRUE),
     .by = year
   ) |>
-  dplyr::mutate(share = irrigated / total)
+  dplyr::mutate(
+    share = dplyr::if_else(
+      .data$total > 0,
+      .data$irrigated / .data$total,
+      NA_real_
+    )
+  )
 
 p_irr <- ggplot(irr_share, aes(x = year, y = share)) +
   geom_line(colour = "#d7191c", linewidth = 0.8) +

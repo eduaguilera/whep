@@ -3,19 +3,90 @@
 # (Trade_Crops_Livestock from L_files)
 
 suppressPackageStartupMessages({
-  devtools::load_all(".")
+  if (!isNamespaceLoaded("whep")) {
+    devtools::load_all(".")
+  }
   library(data.table)
   library(dplyr)
 })
 
+.atf_resolve_lfiles <- function() {
+  lfiles <- Sys.getenv("WHEP_LFILES", unset = "")
+  if (!nzchar(lfiles)) {
+    lfiles <- Sys.getenv("WHEP_L_FILES_DIR", unset = "")
+  }
+  if (!nzchar(lfiles) || !dir.exists(lfiles)) {
+    cli::cli_abort(
+      "Set {.envvar WHEP_LFILES} or {.envvar WHEP_L_FILES_DIR} to an existing directory."
+    )
+  }
+  lfiles
+}
+
+.atf_area_lookup <- function() {
+  cw <- data.table::as.data.table(whep::polity_area_crosswalk)
+  unique(
+    cw[!is.na(area_code), .(area_code = as.integer(area_code), area_name)],
+    by = "area_code"
+  )
+}
+
+.atf_cbs_to_trade <- function(cbs) {
+  cbs_dt <- data.table::as.data.table(cbs)
+  if (!"element" %in% names(cbs_dt)) {
+    if ("stock_retrieval" %in% names(cbs_dt)) {
+      cbs_dt[, stock_variation := -stock_retrieval]
+      cbs_dt[, stock_retrieval := NULL]
+    }
+    geo_col <- if ("polity_code" %in% names(cbs_dt)) {
+      "polity_code"
+    } else {
+      "area_code"
+    }
+    cbs_dt <- data.table::melt(
+      cbs_dt,
+      id.vars = c("year", geo_col, "item_cbs_code"),
+      variable.name = "element",
+      value.name = "value"
+    )
+  }
+  cbs_dt <- cbs_dt[element %in% c("import", "export") & year >= 1961]
+  if (!"area_code" %in% names(cbs_dt) && "polity_code" %in% names(cbs_dt)) {
+    cw <- data.table::as.data.table(whep::polity_area_crosswalk)
+    lkp <- unique(
+      cw[
+        !is.na(polity_code) & !is.na(polity_area_code),
+        .(polity_code, area_code = as.integer(polity_area_code))
+      ],
+      by = "polity_code"
+    )
+    cbs_dt <- merge(cbs_dt, lkp, by = "polity_code", all.x = TRUE)
+    cbs_dt <- cbs_dt[!is.na(area_code)]
+  }
+  cbs_dt[,
+    .(value_whep = sum(value, na.rm = TRUE)),
+    by = .(year, area_code, item_cbs_code, element)
+  ]
+}
+
+.atf_top_table <- function(dt, key_col, lookup, name_col, n = 20L) {
+  agg <- dt[, .(imp_t = sum(value_whep), n = .N), by = key_col]
+  merged <- agg[lookup, on = key_col, nomatch = 0]
+  data.table::setorder(merged, -imp_t)
+  utils::head(merged[, c(name_col, "imp_t", "n"), with = FALSE], n)
+}
+
 # == 1. Read FAOSTAT trade (standalone) ========================================
 
-lfiles <- Sys.getenv("WHEP_LFILES")
+lfiles <- .atf_resolve_lfiles()
 fao_trade_path <- file.path(
   lfiles,
   "FAOSTAT",
   "Trade_Crops_Livestock_E_All_Data_(Normalized).csv"
 )
+if (!file.exists(fao_trade_path)) {
+  cli::cli_abort("FAOSTAT trade CSV not found at {.file {fao_trade_path}}.")
+}
 cat("Reading FAOSTAT trade from L_files...\n")
 fao_trade <- data.table::fread(
   fao_trade_path,
@@ -100,16 +171,7 @@ cat("Building WHEP pipeline...\n")
 primary <- whep::build_primary_production()
 cbs <- whep::build_commodity_balances(primary)
 
-cbs_long <- as.data.table(cbs)
-cbs_long[, stock_variation := -stock_retrieval]
-cbs_long[, stock_retrieval := NULL]
-cbs_long <- melt(
-  cbs_long,
-  id.vars = c("year", "area_code", "item_cbs_code"),
-  variable.name = "element",
-  value.name = "value_whep"
-)
-cbs_trade <- cbs_long[element %in% c("import", "export") & year >= 1961]
+cbs_trade <- .atf_cbs_to_trade(cbs)
 
 # == 3. Merge and compare =====================================================
 
@@ -170,32 +232,37 @@ cat("\n=== WHEP-only trade (imputed, no FAOSTAT counterpart) ===\n")
 whep_only_dt <- comp[whep_only == TRUE]
 cat("Total rows:", nrow(whep_only_dt), "\n")
 cat("Total tonnes:", round(sum(whep_only_dt$value_whep)), "\n")
+whep_total <- sum(comp$value_whep, na.rm = TRUE)
 cat(
   "Share of all WHEP trade tonnes:",
-  round(100 * sum(whep_only_dt$value_whep) / sum(comp$value_whep), 2),
+  if (whep_total > 0) {
+    round(100 * sum(whep_only_dt$value_whep) / whep_total, 2)
+  } else {
+    NA_real_
+  },
   "%\n"
 )
 
 items_lookup <- as.data.table(whep::items_full)[, .(item_cbs_code, item_cbs)]
 items_lookup <- unique(items_lookup, by = "item_cbs_code")
-polities_lookup <- as.data.table(whep::polities)[, .(area_code, area_name)]
+polities_lookup <- .atf_area_lookup()
 
 cat("\n=== Top 20 items: WHEP-only trade tonnes ===\n")
-print(
-  whep_only_dt[, .(imp_t = sum(value_whep), n = .N), by = item_cbs_code][
-    items_lookup,
-    on = "item_cbs_code",
-    nomatch = 0
-  ][order(-imp_t)][1:20, .(item_cbs, imp_t, n)]
-)
+print(.atf_top_table(
+  whep_only_dt,
+  "item_cbs_code",
+  items_lookup,
+  "item_cbs",
+  20L
+))
 
 cat("\n=== Top 20 countries: WHEP-only trade tonnes ===\n")
-print(
-  whep_only_dt[, .(imp_t = sum(value_whep), n = .N), by = area_code][
-    polities_lookup,
-    on = "area_code",
-    nomatch = 0
-  ][order(-imp_t)][1:20, .(area_name, imp_t, n)]
-)
+print(.atf_top_table(
+  whep_only_dt,
+  "area_code",
+  polities_lookup,
+  "area_name",
+  20L
+))
 
 cat("\nDone.\n")

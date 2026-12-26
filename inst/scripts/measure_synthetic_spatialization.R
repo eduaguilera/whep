@@ -55,7 +55,42 @@
 # in the working directory INSTEAD of `~/.Renviron` (issue #456). Run with
 # R_ENVIRON_USER pointing at the user file, or export them in the shell.
 
-msn_year <- function() as.integer(Sys.getenv("WHEP_MSN_YEAR", "2015"))
+msn_year <- function() {
+  raw <- trimws(Sys.getenv("WHEP_MSN_YEAR", "2015"))
+  yr <- suppressWarnings(as.integer(raw))
+  if (length(yr) != 1L || is.na(yr)) {
+    cli::cli_abort(
+      "{.envvar WHEP_MSN_YEAR} must be a valid integer year, not {.val {raw}}."
+    )
+  }
+  yr
+}
+
+msn_ensure_area_code <- function(polycells) {
+  if ("area_code" %in% names(polycells)) {
+    return(polycells)
+  }
+  lkp <- whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
+    dplyr::distinct(
+      .data$polity_code,
+      .data$area_code,
+      .data$polity_area_code
+    ) |>
+    dplyr::mutate(n_areas = dplyr::n(), .by = "polity_code") |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$n_areas == 1L,
+        as.integer(.data$area_code),
+        as.integer(.data$polity_area_code)
+      )
+    ) |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::distinct(.data$polity_code, .keep_all = TRUE) |>
+    dplyr::select("polity_code", "area_code")
+  dplyr::left_join(polycells, lkp, by = "polity_code")
+}
 
 msn_num <- function(x, digits = 4) {
   formatC(x, format = "f", digits = digits, big.mark = ",")
@@ -186,6 +221,7 @@ msn_uniform_shares <- function() {
 #              receives no nitrogen.
 msn_convert <- function(polycells, mode = c("sentinel", "drop")) {
   mode <- rlang::arg_match(mode)
+  polycells <- msn_ensure_area_code(polycells)
   keyed <- dplyr::filter(polycells, !is.na(.data$area_code))
   unkeyed <- dplyr::filter(polycells, is.na(.data$area_code))
   out <- msn_fold(keyed)
@@ -220,6 +256,7 @@ msn_sentinel <- function(unkeyed) {
 
 msn_report_conversion <- function(polycells) {
   msn_h("B: the DA-23 boundary conversion")
+  polycells <- msn_ensure_area_code(polycells)
   unkeyed <- dplyr::filter(polycells, is.na(.data$area_code))
   folded <- polycells |>
     dplyr::filter(!is.na(.data$area_code)) |>
@@ -357,8 +394,9 @@ msn_polity_totals <- function(old, new) {
      Mt N, new {msn_num(sum(joined$new_t) / 1e6, 6)} Mt N, difference
      {msn_num(sum(joined$diff_t), 9)} t."
   )
+  worst_diff <- if (nrow(joined) > 0L) max(abs(joined$diff_t)) else 0
   cli::cli_text(
-    "worst per-polity |difference| {msn_num(max(abs(joined$diff_t)), 9)} t;
+    "worst per-polity |difference| {msn_num(worst_diff, 9)} t;
      polities moving more than 1e-6 t: {sum(abs(joined$diff_t) > 1e-6)}."
   )
   moved <- dplyr::filter(joined, abs(.data$diff_t) > 1e-6)
@@ -413,6 +451,12 @@ msn_l1 <- function(old, new, label) {
 # nitrogen cannot dominate the statistic.
 msn_relative <- function(joined) {
   moved <- dplyr::filter(joined, .data$old_share > 0)
+  if (nrow(moved) == 0L) {
+    cli::cli_text(
+      "per-cell |relative share change|: 0 cells with positive old share."
+    )
+    return(invisible(NULL))
+  }
   rel <- abs(moved$new_share - moved$old_share) / moved$old_share
   # The unweighted mean is NOT reported: cells whose old share is ~1e-300 make
   # it 1e19%, which says something about float64 and nothing about the
@@ -595,7 +639,7 @@ msn_pure <- function(old, new, inputs) {
         key = paste(.data$lon, .data$lat, collapse = "|"),
         .by = "area_code"
       ),
-    cells_of(inputs$polycells) |>
+    cells_of(msn_ensure_area_code(inputs$polycells)) |>
       dplyr::summarise(
         key = paste(.data$lon, .data$lat, collapse = "|"),
         .by = "area_code"

@@ -26,7 +26,21 @@ library(ggplot2)
 library(tidyr)
 library(patchwork)
 
-devtools::load_all(".")
+if (!isNamespaceLoaded("whep")) {
+  devtools::load_all(".")
+}
+
+.fig_area_lookup <- function() {
+  whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      area_name = .data$area_name,
+      continent = .data$continent
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+}
 
 # ---- Configuration ---------------------------------------------------
 
@@ -71,9 +85,7 @@ country_grid <- nanoparquet::read_parquet(
 )
 
 # Polities for country names
-polities <- whep::polities |>
-  dplyr::select(area_code, area_name, continent) |>
-  dplyr::distinct()
+polities <- .fig_area_lookup()
 
 # ---- Prepare reference totals ----------------------------------------
 
@@ -257,7 +269,7 @@ grid_country <- grid_country_cft |>
 # leak, the most severe conservation failure -- is kept (with zero gridded
 # area) and surfaces as a worst-case deviation instead of being silently
 # dropped by an inner join. Names come from a left join to keep all rows.
-comp_country <- .join_conservation(
+comp_country <- whep:::.join_conservation(
   ref_country,
   grid_country,
   by = c("year", "area_code"),
@@ -273,6 +285,9 @@ for (yr in scatter_years) {
   }
 
   df <- dplyr::filter(comp_country, year == yr, ref_mha > 0)
+  if (nrow(df) == 0L) {
+    next
+  }
 
   max_val <- max(c(df$ref_mha, df$grid_mha), na.rm = TRUE) * 1.05
 
@@ -610,8 +625,13 @@ cli::cli_alert_success(
 # Print quick summary
 n_perfect <- sum(abs(val_detail$rel_error_pct) < 0.01, na.rm = TRUE)
 n_total <- nrow(val_detail)
+pct_perfect <- if (n_total > 0L) {
+  round(n_perfect / n_total * 100, 1)
+} else {
+  NA_real_
+}
 cli::cli_alert_info(
-  "Perfect match (<0.01% error): {n_perfect}/{n_total} ({round(n_perfect/n_total*100,1)}%)"
+  "Perfect match (<0.01% error): {n_perfect}/{n_total} ({pct_perfect}%)"
 )
 
 cli::cli_h1("Validation complete — figures saved to {fig_dir}")

@@ -16,12 +16,25 @@
 # ---------------------------------------------------------------------------
 
 suppressPackageStartupMessages({
-  devtools::load_all(".")
+  if (!isNamespaceLoaded("whep")) {
+    devtools::load_all(".")
+  }
 })
 
 parse_diag_years <- function() {
-  raw <- Sys.getenv("WHEP_DIAG_YEARS", unset = "1961,1990,2010,2020")
-  as.integer(strsplit(raw, ",", fixed = TRUE)[[1L]])
+  raw <- trimws(Sys.getenv("WHEP_DIAG_YEARS", unset = "1961,1990,2010,2020"))
+  if (!nzchar(raw)) {
+    cli::cli_abort("{.envvar WHEP_DIAG_YEARS} must not be empty.")
+  }
+  yrs <- suppressWarnings(as.integer(trimws(strsplit(raw, ",", fixed = TRUE)[[
+    1L
+  ]])))
+  if (length(yrs) == 0L || anyNA(yrs)) {
+    cli::cli_abort(
+      "{.envvar WHEP_DIAG_YEARS} contains invalid year(s): {.val {raw}}."
+    )
+  }
+  yrs
 }
 
 years <- parse_diag_years()
@@ -59,10 +72,21 @@ global_class <- by_crop |>
     .by = c("year", "residue_class")
   ) |>
   dplyr::mutate(
-    gross_pct = 100 * .data$gross_dm_mt / sum(.data$gross_dm_mt),
-    feed_pct = 100 * .data$feed_dm_mt / sum(.data$feed_dm_mt),
+    gross_tot = sum(.data$gross_dm_mt),
+    feed_tot = sum(.data$feed_dm_mt),
+    gross_pct = dplyr::if_else(
+      .data$gross_tot > 0,
+      100 * .data$gross_dm_mt / .data$gross_tot,
+      NA_real_
+    ),
+    feed_pct = dplyr::if_else(
+      .data$feed_tot > 0,
+      100 * .data$feed_dm_mt / .data$feed_tot,
+      NA_real_
+    ),
     .by = "year"
   ) |>
+  dplyr::select(-"gross_tot", -"feed_tot") |>
   dplyr::arrange(.data$year, .data$residue_class)
 print(global_class, n = 20, width = 140)
 
@@ -149,9 +173,11 @@ regional <- by_polity |>
     .by = c("year", "pig_region")
   ) |>
   dplyr::mutate(
-    non_fibrous_gross_pct = 100 *
-      .data$gross_non_fibrous_mt /
-      .data$gross_dm_mt,
+    non_fibrous_gross_pct = dplyr::if_else(
+      .data$gross_dm_mt > 0,
+      100 * .data$gross_non_fibrous_mt / .data$gross_dm_mt,
+      NA_real_
+    ),
     non_fibrous_feed_pct = dplyr::if_else(
       .data$feed_dm_mt > 0,
       100 * .data$feed_non_fibrous_mt / .data$feed_dm_mt,

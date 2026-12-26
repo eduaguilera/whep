@@ -38,22 +38,44 @@ gc()
 cat("\n=== Global summary (1961-2022, CBS 2000-2003 arable fodder) ===\n")
 print(as.data.frame(report$summary))
 
-exc <- report$arable_excess[report$arable_excess$exceeds_arable, , drop = FALSE]
-if (nrow(exc) > 0L) {
-  cat(
-    "\n=== Top 20 polities by cumulative fodder > arable excess (1961-2022) ===\n"
-  )
-  by_pol <- exc |>
+.dfa_summarise_excess <- function(arable_excess) {
+  exc <- arable_excess[
+    !is.na(arable_excess$exceeds_arable) & arable_excess$exceeds_arable,
+    ,
+    drop = FALSE
+  ]
+  if (nrow(exc) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      n_years = integer(),
+      n_years_with_backfill = integer(),
+      first_year = integer(),
+      last_year = integer(),
+      max_ratio = numeric(),
+      excess_mha_yr = numeric(),
+      backfill_driven_mha_yr = numeric()
+    ))
+  }
+  exc |>
     dplyr::summarise(
       n_years = dplyr::n(),
-      n_years_with_backfill = sum(.data$fodder_carried_back_ha > 0),
-      first_year = min(.data$year),
-      last_year = max(.data$year),
-      max_ratio = round(max(.data$fodder_arable_ratio, na.rm = TRUE), 3),
+      n_years_with_backfill = sum(
+        !is.na(.data$fodder_carried_back_ha) & .data$fodder_carried_back_ha > 0
+      ),
+      first_year = min(.data$year, na.rm = TRUE),
+      last_year = max(.data$year, na.rm = TRUE),
+      max_ratio = if (any(!is.na(.data$fodder_arable_ratio))) {
+        round(max(.data$fodder_arable_ratio, na.rm = TRUE), 3)
+      } else {
+        NA_real_
+      },
       excess_mha_yr = round(sum(.data$fodder_excess_ha, na.rm = TRUE) / 1e6, 3),
       backfill_driven_mha_yr = round(
         sum(
-          .data$fodder_excess_ha[.data$fodder_carried_back_ha > 0],
+          .data$fodder_excess_ha[
+            !is.na(.data$fodder_carried_back_ha) &
+              .data$fodder_carried_back_ha > 0
+          ],
           na.rm = TRUE
         ) /
           1e6,
@@ -62,6 +84,19 @@ if (nrow(exc) > 0L) {
       .by = "polity_code"
     ) |>
     dplyr::arrange(dplyr::desc(.data$excess_mha_yr))
+}
+
+exc <- report$arable_excess[
+  !is.na(report$arable_excess$exceeds_arable) &
+    report$arable_excess$exceeds_arable,
+  ,
+  drop = FALSE
+]
+if (nrow(exc) > 0L) {
+  cat(
+    "\n=== Top 20 polities by cumulative fodder > arable excess (1961-2022) ===\n"
+  )
+  by_pol <- .dfa_summarise_excess(report$arable_excess)
   print(utils::head(by_pol, 20L), n = 20L)
 }
 
@@ -85,7 +120,7 @@ if (nrow(report$flat_backfills) > 0L) {
   print(utils::head(top_bf, 20L), n = 20L)
 }
 
-if (nzchar(out_dir)) {
+if (!is.na(out_dir) && nzchar(out_dir)) {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   readr::write_csv(
     report$summary,

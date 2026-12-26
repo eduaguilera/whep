@@ -13,11 +13,28 @@
 # ---------------------------------------------------------------------------
 
 parse_year_spec <- function(spec) {
-  parts <- as.integer(strsplit(spec, ":", fixed = TRUE)[[1L]])
-  if (length(parts) == 2L && all(!is.na(parts))) {
+  if (!rlang::is_string(spec) || !nzchar(trimws(spec))) {
+    cli::cli_abort("{.arg spec} must be a non-empty year range or list.")
+  }
+  spec <- trimws(spec)
+  if (grepl(":", spec, fixed = TRUE)) {
+    parts <- suppressWarnings(as.integer(trimws(strsplit(
+      spec,
+      ":",
+      fixed = TRUE
+    )[[1L]])))
+    if (length(parts) != 2L || anyNA(parts) || parts[1L] > parts[2L]) {
+      cli::cli_abort("Invalid year range {.val {spec}}.")
+    }
     return(seq.int(parts[1L], parts[2L]))
   }
-  as.integer(strsplit(spec, ",", fixed = TRUE)[[1L]])
+  yrs <- suppressWarnings(as.integer(trimws(strsplit(spec, ",", fixed = TRUE)[[
+    1L
+  ]])))
+  if (length(yrs) == 0L || anyNA(yrs)) {
+    cli::cli_abort("Invalid year specification {.val {spec}}.")
+  }
+  yrs
 }
 
 years <- parse_year_spec(Sys.getenv("WHEP_DIAG_YEARS", "2010:2023"))
@@ -104,7 +121,7 @@ if (!is.null(milk_el$overlap_delta) && nrow(milk_el$overlap_delta) > 0L) {
   print(as.data.frame(delta_mt))
 }
 
-if (nzchar(out_dir)) {
+if (!is.na(out_dir) && nzchar(out_dir)) {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   readr::write_csv(
     diag$items,

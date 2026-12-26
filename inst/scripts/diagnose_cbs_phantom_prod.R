@@ -8,13 +8,48 @@
 #   Rscript inst/scripts/diagnose_cbs_phantom_prod.R [start_year] [end_year] [out_dir]
 
 suppressPackageStartupMessages({
-  devtools::load_all(".")
+  if (!isNamespaceLoaded("whep")) {
+    devtools::load_all(".")
+  }
 })
 
-args <- commandArgs(trailingOnly = TRUE)
-start_year <- if (length(args) >= 1L) as.integer(args[[1L]]) else 1961L
-end_year <- if (length(args) >= 2L) as.integer(args[[2L]]) else 2023L
-out_dir <- if (length(args) >= 3L) args[[3L]] else NULL
+.dcp_parse_args <- function(args) {
+  start_year <- if (length(args) >= 1L) {
+    suppressWarnings(as.integer(args[[1L]]))
+  } else {
+    1961L
+  }
+  end_year <- if (length(args) >= 2L) {
+    suppressWarnings(as.integer(args[[2L]]))
+  } else {
+    2023L
+  }
+  if (is.na(start_year) || is.na(end_year) || start_year > end_year) {
+    cli::cli_abort(
+      "Invalid year range: start_year={.val {start_year}}, end_year={.val {end_year}}."
+    )
+  }
+  out_dir <- if (length(args) >= 3L) args[[3L]] else NULL
+  list(start_year = start_year, end_year = end_year, out_dir = out_dir)
+}
+
+.dcp_geo_col <- function(df) {
+  hits <- intersect(
+    c("reporting_polity_code", "polity_code", "area_code"),
+    names(df)
+  )
+  if (length(hits) == 0L) {
+    cli::cli_abort(
+      "Expected one of {.field reporting_polity_code}, {.field polity_code}, or {.field area_code}."
+    )
+  }
+  hits[[1L]]
+}
+
+parsed_args <- .dcp_parse_args(commandArgs(trailingOnly = TRUE))
+start_year <- parsed_args$start_year
+end_year <- parsed_args$end_year
+out_dir <- parsed_args$out_dir
 
 cat(sprintf(
   "Building primary production and CBS for %d-%d...\n",
@@ -67,10 +102,7 @@ print(summary_crop$by_mechanism, n = Inf)
 cat("\n=== Primary-crop phantom production by item (top 30) ===\n")
 print(utils::head(summary_crop$by_item, 30L), n = 30L)
 
-geo_col <- intersect(
-  c("reporting_polity_code", "polity_code", "area_code"),
-  names(diag_crop)
-)[[1L]]
+geo_col <- .dcp_geo_col(diag_crop)
 cat("\n=== Top 20 polities by primary-crop phantom production ===\n")
 top_pol <- diag_crop |>
   dplyr::summarise(
@@ -82,7 +114,7 @@ top_pol <- diag_crop |>
   dplyr::arrange(dplyr::desc(.data$total_mt))
 print(utils::head(top_pol, 20L), n = 20L)
 
-if (!is.null(out_dir) && nzchar(out_dir)) {
+if (!is.null(out_dir) && !is.na(out_dir) && nzchar(out_dir)) {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   utils::write.csv(
     by_class,

@@ -67,7 +67,14 @@
 # export the variables in the shell.
 
 mdc_year <- function() {
-  as.integer(Sys.getenv("WHEP_MDC_YEAR", "2014"))
+  raw <- trimws(Sys.getenv("WHEP_MDC_YEAR", "2014"))
+  yr <- suppressWarnings(as.integer(raw))
+  if (length(yr) != 1L || is.na(yr)) {
+    cli::cli_abort(
+      "{.envvar WHEP_MDC_YEAR} must be a valid integer year, not {.val {raw}}."
+    )
+  }
+  yr
 }
 
 mdc_num <- function(x, digits = 4) {
@@ -144,6 +151,7 @@ mdc_territory <- function(yr) {
     ice = ice
   )
   if (nzchar(cache)) {
+    dir.create(dirname(cache), recursive = TRUE, showWarnings = FALSE)
     saveRDS(support, cache)
   }
   support
@@ -158,13 +166,18 @@ mdc_report_territory <- function(cells) {
   land <- mdc_num(sum(cells$land_area_ha) / 1e9, 6)
   water <- mdc_num(sum(cells$inland_water_ha) / 1e8, 6)
   ice <- mdc_num(sum(cells$ice_area_ha) / 1e8, 6)
-  residual <- max(abs(
-    (cells$land_area_ha +
-      cells$inland_water_ha +
-      cells$ice_area_ha -
-      cells$polity_area_ha) /
-      cells$polity_area_ha
-  ))
+  pos_area <- cells$polity_area_ha > 0
+  residual <- if (any(pos_area)) {
+    max(abs(
+      (cells$land_area_ha[pos_area] +
+        cells$inland_water_ha[pos_area] +
+        cells$ice_area_ha[pos_area] -
+        cells$polity_area_ha[pos_area]) /
+        cells$polity_area_ha[pos_area]
+    ))
+  } else {
+    NA_real_
+  }
   cli::cli_alert_info(
     "cells {nrow(cells)} | territory {territory} Gha (AM-15 13.2483) |
      land {land} Gha (AM-15 12.7806)."
@@ -241,10 +254,16 @@ mdc_report_footprint <- function(crosswalk, cells, support, mass) {
      {mdc_num(sum(dropped$value_g_total) / 1e12)} Tg N: no measured territory,
      so excluded from both sides."
   )
+  ice_total_ha <- sum(cells$ice_area_ha)
+  ice_share <- if (ice_total_ha > 0) {
+    sum(unreached$ice_area_ha) / ice_total_ha
+  } else {
+    NA_real_
+  }
   cli::cli_alert_info(
     "territory-only {nrow(only_pc)} cells holding
      {mdc_num(sum(unreached$ice_area_ha) / 1e6)} Mha of ice
-     ({mdc_pct(sum(unreached$ice_area_ha) / sum(cells$ice_area_ha), 1)} of the
+     ({mdc_pct(ice_share, 1)} of the
      world's) and {mdc_num(sum(unreached$inland_water_ha) / 1e6)} Mha of
      water, receiving {mdc_num(sum(unreached_mass$value_g_total) / 1e12)}
      Tg N: the ledger cannot reach them."
@@ -261,9 +280,13 @@ mdc_report_unrestricted <- function(cells, mass) {
     cells,
     dplyr::select(mass, "lon", "lat", "value_g_total"),
     by = c("lon", "lat")
-  )
+  ) |>
+    dplyr::filter(.data$polity_area_ha > 0)
   total <- sum(weighted$value_g_total)
   frac <- function(col) {
+    if (total <= 0) {
+      return(NA_real_)
+    }
     sum(weighted$value_g_total * weighted[[col]] / weighted$polity_area_ha) /
       total
   }
@@ -293,10 +316,15 @@ mdc_deposition <- function(support, nhx, noy, categories) {
   )
 }
 
+mdc_cat_tg <- function(by_cat, cat_name) {
+  vals <- by_cat$tg_n[by_cat$area_category == cat_name]
+  if (length(vals) == 0L) 0 else sum(vals, na.rm = TRUE)
+}
+
 mdc_report_conservation <- function(decomposed, undecomposed, source_g) {
   cli::cli_h2("C: the three categories conserve the source mass")
   recovered <- sum(decomposed$deposition_n_t) * 1e6
-  gap <- abs(recovered - source_g) / source_g
+  gap <- if (source_g > 0) abs(recovered - source_g) / source_g else NA_real_
   cli::cli_alert_info(
     "source {sprintf('%.17g', source_g)} g; three categories recover
      {sprintf('%.17g', recovered)} g; relative gap {sprintf('%.3g', gap)}
@@ -318,7 +346,11 @@ mdc_report_conservation <- function(decomposed, undecomposed, source_g) {
     by = c("lon", "lat", "area_code")
   ) |>
     dplyr::filter(.data$before > 0)
-  per_polycell <- max(abs(merged$after - merged$before) / merged$before)
+  per_polycell <- if (nrow(merged) > 0L) {
+    max(abs(merged$after - merged$before) / merged$before)
+  } else {
+    NA_real_
+  }
   cli::cli_alert_info(
     "per polycell, the three categories re-sum to the undecomposed share:
      max relative gap {sprintf('%.3g', per_polycell)} over {nrow(merged)}
@@ -339,18 +371,21 @@ mdc_report_global <- function(decomposed, source_g) {
   cli::cli_h2("D: global terrestrial Tg N before and after (DA-14)")
   by_cat <- mdc_by_category(decomposed)
   total <- sum(by_cat$tg_n)
-  land <- by_cat$tg_n[by_cat$area_category == "land"]
-  water <- by_cat$tg_n[by_cat$area_category == "inland_water"]
-  ice <- by_cat$tg_n[by_cat$area_category == "ice"]
+  land <- mdc_cat_tg(by_cat, "land")
+  water <- mdc_cat_tg(by_cat, "inland_water")
+  ice <- mdc_cat_tg(by_cat, "ice")
+  rel_chg <- if (total > 0) (land - total) / total else NA_real_
+  water_share <- if (total > 0) water / total else NA_real_
+  ice_share <- if (total > 0) ice / total else NA_real_
   cli::cli_alert_info(
     "BEFORE (all territory) {mdc_num(total)} Tg N | AFTER (land only)
      {mdc_num(land)} Tg N | change {mdc_num(land - total)} Tg N
-     ({mdc_pct((land - total) / total)})."
+     ({mdc_pct(rel_chg)})."
   )
   cli::cli_alert_info(
     "NEW QUANTITIES: freshwater {mdc_num(water)} Tg N
-     ({mdc_pct(water / total)}) | ice {mdc_num(ice)} Tg N
-     ({mdc_pct(ice / total)})."
+     ({mdc_pct(water_share)}) | ice {mdc_num(ice)} Tg N
+     ({mdc_pct(ice_share)})."
   )
   cli::cli_alert_info(
     "the support sees {mdc_num(source_g / 1e12)} Tg N; the three categories
@@ -362,7 +397,7 @@ mdc_report_global <- function(decomposed, source_g) {
 # ---- E. The polities that move ----------------------------------------------
 
 mdc_polity_change <- function(decomposed) {
-  decomposed |>
+  wide <- decomposed |>
     dplyr::mutate(
       polity = dplyr::coalesce(
         .data$reporting_polity_name,
@@ -377,11 +412,21 @@ mdc_polity_change <- function(decomposed) {
       names_from = "area_category",
       values_from = "t_n",
       values_fill = 0
-    ) |>
+    )
+  for (col in c("land", "inland_water", "ice")) {
+    if (!col %in% names(wide)) {
+      wide[[col]] <- 0
+    }
+  }
+  wide |>
     dplyr::mutate(
       before = .data$land + .data$inland_water + .data$ice,
       change_t = .data$land - .data$before,
-      change_pct = 100 * .data$change_t / .data$before
+      change_pct = dplyr::if_else(
+        .data$before > 0,
+        100 * .data$change_t / .data$before,
+        NA_real_
+      )
     ) |>
     dplyr::filter(.data$before > 0)
 }
@@ -476,10 +521,11 @@ mdc_report_water_cells <- function(decomposed) {
     .data$lat > 40.5,
     .data$lat < 49.5
   )
+  best_rank <- if (nrow(lakes) > 0L) min(lakes$rank) else NA_integer_
   cli::cli_alert_info(
     "Great Lakes box (lon -93..-75, lat 40.5..49.5): {nrow(lakes)} cells,
      {mdc_num(sum(lakes$t_n) / 1e3)} kt N to freshwater, best rank
-     {min(lakes$rank)} of {nrow(ranked)}."
+     {best_rank} of {nrow(ranked)}."
   )
 }
 
@@ -487,10 +533,18 @@ mdc_report_water_cells <- function(decomposed) {
 
 mdc_report_bound <- function(cells, by_cat) {
   cli::cli_h2("F: AM-6's ~3.7% bound, reconciled")
-  area_frac <- (sum(cells$inland_water_ha) + sum(cells$ice_area_ha)) /
-    sum(cells$polity_area_ha)
+  terr_sum <- sum(cells$polity_area_ha)
+  area_frac <- if (terr_sum > 0) {
+    (sum(cells$inland_water_ha) + sum(cells$ice_area_ha)) / terr_sum
+  } else {
+    NA_real_
+  }
   total <- sum(by_cat$tg_n)
-  mass_frac <- 1 - by_cat$tg_n[by_cat$area_category == "land"] / total
+  mass_frac <- if (total > 0) {
+    1 - mdc_cat_tg(by_cat, "land") / total
+  } else {
+    NA_real_
+  }
   cli::cli_alert_info(
     "AM-6 predicted (GLWD 2.4759 + NE ice 2.4254) / 13.2795 Gha = 3.691%, an
      AREA-weighted bound on the raw layers."
@@ -528,10 +582,16 @@ mdc_report_partition <- function(crosswalk, cells, decomposed) {
     "{nrow(shared)} shared cells of {n_cells}; {nrow(ice_cells)} cells carry
      ice, of which {nrow(shared_ice)} are shared."
   )
+  ice_ha_sum <- sum(ice_cells$ice_area_ha)
+  ice_shared_frac <- if (ice_ha_sum > 0) {
+    sum(shared_ice$ice_area_ha) / ice_ha_sum
+  } else {
+    NA_real_
+  }
   cli::cli_alert_info(
     "ice in shared cells {mdc_num(sum(shared_ice$ice_area_ha) / 1e6)} Mha of
-     {mdc_num(sum(ice_cells$ice_area_ha) / 1e6)} Mha
-     ({mdc_pct(sum(shared_ice$ice_area_ha) / sum(ice_cells$ice_area_ha), 2)})."
+     {mdc_num(ice_ha_sum / 1e6)} Mha
+     ({mdc_pct(ice_shared_frac, 2)})."
   )
   cli::cli_alert_info(
     "deposition to ice in shared cells

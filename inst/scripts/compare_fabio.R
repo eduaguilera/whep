@@ -54,13 +54,18 @@ fabio_dir <- Sys.getenv("FABIO_DIR", file.path(tempdir(), "fabio"))
 dir.create(fabio_dir, showWarnings = FALSE, recursive = TRUE)
 fabio_file <- function(name) {
   dest <- file.path(fabio_dir, name)
-  if (!file.exists(dest)) {
+  if (!file.exists(dest) || isTRUE(file.info(dest)$size == 0)) {
     url <- paste0(
       "https://zenodo.org/records/2577067/files/",
       name,
       "?download=1"
     )
-    download.file(url, dest, mode = "wb")
+    tmp <- tempfile(pattern = ".fabio_", tmpdir = fabio_dir)
+    on.exit(unlink(tmp), add = TRUE)
+    download.file(url, tmp, mode = "wb")
+    if (!file.rename(tmp, dest)) {
+      stop("Failed to move downloaded file to ", dest, call. = FALSE)
+    }
   }
   dest
 }
@@ -325,6 +330,33 @@ FABIO_Y_PATH <- NULL # e.g. fabio_file(paste0(YEAR, "_Y.rds"))
   invisible(audit)
 }
 
+# Derive integer `area_code` from `polity_code` via `polity_area_crosswalk`
+# when WHEP IO labels carry `polity_code` only.
+.ensure_whep_area_code <- function(labels) {
+  if ("area_code" %in% names(labels)) {
+    return(labels)
+  }
+  lkp <- whep::polity_area_crosswalk |>
+    dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
+    dplyr::distinct(
+      .data$polity_code,
+      .data$area_code,
+      .data$polity_area_code
+    ) |>
+    dplyr::mutate(n_areas = dplyr::n(), .by = "polity_code") |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$n_areas == 1L,
+        as.integer(.data$area_code),
+        as.integer(.data$polity_area_code)
+      )
+    ) |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::distinct(.data$polity_code, .keep_all = TRUE) |>
+    dplyr::select("polity_code", "area_code")
+  dplyr::left_join(labels, lkp, by = "polity_code")
+}
+
 # Attach the shared area key from `whep:::.fabio_area_bridge()`. Every row
 # keeps a key, so an area only leaves the comparison via a `bridge_kind` this
 # script has already reported.
@@ -384,15 +416,20 @@ FABIO_Y_PATH <- NULL # e.g. fabio_file(paste0(YEAR, "_Y.rds"))
 # Print summary statistics for a comparison data frame.
 .print_summary <- function(label, cmp) {
   smry <- cmp |>
-    summarise(
-      median_rel_err = median(abs(.data$rel_err)),
-      p90_rel_err = quantile(abs(.data$rel_err), 0.9),
-      p99_rel_err = quantile(abs(.data$rel_err), 0.99),
-      frac_within_5pct = mean(abs(.data$rel_err) < 0.05),
-      frac_within_20pct = mean(abs(.data$rel_err) < 0.20),
-      total_ref = sum(.data$ref),
-      total_our = sum(.data$our),
-      total_rel_diff = (sum(.data$our) - sum(.data$ref)) / sum(.data$ref)
+    dplyr::summarise(
+      median_rel_err = stats::median(abs(.data$rel_err), na.rm = TRUE),
+      p90_rel_err = stats::quantile(abs(.data$rel_err), 0.9, na.rm = TRUE),
+      p99_rel_err = stats::quantile(abs(.data$rel_err), 0.99, na.rm = TRUE),
+      frac_within_5pct = mean(abs(.data$rel_err) < 0.05, na.rm = TRUE),
+      frac_within_20pct = mean(abs(.data$rel_err) < 0.20, na.rm = TRUE),
+      total_ref = sum(.data$ref, na.rm = TRUE),
+      total_our = sum(.data$our, na.rm = TRUE),
+      total_rel_diff = if (sum(.data$ref, na.rm = TRUE) != 0) {
+        (sum(.data$our, na.rm = TRUE) - sum(.data$ref, na.rm = TRUE)) /
+          sum(.data$ref, na.rm = TRUE)
+      } else {
+        NA_real_
+      }
     )
   message(sprintf(
     paste0(
@@ -508,7 +545,8 @@ fabio_x <- X[, yr_col]
 stopifnot(exists("io"))
 our <- .slice_year(io, YEAR)
 bridge <- .build_whep_fabio_bridge()
-our$labels <- .map_whep_labels_to_fabio(our$labels, bridge, fabio_items)
+our$labels <- .map_whep_labels_to_fabio(our$labels, bridge, fabio_items) |>
+  .ensure_whep_area_code()
 
 # Key both sides' areas onto one space before anything is joined (#264).
 fabio_regions <- read.csv(
@@ -553,11 +591,15 @@ if (nrow(area_report) > 0) {
   print(area_report, n = Inf, width = Inf)
 }
 
-unmatched_x <- sum(fabio_x[fabio_labels$bridge_kind == "unmatched"])
+unmatched_x <- sum(
+  fabio_x[fabio_labels$bridge_kind == "unmatched"],
+  na.rm = TRUE
+)
+fabio_x_sum <- sum(fabio_x, na.rm = TRUE)
 message(sprintf(
   "  FABIO X in unmatched regions: %.3e (%.4f%% of FABIO total)",
   unmatched_x,
-  100 * unmatched_x / sum(fabio_x)
+  if (fabio_x_sum != 0) 100 * unmatched_x / fabio_x_sum else NA_real_
 ))
 
 rollups <- our$labels |>

@@ -22,7 +22,20 @@
 library(dplyr, warn.conflicts = FALSE)
 library(ggplot2)
 
-devtools::load_all(".")
+if (!isNamespaceLoaded("whep")) {
+  devtools::load_all(".")
+}
+
+.fig_area_lookup <- function() {
+  whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      area_name = .data$area_name
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+}
 
 # ==== Configuration =====================================================
 
@@ -59,9 +72,7 @@ faostat <- nanoparquet::read_parquet(
 )
 
 # Polities for names
-polities <- whep::polities |>
-  select(area_code, area_name) |>
-  distinct()
+polities <- .fig_area_lookup()
 
 cli::cli_alert_success(
   "Loaded: gridded={nrow(gridded)} rows, ",
@@ -99,7 +110,7 @@ faostat_totals <- faostat |>
 # Full join so countries present on only one side are kept: a reference
 # country with no gridded output (a total mass leak) and a gridded
 # country the reference says has no animals both survive and get flagged.
-comparison <- .join_conservation(
+comparison <- whep:::.join_conservation(
   gridded_by_country,
   faostat_totals,
   by = c("year", "area_code", "species_group"),
@@ -118,7 +129,7 @@ comparison <- .join_conservation(
 ) |>
   mutate(
     heads_diff = grid_heads - fao_heads,
-    heads_rel_error = .conservation_rel_error(grid_heads, fao_heads)
+    heads_rel_error = whep:::.conservation_rel_error(grid_heads, fao_heads)
   ) |>
   left_join(polities, by = "area_code")
 
@@ -127,14 +138,20 @@ cli::cli_alert_success(
 )
 
 # Summary
-n_perfect <- sum(comparison$heads_rel_error < 0.01)
-n_good <- sum(comparison$heads_rel_error < 1)
+n_perfect <- sum(comparison$heads_rel_error < 0.01, na.rm = TRUE)
+n_good <- sum(comparison$heads_rel_error < 1, na.rm = TRUE)
 n_total <- nrow(comparison)
+pct_perfect <- if (n_total > 0L) {
+  round(100 * n_perfect / n_total, 1)
+} else {
+  NA_real_
+}
+pct_good <- if (n_total > 0L) round(100 * n_good / n_total, 1) else NA_real_
 cli::cli_alert_info(
-  "Perfect match (<0.01%): {n_perfect}/{n_total} ({round(100*n_perfect/n_total,1)}%)"
+  "Perfect match (<0.01%): {n_perfect}/{n_total} ({pct_perfect}%)"
 )
 cli::cli_alert_info(
-  "Good match (<1%): {n_good}/{n_total} ({round(100*n_good/n_total,1)}%)"
+  "Good match (<1%): {n_good}/{n_total} ({pct_good}%)"
 )
 
 # ==== Save validation CSV ===============================================
@@ -602,7 +619,7 @@ cli::cli_alert_success("Saved {basename(fname)}")
 
 cli::cli_h1("Livestock validation complete")
 cli::cli_alert_success(
-  "{n_total} observations: {round(100*n_perfect/n_total,1)}% perfect match"
+  "{n_total} observations: {pct_perfect}% perfect match"
 )
 cli::cli_alert_success(
   "All figures saved to {output_dir}"

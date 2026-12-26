@@ -1,6 +1,49 @@
 suppressPackageStartupMessages({
-  devtools::load_all(".")
+  if (!isNamespaceLoaded("whep")) {
+    devtools::load_all(".")
+  }
 })
+
+.fp_parse_ghg_tier <- function(raw) {
+  tier <- suppressWarnings(as.integer(trimws(raw)))
+  if (length(tier) != 1L || is.na(tier) || !tier %in% c(1L, 2L)) {
+    stop("`WHEP_GHG_TIER` must be 1 or 2.", call. = FALSE)
+  }
+  tier
+}
+
+.fp_attach_names <- function(footprints) {
+  out <- footprints
+  if (
+    !"origin_polity_name" %in% names(out) &&
+      "origin_polity_code" %in% names(out)
+  ) {
+    out <- whep::add_polity_name(
+      out,
+      polity_col = "origin_polity_code",
+      name_col = "origin_polity_name"
+    )
+  }
+  if (
+    !"target_polity_name" %in% names(out) &&
+      "target_polity_code" %in% names(out)
+  ) {
+    out <- whep::add_polity_name(
+      out,
+      polity_col = "target_polity_code",
+      name_col = "target_polity_name"
+    )
+  }
+  out |>
+    whep::add_item_cbs_name(
+      name_column = "origin_item_name",
+      code_column = "origin_item"
+    ) |>
+    whep::add_item_cbs_name(
+      name_column = "target_item_name",
+      code_column = "target_item"
+    )
+}
 
 # Years to process
 years <- c(1986, 1987)
@@ -103,7 +146,7 @@ if (!pressure %in% valid_pressures) {
     call. = FALSE
   )
 }
-ghg_tier <- as.integer(Sys.getenv("WHEP_GHG_TIER", "1"))
+ghg_tier <- .fp_parse_ghg_tier(Sys.getenv("WHEP_GHG_TIER", "1"))
 ghg_gwp <- tolower(Sys.getenv("WHEP_GHG_GWP", "ar6"))
 # Which diet rung Tier 2 uses. WHEP resolves a diet per cell and a diet varies
 # within a country, so the gridded rung is the default and the national one is
@@ -153,8 +196,7 @@ if (pressure == "nitrogen") {
       function(v) !nzchar(Sys.getenv(v)),
       c(
         "WHEP_TYPE_CROPLAND_PATH",
-        "WHEP_GRIDDED_PASTURE_PATH",
-        "WHEP_POLITY_FRACTION_PATH"
+        "WHEP_GRIDDED_PASTURE_PATH"
       )
     )
     if (length(missing_layers) > 0) {
@@ -179,7 +221,7 @@ extension_use <- if (pressure == "nitrogen") {
   if (n_method == "soil_n2o") {
     build_crop_soil_n2o_extension(gwp = ghg_gwp) |>
       dplyr::filter(year %in% years) |>
-      dplyr::select(year, area_code, item_cbs_code, impact_u)
+      dplyr::select(year, polity_code, item_cbs_code, impact_u)
   } else {
     # The SJOS-N chain, end to end: balance -> surplus -> exceedance -> extension.
     # `resolution = "country"` is what build_n_exceedance_extension() consumes.
@@ -188,7 +230,7 @@ extension_use <- if (pressure == "nitrogen") {
       build_n_boundary_exceedance(resolution = "country") |>
       build_n_exceedance_extension(category = n_method) |>
       dplyr::filter(year %in% years) |>
-      dplyr::select(year, area_code, item_cbs_code, impact_u)
+      dplyr::select(year, polity_code, item_cbs_code, impact_u)
   }
 } else if (pressure == "ghg") {
   ghg_data <- list()
@@ -212,11 +254,11 @@ extension_use <- if (pressure == "nitrogen") {
     data = ghg_data
   ) |>
     dplyr::filter(year %in% years) |>
-    dplyr::select(year, area_code, item_cbs_code, impact_u)
+    dplyr::select(year, polity_code, item_cbs_code, impact_u)
 } else if (pressure == "energy") {
   build_energy_co2_extension() |>
     dplyr::filter(year %in% years) |>
-    dplyr::select(year, area_code, item_cbs_code, impact_u)
+    dplyr::select(year, polity_code, item_cbs_code, impact_u)
 } else {
   crop_land <- if (crop_land_source %in% c("cropgrids", "cropgrids_fallow")) {
     build_cropgrids_land_extension(source = crop_land_source) |>
@@ -237,7 +279,7 @@ extension_use <- if (pressure == "nitrogen") {
     usable_grass_yield_dm_t_ha = usable_grass_yield_dm_t_ha
   ) |>
     dplyr::filter(year %in% years) |>
-    dplyr::select(year, area_code, item_cbs_code, impact_u)
+    dplyr::select(year, polity_code, item_cbs_code, impact_u)
 
   dplyr::bind_rows(crop_land, grass_land)
 }
@@ -245,20 +287,4 @@ extension_use <- if (pressure == "nitrogen") {
 # Trace the chosen extension through the supply chain for all selected years.
 footprints <- build_footprint(extension_use, io = io)
 
-footprints |>
-  add_area_name(
-    name_column = "origin_area_name",
-    code_column = "origin_area"
-  ) |>
-  add_area_name(
-    name_column = "target_area_name",
-    code_column = "target_area"
-  ) |>
-  add_item_cbs_name(
-    name_column = "origin_item_name",
-    code_column = "origin_item"
-  ) |>
-  add_item_cbs_name(
-    name_column = "target_item_name",
-    code_column = "target_item"
-  )
+.fp_attach_names(footprints)

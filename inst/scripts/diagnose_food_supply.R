@@ -81,8 +81,8 @@ diagnose_food_supply <- function(year = 2010L, out_dir = ".") {
 .dfs_build <- function(year) {
   captured <- new.env(parent = emptyenv())
   original <- whep:::.add_global_destiny_shares
-  instrumented <- function(df) {
-    out <- original(df)
+  instrumented <- function(df, ...) {
+    out <- original(df, ...)
     captured$rows <- .dfs_capture_global(out)
     out
   }
@@ -122,8 +122,15 @@ diagnose_food_supply <- function(year = 2010L, out_dir = ".") {
 
 # Long CBS to one row per country-item, all elements as columns.
 .dfs_wide <- function(cbs) {
+  geo_col <- if ("polity_code" %in% names(cbs)) "polity_code" else "area_code"
   cbs |>
-    dplyr::select("year", "area_code", "item_cbs_code", "element", "value") |>
+    dplyr::select(
+      "year",
+      dplyr::all_of(geo_col),
+      "item_cbs_code",
+      "element",
+      "value"
+    ) |>
     tidyr::pivot_wider(
       names_from = "element",
       values_from = "value",
@@ -199,7 +206,10 @@ diagnose_food_supply <- function(year = 2010L, out_dir = ".") {
       "supply-side gap"
     ),
     tonnes = c(total, m1, m2, over, gap),
-    share_of_food = c(1, m1, m2, over, gap) / c(1, rep(total, 4))
+    share_of_food = c(
+      if (total > 0) 1 else NA_real_,
+      if (total > 0) c(m1, m2, over, gap) / total else rep(NA_real_, 4L)
+    )
   )
 }
 
@@ -289,15 +299,25 @@ diagnose_food_supply <- function(year = 2010L, out_dir = ".") {
 # Total (item 2901). If it does not, the leaf rule is wrong and every quantity
 # this script sums over leaves is wrong with it, so say so loudly.
 .dfs_check_leaf_rule <- function(fao) {
-  ok <- fao[fao$fao_protein_g_day > 0, ]
+  ok <- fao[
+    !is.na(fao$fao_protein_g_day) & fao$fao_protein_g_day > 0,
+    ,
+    drop = FALSE
+  ]
+  if (nrow(ok) == 0L) {
+    cli::cli_warn("No areas with positive FAO Grand Total protein to check.")
+    return(invisible(numeric(0L)))
+  }
   rel <- abs(ok$leaf_protein_g_day - ok$fao_protein_g_day) /
     ok$fao_protein_g_day
+  med_rel <- stats::median(rel, na.rm = TRUE)
+  max_rel <- max(rel, na.rm = TRUE)
   cli::cli_alert_info(
     "Leaf-rule check on {nrow(ok)} areas, leaf sum against FAO Grand Total
-     protein: median relative difference {signif(stats::median(rel), 2)},
-     max {signif(max(rel), 2)}."
+     protein: median relative difference {signif(med_rel, 2)},
+     max {signif(max_rel, 2)}."
   )
-  if (stats::median(rel) > 0.01) {
+  if (is.finite(med_rel) && med_rel > 0.01) {
     cli::cli_warn(
       "The leaf-item rule does not reproduce FAO's Grand Total protein; the
        food quantities summed over leaves are unreliable."
@@ -329,19 +349,35 @@ diagnose_food_supply <- function(year = 2010L, out_dir = ".") {
       "Expected exactly one year in {.arg rows}, got {length(years)}."
     )
   }
+  geo_col <- if ("polity_code" %in% names(rows)) "polity_code" else "area_code"
   food <- dplyr::select(
     rows,
     "year",
-    "area_code",
+    dplyr::all_of(geo_col),
     "item_cbs_code",
     food_t = "food"
   )
-  population <- dplyr::transmute(
-    fao,
-    year = years,
-    area_code = .data$area_code,
-    population = .data$fao_pop
-  )
+  if (identical(geo_col, "polity_code")) {
+    population <- fao |>
+      dplyr::transmute(
+        year = years,
+        area_code = as.integer(.data$area_code),
+        population = .data$fao_pop
+      ) |>
+      whep::add_polity_code(code_column = "area_code", year_column = "year") |>
+      dplyr::filter(!is.na(.data$polity_code)) |>
+      dplyr::summarise(
+        population = sum(.data$population, na.rm = TRUE),
+        .by = c("year", "polity_code")
+      )
+  } else {
+    population <- dplyr::transmute(
+      fao,
+      year = years,
+      area_code = .data$area_code,
+      population = .data$fao_pop
+    )
+  }
   supply <- whep::build_food_supply(
     method = "whep_native",
     data = list(cbs_food = food, population = population),
@@ -350,27 +386,45 @@ diagnose_food_supply <- function(year = 2010L, out_dir = ".") {
   food |>
     dplyr::summarise(
       whep_food_t = sum(.data$food_t, na.rm = TRUE),
-      .by = "area_code"
+      .by = dplyr::all_of(geo_col)
     ) |>
     dplyr::inner_join(
       dplyr::select(
         supply,
-        "area_code",
+        dplyr::all_of(geo_col),
         whep_protein_g_day = "protein_g_cap_day"
       ),
-      by = "area_code"
+      by = geo_col
     )
 }
 
 # Pair the two sources on FAO's own population, so the comparison cannot be
 # confounded by a different population series.
 .dfs_compare <- function(whep_nat, fao) {
+  if ("polity_code" %in% names(whep_nat) && !"area_code" %in% names(whep_nat)) {
+    lkp <- whep::polity_area_crosswalk |>
+      tibble::as_tibble() |>
+      dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
+      dplyr::distinct(.data$polity_code, .data$area_code) |>
+      dplyr::mutate(area_code = as.integer(.data$area_code))
+    whep_nat <- whep_nat |>
+      dplyr::inner_join(lkp, by = "polity_code") |>
+      dplyr::summarise(
+        whep_food_t = sum(.data$whep_food_t, na.rm = TRUE),
+        whep_protein_g_day = mean(.data$whep_protein_g_day, na.rm = TRUE),
+        .by = "area_code"
+      )
+  }
   whep_nat |>
     dplyr::inner_join(fao, by = "area_code") |>
     dplyr::filter(.data$fao_pop > 1e6, .data$fao_protein_g_day > 0) |>
     dplyr::mutate(
       whep_food_kg_day = .data$whep_food_t * 1000 / .data$fao_pop / 365,
-      food_ratio = .data$whep_food_kg_day / .data$fao_food_kg_day,
+      food_ratio = dplyr::if_else(
+        .data$fao_food_kg_day > 0,
+        .data$whep_food_kg_day / .data$fao_food_kg_day,
+        NA_real_
+      ),
       protein_ratio = .data$whep_protein_g_day / .data$fao_protein_g_day
     )
 }
@@ -450,6 +504,7 @@ diagnose_food_supply <- function(year = 2010L, out_dir = ".") {
 }
 
 .dfs_write <- function(out_dir, attrib, fanout, cmp, refs) {
+  dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
   data.table::fwrite(attrib, file.path(out_dir, "attribution.csv"))
   data.table::fwrite(fanout, file.path(out_dir, "crosswalk_fanout.csv"))
   data.table::fwrite(cmp, file.path(out_dir, "whep_vs_fbs.csv"))

@@ -11,7 +11,45 @@
 # Writes the per-layer table to stdout and, when an output path is given as
 # the first argument, to that CSV.
 
-devtools::load_all(".", quiet = TRUE)
+if (!isNamespaceLoaded("whep")) {
+  devtools::load_all(".", quiet = TRUE)
+}
+
+.vcn_summarise_layer <- function(archive, ours, mixed, layer) {
+  both <- dplyr::inner_join(archive, ours, by = "cell_id")
+  # A cell the reproduction leaves undefined counts as a miss.
+  diff <- abs(both$reproduced - both$archive)
+  diff[is.na(diff)] <- Inf
+  is_mixed <- both$cell_id %in% mixed
+  safe_frac <- function(x, thr) {
+    if (length(x) == 0L) NA_real_ else mean(x <= thr)
+  }
+  tibble::tibble(
+    layer = layer,
+    archive_cells = nrow(archive),
+    reproduced_cells = nrow(ours),
+    only_archive = sum(!archive$cell_id %in% ours$cell_id),
+    only_reproduced = sum(!ours$cell_id %in% archive$cell_id),
+    within_0.01 = safe_frac(diff, 0.01),
+    within_0.01_single = safe_frac(diff[!is_mixed], 0.01),
+    within_0.01_mixed = safe_frac(diff[is_mixed], 0.01),
+    within_1 = safe_frac(diff, 1),
+    p99_abs_diff = if (length(diff) > 0L) {
+      unname(stats::quantile(diff, 0.99))
+    } else {
+      NA_real_
+    },
+    archive_tg = sum(both$archive * both$area_ha, na.rm = TRUE) / 1e9,
+    reproduced_tg = sum(both$reproduced * both$area_ha, na.rm = TRUE) / 1e9
+  ) |>
+    dplyr::mutate(
+      total_diff_pct = dplyr::if_else(
+        .data$archive_tg != 0,
+        100 * (.data$reproduced_tg / .data$archive_tg - 1),
+        NA_real_
+      )
+    )
+}
 
 args <- commandArgs(trailingOnly = TRUE)
 dir <- whep:::.resolve_critical_n_dir(NULL)
@@ -66,32 +104,18 @@ compare_layer <- function(threshold, land_use, var) {
           .data$critical_n_surplus_kgn_ha
       )
     )
-  both <- dplyr::inner_join(archive, ours, by = "cell_id")
-  # A cell the reproduction leaves undefined counts as a miss.
-  diff <- abs(both$reproduced - both$archive)
-  diff[is.na(diff)] <- Inf
-  tibble::tibble(
-    layer = paste(var, threshold, land_use, sep = "_"),
-    archive_cells = nrow(archive),
-    reproduced_cells = nrow(ours),
-    only_archive = sum(!archive$cell_id %in% ours$cell_id),
-    only_reproduced = sum(!ours$cell_id %in% archive$cell_id),
-    within_0.01 = mean(diff <= 0.01),
-    within_0.01_single = mean(diff[!both$cell_id %in% mixed] <= 0.01),
-    within_0.01_mixed = mean(diff[both$cell_id %in% mixed] <= 0.01),
-    within_1 = mean(diff <= 1),
-    p99_abs_diff = unname(stats::quantile(diff, 0.99)),
-    archive_tg = sum(both$archive * both$area_ha, na.rm = TRUE) / 1e9,
-    reproduced_tg = sum(both$reproduced * both$area_ha, na.rm = TRUE) / 1e9
-  ) |>
-    dplyr::mutate(
-      total_diff_pct = 100 * (.data$reproduced_tg / .data$archive_tg - 1)
-    )
+  .vcn_summarise_layer(
+    archive = archive,
+    ours = ours,
+    mixed = mixed,
+    layer = paste(var, threshold, land_use, sep = "_")
+  )
 }
 
 gate <- purrr::pmap(layers, compare_layer) |> purrr::list_rbind()
 cli::cli_inform("calculate_critical_n() took {round(elapsed, 1)} s.")
 print(gate, n = Inf, width = Inf)
-if (length(args) >= 1L) {
+if (length(args) >= 1L && !is.na(args[[1L]]) && nzchar(args[[1L]])) {
+  dir.create(dirname(args[[1L]]), recursive = TRUE, showWarnings = FALSE)
   readr::write_csv(gate, args[[1L]])
 }

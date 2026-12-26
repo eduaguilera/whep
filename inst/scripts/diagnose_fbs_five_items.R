@@ -17,11 +17,28 @@
 # ---------------------------------------------------------------------------
 
 parse_year_spec <- function(spec) {
-  parts <- as.integer(strsplit(spec, ":", fixed = TRUE)[[1L]])
-  if (length(parts) == 2L && all(!is.na(parts))) {
+  if (!rlang::is_string(spec) || !nzchar(trimws(spec))) {
+    cli::cli_abort("{.arg spec} must be a non-empty year range or list.")
+  }
+  spec <- trimws(spec)
+  if (grepl(":", spec, fixed = TRUE)) {
+    parts <- suppressWarnings(as.integer(trimws(strsplit(
+      spec,
+      ":",
+      fixed = TRUE
+    )[[1L]])))
+    if (length(parts) != 2L || anyNA(parts) || parts[1L] > parts[2L]) {
+      cli::cli_abort("Invalid year range {.val {spec}}.")
+    }
     return(seq.int(parts[1L], parts[2L]))
   }
-  as.integer(strsplit(spec, ",", fixed = TRUE)[[1L]])
+  yrs <- suppressWarnings(as.integer(trimws(strsplit(spec, ",", fixed = TRUE)[[
+    1L
+  ]])))
+  if (length(yrs) == 0L || anyNA(yrs)) {
+    cli::cli_abort("Invalid year specification {.val {spec}}.")
+  }
+  yrs
 }
 
 items5 <- c(2605L, 2532L, 2562L, 2616L, 2518L)
@@ -116,16 +133,20 @@ diag_all <- whep::diagnose_fbs_trade_mechanisms(
   options = list(items = items5, overlap_years = overlap_years)
 )
 
-diag_2010 <- whep::diagnose_fbs_trade_mechanisms(
-  fbs_new = dplyr::filter(fbs_new, .data$year == 2010L),
-  fbs_old = if (is.null(fbs_old)) {
-    NULL
-  } else {
-    dplyr::filter(fbs_old, .data$year == 2010L)
-  },
-  trade_totals = dplyr::filter(trade_pol, .data$year == 2010L),
-  options = list(items = items5, overlap_years = 2010L)
-)
+if (2010L %in% years) {
+  diag_2010 <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = dplyr::filter(fbs_new, .data$year == 2010L),
+    fbs_old = if (is.null(fbs_old)) {
+      NULL
+    } else {
+      dplyr::filter(fbs_old, .data$year == 2010L)
+    },
+    trade_totals = dplyr::filter(trade_pol, .data$year == 2010L),
+    options = list(items = items5, overlap_years = 2010L)
+  )
+} else {
+  diag_2010 <- NULL
+}
 
 show_cols <- c(
   "item_cbs_code",
@@ -161,27 +182,29 @@ print(
   row.names = FALSE
 )
 
-cli::cli_h2("2010 snapshot summary")
-print(
-  as.data.frame(
-    diag_2010$summary |>
-      dplyr::select(dplyr::any_of(show_cols)) |>
-      dplyr::mutate(
-        missing_polity_import_gap = round(
-          .data$missing_polity_import_gap / 1e3,
-          1
-        ),
-        dplyr::across(
-          dplyr::where(is.numeric) &
-            !dplyr::any_of(c("item_cbs_code", "missing_polity_import_gap")),
-          \(x) round(x, 2)
+if (!is.null(diag_2010)) {
+  cli::cli_h2("2010 snapshot summary")
+  print(
+    as.data.frame(
+      diag_2010$summary |>
+        dplyr::select(dplyr::any_of(show_cols)) |>
+        dplyr::mutate(
+          missing_polity_import_gap = round(
+            .data$missing_polity_import_gap / 1e3,
+            1
+          ),
+          dplyr::across(
+            dplyr::where(is.numeric) &
+              !dplyr::any_of(c("item_cbs_code", "missing_polity_import_gap")),
+            \(x) round(x, 2)
+          )
         )
-      )
-  ),
-  row.names = FALSE
-)
+    ),
+    row.names = FALSE
+  )
+}
 
-if (nzchar(out_dir)) {
+if (!is.na(out_dir) && nzchar(out_dir)) {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   readr::write_csv(
     diag_all$summary,

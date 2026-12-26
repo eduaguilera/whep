@@ -16,13 +16,70 @@ library(tidyr)
 library(ggplot2)
 library(cli)
 
+.dti_geo_col <- function(df) {
+  if ("polity_code" %in% names(df)) "polity_code" else "area_code"
+}
+
+.dti_geo_lookup <- function(geo_col = "polity_code") {
+  if (identical(geo_col, "polity_code")) {
+    pol_raw <- unclass(whep::polities)
+    return(
+      tibble::as_tibble(pol_raw[setdiff(names(pol_raw), "geom")]) |>
+        dplyr::transmute(
+          polity_code = .data$polity_code,
+          geo_name = .data$polity_name
+        ) |>
+        dplyr::distinct(.data$polity_code, .keep_all = TRUE)
+    )
+  }
+  whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      geo_name = .data$area_name
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+}
+
+.dti_mixed_series <- function(trade_comparison, geo_col = "polity_code") {
+  trade_comparison |>
+    dplyr::group_by(.data[[geo_col]], .data$item_cbs_code, .data$element) |>
+    dplyr::summarise(
+      n_original = sum(!.data$is_imputed & .data$value_final != 0),
+      n_imputed = sum(.data$is_imputed),
+      mean_original = mean(
+        .data$value_final[!.data$is_imputed & .data$value_final != 0],
+        na.rm = TRUE
+      ),
+      mean_imputed = mean(.data$value_final[.data$is_imputed], na.rm = TRUE),
+      .groups = "drop"
+    ) |>
+    dplyr::filter(.data$n_original > 3, .data$n_imputed > 0) |>
+    dplyr::mutate(
+      ratio = dplyr::if_else(
+        .data$mean_original != 0,
+        .data$mean_imputed / .data$mean_original,
+        NA_real_
+      ),
+      pos_ratio = dplyr::if_else(
+        is.finite(.data$ratio) & .data$ratio > 0,
+        .data$ratio,
+        NA_real_
+      ),
+      suspect = !is.na(.data$pos_ratio) & abs(log10(.data$pos_ratio)) > 1
+    ) |>
+    dplyr::select(-"pos_ratio")
+}
+
 # == 1. Build CBS with source tracking ========================================
 
 cli::cli_h1("Building CBS pipeline")
 primary <- whep::build_primary_production()
 cbs <- whep::build_commodity_balances(primary)
+geo_col <- .dti_geo_col(cbs)
 
-# The CBS output is long: year, area_code, item_cbs_code, element, value.
+# The CBS output is long: year, polity_code, item_cbs_code, element, value.
 # We need to identify which export/import values were imputed.
 # Since .cbs_impute_trade() fills NA trade with DS-production residual,
 # imputed values are those where the original FAOSTAT had no trade data.
@@ -33,23 +90,35 @@ cbs_raw <- whep:::.read_cbs(primary, 1961L, 2021L)
 
 # Extract original trade values (before imputation)
 original_trade <- cbs_raw |>
-  dplyr::filter(element %in% c("import", "export")) |>
-  dplyr::select(year, area_code, item_cbs_code, element, value_original = value)
+  dplyr::filter(.data$element %in% c("import", "export")) |>
+  dplyr::select(
+    "year",
+    dplyr::all_of(geo_col),
+    "item_cbs_code",
+    "element",
+    value_original = "value"
+  )
 
-# Final CBS is already long (year, area_code, item_cbs_code, element, value).
+# Final CBS is already long (year, polity_code, item_cbs_code, element, value).
 cbs_long <- cbs |>
-  dplyr::select(year, area_code, item_cbs_code, element, value)
+  dplyr::select(
+    "year",
+    dplyr::all_of(geo_col),
+    "item_cbs_code",
+    "element",
+    "value"
+  )
 
 # Merge to identify imputed trade
 trade_comparison <- cbs_long |>
-  dplyr::filter(element %in% c("import", "export")) |>
+  dplyr::filter(.data$element %in% c("import", "export")) |>
   dplyr::left_join(
     original_trade,
-    by = c("year", "area_code", "item_cbs_code", "element")
+    by = c("year", geo_col, "item_cbs_code", "element")
   ) |>
   dplyr::mutate(
-    is_imputed = is.na(value_original) & value != 0,
-    value_final = value
+    is_imputed = is.na(.data$value_original) & .data$value != 0,
+    value_final = .data$value
   )
 
 # == 2. Summary statistics ====================================================
@@ -80,20 +149,20 @@ balance_elements <- cbs_long |>
   tidyr::pivot_wider(names_from = element, values_from = value)
 
 trade_with_context <- trade_comparison |>
-  dplyr::filter(is_imputed) |>
+  dplyr::filter(.data$is_imputed) |>
   dplyr::left_join(
     balance_elements,
-    by = c("year", "area_code", "item_cbs_code")
+    by = c("year", geo_col, "item_cbs_code")
   )
 
 # Flag suspect: imputed export > production (possible overestimation)
 suspect_exports <- trade_with_context |>
   dplyr::filter(
-    element == "export",
-    value_final > production,
-    production > 0
+    .data$element == "export",
+    .data$value_final > .data$production,
+    .data$production > 0
   ) |>
-  dplyr::mutate(ratio = value_final / production)
+  dplyr::mutate(ratio = .data$value_final / .data$production)
 
 cli::cli_text(
   "Imputed exports exceeding production: {nrow(suspect_exports)} rows"
@@ -101,13 +170,13 @@ cli::cli_text(
 
 if (nrow(suspect_exports) > 0) {
   suspect_exports |>
-    dplyr::group_by(area_code) |>
+    dplyr::group_by(.data[[geo_col]]) |>
     dplyr::summarise(
       n = dplyr::n(),
-      median_ratio = median(ratio, na.rm = TRUE),
+      median_ratio = stats::median(.data$ratio, na.rm = TRUE),
       .groups = "drop"
     ) |>
-    dplyr::arrange(dplyr::desc(n)) |>
+    dplyr::arrange(dplyr::desc(.data$n)) |>
     utils::head(15) |>
     print()
 }
@@ -131,41 +200,45 @@ cli::cli_h1("Generating diagnostic plots")
 
 # Helper: item name lookup
 items_lookup <- whep::items_full |>
-  dplyr::select(item_cbs_code, item_cbs) |>
+  dplyr::select("item_cbs_code", "item_cbs") |>
   dplyr::distinct()
-polities_lookup <- whep::polities |>
-  dplyr::select(area_code, area_name) |>
-  dplyr::distinct()
+polities_lookup <- .dti_geo_lookup(geo_col)
 
 # Pick the top affected country-item combinations (most imputed export rows)
 top_cases <- trade_comparison |>
-  dplyr::filter(is_imputed, element == "export") |>
-  dplyr::count(area_code, item_cbs_code, sort = TRUE) |>
+  dplyr::filter(.data$is_imputed, .data$element == "export") |>
+  dplyr::count(.data[[geo_col]], .data$item_cbs_code, sort = TRUE) |>
   utils::head(12)
 
 plot_data <- cbs_long |>
   dplyr::inner_join(
-    top_cases |> dplyr::select(area_code, item_cbs_code),
-    by = c("area_code", "item_cbs_code")
+    top_cases |> dplyr::select(dplyr::all_of(geo_col), "item_cbs_code"),
+    by = c(geo_col, "item_cbs_code")
   ) |>
   dplyr::filter(
-    element %in% c("production", "domestic_supply", "export", "import")
+    .data$element %in% c("production", "domestic_supply", "export", "import")
   ) |>
   dplyr::left_join(items_lookup, by = "item_cbs_code") |>
-  dplyr::left_join(polities_lookup, by = "area_code") |>
+  dplyr::left_join(polities_lookup, by = geo_col) |>
   dplyr::mutate(
-    panel = paste0(area_name, " - ", item_cbs)
+    panel = paste0(.data$geo_name, " - ", .data$item_cbs)
   )
 
 # Add imputation flag for export/import
 plot_data <- plot_data |>
   dplyr::left_join(
     trade_comparison |>
-      dplyr::select(year, area_code, item_cbs_code, element, is_imputed),
-    by = c("year", "area_code", "item_cbs_code", "element")
+      dplyr::select(
+        "year",
+        dplyr::all_of(geo_col),
+        "item_cbs_code",
+        "element",
+        "is_imputed"
+      ),
+    by = c("year", geo_col, "item_cbs_code", "element")
   ) |>
   dplyr::mutate(
-    is_imputed = tidyr::replace_na(is_imputed, FALSE)
+    is_imputed = tidyr::replace_na(.data$is_imputed, FALSE)
   )
 
 p1 <- ggplot(
@@ -202,6 +275,7 @@ p1 <- ggplot(
 
 # Save
 output_dir <- file.path("inst", "scripts")
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 ggsave(
   file.path(output_dir, "diagnostic_trade_imputation.png"),
   p1,
@@ -217,23 +291,7 @@ cli::cli_alert_success(
 
 # For series that have BOTH original and imputed trade years,
 # compare the magnitude
-mixed_series <- trade_comparison |>
-  dplyr::group_by(area_code, item_cbs_code, element) |>
-  dplyr::summarise(
-    n_original = sum(!is_imputed & value_final != 0),
-    n_imputed = sum(is_imputed),
-    mean_original = mean(
-      value_final[!is_imputed & value_final != 0],
-      na.rm = TRUE
-    ),
-    mean_imputed = mean(value_final[is_imputed], na.rm = TRUE),
-    .groups = "drop"
-  ) |>
-  dplyr::filter(n_original > 3, n_imputed > 0) |>
-  dplyr::mutate(
-    ratio = mean_imputed / mean_original,
-    suspect = abs(log10(ratio)) > 1
-  )
+mixed_series <- .dti_mixed_series(trade_comparison, geo_col)
 
 cli::cli_h2("Imputed/original ratio distribution (series with both)")
 cli::cli_text("Total mixed series: {nrow(mixed_series)}")
