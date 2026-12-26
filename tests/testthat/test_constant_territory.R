@@ -867,3 +867,795 @@ test_that("multi-year caching keeps year-varying covariates fresh and carries ac
     rep(c("RUS", "AZE-SSR", "P1"), 200L)
   )
 })
+
+# ---------------------------------------------------------------------------
+# Invariants and mechanical regression tests
+# ---------------------------------------------------------------------------
+
+test_that("data.table inputs work (non-empty and 0-row) without mutating caller", {
+  testthat::skip_if_not_installed("sf")
+  dt_in <- data.table::data.table(
+    year = 1900L,
+    polity_code = "SRC",
+    value = 100
+  )
+  dt_snap <- data.table::copy(dt_in)
+  res_dt <- whep::build_constant_territory_series(
+    dt_in,
+    ref_year = 2000,
+    polities = .synthetic_polities(),
+    resolution = 10000,
+    verbose = FALSE
+  )
+  res_df <- whep::build_constant_territory_series(
+    .reported,
+    ref_year = 2000,
+    polities = .synthetic_polities(),
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_identical(res_dt, res_df)
+  expect_identical(dt_in, dt_snap)
+  expect_false(data.table::is.data.table(res_dt))
+  expect_null(attr(res_dt, ".internal.selfref"))
+
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  dt_zero <- whep::whep_carry_access(dt_in[0L], tag)
+  res_zero <- whep::build_constant_territory_series(
+    dt_zero,
+    ref_year = 2000,
+    polities = .synthetic_polities(),
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_s3_class(res_zero, "tbl_df")
+  expect_s3_class(res_zero, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(res_zero), "restricted")
+  expect_equal(nrow(res_zero), 0L)
+  expect_null(attr(res_zero, ".internal.selfref"))
+})
+
+test_that("source assignment cache does not collide across epochs sharing polity_code", {
+  testthat::skip_if_not_installed("sf")
+  pols <- sf::st_sf(
+    polity_code = c("P1", "P1", "T_L", "T_R"),
+    start_year = c(1800L, 1900L, 1990L, 1990L),
+    end_year = c(1900L, 1950L, 2025L, 2025L),
+    geometry = sf::st_sfc(
+      .rect(0, 0, 50000, 100000),
+      .rect(0, 0, 100000, 100000),
+      .rect(0, 0, 50000, 100000),
+      .rect(50000, 0, 100000, 100000),
+      crs = 6933
+    )
+  )
+  dat <- tibble::tibble(
+    year = c(1850L, 1920L),
+    polity_code = c("P1", "P1"),
+    value = c(100, 100)
+  )
+  res_both <- whep::build_constant_territory_series(
+    dat,
+    ref_year = 2000,
+    polities = pols,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  res_1920 <- whep::build_constant_territory_series(
+    dat[2L, ],
+    ref_year = 2000,
+    polities = pols,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  got_1920 <- res_both[res_both$year == 1920L, ]
+  expect_equal(got_1920, res_1920)
+  expect_equal(got_1920$covered, c(50, 50), tolerance = 1e-6)
+  expect_equal(got_1920$imputed_share, c(0, 0), tolerance = 1e-9)
+})
+
+test_that("source assignment cache handles empty polity_code and >10KB active sets", {
+  testthat::skip_if_not_installed("sf")
+  pol_empty <- sf::st_sf(
+    polity_code = c("", "T1"),
+    start_year = c(1850L, 1990L),
+    end_year = c(1950L, 2025L),
+    geometry = sf::st_sfc(
+      .rect(0, 0, 100000, 100000),
+      .rect(0, 0, 100000, 100000),
+      crs = 6933
+    )
+  )
+  res <- whep::build_constant_territory_series(
+    tibble::tibble(year = 1900L, polity_code = "", value = 100),
+    ref_year = 2000,
+    polities = pol_empty,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_equal(res$target_polity_code, "T1")
+  expect_equal(res$covered, 100, tolerance = 1e-6)
+
+  n_big <- 800L
+  codes <- sprintf("POLITY_%04d_LONGNAME", seq_len(n_big))
+  src_big <- sf::st_sf(
+    polity_code = codes,
+    geometry = sf::st_sfc(
+      rep(list(.rect(0, 0, 10000, 10000)), n_big),
+      crs = 6933
+    )
+  )
+  cen <- sf::st_sf(
+    cell_id = 1L,
+    geometry = sf::st_sfc(sf::st_point(c(5000, 5000)), crs = 6933)
+  )
+  cache <- new.env(parent = emptyenv())
+  a1 <- whep:::.ct_get_src_assign(cache, cen, src_big)
+  a2 <- whep:::.ct_get_src_assign(cache, cen, src_big)
+  expect_identical(a1, codes[[1L]])
+  expect_identical(a2, codes[[1L]])
+})
+
+test_that("longlat CRS, thin-strip max_cells cap, and degenerate bboxes behave cleanly", {
+  testthat::skip_if_not_installed("sf")
+  ll_pols <- sf::st_sf(
+    polity_code = c("SRC", "T_L", "T_R"),
+    start_year = c(1850L, 1990L, 1990L),
+    end_year = c(1950L, 2025L, 2025L),
+    geometry = sf::st_sfc(
+      .rect(0, 0, 2, 2),
+      .rect(0, 0, 1, 2),
+      .rect(1, 0, 3, 2),
+      crs = 4326
+    )
+  )
+  res_ll <- whep::build_constant_territory_series(
+    .reported,
+    ref_year = 2000,
+    polities = ll_pols,
+    resolution = 0.5,
+    crs_equal_area = 4326,
+    verbose = FALSE
+  )
+  res_ll <- res_ll[order(res_ll$target_polity_code), ]
+  expect_equal(res_ll$covered, c(50, 50), tolerance = 1e-3)
+  expect_equal(sum(res_ll$covered), 100, tolerance = 1e-6)
+
+  strip <- sf::st_sf(
+    polity_code = c("SRC", "T1"),
+    start_year = c(1850L, 1990L),
+    end_year = c(1950L, 2025L),
+    geometry = sf::st_sfc(
+      .rect(0, 0, 1000000, 100),
+      .rect(0, 0, 1000000, 100),
+      crs = 6933
+    )
+  )
+  expect_error(
+    whep::build_constant_territory_series(
+      .reported,
+      ref_year = 2000,
+      polities = strip,
+      resolution = 1000,
+      max_cells = 500,
+      verbose = FALSE
+    ),
+    "max_cells"
+  )
+
+  pts_pol <- sf::st_sf(
+    polity_code = c("SRC", "T1"),
+    start_year = c(1850L, 1990L),
+    end_year = c(1950L, 2025L),
+    geometry = sf::st_sfc(
+      sf::st_point(c(0, 0)),
+      sf::st_point(c(0, 0)),
+      crs = 6933
+    )
+  )
+  expect_no_warning(
+    res_pts <- whep::build_constant_territory_series(
+      .reported,
+      ref_year = 2000,
+      polities = pts_pol,
+      resolution = 10000,
+      verbose = FALSE
+    )
+  )
+  expect_equal(nrow(res_pts), 0L)
+})
+
+test_that("restricted provenance is carried when polities = NULL loads restricted geometries", {
+  testthat::skip_if_not_installed("sf")
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  pol_res <- whep::whep_carry_access(.synthetic_polities(), tag)
+  testthat::local_mocked_bindings(
+    get_polity_geometries = function() pol_res,
+    .package = "whep"
+  )
+
+  res <- whep::build_constant_territory_series(
+    .reported,
+    ref_year = 2000,
+    polities = NULL,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_s3_class(res, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(res), "restricted")
+
+  empty_in <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    value = double()
+  )
+  res0 <- whep::build_constant_territory_series(
+    empty_in,
+    ref_year = 2000,
+    polities = NULL,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_s3_class(res0, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(res0), "restricted")
+  expect_equal(nrow(res0), 0L)
+})
+
+test_that("NA polity_code never matches NA polygons and books mass to unallocated", {
+  testthat::skip_if_not_installed("sf")
+  dat_mix <- tibble::tibble(
+    year = c(1900L, 1900L),
+    polity_code = c("SRC", NA_character_),
+    value = c(100, 50)
+  )
+  expect_no_warning(
+    res_mix <- whep::build_constant_territory_series(
+      dat_mix,
+      ref_year = 2000,
+      polities = .synthetic_polities(),
+      resolution = 10000,
+      verbose = FALSE
+    )
+  )
+  expect_equal(sum(res_mix$covered), 100, tolerance = 1e-6)
+  expect_equal(unique(res_mix$unallocated), 50, tolerance = 1e-6)
+
+  pol_na <- rbind(
+    sf::st_sf(
+      polity_code = NA_character_,
+      start_year = 1850L,
+      end_year = 2025L,
+      geometry = sf::st_sfc(.rect(0, 0, 100000, 100000), crs = 6933)
+    ),
+    .synthetic_polities()
+  )
+  dat_na <- tibble::tibble(
+    year = 1900L,
+    polity_code = NA_character_,
+    value = 100
+  )
+  expect_no_warning(
+    res_na <- whep::build_constant_territory_series(
+      dat_na,
+      ref_year = 2000,
+      polities = pol_na,
+      resolution = 10000,
+      verbose = FALSE
+    )
+  )
+  expect_equal(nrow(res_na), 0L)
+
+  # NA-coded polygon placed first must not steal centroids from valid targets.
+  res_valid <- whep::build_constant_territory_series(
+    .reported,
+    ref_year = 2000,
+    polities = pol_na,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_equal(sum(res_valid$covered), 100, tolerance = 1e-6)
+})
+
+test_that("unplaced polities warn once and do not trigger grid-resolution warning", {
+  testthat::skip_if_not_installed("sf")
+  dat <- tibble::tibble(
+    year = c(1900L, 1900L),
+    polity_code = c("SRC", "GHOST"),
+    value = c(100, 25)
+  )
+  warns <- testthat::capture_warnings(
+    res <- whep::build_constant_territory_series(
+      dat,
+      ref_year = 2000,
+      polities = .synthetic_polities(),
+      resolution = 10000,
+      verbose = TRUE
+    )
+  )
+  expect_true(any(grepl("no active polygon", warns, fixed = TRUE)))
+  expect_false(any(grepl(
+    "smaller than the grid resolution",
+    warns,
+    fixed = TRUE
+  )))
+  expect_equal(sum(res$covered), 100, tolerance = 1e-6)
+  expect_equal(unique(res$unallocated), 25, tolerance = 1e-6)
+})
+
+test_that("integer and double polity_code >= 1e5 match without scientific-notation drift", {
+  testthat::skip_if_not_installed("sf")
+  pols <- sf::st_sf(
+    polity_code = c(100000, 200000),
+    start_year = c(1850L, 1990L),
+    end_year = c(1950L, 2025L),
+    geometry = sf::st_sfc(
+      .rect(0, 0, 100000, 100000),
+      .rect(0, 0, 100000, 100000),
+      crs = 6933
+    )
+  )
+  dat <- tibble::tibble(year = 1900L, polity_code = 100000L, value = 100)
+  res <- whep::build_constant_territory_series(
+    dat,
+    ref_year = 2000,
+    polities = pols,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_equal(res$target_polity_code, "200000")
+  expect_equal(res$covered, 100, tolerance = 1e-6)
+  expect_equal(res$unallocated, 0, tolerance = 1e-9)
+})
+
+test_that("non-finite values or covariate densities abort cleanly", {
+  testthat::skip_if_not_installed("sf")
+  sp <- .synthetic_polities()
+
+  expect_error(
+    whep::build_constant_territory_series(
+      tibble::tibble(year = 1900L, polity_code = "SRC", value = Inf),
+      ref_year = 2000,
+      polities = sp,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_constant_territory_series(
+      tibble::tibble(year = 1900L, polity_code = "SRC", value = -Inf),
+      ref_year = 2000,
+      polities = sp,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+
+  cov_inf <- function(cen, yr) {
+    v <- rep(1, nrow(cen))
+    v[1L] <- Inf
+    v
+  }
+  expect_error(
+    whep::build_constant_territory_series(
+      .reported,
+      ref_year = 2000,
+      polities = sp,
+      covariate = cov_inf,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+
+  cov_chr <- function(cen, yr) rep("bad", nrow(cen))
+  expect_error(
+    whep::build_constant_territory_series(
+      .reported,
+      ref_year = 2000,
+      polities = sp,
+      covariate = cov_chr,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+})
+
+test_that("invalid arguments and malformed inputs abort with rlang_error", {
+  testthat::skip_if_not_installed("sf")
+  sp <- .synthetic_polities()
+
+  expect_error(
+    whep::build_constant_territory_series(
+      list(year = 1900L, polity_code = "SRC", value = 100),
+      ref_year = 2000,
+      polities = sp,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_constant_territory_series(
+      .reported,
+      ref_year = 2000,
+      polities = tibble::tibble(
+        polity_code = "SRC",
+        start_year = 1850L,
+        end_year = 2025L
+      ),
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+  sp_no_end <- sp
+  sp_no_end$end_year <- NULL
+  expect_error(
+    whep::build_constant_territory_series(
+      .reported,
+      ref_year = 2000,
+      polities = sp_no_end,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+  sp_no_crs <- sp
+  sf::st_crs(sp_no_crs) <- NA
+  expect_error(
+    whep::build_constant_territory_series(
+      .reported,
+      ref_year = 2000,
+      polities = sp_no_crs,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+
+  for (bad_ref in list(
+    NA_integer_,
+    NaN,
+    Inf,
+    integer(0),
+    c(1900L, 2000L),
+    "2000"
+  )) {
+    expect_error(
+      whep::build_constant_territory_series(
+        .reported,
+        ref_year = bad_ref,
+        polities = sp,
+        resolution = 10000,
+        verbose = FALSE
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  for (bad_res in list(0, -10000, NA_real_, Inf, c(10000, 20000), FALSE)) {
+    expect_error(
+      whep::build_constant_territory_series(
+        .reported,
+        ref_year = 2000,
+        polities = sp,
+        resolution = bad_res,
+        verbose = FALSE
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  for (bad_cap in list(0, -10, NA_real_, NaN, c(100, 200), "100")) {
+    expect_error(
+      whep::build_constant_territory_series(
+        .reported,
+        ref_year = 2000,
+        polities = sp,
+        resolution = 10000,
+        max_cells = bad_cap,
+        verbose = FALSE
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  for (bad_v in list(NA, c(TRUE, FALSE), "yes", NULL)) {
+    expect_error(
+      whep::build_constant_territory_series(
+        .reported,
+        ref_year = 2000,
+        polities = sp,
+        resolution = 10000,
+        verbose = bad_v
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  for (bad_d in list(NULL, character(0), "bogus")) {
+    expect_error(
+      whep::build_constant_territory_series(
+        .reported,
+        ref_year = 2000,
+        polities = sp,
+        resolution = 10000,
+        donor = bad_d,
+        verbose = FALSE
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  expect_error(
+    whep::build_constant_territory_series(
+      tibble::tibble(year = "1900", polity_code = "SRC", value = 100),
+      ref_year = 2000,
+      polities = sp,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_constant_territory_series(
+      tibble::tibble(
+        year = c(1900L, NA_integer_),
+        polity_code = c("SRC", "SRC"),
+        value = c(100, 50)
+      ),
+      ref_year = 2000,
+      polities = sp,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_constant_territory_series(
+      tibble::tibble(year = 1900L, polity_code = "SRC", value = "100"),
+      ref_year = 2000,
+      polities = sp,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+
+  # NA bounds in polities should not produce "NA-NA" in the abort range message.
+  sp_na_yr <- sf::st_sf(
+    polity_code = c("A", "B"),
+    start_year = c(1850L, NA_integer_),
+    end_year = c(1950L, NA_integer_),
+    geometry = sf::st_sfc(
+      .rect(0, 0, 100000, 100000),
+      .rect(0, 0, 100000, 100000),
+      crs = 6933
+    )
+  )
+  expect_error(
+    whep::build_constant_territory_series(
+      .reported,
+      ref_year = 2000,
+      polities = sp_na_yr,
+      resolution = 10000,
+      verbose = FALSE
+    ),
+    "1850-1950"
+  )
+})
+
+test_that("DA-24 helpers reject invalid years/lengths and never return NA coverage", {
+  expect_error(
+    whep:::.covers_year(
+      c(1900L, 1950L),
+      c(1950L, 2025L),
+      c("A", "A"),
+      NA_integer_
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.covers_year(c(1900L, 1950L), c(1950L, 2025L), c("A", "A"), NaN),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.covers_year(
+      c(1900L, 1950L),
+      c(1950L, 2025L),
+      c("A", "A"),
+      c(1900L, 2000L)
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.covers_year(
+      c(1900L, 1950L),
+      c(2025L, 2025L),
+      c("A", "B"),
+      2025L,
+      open_ended = TRUE
+    ),
+    class = "rlang_error"
+  )
+  expect_identical(
+    whep:::.covers_year(
+      c(1900L, NA_integer_),
+      c(2025L, 2025L),
+      c("A", "B"),
+      2000L
+    ),
+    c(TRUE, FALSE)
+  )
+  expect_identical(
+    whep:::.covers_year(
+      c(1900L, 1900L),
+      c(2025L, NA_integer_),
+      c("A", "B"),
+      2000L
+    ),
+    c(TRUE, FALSE)
+  )
+  expect_error(
+    whep:::.open_ended_intervals(c(1900L, 1950L), c(2025L, 2025L), "A"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.open_ended_intervals(
+      c(1900L, 1950L),
+      c(2025L, 2025L, 2025L),
+      c("A", "A")
+    ),
+    class = "rlang_error"
+  )
+  # An inverted interval (start_year > end_year) must not close a valid open interval.
+  expect_identical(
+    whep:::.open_ended_intervals(c(1900L, 2030L), c(2025L, 2025L), c("X", "X")),
+    c(TRUE, FALSE)
+  )
+  expect_error(
+    whep:::.active_polities(
+      tibble::tibble(
+        polity_code = c("A", "B"),
+        start_year = c("1900", "1950"),
+        end_year = c("2025", "2025")
+      ),
+      2000
+    ),
+    class = "rlang_error"
+  )
+})
+
+test_that(".active_polities requires sf namespace before subsetting sf objects", {
+  testthat::skip_if_not_installed("sf")
+  sp <- .synthetic_polities()
+  testthat::local_mocked_bindings(
+    .sf_namespace_available = function() FALSE,
+    .package = "whep"
+  )
+  expect_error(
+    whep:::.active_polities(sp, 2000),
+    class = "whep_sf_required"
+  )
+})
+
+test_that("algebraic invariants: linearity, sign preservation, row-sum and cache eviction", {
+  testthat::skip_if_not_installed("sf")
+  sp <- .synthetic_polities()
+
+  r1 <- whep::build_constant_territory_series(
+    .reported,
+    ref_year = 2000,
+    polities = sp,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  r2 <- whep::build_constant_territory_series(
+    tibble::tibble(year = 1900L, polity_code = "SRC", value = 200),
+    ref_year = 2000,
+    polities = sp,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_equal(r2$value, 2 * r1$value, tolerance = 1e-9)
+  expect_equal(r2$covered, 2 * r1$covered, tolerance = 1e-9)
+  expect_equal(r2$imputed, 2 * r1$imputed, tolerance = 1e-9)
+  expect_identical(r2$imputed_share, r1$imputed_share)
+  expect_identical(r2$n_sources, r1$n_sources)
+
+  # Exact accounting identity on every row
+  expect_equal(r1$value, r1$covered + r1$imputed, tolerance = 1e-12)
+  expect_true(all(r1$imputed_share >= 0 & r1$imputed_share <= 1))
+
+  # Negative values conserve mass and flip signs linearly
+  r_neg <- whep::build_constant_territory_series(
+    tibble::tibble(year = 1900L, polity_code = "SRC", value = -100),
+    ref_year = 2000,
+    polities = sp,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_equal(r_neg$value, -r1$value, tolerance = 1e-9)
+  expect_equal(r_neg$covered, -r1$covered, tolerance = 1e-9)
+  expect_equal(r_neg$imputed, -r1$imputed, tolerance = 1e-9)
+  expect_identical(r_neg$imputed_share, r1$imputed_share)
+
+  # Splitting a source across multiple rows produces identical output
+  r_split <- whep::build_constant_territory_series(
+    tibble::tibble(
+      year = c(1900L, 1900L),
+      polity_code = c("SRC", "SRC"),
+      value = c(37.5, 62.5)
+    ),
+    ref_year = 2000,
+    polities = sp,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_equal(r_split, r1)
+
+  # max_cells = Inf is accepted as an explicit unlimited cap
+  r_inf_cap <- whep::build_constant_territory_series(
+    .reported,
+    ref_year = 2000,
+    polities = sp,
+    resolution = 10000,
+    max_cells = Inf,
+    verbose = FALSE
+  )
+  expect_identical(r_inf_cap, r1)
+
+  # Multi-year cache eviction (> 8 distinct source sets & bboxes) stays exact
+  n_yrs <- 10L
+  pol_list <- lapply(seq_len(n_yrs), function(i) {
+    .rect(0, 0, 50000 + i * 10000, 100000)
+  })
+  pol_many <- sf::st_sf(
+    polity_code = c(sprintf("S%02d", seq_len(n_yrs)), "T1"),
+    start_year = c(1900L + seq_len(n_yrs) - 1L, 2000L),
+    end_year = c(1900L + seq_len(n_yrs), 2025L),
+    geometry = sf::st_sfc(
+      c(pol_list, list(.rect(0, 0, 100000, 100000))),
+      crs = 6933
+    )
+  )
+  dat_many <- tibble::tibble(
+    year = 1900L + seq_len(n_yrs) - 1L,
+    polity_code = sprintf("S%02d", seq_len(n_yrs)),
+    value = rep(100, n_yrs)
+  )
+  res_many <- whep::build_constant_territory_series(
+    dat_many,
+    ref_year = 2010,
+    polities = pol_many,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_equal(nrow(res_many), n_yrs)
+  expect_equal(res_many$year, dat_many$year)
+  expect_true(all(res_many$covered > 0 & res_many$covered <= 100 + 1e-6))
+})
+
+test_that(".active_polities preserves data.table immutability and restricted provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  dt <- data.table::data.table(
+    polity_code = c("A-1900-2025", "B-1900-2025", "B-1950-2025"),
+    start_year = c(1900L, 1900L, 1950L),
+    end_year = c(2025L, 2025L, 2025L)
+  )
+  dt_r <- whep::whep_carry_access(dt, tag)
+  snap <- data.table::copy(dt_r)
+  out <- whep:::.active_polities(dt_r, 2000)
+  expect_identical(dt_r, snap)
+  expect_identical(out$polity_code, c("A-1900-2025", "B-1950-2025"))
+  expect_identical(whep::whep_data_access(out), "restricted")
+})
