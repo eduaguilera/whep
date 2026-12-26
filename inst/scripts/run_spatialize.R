@@ -8,14 +8,52 @@
 # Outputs are saved to L_files/whep/ as parquet.
 # -----------------------------------------------------------------------
 
+.rs_resolve_l_files_dir <- function(
+  args = commandArgs(trailingOnly = TRUE),
+  env_dir = Sys.getenv("WHEP_LPJML_INPUT_DIR", "")
+) {
+  l_files_dir <- if (length(args) >= 1L && nzchar(trimws(args[[1L]]))) {
+    trimws(args[[1L]])
+  } else if (rlang::is_string(env_dir) && nzchar(trimws(env_dir))) {
+    trimws(env_dir)
+  } else {
+    "LPJmL_inputs"
+  }
+  if (!dir.exists(l_files_dir)) {
+    cli::cli_abort(c(
+      "l_files_dir does not exist: {.path {l_files_dir}}.",
+      i = "Pass the path as the first argument or set {.envvar WHEP_LPJML_INPUT_DIR}."
+    ))
+  }
+  l_files_dir
+}
+
+.rs_write_csv_atomic <- function(data, path) {
+  out_dir <- dirname(path)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  tmp <- tempfile(pattern = ".rs_csv.", tmpdir = out_dir, fileext = ".csv")
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  readr::write_csv(data, tmp)
+  if (!file.rename(tmp, path)) {
+    cli::cli_abort("Failed to write {.path {path}}.")
+  }
+  invisible(path)
+}
+
 library(dplyr, warn.conflicts = FALSE)
 devtools::load_all(".")
 
 # ---- Configuration ---------------------------------------------------
 
-l_files_dir <- "LPJmL_inputs"
+l_files_dir <- .rs_resolve_l_files_dir()
 input_dir <- file.path(l_files_dir, "whep", "inputs")
 output_dir <- file.path(l_files_dir, "whep")
+if (!dir.exists(input_dir)) {
+  cli::cli_abort(
+    "Spatialize input directory does not exist: {.path {input_dir}}."
+  )
+}
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
 # Subset of years to process (must be within the range used in
 # prepare_spatialize_inputs.R). Keep this to ONE assignment: it used to be
@@ -196,7 +234,7 @@ summary_tbl <- result |>
   dplyr::arrange(year, cft_name)
 
 summary_path <- file.path(output_dir, "landuse_summary.csv")
-readr::write_csv(summary_tbl, summary_path)
+.rs_write_csv_atomic(summary_tbl, summary_path)
 cli::cli_alert_success("Summary saved to {summary_path}")
 
 # ---- Irrigated/rainfed ratio tables -----------------------------------

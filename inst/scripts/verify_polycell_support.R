@@ -61,11 +61,13 @@
 .vps_h <- function(x) cli::cli_h2(x)
 
 .vps_codes_from_env <- function() {
-  codes <- Sys.getenv("WHEP_VPS_POLITY_CODES", "")
+  codes <- trimws(Sys.getenv("WHEP_VPS_POLITY_CODES", ""))
   if (!nzchar(codes)) {
     return(NULL)
   }
-  stringr::str_split_1(codes, ",") |> stringr::str_trim()
+  parts <- stringr::str_split_1(codes, ",") |> stringr::str_trim()
+  parts <- unique(parts[nzchar(parts)])
+  if (length(parts) == 0L) NULL else parts
 }
 
 .vps_env <- function(name) {
@@ -684,11 +686,17 @@
 .vps_denominator <- function(polycells, year) {
   .vps_h(paste0("S-A4: the global denominator at ", year))
   year_rows <- whep::expand_polycell_years(polycells, year)
+  if (nrow(year_rows) == 0L) {
+    cli::cli_alert_info("No assessed polities are active in {year}.")
+    return(invisible(NULL))
+  }
   cells <- dplyr::distinct(year_rows, .data$cell_id, .data$cell_area_ha)
+  land_sum <- sum(year_rows$land_area_ha)
+  ratio <- if (land_sum > 0) sum(cells$cell_area_ha) / land_sum else NA_real_
   cli::cli_text(
-    "land {round(sum(year_rows$land_area_ha) / 1e9, 4)} Gha against a whole-cell
+    "land {round(land_sum / 1e9, 4)} Gha against a whole-cell
      base of {round(sum(cells$cell_area_ha) / 1e9, 4)} Gha
-     (ratio {round(sum(cells$cell_area_ha) / sum(year_rows$land_area_ha), 4)});
+     (ratio {round(ratio, 4)});
      inland water {round(sum(year_rows$inland_water_ha) / 1e8, 4)} Mkm2;
      ice {round(sum(year_rows$ice_area_ha) / 1e8, 4)} Mkm2."
   )
@@ -1139,6 +1147,12 @@
       .by = c("cell_id", "cell_area_ha")
     ) |>
     dplyr::filter(.data$territory_ha > .data$cell_area_ha * (1 + 1e-4))
+  if (nrow(at_year) == 0L) {
+    cli::cli_text(
+      "{nrow(overlap)} cell-intervals overall; 0 cells at {year}."
+    )
+    return(invisible(at_year))
+  }
   cli::cli_text(
     "{nrow(overlap)} cell-intervals overall; {nrow(at_year)} cells at {year},
      excess {round(sum(at_year$territory_ha - at_year$cell_area_ha) / 1e6, 2)}
@@ -1235,4 +1249,6 @@
   invisible(support)
 }
 
-.vps_main()
+if (sys.nframe() == 0L) {
+  .vps_main()
+}

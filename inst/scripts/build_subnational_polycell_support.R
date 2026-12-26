@@ -38,7 +38,7 @@
 # -----------------------------------------------------------------------
 
 .sps_env <- function(name) {
-  value <- Sys.getenv(name, "")
+  value <- trimws(Sys.getenv(name, ""))
   if (!nzchar(value)) {
     cli::cli_abort(
       "{.envvar {name}} is unset. A support built without its water or ice
@@ -49,9 +49,16 @@
 }
 
 .sps_iso3 <- function() {
-  given <- Sys.getenv("WHEP_SUBNATIONAL_ISO3", "")
+  given <- trimws(Sys.getenv("WHEP_SUBNATIONAL_ISO3", ""))
   if (nzchar(given)) {
-    return(stringr::str_trim(stringr::str_split_1(given, ",")))
+    codes <- stringr::str_trim(stringr::str_split_1(given, ","))
+    codes <- unique(codes[nzchar(codes)])
+    if (length(codes) == 0L) {
+      cli::cli_abort(
+        "{.envvar WHEP_SUBNATIONAL_ISO3} contains no non-empty ISO3 codes."
+      )
+    }
+    return(codes)
   }
   c(
     "ARG",
@@ -125,6 +132,18 @@
   attrs$polity_code[candidate][touches]
 }
 
+.sps_write_parquet <- function(data, out) {
+  out_dir <- dirname(out)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  tmp <- tempfile(pattern = ".sps.", tmpdir = out_dir, fileext = ".parquet")
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  nanoparquet::write_parquet(data, tmp)
+  if (!file.rename(tmp, out)) {
+    cli::cli_abort("Failed to write {.file {out}}.")
+  }
+  invisible(out)
+}
+
 .sps_main <- function() {
   input_dir <- .sps_env("WHEP_LPJML_INPUT_DIR")
   ne_dir <- .sps_env("WHEP_NATURALEARTH_DIR")
@@ -160,7 +179,7 @@
   if (length(missing) > 0L) {
     cli::cli_abort("No support rows for {.val {missing}}.")
   }
-  nanoparquet::write_parquet(kept, out)
+  .sps_write_parquet(kept, out)
   cli::cli_alert_success(
     "{nrow(kept)} rows, {dplyr::n_distinct(kept$polity_code)} provinces,
      written to {.file {out}}."

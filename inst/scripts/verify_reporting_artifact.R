@@ -1,6 +1,11 @@
 # Offline driver regression checks. Run from the source checkout after
 # pkgload::load_all(); this developer script is not shipped in the tarball.
-source("inst/scripts/build_reporting_support.R")
+.vra_builder <- if (file.exists("build_reporting_support.R")) {
+  "build_reporting_support.R"
+} else {
+  file.path("inst", "scripts", "build_reporting_support.R")
+}
+source(.vra_builder, local = TRUE)
 
 testthat::test_that("artifact water coverage is explicit, not inferred", {
   domain <- tibble::tibble(lon = c(10.25, 10.75), lat = c(45.25, 45.25))

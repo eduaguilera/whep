@@ -52,67 +52,58 @@
 # the aliases to inst/extdata/whep_inputs.csv, and rebuild data/whep_inputs.rda
 # with `Rscript data-raw/whep_inputs.R`.
 
-devtools::load_all(here::here(), quiet = TRUE)
-
-args <- commandArgs(trailingOnly = TRUE)
-out_dir <- if (length(args) > 0) args[[1]] else tempdir()
-dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
-
-all_aliases <- c(
-  "hwsd-texture-class-grid",
-  "hwsd-clay-grid",
-  "hwsd-drainage-class-grid",
-  "hwsd-texture-fao-grid"
-)
-wanted <- if (length(args) > 1) strsplit(args[[2]], ",")[[1]] else all_aliases
-unknown <- setdiff(wanted, all_aliases)
-if (length(unknown) > 0) {
-  cli::cli_abort(c(
-    "Unknown grid alias{?es} {.val {unknown}}.",
-    i = "Choose from {.val {all_aliases}}."
-  ))
-}
-
-hwsd_dir <- whep:::.resolve_hwsd_dir(NULL)
-cli::cli_alert_info("Reading HWSD from {.path {hwsd_dir}}.")
-
-# Provenance travels with the artifact rather than in a commit message: the
-# extract records which HWSD version it came from and at what topsoil depth.
-attrs <- whep:::.read_hwsd_attributes_local(
-  hwsd_dir,
-  required = whep:::.hwsd_texture_columns()
-)
-stamp <- attrs |>
-  dplyr::summarise(
-    source = paste(sort(unique(.data$source)), collapse = "/"),
-    topsoil_depth_cm = paste(
-      sort(unique(.data$topsoil_depth_cm)),
-      collapse = "/"
-    )
+.hwsd_all_aliases <- function() {
+  c(
+    "hwsd-texture-class-grid",
+    "hwsd-clay-grid",
+    "hwsd-drainage-class-grid",
+    "hwsd-texture-fao-grid"
   )
-cli::cli_alert_info(
-  "HWSD source {.val {stamp$source}}, topsoil
-   {.val {stamp$topsoil_depth_cm}} cm."
-)
-if (!identical(stamp$source, "hwsd_v1.2")) {
-  cli::cli_abort(c(
-    "Refusing to publish a grid derived from {.val {stamp$source}}.",
-    i = "The carbon balance reports 0-30 cm, which is HWSD v1.2's topsoil.
-         HWSD2 layers its topsoil as 0-20 cm and is not interchangeable
-         (whep#851)."
-  ))
 }
 
-manifest <- list()
+.hwsd_parse_aliases <- function(arg, all_aliases = .hwsd_all_aliases()) {
+  if (is.null(arg)) {
+    return(all_aliases)
+  }
+  if (!rlang::is_string(arg)) {
+    cli::cli_abort("Grid aliases argument must be a single character string.")
+  }
+  wanted <- trimws(strsplit(arg, ",", fixed = TRUE)[[1L]])
+  wanted <- unique(wanted[nzchar(wanted)])
+  if (length(wanted) == 0L) {
+    cli::cli_abort(c(
+      "No grid aliases supplied.",
+      i = "Choose from {.val {all_aliases}}."
+    ))
+  }
+  unknown <- setdiff(wanted, all_aliases)
+  if (length(unknown) > 0L) {
+    cli::cli_abort(c(
+      "Unknown grid alias{?es} {.val {unknown}}.",
+      i = "Choose from {.val {all_aliases}}."
+    ))
+  }
+  wanted
+}
 
-write_grid <- function(grid, alias) {
+.hwsd_write_grid <- function(grid, alias, out_dir, stamp) {
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   path <- file.path(out_dir, paste0(alias, ".parquet"))
-  nanoparquet::write_parquet(grid, path)
+  tmp <- tempfile(
+    pattern = paste0(".", alias, "."),
+    tmpdir = out_dir,
+    fileext = ".parquet"
+  )
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  nanoparquet::write_parquet(grid, tmp)
+  if (!file.rename(tmp, path)) {
+    cli::cli_abort("Failed to write {.path {path}}.")
+  }
   cli::cli_alert_success(
     "{.val {alias}}: {nrow(grid)} cells -> {.path {path}}
      ({round(file.size(path) / 1e6, 1)} MB)"
   )
-  manifest[[alias]] <<- tibble::tibble(
+  tibble::tibble(
     alias = alias,
     file = basename(path),
     rows = nrow(grid),
@@ -122,42 +113,129 @@ write_grid <- function(grid, alias) {
     hwsd_source = stamp$source,
     topsoil_depth_cm = stamp$topsoil_depth_cm
   )
-  path
 }
 
-# `target_grid = NULL` means the whole raster extent, i.e. a GLOBAL grid. That
-# is safe to serve to any caller because the aggregation is extent-invariant:
-# a window gives the same values as the same cells taken from a larger window,
-# since a 0.5-degree-centred target pads onto 0.5-degree boundaries. Readers
-# crop with `.hwsd_crop_to_target()`.
-if ("hwsd-texture-class-grid" %in% wanted) {
-  cli::cli_h2("Texture class counts")
-  counts <- whep:::.derive_hwsd_texture_counts(hwsd_dir, target_grid = NULL)
-  write_grid(counts, "hwsd-texture-class-grid")
-}
-
-if ("hwsd-clay-grid" %in% wanted) {
-  cli::cli_h2("Clay")
-  clay <- whep:::.derive_hwsd_clay(hwsd_dir, target_grid = NULL)
-  write_grid(clay, "hwsd-clay-grid")
-}
-
-if ("hwsd-drainage-class-grid" %in% wanted) {
-  cli::cli_h2("Drainage class counts")
-  drainage <- whep:::.derive_drainage_counts(hwsd_dir, target_grid = NULL)
-  write_grid(drainage, "hwsd-drainage-class-grid")
-}
-
-if ("hwsd-texture-fao-grid" %in% wanted) {
-  cli::cli_h2("FAO texture class counts")
-  texture_fao <- whep:::.derive_texture_fao_counts(
-    hwsd_dir,
-    target_grid = NULL
+.hwsd_write_manifest <- function(manifest_rows, out_dir) {
+  manifest_path <- file.path(out_dir, "hwsd-grids-manifest.csv")
+  tmp <- tempfile(
+    pattern = ".hwsd_manifest.",
+    tmpdir = out_dir,
+    fileext = ".csv"
   )
-  write_grid(texture_fao, "hwsd-texture-fao-grid")
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  readr::write_csv(dplyr::bind_rows(manifest_rows), tmp)
+  if (!file.rename(tmp, manifest_path)) {
+    cli::cli_abort("Failed to write {.path {manifest_path}}.")
+  }
+  manifest_path
 }
 
-manifest_path <- file.path(out_dir, "hwsd-grids-manifest.csv")
-readr::write_csv(dplyr::bind_rows(manifest), manifest_path)
-cli::cli_alert_success("Manifest: {.path {manifest_path}}")
-cli::cli_alert_success("Done. Publish with inst/scripts/prepare_upload.R.")
+.hwsd_main <- function(args = commandArgs(trailingOnly = TRUE)) {
+  devtools::load_all(here::here(), quiet = TRUE)
+
+  out_dir <- if (length(args) > 0L && nzchar(trimws(args[[1L]]))) {
+    args[[1L]]
+  } else {
+    tempdir()
+  }
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  all_aliases <- .hwsd_all_aliases()
+  wanted <- .hwsd_parse_aliases(
+    if (length(args) > 1L) args[[2L]] else NULL,
+    all_aliases = all_aliases
+  )
+
+  hwsd_dir <- whep:::.resolve_hwsd_dir(NULL)
+  cli::cli_alert_info("Reading HWSD from {.path {hwsd_dir}}.")
+
+  # Provenance travels with the artifact rather than in a commit message: the
+  # extract records which HWSD version it came from and at what topsoil depth.
+  attrs <- whep:::.read_hwsd_attributes_local(
+    hwsd_dir,
+    required = whep:::.hwsd_texture_columns()
+  )
+  stamp <- attrs |>
+    dplyr::summarise(
+      source = paste(sort(unique(.data$source)), collapse = "/"),
+      topsoil_depth_cm = paste(
+        sort(unique(.data$topsoil_depth_cm)),
+        collapse = "/"
+      )
+    )
+  cli::cli_alert_info(
+    "HWSD source {.val {stamp$source}}, topsoil
+     {.val {stamp$topsoil_depth_cm}} cm."
+  )
+  if (!identical(stamp$source, "hwsd_v1.2")) {
+    cli::cli_abort(c(
+      "Refusing to publish a grid derived from {.val {stamp$source}}.",
+      i = "The carbon balance reports 0-30 cm, which is HWSD v1.2's topsoil.
+           HWSD2 layers its topsoil as 0-20 cm and is not interchangeable
+           (whep#851)."
+    ))
+  }
+
+  manifest <- list()
+
+  # `target_grid = NULL` means the whole raster extent, i.e. a GLOBAL grid. That
+  # is safe to serve to any caller because the aggregation is extent-invariant:
+  # a window gives the same values as the same cells taken from a larger window,
+  # since a 0.5-degree-centred target pads onto 0.5-degree boundaries. Readers
+  # crop with `.hwsd_crop_to_target()`.
+  if ("hwsd-texture-class-grid" %in% wanted) {
+    cli::cli_h2("Texture class counts")
+    counts <- whep:::.derive_hwsd_texture_counts(hwsd_dir, target_grid = NULL)
+    manifest[["hwsd-texture-class-grid"]] <- .hwsd_write_grid(
+      counts,
+      "hwsd-texture-class-grid",
+      out_dir,
+      stamp
+    )
+  }
+
+  if ("hwsd-clay-grid" %in% wanted) {
+    cli::cli_h2("Clay")
+    clay <- whep:::.derive_hwsd_clay(hwsd_dir, target_grid = NULL)
+    manifest[["hwsd-clay-grid"]] <- .hwsd_write_grid(
+      clay,
+      "hwsd-clay-grid",
+      out_dir,
+      stamp
+    )
+  }
+
+  if ("hwsd-drainage-class-grid" %in% wanted) {
+    cli::cli_h2("Drainage class counts")
+    drainage <- whep:::.derive_drainage_counts(hwsd_dir, target_grid = NULL)
+    manifest[["hwsd-drainage-class-grid"]] <- .hwsd_write_grid(
+      drainage,
+      "hwsd-drainage-class-grid",
+      out_dir,
+      stamp
+    )
+  }
+
+  if ("hwsd-texture-fao-grid" %in% wanted) {
+    cli::cli_h2("FAO texture class counts")
+    texture_fao <- whep:::.derive_texture_fao_counts(
+      hwsd_dir,
+      target_grid = NULL
+    )
+    manifest[["hwsd-texture-fao-grid"]] <- .hwsd_write_grid(
+      texture_fao,
+      "hwsd-texture-fao-grid",
+      out_dir,
+      stamp
+    )
+  }
+
+  manifest_path <- .hwsd_write_manifest(manifest, out_dir)
+  cli::cli_alert_success("Manifest: {.path {manifest_path}}")
+  cli::cli_alert_success("Done. Publish with inst/scripts/prepare_upload.R.")
+  invisible(manifest_path)
+}
+
+if (sys.nframe() == 0L) {
+  .hwsd_main()
+}

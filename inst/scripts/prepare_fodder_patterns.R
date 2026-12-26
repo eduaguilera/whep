@@ -24,29 +24,68 @@
 # 56bd4cea74831b87de7ca965cebec26a (reproduced by this script on 2026-09-28,
 # arrow 24.0.0).
 
-devtools::load_all(".", quiet = TRUE)
+.fodder_resolve_paths <- function(
+  args = commandArgs(trailingOnly = TRUE),
+  env_dir = Sys.getenv("WHEP_MONFREDA_DIR", "")
+) {
+  monfreda_dir <- if (length(args) >= 1L && nzchar(trimws(args[[1L]]))) {
+    trimws(args[[1L]])
+  } else if (rlang::is_string(env_dir) && nzchar(trimws(env_dir))) {
+    trimws(env_dir)
+  } else {
+    file.path("LPJmL_inputs", "HarvestedAreaYield175Crops_Geotiff")
+  }
+  if (!dir.exists(monfreda_dir)) {
+    cli::cli_abort(c(
+      "Monfreda raster directory does not exist: {.path {monfreda_dir}}.",
+      i = "Set {.envvar WHEP_MONFREDA_DIR} or pass the directory as the first
+           argument (fetch via {.file inst/scripts/download/download_monfreda.R})."
+    ))
+  }
+  out_path <- if (length(args) >= 2L && nzchar(trimws(args[[2L]]))) {
+    trimws(args[[2L]])
+  } else {
+    file.path(tempdir(), "fodder_patterns.parquet")
+  }
+  list(monfreda_dir = monfreda_dir, out_path = out_path)
+}
 
-monfreda_dir <- Sys.getenv(
-  "WHEP_MONFREDA_DIR",
-  file.path("LPJmL_inputs", "HarvestedAreaYield175Crops_Geotiff")
-)
-out_path <- file.path(tempdir(), "fodder_patterns.parquet")
+.fodder_write_parquet_atomic <- function(data, out_path) {
+  out_dir <- dirname(out_path)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  tmp <- tempfile(pattern = ".fodder.", tmpdir = out_dir, fileext = ".parquet")
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  # arrow, not nanoparquet: the pinned file was written by arrow, and only the
+  # same writer reproduces its md5 (the content is identical either way).
+  arrow::write_parquet(data, tmp)
+  if (!file.rename(tmp, out_path)) {
+    cli::cli_abort("Failed to write {.path {out_path}}.")
+  }
+  invisible(out_path)
+}
 
-fodder_patterns <- whep:::.sci_fodder_harvest_fraction(monfreda_dir)
+.fodder_main <- function(args = commandArgs(trailingOnly = TRUE)) {
+  devtools::load_all(".", quiet = TRUE)
+  paths <- .fodder_resolve_paths(args = args)
+  fodder_patterns <- whep:::.sci_fodder_harvest_fraction(paths$monfreda_dir)
 
-stopifnot(
-  setequal(
-    unique(fodder_patterns$item_prod_code),
-    whep:::.fodder_earthstat_layers()$item_prod_code
-  ),
-  all(fodder_patterns$harvest_fraction > 0)
-)
+  stopifnot(
+    setequal(
+      unique(fodder_patterns$item_prod_code),
+      whep:::.fodder_earthstat_layers()$item_prod_code
+    ),
+    all(fodder_patterns$harvest_fraction > 0)
+  )
 
-# arrow, not nanoparquet: the pinned file was written by arrow, and only the
-# same writer reproduces its md5 (the content is identical either way).
-arrow::write_parquet(fodder_patterns, out_path)
+  .fodder_write_parquet_atomic(fodder_patterns, paths$out_path)
 
-cli::cli_inform(c(
-  v = "Wrote {nrow(fodder_patterns)} rows to {.path {out_path}}.",
-  i = "md5 {tools::md5sum(out_path)[[1]]}."
-))
+  cli::cli_inform(c(
+    v = "Wrote {nrow(fodder_patterns)} rows to {.path {paths$out_path}}.",
+    i = "md5 {tools::md5sum(paths$out_path)[[1]]}."
+  ))
+  invisible(paths$out_path)
+}
+
+if (sys.nframe() == 0L) {
+  .fodder_main()
+}

@@ -194,38 +194,61 @@ if (!nzchar(Sys.getenv("ARROW_DEFAULT_MEMORY_POOL"))) {
 
 suppressMessages(pkgload::load_all(".", quiet = TRUE))
 
+.nbd_env_or <- function(name, default) {
+  val <- trimws(Sys.getenv(name, unset = ""))
+  if (nzchar(val)) val else default
+}
+
+.nbd_save_rds_atomic <- function(object, path) {
+  out_dir <- dirname(path)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  tmp <- tempfile(pattern = ".nbd.", tmpdir = out_dir, fileext = ".rds")
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  saveRDS(object, tmp)
+  if (!file.rename(tmp, path)) {
+    cli::cli_abort("Failed to write {.file {path}}.")
+  }
+  invisible(path)
+}
+
 NBD_SPINUP_YEARS <- 30L
 args <- commandArgs(trailingOnly = TRUE)
 year_spec <- if (length(args) >= 1L) args[[1L]] else "2010"
 years <- whep:::.nbd_parse_years(year_spec)
 multi_year <- length(years) > 1L
 resolution <- if (length(args) >= 2L) args[[2L]] else "grid"
-skip_heavy <- nzchar(Sys.getenv("WHEP_NBD_SKIP_HEAVY"))
+skip_heavy <- whep:::.nbd_parse_flag(
+  Sys.getenv("WHEP_NBD_SKIP_HEAVY"),
+  "WHEP_NBD_SKIP_HEAVY"
+)
 out_path <- Sys.getenv("WHEP_NBD_OUT")
 march_root <- Sys.getenv("WHEP_NBD_MARCH_ROOT")
-march_force <- nzchar(Sys.getenv("WHEP_NBD_MARCH_FORCE"))
+march_force <- whep:::.nbd_parse_flag(
+  Sys.getenv("WHEP_NBD_MARCH_FORCE"),
+  "WHEP_NBD_MARCH_FORCE"
+)
 unsupported_fertilizer <- rlang::arg_match0(
-  Sys.getenv("WHEP_NBD_UNSUPPORTED_FERTILIZER", "drop"),
+  .nbd_env_or("WHEP_NBD_UNSUPPORTED_FERTILIZER", "drop"),
   c("drop", "abort"),
   arg_nm = "WHEP_NBD_UNSUPPORTED_FERTILIZER"
 )
 human_n_basis <- rlang::arg_match0(
-  Sys.getenv("WHEP_NBD_HUMAN_N_BASIS", "total"),
+  .nbd_env_or("WHEP_NBD_HUMAN_N_BASIS", "total"),
   c("total", "urban"),
   arg_nm = "WHEP_NBD_HUMAN_N_BASIS"
 )
 manure_method <- rlang::arg_match0(
-  Sys.getenv("WHEP_NBD_MANURE_METHOD", "livestock_intake"),
+  .nbd_env_or("WHEP_NBD_MANURE_METHOD", "livestock_intake"),
   whep:::.ni_manure_methods(),
   arg_nm = "WHEP_NBD_MANURE_METHOD"
 )
 cell_support_mode <- rlang::arg_match0(
-  Sys.getenv("WHEP_NBD_CELL_SUPPORT", "year_aware"),
+  .nbd_env_or("WHEP_NBD_CELL_SUPPORT", "year_aware"),
   c("year_aware", "constant"),
   arg_nm = "WHEP_NBD_CELL_SUPPORT"
 )
 component_policy <- rlang::arg_match0(
-  Sys.getenv("WHEP_NBD_COMPONENT_POLICY", "pool_missing"),
+  .nbd_env_or("WHEP_NBD_COMPONENT_POLICY", "pool_missing"),
   whep:::.crop_component_policies(),
   arg_nm = "WHEP_NBD_COMPONENT_POLICY"
 )
@@ -745,7 +768,7 @@ NBD_LOSS_METHODS <- list(
   nh3 = "ipcc",
   n2o = "ipcc2019",
   leaching = whep:::.nbd_leaching_method(),
-  regime = Sys.getenv("WHEP_NBD_REGIME", "yield_split"),
+  regime = .nbd_env_or("WHEP_NBD_REGIME", "yield_split"),
   uncovered_ratio = uncovered_ratio
 )
 
@@ -1651,8 +1674,7 @@ if (use_retained_pool) {
     multi_year = multi_year
   )
   if (nzchar(year_out_path)) {
-    dir.create(dirname(year_out_path), recursive = TRUE, showWarnings = FALSE)
-    saveRDS(result, year_out_path)
+    .nbd_save_rds_atomic(result, year_out_path)
     cli::cli_alert_success("Saved to {.file {year_out_path}}.")
   }
   # Aborts when the balance stage failed, so a span loop stops on that year

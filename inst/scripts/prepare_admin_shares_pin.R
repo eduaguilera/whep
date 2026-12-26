@@ -271,7 +271,7 @@ ADMIN_SHARES_LEVEL <- 1L
 # run can never look like it read the board when it read a local folder.
 .shares_family_input <- function(alias, staging_dir) {
   if (whep:::.admin_family_registered(alias)) {
-    loaded <- whep:::read_admin_family(alias)
+    loaded <- whep::read_admin_family(alias)
     rows <- loaded[[alias]]
     if (!is.null(rows) && nrow(rows) > 0) {
       return(list(rows = tibble::as_tibble(rows), route = "pin"))
@@ -1094,6 +1094,13 @@ assemble_admin_shares <- function(
     return(NULL)
   }
   drops <- unlist(counts[grepl("^dropped_", names(counts))])
+  if (length(drops) == 0L || all(is.na(drops))) {
+    return(tibble::tibble(
+      source = alias,
+      reason = "no_rows_in_pin",
+      detail = stringr::str_c(counts$rows_read %||% 0L, " row(s) read, 0 kept")
+    ))
+  }
   worst <- names(drops)[which.max(drops)]
   tibble::tibble(
     source = alias,
@@ -1103,7 +1110,7 @@ assemble_admin_shares <- function(
       " row(s) read, all dropped; largest drop ",
       worst,
       " = ",
-      max(drops)
+      max(drops, na.rm = TRUE)
     )
   )
 }
@@ -1112,7 +1119,11 @@ assemble_admin_shares <- function(
   if (is.null(sources) || length(sources) == 0) {
     return(list())
   }
-  if (is.null(names(sources)) || any(!nzchar(names(sources)))) {
+  if (
+    is.null(names(sources)) ||
+      anyNA(names(sources)) ||
+      any(!nzchar(trimws(names(sources))))
+  ) {
     cli::cli_abort(
       "{.arg sources} must be a list named by source label."
     )
@@ -1184,8 +1195,28 @@ stage_admin_shares_pin <- function(
     target,
     paste0(ADMIN_SHARES_ALIAS, c(".csv", ".parquet"))
   )
-  readr::write_csv(data, paths[[1L]])
-  nanoparquet::write_parquet(data, paths[[2L]])
+  tmp_csv <- tempfile(pattern = ".shares.", tmpdir = target, fileext = ".csv")
+  tmp_pq <- tempfile(
+    pattern = ".shares.",
+    tmpdir = target,
+    fileext = ".parquet"
+  )
+  on.exit(
+    {
+      if (file.exists(tmp_csv)) {
+        unlink(tmp_csv)
+      }
+      if (file.exists(tmp_pq)) unlink(tmp_pq)
+    },
+    add = TRUE
+  )
+  readr::write_csv(data, tmp_csv)
+  nanoparquet::write_parquet(data, tmp_pq)
+  if (!file.rename(tmp_csv, paths[[1L]]) || !file.rename(tmp_pq, paths[[2L]])) {
+    cli::cli_abort(
+      "Failed to stage {.val {ADMIN_SHARES_ALIAS}} files in {.file {target}}."
+    )
+  }
   cli::cli_alert_success("{ADMIN_SHARES_ALIAS}: staged at {.file {target}}")
   tibble::tibble(
     alias = ADMIN_SHARES_ALIAS,
@@ -1253,7 +1284,7 @@ write_admin_shares_manifest <- function(
   # `rows` for every expression after it.
   n_rows <- nrow(rows)
   n_units <- dplyr::n_distinct(rows$source_native_id)
-  years <- range(rows$year)
+  years <- if (n_rows > 0L) range(rows$year) else c(NA_integer_, NA_integer_)
   attribution <- .shares_attribution(rows, manifest)
   entry <- tibble::tibble(
     alias = ADMIN_SHARES_ALIAS,
@@ -1273,7 +1304,19 @@ write_admin_shares_manifest <- function(
   out <- manifest |>
     dplyr::filter(.data$alias != ADMIN_SHARES_ALIAS) |>
     dplyr::bind_rows(entry)
-  readr::write_csv(out, path)
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  tmp_csv <- tempfile(
+    pattern = ".shares_manifest.",
+    tmpdir = dirname(path),
+    fileext = ".csv"
+  )
+  on.exit(if (file.exists(tmp_csv)) unlink(tmp_csv), add = TRUE)
+  readr::write_csv(out, tmp_csv)
+  if (!file.rename(tmp_csv, path)) {
+    cli::cli_abort(
+      "Failed to write {.val {ADMIN_SHARES_ALIAS}} manifest {.file {path}}."
+    )
+  }
   cli::cli_alert_success("{ADMIN_SHARES_ALIAS}: manifest row at {.file {path}}")
   entry
 }

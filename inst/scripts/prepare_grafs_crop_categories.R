@@ -92,6 +92,9 @@
   source_tables = NULL,
   legacy_pin = NULL
 ) {
+  if (!rlang::is_string(output_dir) || !nzchar(trimws(output_dir))) {
+    cli::cli_abort("{.arg output_dir} must be a single non-empty path.")
+  }
   curated <- whep:::.read_grafs_crop_categories(curated_path) |>
     whep:::.check_grafs_crop_categories()
   pin_tbl <- whep:::.build_grafs_crop_categories(curated_path)
@@ -114,8 +117,41 @@
     "grafs_crop_categories_manifest.json"
   )
 
-  readr::write_csv(pin_tbl, csv_path, na = "")
-  nanoparquet::write_parquet(pin_tbl, pq_path)
+  tmp_csv <- tempfile(
+    pattern = ".grafs.",
+    tmpdir = output_dir,
+    fileext = ".csv"
+  )
+  tmp_pq <- tempfile(
+    pattern = ".grafs.",
+    tmpdir = output_dir,
+    fileext = ".parquet"
+  )
+  tmp_json <- tempfile(
+    pattern = ".grafs.",
+    tmpdir = output_dir,
+    fileext = ".json"
+  )
+  on.exit(
+    {
+      if (file.exists(tmp_csv)) {
+        unlink(tmp_csv)
+      }
+      if (file.exists(tmp_pq)) {
+        unlink(tmp_pq)
+      }
+      if (file.exists(tmp_json)) unlink(tmp_json)
+    },
+    add = TRUE
+  )
+
+  readr::write_csv(pin_tbl, tmp_csv, na = "")
+  nanoparquet::write_parquet(pin_tbl, tmp_pq)
+  if (!file.rename(tmp_csv, csv_path) || !file.rename(tmp_pq, pq_path)) {
+    cli::cli_abort(
+      "Failed to write grafs_crop_categories files in {.path {output_dir}}."
+    )
+  }
 
   csv_back <- readr::read_csv(
     csv_path,
@@ -165,11 +201,14 @@
   )
   jsonlite::write_json(
     manifest,
-    manifest_path,
+    tmp_json,
     auto_unbox = TRUE,
     pretty = TRUE,
     na = "null"
   )
+  if (!file.rename(tmp_json, manifest_path)) {
+    cli::cli_abort("Failed to write {.path {manifest_path}}.")
+  }
 
   invisible(list(
     data = pin_tbl,
@@ -184,7 +223,11 @@
     devtools::load_all(here::here(), quiet = TRUE)
   }
   args <- commandArgs(trailingOnly = TRUE)
-  out_dir <- if (length(args) > 0L) args[[1L]] else tempdir()
+  out_dir <- if (length(args) > 0L && nzchar(trimws(args[[1L]]))) {
+    args[[1L]]
+  } else {
+    tempdir()
+  }
   res <- .prepare_grafs_crop_categories(out_dir)
 
   cli::cli_alert_success(

@@ -51,7 +51,7 @@
 .bps_h <- function(x) cli::cli_h2(x)
 
 .bps_env <- function(name) {
-  value <- Sys.getenv(name, "")
+  value <- trimws(Sys.getenv(name, ""))
   if (nzchar(value)) value else NULL
 }
 
@@ -95,7 +95,13 @@
 .bps_pilot_codes <- function(polities) {
   requested <- .bps_env("WHEP_PILOT_POLITY_CODES")
   if (!is.null(requested)) {
-    codes <- sort(stringr::str_trim(stringr::str_split_1(requested, ",")))
+    codes <- stringr::str_trim(stringr::str_split_1(requested, ","))
+    codes <- sort(unique(codes[nzchar(codes)]))
+    if (length(codes) == 0L) {
+      cli::cli_abort(
+        "{.envvar WHEP_PILOT_POLITY_CODES} contains no non-empty polity codes."
+      )
+    }
     attr(codes, "selection") <- "WHEP_PILOT_POLITY_CODES"
     return(codes)
   }
@@ -104,6 +110,7 @@
   keep <- attributes$iso3_code %in%
     iso3 &
     attributes$polity_type %in% "subnational" &
+    !is.na(attributes$has_geometry) &
     attributes$has_geometry
   if (!any(keep)) {
     cli::cli_abort(
@@ -230,12 +237,25 @@
   if (!file.exists(cache) || !file.exists(stamp)) {
     return(NULL)
   }
-  if (!identical(readLines(stamp, warn = FALSE)[[1L]], fingerprint)) {
+  lines <- readLines(stamp, warn = FALSE)
+  if (length(lines) < 1L || !identical(lines[[1L]], fingerprint)) {
     cli::cli_alert_warning("GLWD cache is stale; re-deriving from the rasters.")
     return(NULL)
   }
   cli::cli_alert_info("GLWD: reusing the cache at {.file {cache}}.")
   tibble::as_tibble(nanoparquet::read_parquet(cache))
+}
+
+.bps_write_atomic <- function(writer, path) {
+  out_dir <- dirname(path)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  tmp <- tempfile(pattern = ".bps.", tmpdir = out_dir)
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  writer(tmp)
+  if (!file.rename(tmp, path)) {
+    cli::cli_abort("Failed to write {.file {path}}.")
+  }
+  invisible(path)
 }
 
 .bps_water <- function(input_dir, out_dir) {
@@ -245,8 +265,11 @@
   if (is.null(water)) {
     cli::cli_alert("Deriving the GLWD v2 water fraction (about 8 minutes)...")
     water <- whep::read_glwd_water(input_dir)
-    nanoparquet::write_parquet(water, cache)
-    writeLines(fingerprint, paste0(cache, ".fingerprint.txt"))
+    .bps_write_atomic(\(p) nanoparquet::write_parquet(water, p), cache)
+    .bps_write_atomic(
+      \(p) writeLines(fingerprint, p),
+      paste0(cache, ".fingerprint.txt")
+    )
   }
   .bps_report_water(water, fingerprint)
   water
@@ -410,11 +433,21 @@
       .by = c("cell_id", "lon", "lat")
     ) |>
     dplyr::mutate(
-      land_lost_pct = 100 *
-        (.data$land_before_ha - .data$land_after_ha) /
-        .data$land_before_ha
+      land_lost_pct = dplyr::if_else(
+        .data$land_before_ha > 0,
+        100 *
+          (.data$land_before_ha - .data$land_after_ha) /
+          .data$land_before_ha,
+        0
+      )
     )
   affected <- dplyr::filter(joined, .data$land_lost_pct > 0)
+  if (nrow(affected) == 0L) {
+    cli::cli_text(
+      "0 of {nrow(joined)} cells lose land to the layers."
+    )
+    return(invisible(joined))
+  }
   cli::cli_text(
     "{nrow(affected)} of {nrow(joined)} cells lose land to the layers;
      median loss {round(stats::median(affected$land_lost_pct), 3)}%,
@@ -527,13 +560,13 @@
 .bps_write <- function(support, out_dir, codes, water_fingerprint, ice) {
   parquet <- file.path(out_dir, "pilot_polycell_support.parquet")
   rds <- file.path(out_dir, "pilot_polycell_support.rds")
-  nanoparquet::write_parquet(support, parquet)
-  saveRDS(support, rds)
+  manifest_path <- file.path(out_dir, "pilot_polycell_support_manifest.csv")
+  .bps_write_atomic(\(p) nanoparquet::write_parquet(support, p), parquet)
+  .bps_write_atomic(\(p) saveRDS(support, p), rds)
   manifest <- .bps_manifest(support, codes, water_fingerprint, ice)
-  utils::write.csv(
-    manifest,
-    file.path(out_dir, "pilot_polycell_support_manifest.csv"),
-    row.names = FALSE
+  .bps_write_atomic(
+    \(p) utils::write.csv(manifest, p, row.names = FALSE),
+    manifest_path
   )
   cli::cli_alert_success(
     "Wrote {.file {parquet}} ({round(file.size(parquet) / 1024)} kB),
@@ -643,4 +676,6 @@
   invisible(layered)
 }
 
-.bps_main()
+if (sys.nframe() == 0L) {
+  .bps_main()
+}

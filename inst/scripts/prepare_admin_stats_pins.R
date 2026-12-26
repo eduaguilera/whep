@@ -164,7 +164,12 @@ ADMIN_PINS_FIRST_YEAR <- 1961L
 #' local artifact, not a pin.
 open_admin_panel <- function(panel_path = NULL) {
   panel_path <- panel_path %||% Sys.getenv("WHEP_SUBNATIONAL", "")
-  if (!nzchar(panel_path)) {
+  if (
+    !is.character(panel_path) ||
+      length(panel_path) != 1L ||
+      is.na(panel_path) ||
+      !nzchar(trimws(panel_path))
+  ) {
     cli::cli_abort(c(
       "{.envvar WHEP_SUBNATIONAL} is not set.",
       i = "Point it at the harmonized subnational panel
@@ -493,8 +498,8 @@ build_admin_family <- function(panel, alias, recorded_at) {
     units_in_scope = filtered$units_in_scope,
     units_out = dplyr::n_distinct(built$source_native_unit_id),
     items_out = dplyr::n_distinct(built$source_native_item_name),
-    year_min = min(built$year),
-    year_max = max(built$year),
+    year_min = if (nrow(built) > 0L) min(built$year) else NA_integer_,
+    year_max = if (nrow(built) > 0L) max(built$year) else NA_integer_,
     dropped_countries = .admin_pins_join(
       shares$dropped_countries$country_clean %||% character(0)
     )
@@ -535,8 +540,24 @@ stage_admin_pin <- function(
   target <- file.path(staging_dir, alias, version)
   dir.create(target, recursive = TRUE, showWarnings = FALSE)
   paths <- file.path(target, paste0(alias, c(".csv", ".parquet")))
-  readr::write_csv(data, paths[[1L]])
-  nanoparquet::write_parquet(data, paths[[2L]])
+  tmp_csv <- tempfile(pattern = ".pin.", tmpdir = target, fileext = ".csv")
+  tmp_pq <- tempfile(pattern = ".pin.", tmpdir = target, fileext = ".parquet")
+  on.exit(
+    {
+      if (file.exists(tmp_csv)) {
+        unlink(tmp_csv)
+      }
+      if (file.exists(tmp_pq)) unlink(tmp_pq)
+    },
+    add = TRUE
+  )
+  readr::write_csv(data, tmp_csv)
+  nanoparquet::write_parquet(data, tmp_pq)
+  if (!file.rename(tmp_csv, paths[[1L]]) || !file.rename(tmp_pq, paths[[2L]])) {
+    cli::cli_abort(
+      "Failed to stage {.val {alias}} pin files in {.file {target}}."
+    )
+  }
   cli::cli_alert_success("{alias}: staged at {.file {target}}")
   tibble::tibble(
     alias = alias,
@@ -607,7 +628,17 @@ write_admin_pins_manifest <- function(
       "retrieved_at"
     )
   merged <- .admin_pins_merge_manifest(out, path)
-  readr::write_csv(merged, path)
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  tmp_csv <- tempfile(
+    pattern = ".admin_manifest.",
+    tmpdir = dirname(path),
+    fileext = ".csv"
+  )
+  on.exit(if (file.exists(tmp_csv)) unlink(tmp_csv), add = TRUE)
+  readr::write_csv(merged, tmp_csv)
+  if (!file.rename(tmp_csv, path)) {
+    cli::cli_abort("Failed to write admin-stats manifest {.file {path}}.")
+  }
   cli::cli_alert_success("admin-stats: manifest at {.file {path}}")
   merged
 }
@@ -658,6 +689,10 @@ prepare_admin_stats_pins <- function(
   panel <- open_admin_panel(panel_path)
   known <- .admin_pins_families()$alias
   aliases <- aliases %||% known
+  if (length(aliases) == 0L || anyNA(aliases)) {
+    cli::cli_abort("{.arg aliases} must be a non-empty character vector.")
+  }
+  aliases <- unique(aliases)
   unknown <- setdiff(aliases, known)
   if (length(unknown) > 0) {
     cli::cli_abort(c(
