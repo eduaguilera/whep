@@ -631,12 +631,22 @@
     starts <- dplyr::coalesce(as.numeric(pol_starts[c_idx]), -Inf)
     ends <- dplyr::coalesce(as.numeric(pol_ends[c_idx]), Inf)
     open_ended <- dplyr::coalesce(pol_open[c_idx], FALSE)
-    live[check] <- .covers_year(
-      starts,
-      ends,
-      group = NULL,
-      yr = out$year[check],
-      open_ended = open_ended
+    yrs <- out$year[check]
+    u_yrs <- unique(yrs)
+    groups <- split(seq_along(check), match(yrs, u_yrs))
+    covered <- lapply(seq_along(u_yrs), function(i) {
+      pos <- groups[[i]]
+      .covers_year(
+        starts[pos],
+        ends[pos],
+        group = NULL,
+        yr = u_yrs[[i]],
+        open_ended = open_ended[pos]
+      )
+    })
+    live[check[unlist(groups, use.names = FALSE)]] <- unlist(
+      covered,
+      use.names = FALSE
     )
   }
   status <- dplyr::case_when(

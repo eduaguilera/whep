@@ -9134,7 +9134,8 @@ testthat::test_that("non-finite, overflow, fractional, and bad reference_year ab
           geographic_key = "reporting_area",
           reference_year = bad_ry
         ),
-        "reference_year"
+        "reference_year.*NULL",
+        class = "whep_polity_grid_year"
       )
     )
   }

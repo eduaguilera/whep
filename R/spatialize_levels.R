@@ -773,11 +773,14 @@ admin_coverage_prototype <- function() {
     abs(reference_year) <= .Machine$integer.max &&
     reference_year == trunc(reference_year)
   if (!ok) {
-    cli::cli_abort(c(
-      "{.arg {arg}} must be a single finite whole-number year or
-       {.val {NULL}}.",
-      x = "Got {.val {reference_year}}."
-    ))
+    cli::cli_abort(
+      c(
+        "{.arg {arg}} must be a single finite whole-number year or
+         {.code NULL}.",
+        x = "Got {.val {reference_year}}."
+      ),
+      class = "whep_polity_grid_year"
+    )
   }
   as.integer(reference_year)
 }
