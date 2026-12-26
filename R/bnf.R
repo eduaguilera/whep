@@ -142,6 +142,9 @@ calculate_bnf <- function(
   nonsymbiotic_params = list(),
   soil_params = list()
 ) {
+  if (!is.data.frame(x)) {
+    cli::cli_abort("calculate_bnf: input must be a data frame.")
+  }
   # Without rows there is no climate to split by.
   if (rlang::has_name(x, "climate_type") && nrow(x) > 0) {
     return(whep_carry_access(
@@ -278,10 +281,6 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
 
 .bnf_join_params <- function(x) {
   nms <- names(x)
-  if (all(c("ndfa", "nonsymbiotic_base_kg_ha") %in% nms)) {
-    return(x)
-  }
-  params <- .bnfp_param_lookup()
   add_cols <- c(
     "name_bnf",
     "ndfa",
@@ -290,9 +289,14 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
     "nonsymbiotic_base_kg_ha",
     "leguminous_share"
   )
-  if (any(add_cols %in% nms) || anyDuplicated(params$item_prod_code) > 0L) {
+  need_cols <- setdiff(add_cols, nms)
+  if (length(need_cols) == 0L) {
+    return(x)
+  }
+  params <- .bnfp_param_lookup()
+  if (anyDuplicated(params$item_prod_code) > 0L) {
     params_tbl <- tibble::new_tibble(
-      params,
+      params[c("item_prod_code", need_cols)],
       nrow = length(params$item_prod_code)
     )
     return(
@@ -306,7 +310,7 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
   code_chr <- as.character(cols[["item_prod_code"]])
   cols[["item_prod_code"]] <- code_chr
   idx <- match(code_chr, params$item_prod_code)
-  for (col in add_cols) {
+  for (col in need_cols) {
     cols[[col]] <- params[[col]][idx]
   }
   tibble::new_tibble(cols, nrow = n)

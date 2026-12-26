@@ -107,9 +107,11 @@ polity_anchor_drift <- function(
   backcast_anchor = 1961L,
   reference_year = 2023L
 ) {
+  backcast_anchor <- .drift_validate_anchor(backcast_anchor)
+  reference_year <- .drift_validate_ref_year(reference_year)
   pairs <- .anchor_drift_pairs(table, code_column, year_column, backcast_anchor)
   if (nrow(pairs) == 0L) {
-    return(tibble::tibble(
+    empty <- tibble::tibble(
       area_code = integer(0),
       year = integer(0),
       anchor_polity_code = character(0),
@@ -119,17 +121,18 @@ polity_anchor_drift <- function(
       reference_polity_name = character(0),
       drift_kind = character(0),
       n_rows = integer(0)
-    ))
+    )
+    return(whep_carry_access(empty, table))
   }
   anchored <- .anchor_drift_resolve(pairs, backcast_anchor)
   data_year <- .anchor_drift_resolve(pairs, -Inf)
   # Re-resolve pairs with year replaced rather than joining on year-free
   # `area_code`, avoiding a year-blind territorial join.
   reference <- pairs |>
-    dplyr::mutate(year = as.integer(reference_year)) |>
+    dplyr::mutate(year = reference_year) |>
     .anchor_drift_resolve(-Inf)
 
-  tibble::tibble(
+  out <- tibble::tibble(
     area_code = pairs$area_code,
     year = pairs$year,
     anchor_polity_code = anchored$polity_code,
@@ -154,9 +157,65 @@ polity_anchor_drift <- function(
       .before = "n_rows"
     ) |>
     dplyr::arrange(.data$area_code, .data$year)
+  whep_carry_access(out, table)
 }
 
 # ---- helpers ----------------------------------------------------------------
+
+.drift_validate_anchor <- function(backcast_anchor) {
+  ok <- is.numeric(backcast_anchor) &&
+    length(backcast_anchor) == 1L &&
+    !is.na(backcast_anchor) &&
+    (is.finite(backcast_anchor) ||
+      identical(as.numeric(backcast_anchor), -Inf))
+  if (!ok) {
+    cli::cli_abort(
+      "{.arg backcast_anchor} must be a single finite number or {.val -Inf}."
+    )
+  }
+  if (is.finite(backcast_anchor) && backcast_anchor != trunc(backcast_anchor)) {
+    cli::cli_abort(
+      "{.arg backcast_anchor} must be a whole year or {.val -Inf}."
+    )
+  }
+  backcast_anchor
+}
+
+.drift_validate_ref_year <- function(reference_year) {
+  ok <- is.numeric(reference_year) &&
+    length(reference_year) == 1L &&
+    is.finite(reference_year) &&
+    reference_year == trunc(reference_year) &&
+    abs(reference_year) <= .Machine$integer.max
+  if (!ok) {
+    cli::cli_abort(
+      "{.arg reference_year} must be a single finite whole year."
+    )
+  }
+  as.integer(reference_year)
+}
+
+.drift_to_int <- function(x, col) {
+  if (is.integer(x)) {
+    return(x)
+  }
+  if (is.logical(x) && all(is.na(x))) {
+    return(rep.int(NA_integer_, length(x)))
+  }
+  if (!is.numeric(x)) {
+    cli::cli_abort(
+      "Column {.field {col}} must be numeric, not {.cls {class(x)}}."
+    )
+  }
+  fin <- is.finite(x)
+  if (any(fin & x != trunc(x))) {
+    cli::cli_abort("Column {.field {col}} must contain whole numbers.")
+  }
+  out <- rep.int(NA_integer_, length(x))
+  in_range <- fin & abs(x) <= .Machine$integer.max
+  out[in_range] <- as.integer(x[in_range])
+  out
+}
 
 # The distinct pre-anchor `(area_code, year)` pairs of `table`, with the number
 # of rows each carries.
@@ -171,11 +230,23 @@ polity_anchor_drift <- function(
   year_column,
   backcast_anchor
 ) {
+  if (!is.data.frame(table)) {
+    cli::cli_abort("{.arg table} must be a data frame.")
+  }
+  if (!rlang::is_string(code_column) || !nzchar(code_column)) {
+    cli::cli_abort("{.arg code_column} must be a single non-empty string.")
+  }
   if (!rlang::has_name(table, code_column)) {
     cli::cli_abort(
       "Column {.field {code_column}} is required for {.arg table}.",
       class = "whep_anchor_drift_no_code"
     )
+  }
+  if (
+    !is.null(year_column) &&
+      (!rlang::is_string(year_column) || !nzchar(year_column))
+  ) {
+    cli::cli_abort("{.arg year_column} must be a single non-empty string.")
   }
   if (is.null(year_column) || !rlang::has_name(table, year_column)) {
     named <- if (is.null(year_column)) "year" else year_column
@@ -191,11 +262,14 @@ polity_anchor_drift <- function(
       class = "whep_anchor_drift_no_year"
     )
   }
-  tibble::as_tibble(table) |>
-    dplyr::transmute(
-      area_code = as.integer(.data[[code_column]]),
-      year = as.integer(.data[[year_column]])
-    ) |>
+  if (identical(code_column, year_column)) {
+    cli::cli_abort(
+      "{.arg code_column} and {.arg year_column} must name different columns."
+    )
+  }
+  area_vals <- .drift_to_int(.subset2(table, code_column), code_column)
+  year_vals <- .drift_to_int(.subset2(table, year_column), year_column)
+  tibble::tibble(area_code = area_vals, year = year_vals) |>
     dplyr::filter(!is.na(.data$year), .data$year < backcast_anchor) |>
     dplyr::summarise(n_rows = dplyr::n(), .by = c("area_code", "year")) |>
     dplyr::arrange(.data$area_code, .data$year)
@@ -208,7 +282,7 @@ polity_anchor_drift <- function(
 # would BE the reference, and the function would report no drift for a table
 # that has plenty.
 .anchor_drift_resolve <- function(pairs, backcast_anchor) {
-  pairs |>
+  res <- pairs |>
     dplyr::select("area_code", "year") |>
     data.table::as.data.table() |>
     .add_polity_columns_dt(
@@ -217,7 +291,9 @@ polity_anchor_drift <- function(
       include_unmapped = TRUE,
       backcast_anchor = backcast_anchor,
       backcast_polity = "anchor"
-    ) |>
-    tibble::as_tibble() |>
-    dplyr::select("polity_code", "polity_name")
+    )
+  tibble::new_tibble(
+    .subset(res, c("polity_code", "polity_name")),
+    nrow = nrow(res)
+  )
 }

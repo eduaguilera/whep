@@ -199,3 +199,212 @@ testthat::test_that("residue-output warning counts only columns with inputs", {
     class = "whep_residue_output_inputs"
   )
 })
+
+# Edge cases and invariant hardening ---------------------------------
+
+testthat::test_that("compute_leontief_inverse handles 0x0 dense and sparse", {
+  z0_dense <- matrix(numeric(0), nrow = 0L, ncol = 0L)
+  z0_sparse <- Matrix::Matrix(numeric(0), nrow = 0L, ncol = 0L, sparse = TRUE)
+
+  l0_dense <- suppressMessages(
+    whep::compute_leontief_inverse(z0_dense, numeric(0))
+  )
+  l0_sparse <- suppressMessages(
+    whep::compute_leontief_inverse(z0_sparse, numeric(0))
+  )
+
+  testthat::expect_identical(l0_dense, matrix(numeric(0), 0L, 0L))
+  testthat::expect_identical(l0_sparse, matrix(numeric(0), 0L, 0L))
+
+  a0_dense <- whep:::.technical_coefficients(z0_dense, numeric(0))
+  a0_sparse <- whep:::.technical_coefficients(z0_sparse, numeric(0))
+  testthat::expect_identical(dim(a0_dense), c(0L, 0L))
+  testthat::expect_identical(dim(a0_sparse), c(0L, 0L))
+})
+
+testthat::test_that("Leontief validates types, finiteness, max_n, min_output", {
+  z_ok <- matrix(c(0, 5, 10, 0), nrow = 2L)
+  x_ok <- c(100, 200)
+
+  testthat::expect_error(
+    whep::compute_leontief_inverse(matrix("1", 2L, 2L), x_ok),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(matrix(TRUE, 2L, 2L), x_ok),
+    "numeric"
+  )
+  z_lmat <- Matrix::Matrix(c(TRUE, FALSE, FALSE, TRUE), 2L, 2L, sparse = TRUE)
+  testthat::expect_error(
+    whep::compute_leontief_inverse(z_lmat, x_ok),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(methods::as(z_lmat, "nMatrix"), x_ok),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(z_ok, c("100", "200")),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(matrix(c(NA, 0, 0, 0), 2L, 2L), x_ok),
+    "finite"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(matrix(c(Inf, 0, 0, 0), 2L, 2L), x_ok),
+    "finite"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(z_ok, c(100, NA_real_)),
+    "finite"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(z_ok, c(100, Inf)),
+    "finite"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(
+      matrix(0, 10L, 10L),
+      rep(10, 10L),
+      max_n = "5"
+    ),
+    "max_n"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(z_ok, x_ok, max_n = NA_real_),
+    "max_n"
+  )
+  testthat::expect_error(
+    whep::compute_leontief_inverse(z_ok, x_ok, max_n = -1),
+    "max_n"
+  )
+  testthat::expect_error(
+    whep:::.technical_coefficients(matrix(0, 2L, 3L), x_ok),
+    "square"
+  )
+  testthat::expect_error(
+    whep:::.technical_coefficients(z_ok, x_ok, min_output = NA_real_),
+    "min_output"
+  )
+  testthat::expect_error(
+    whep:::.technical_coefficients(z_ok, x_ok, min_output = Inf),
+    "min_output"
+  )
+  testthat::expect_error(
+    whep:::.footprint_a_min_output(z_ok, x_ok, 1e-8, "bogus"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.warn_residue_output_inputs(z_ok, x_ok, 1e-8, "{1+1}"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.warn_residue_output_inputs(z_ok, c(100, NA_real_), 1e-8, "nonzero"),
+    "finite"
+  )
+  testthat::expect_error(
+    whep:::.warn_residue_output_inputs(z_ok, x_ok, NA_real_, "traceable"),
+    "output_tol"
+  )
+  testthat::expect_error(
+    whep:::.warn_residue_output_inputs(z_ok, c(100), 1e-8, "traceable"),
+    "must match"
+  )
+})
+
+testthat::test_that(".technical_coefficients coalesces Tsparse duplicates", {
+  z_trip <- methods::new(
+    "dgTMatrix",
+    i = c(0L, 0L),
+    j = c(1L, 1L),
+    x = c(-5, 10),
+    Dim = c(2L, 2L)
+  )
+  a_mat <- testthat::expect_no_message(
+    whep:::.technical_coefficients(z_trip, c(100, 100))
+  )
+  testthat::expect_equal(as.matrix(a_mat)[1L, 2L], 0.05, tolerance = 1e-12)
+})
+
+testthat::test_that("Leontief handles subnormal x_vec and z/x overflow", {
+  # Subnormal x_vec where 1 / x_vec overflows to Inf and 0 * Inf would be NaN.
+  l_sub0 <- suppressMessages(
+    whep::compute_leontief_inverse(matrix(0, 2L, 2L), c(10, 1e-320))
+  )
+  testthat::expect_equal(l_sub0, diag(2L))
+
+  # Subnormal z and x with finite ratio 0.5.
+  a_sub <- whep:::.technical_coefficients(
+    matrix(c(0, 0, 1e-320, 0), 2L, 2L),
+    c(10, 2e-320)
+  )
+  testthat::expect_equal(as.matrix(a_sub)[1L, 2L], 0.5, tolerance = 1e-12)
+
+  # Finite z and x whose ratio z / x overflows to Inf before capping.
+  z_ovf_d <- matrix(c(0, 0, 1e300, 2e300), 2L, 2L)
+  z_ovf_s <- Matrix::Matrix(z_ovf_d, sparse = TRUE)
+  x_ovf <- c(100, 1e-20)
+
+  testthat::expect_warning(
+    a_ovf_d <- whep:::.technical_coefficients(z_ovf_d, x_ovf),
+    "Capping"
+  )
+  testthat::expect_warning(
+    a_ovf_s <- whep:::.technical_coefficients(z_ovf_s, x_ovf),
+    "Capping"
+  )
+  testthat::expect_true(all(is.finite(as.matrix(a_ovf_d))))
+  testthat::expect_equal(
+    as.matrix(a_ovf_d)[, 2L],
+    c(1 / 3, 2 / 3) * 0.999,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    as.matrix(a_ovf_s),
+    as.matrix(a_ovf_d),
+    tolerance = 1e-12
+  )
+
+  l_ovf <- suppressWarnings(suppressMessages(
+    whep::compute_leontief_inverse(z_ovf_d, x_ovf)
+  ))
+  testthat::expect_true(all(is.finite(l_ovf)))
+  testthat::expect_true(all(l_ovf >= 0))
+})
+
+testthat::test_that("compute_leontief_inverse aborts on singular I - A", {
+  z_sing <- matrix(c(10, 0, 0, 0), 2L, 2L)
+  z_sing_sp <- Matrix::Matrix(z_sing, sparse = TRUE)
+
+  testthat::expect_error(
+    suppressMessages(
+      whep::compute_leontief_inverse(
+        z_sing,
+        c(10, 10),
+        value_added_floor = 0
+      )
+    ),
+    class = "whep_leontief_singular"
+  )
+  testthat::expect_error(
+    suppressMessages(
+      whep::compute_leontief_inverse(
+        z_sing_sp,
+        c(10, 10),
+        value_added_floor = 0
+      )
+    ),
+    class = "whep_leontief_singular"
+  )
+  testthat::expect_error(
+    suppressWarnings(suppressMessages(
+      whep::compute_leontief_inverse(
+        z_sing,
+        c(10, 10),
+        value_added_floor = 1e-16
+      )
+    )),
+    class = "whep_leontief_singular"
+  )
+})

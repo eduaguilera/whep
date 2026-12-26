@@ -50,13 +50,13 @@ footprint_scope <- function(
   )
   details <- .merge_scope_details(defaults, details)
   tibble::tibble(
-    stressor = stressor,
-    units = units,
-    method = method,
+    stressor = unname(stressor),
+    units = unname(units),
+    method = unname(method),
     boundary = details$boundary,
     allocation = details$allocation,
-    vintage = as.character(details$vintage),
-    limitations = as.character(details$limitations)
+    vintage = details$vintage,
+    limitations = details$limitations
   )
 }
 
@@ -79,6 +79,13 @@ footprint_scope <- function(
 #' result <- attach_scope(tibble::tibble(value = 1), scope)
 #' get_scope(result)
 attach_scope <- function(x, scope) {
+  if (is.null(x)) {
+    cli::cli_abort("{.arg x} must not be {.code NULL}.")
+  }
+  .validate_scope_record(scope)
+  if (data.table::is.data.table(x)) {
+    x <- data.table::copy(x)
+  }
   attr(x, "whep_scope") <- scope
   x
 }
@@ -98,17 +105,28 @@ attach_scope <- function(x, scope) {
 #' @examples
 #' get_scope(tibble::tibble(value = 1))
 get_scope <- function(x) {
-  attr(x, "whep_scope")
+  attr(x, "whep_scope", exact = TRUE)
 }
 
 # --- Helpers ---
 
 .merge_scope_details <- function(defaults, details) {
-  if (!is.list(details)) {
+  if (!is.list(details) || is.data.frame(details)) {
     cli::cli_abort("{.arg details} must be a named list.")
   }
-  unknown <- setdiff(names(details), names(defaults))
-  if (length(unknown) > 0) {
+  if (length(details) == 0L) {
+    return(defaults)
+  }
+  nms <- names(details)
+  if (is.null(nms) || anyNA(nms) || any(!nzchar(nms))) {
+    cli::cli_abort("{.arg details} must be a named list.")
+  }
+  dups <- unique(nms[duplicated(nms)])
+  if (length(dups) > 0L) {
+    cli::cli_abort("Duplicate {.arg details} field{?s}: {.field {dups}}.")
+  }
+  unknown <- setdiff(nms, names(defaults))
+  if (length(unknown) > 0L) {
     cli::cli_abort("Unknown {.arg details} field{?s}: {.field {unknown}}.")
   }
   # `utils::modifyList()` drops a field entirely when its override is
@@ -120,19 +138,65 @@ get_scope <- function(x) {
   # keeping the field (whep#172). An explicit `NULL` override is treated
   # as "no value for this field", i.e. `NA`, since a scalar column cannot
   # hold `NULL` itself.
-  details <- lapply(details, function(x) if (is.null(x)) NA_character_ else x)
-  if (length(details) > 0) {
-    defaults[names(details)] <- details
-  }
+  defaults[nms] <- Map(.normalize_scope_detail, details, nms)
   defaults
+}
+
+.normalize_scope_detail <- function(value, field) {
+  if (is.null(value)) {
+    return(NA_character_)
+  }
+  if (is.list(value) || length(value) != 1L) {
+    cli::cli_abort(
+      "Detail {.field {field}} must be a single string or {.code NULL}."
+    )
+  }
+  if (is.logical(value) && is.na(value)) {
+    return(NA_character_)
+  }
+  if (!is.character(value)) {
+    cli::cli_abort(
+      "Detail {.field {field}} must be a single string or {.code NULL}."
+    )
+  }
+  unname(value)
+}
+
+.validate_scope_record <- function(scope) {
+  required <- c(
+    "stressor",
+    "units",
+    "method",
+    "boundary",
+    "allocation",
+    "vintage",
+    "limitations"
+  )
+  if (
+    !is.data.frame(scope) ||
+      nrow(scope) != 1L ||
+      !all(rlang::has_name(scope, required))
+  ) {
+    cli::cli_abort(
+      "{.arg scope} must be a one-row scope record from {.fn footprint_scope}."
+    )
+  }
+  cols <- .subset(scope, required)
+  if (!all(vapply(cols, is.character, logical(1L)))) {
+    cli::cli_abort("{.arg scope} columns must all be character vectors.")
+  }
+  .validate_string1(cols$stressor, "scope$stressor")
+  .validate_string1(cols$units, "scope$units")
+  .validate_string1(cols$method, "scope$method")
+  invisible(NULL)
 }
 
 .validate_string1 <- function(value, arg) {
   if (
     !is.character(value) ||
-      length(value) != 1 ||
+      length(value) != 1L ||
       is.na(value) ||
-      !nzchar(value)
+      !nzchar(trimws(value))
   ) {
     cli::cli_abort("{.arg {arg}} must be one non-empty string.")
   }

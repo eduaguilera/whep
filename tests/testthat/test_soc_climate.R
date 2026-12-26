@@ -421,3 +421,167 @@ test_that("soc_rate_modifier_lpjml stays in [0, 1] across boundaries and extreme
     tolerance = 1e-12
   )
 })
+
+test_that("empty vectors preserve double type and zero length in SOC helpers", {
+  testthat::expect_identical(
+    whep:::.amg_temperature_factor(numeric(0)),
+    numeric(0)
+  )
+  testthat::expect_identical(
+    whep:::.lpjml_temperature_factor(numeric(0)),
+    numeric(0)
+  )
+  testthat::expect_identical(
+    whep:::.century_temperature_factor(numeric(0)),
+    numeric(0)
+  )
+  testthat::expect_identical(
+    whep:::.rothc_accumulate_tsmd(numeric(0), -50),
+    numeric(0)
+  )
+  testthat::expect_identical(
+    whep:::.rothc_moisture_factor(numeric(0), -50),
+    numeric(0)
+  )
+  testthat::expect_identical(
+    whep:::.icbm_moisture_factor(numeric(0), 0.30, 0.10, 0.45),
+    numeric(0)
+  )
+  testthat::expect_identical(
+    whep:::.icbm_moisture_factor(0.25, numeric(0), 0.10, 0.45),
+    numeric(0)
+  )
+})
+
+test_that("RothC TSMD handles vector max_tsmd and rejects invalid depth or floor", {
+  # Per-step max_tsmd must apply month-by-month rather than collapsing via max().
+  tsmd_vec <- whep:::.rothc_accumulate_tsmd(
+    c(-10, -50, -10),
+    c(-30, -80, -40)
+  )
+  testthat::expect_equal(tsmd_vec, c(-10, -60, -40), tolerance = 1e-12)
+
+  # An NA max_tsmd in month 2 must not poison month 1.
+  tsmd_na <- whep:::.rothc_accumulate_tsmd(c(-10, -20), c(-50, NA_real_))
+  testthat::expect_equal(tsmd_na[1L], -10, tolerance = 1e-12)
+  testthat::expect_true(is.na(tsmd_na[2L]))
+
+  # Non-negative or non-finite max_tsmd aborts cleanly.
+  purrr::walk(list(0, 10, Inf, -Inf), function(bad_floor) {
+    testthat::expect_error(
+      whep:::.rothc_moisture_factor(c(10, -20), bad_floor),
+      class = "whep_soc_climate_input"
+    )
+  })
+
+  # Invalid soil_depth_m or out-of-domain clay yielding max_tsmd >= 0 aborts.
+  bad_depths <- list(0, -0.3, NA_real_, Inf, c(0.2, 0.3), "0.3")
+  purrr::walk(bad_depths, function(d) {
+    testthat::expect_error(
+      whep::soc_rate_modifier_rothc(15, 20, 20, 0, soil_depth_m = d),
+      class = "whep_soc_climate_input"
+    )
+  })
+  testthat::expect_error(
+    whep::soc_rate_modifier_rothc(15, 20, 200, 0),
+    class = "whep_soc_climate_input"
+  )
+})
+
+test_that(".icbm_moisture_factor() recycles mixed scalar/vector inputs cleanly", {
+  res_tf <- whep:::.icbm_moisture_factor(0.25, c(0.20, 0.30), 0.10, 0.45)
+  exp_tf <- c(
+    whep:::.icbm_moisture_factor(0.25, 0.20, 0.10, 0.45),
+    whep:::.icbm_moisture_factor(0.25, 0.30, 0.10, 0.45)
+  )
+  testthat::expect_equal(res_tf, exp_tf, tolerance = 1e-12)
+
+  res_por <- whep:::.icbm_moisture_factor(0.40, 0.30, 0.10, c(0.45, 0.50))
+  exp_por <- c(
+    whep:::.icbm_moisture_factor(0.40, 0.30, 0.10, 0.45),
+    whep:::.icbm_moisture_factor(0.40, 0.30, 0.10, 0.50)
+  )
+  testthat::expect_equal(res_por, exp_por, tolerance = 1e-12)
+
+  res_tw <- whep:::.icbm_moisture_factor(0.25, 0.30, c(0.05, 0.10), 0.45)
+  exp_tw <- c(
+    whep:::.icbm_moisture_factor(0.25, 0.30, 0.05, 0.45),
+    whep:::.icbm_moisture_factor(0.25, 0.30, 0.10, 0.45)
+  )
+  testthat::expect_equal(res_tw, exp_tw, tolerance = 1e-12)
+
+  testthat::expect_error(
+    whep:::.icbm_moisture_factor(
+      c(0.25, 0.35),
+      0.30,
+      c(0.05, 0.10, 0.15),
+      0.45
+    ),
+    class = "whep_soc_climate_input"
+  )
+})
+
+test_that("SOC rate modifiers reject mismatched lengths and non-numeric drivers", {
+  # Silent multiple-length recycling (4 vs 2), non-multiple (3 vs 2), empty vs
+  # non-empty (2 vs 0), and non-numeric strings must all abort loudly.
+  testthat::expect_error(
+    whep::soc_rate_modifier_rothc(rep(15, 4L), c(10, -10), 20, 0),
+    class = "whep_soc_climate_input"
+  )
+  testthat::expect_error(
+    whep::soc_rate_modifier_rothc(c(10, 15, 20), c(10, 20), 20, 0),
+    class = "whep_soc_climate_input"
+  )
+  testthat::expect_error(
+    whep::soc_rate_modifier_rothc(c(10, 15), numeric(0), 20, 0),
+    class = "whep_soc_climate_input"
+  )
+  testthat::expect_error(
+    whep::soc_rate_modifier_rothc("15", 20, 20, 0),
+    class = "whep_soc_climate_input"
+  )
+
+  testthat::expect_error(
+    whep::soc_rate_modifier_icbm(rep(15, 4L), c(0.2, 0.3), 0.30, 0.10, 0.45),
+    class = "whep_soc_climate_input"
+  )
+  testthat::expect_error(
+    whep::soc_rate_modifier_icbm("15", 0.25, 0.30, 0.10, 0.45),
+    class = "whep_soc_climate_input"
+  )
+
+  testthat::expect_error(
+    whep::soc_rate_modifier_amg(rep(15, 4L), c(-100, 100)),
+    class = "whep_soc_climate_input"
+  )
+  testthat::expect_error(
+    whep::soc_rate_modifier_amg("15", 0),
+    class = "whep_soc_climate_input"
+  )
+
+  testthat::expect_error(
+    whep::soc_rate_modifier_century(rep(20, 4L), c(40, 60), c(50, 70)),
+    class = "whep_soc_climate_input"
+  )
+  testthat::expect_error(
+    whep::soc_rate_modifier_century("20", 40, 50),
+    class = "whep_soc_climate_input"
+  )
+
+  testthat::expect_error(
+    whep::soc_rate_modifier_lpjml(rep(10, 4L), c(0.3, 0.5)),
+    class = "whep_soc_climate_input"
+  )
+  testthat::expect_error(
+    whep::soc_rate_modifier_lpjml("10", 0.5),
+    class = "whep_soc_climate_input"
+  )
+})
+
+test_that(".century_temperature_factor() evaluates cleanly to 0 at -Inf", {
+  testthat::expect_identical(whep:::.century_temperature_factor(-Inf), 0)
+  testthat::expect_identical(
+    whep::soc_rate_modifier_century(-Inf, 50, 50),
+    0
+  )
+})

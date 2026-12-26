@@ -140,7 +140,7 @@ check_footprint_conservation <- function(
     ),
     nrow = length(ord)
   )
-  whep_carry_access(out, footprint, labels)
+  whep_carry_access(out, footprint, labels, extensions, x_vec)
 }
 
 #' Summarise a footprint conservation report.
@@ -183,14 +183,15 @@ summarise_conservation <- function(report) {
   st <- report[["status"]]
   tot_direct <- sum(report[["direct"]])
   tot_embodied <- sum(report[["embodied"]])
+  n_ok <- sum(st == "ok", na.rm = TRUE)
   out <- tibble::new_tibble(
     list(
       n_origin = nrow(report),
-      n_ok = sum(st == "ok"),
-      n_flagged = sum(st != "ok"),
-      n_dropped = sum(st == "dropped"),
-      n_under_traced = sum(st == "under_traced"),
-      n_over_traced = sum(st == "over_traced"),
+      n_ok = n_ok,
+      n_flagged = nrow(report) - n_ok,
+      n_dropped = sum(st == "dropped", na.rm = TRUE),
+      n_under_traced = sum(st == "under_traced", na.rm = TRUE),
+      n_over_traced = sum(st == "over_traced", na.rm = TRUE),
       total_direct = tot_direct,
       total_embodied = tot_embodied,
       global_rel_discrepancy = .safe_rel(
@@ -443,7 +444,7 @@ assert_footprint_invariants <- function(
 ) {
   direct <- as.double(extensions)
   direct[
-    is.na(direct) | direct < 0 | is.na(x_vec) | x_vec <= output_tol
+    !is.finite(direct) | direct < 0 | is.na(x_vec) | x_vec <= output_tol
   ] <- 0
   pol_col <- .conservation_polity_col(labels) %||% "polity_code"
   pol_vec <- as.character(labels[[pol_col]])
@@ -527,6 +528,14 @@ assert_footprint_invariants <- function(
       {.arg x_vec} length ({n})."
     )
   }
+  if (
+    (!is.numeric(extensions) && !all(is.na(extensions))) ||
+      any(is.infinite(extensions))
+  ) {
+    cli::cli_abort(
+      "{.arg extensions} must be numeric without infinite values."
+    )
+  }
   if (nrow(labels) != n) {
     cli::cli_abort(
       "{.arg labels} must have {n} rows to match {.arg x_vec}."
@@ -562,18 +571,25 @@ assert_footprint_invariants <- function(
 # corrupted trade values instead of letting them flow silently.
 .qc_supply_use_balance <- function(cbs, threshold = 0.5) {
   flagged <- check_supply_use_balance(cbs) |>
-    dplyr::filter(!is.na(rel_diff), rel_diff > threshold)
+    dplyr::filter(!is.na(.data$rel_diff), .data$rel_diff > threshold)
   if (nrow(flagged) == 0) {
     return(invisible(NULL))
   }
-  top <- flagged |>
-    dplyr::count(item_cbs_code, sort = TRUE) |>
-    dplyr::slice_head(n = 5)
-  cli::cli_warn(c(
-    "!" = "{nrow(flagged)} CBS row{?s} have supply-use imbalance above
-      {round(100 * threshold)}%.",
-    "i" = "Most-affected item code{cli::qty(nrow(top))}{?s}:
-      {.val {top$item_cbs_code}}."
-  ))
+  if (rlang::has_name(flagged, "item_cbs_code")) {
+    top <- flagged |>
+      dplyr::count(.data$item_cbs_code, sort = TRUE) |>
+      dplyr::slice_head(n = 5)
+    cli::cli_warn(c(
+      "!" = "{nrow(flagged)} CBS row{?s} have supply-use imbalance above
+        {round(100 * threshold)}%.",
+      "i" = "Most-affected item code{cli::qty(nrow(top))}{?s}:
+        {.val {top$item_cbs_code}}."
+    ))
+  } else {
+    cli::cli_warn(c(
+      "!" = "{nrow(flagged)} CBS row{?s} have supply-use imbalance above
+        {round(100 * threshold)}%."
+    ))
+  }
   invisible(flagged)
 }

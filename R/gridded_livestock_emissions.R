@@ -184,6 +184,7 @@ build_gridded_livestock_emissions <- function(
   # Validated here so an unknown option aborts before the climate join, not
   # minutes later inside the manure engine.
   .manure_options(options)
+  gridded_livestock_in <- gridded_livestock
   gridded_livestock <- .check_gridded_livestock(gridded_livestock)
   species_heads <- data$species_heads
   if (is.null(species_heads) && .needs_national_heads(gridded_livestock)) {
@@ -216,7 +217,15 @@ build_gridded_livestock_emissions <- function(
 
   out <- .attach_national_grain(gridded, national) |>
     .bind_unsplit_rows(dplyr::filter(herd, is.na(species)))
-  .add_reporting_polity_columns(out)
+  .add_reporting_polity_columns(out) |>
+    whep_carry_access(
+      gridded_livestock_in,
+      cells,
+      data$cell_climate,
+      data$feed_intake,
+      data$species_heads,
+      species_heads
+    )
 }
 
 #' Convert IPCC per-animal livestock emissions from kilograms to kilotonnes.
@@ -260,10 +269,11 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     ))
   }
   scale <- .kg_per_kilotonne()
-  data$enteric_ch4_kt <- data[[pairs$kg[1L]]] / scale
-  data$manure_ch4_kt <- data[[pairs$kg[2L]]] / scale
-  data$manure_n2o_kt <- data[[pairs$kg[3L]]] / scale
-  data
+  out <- tibble::new_tibble(.subset(data, seq_along(data)), nrow = nrow(data))
+  out$enteric_ch4_kt <- out[[pairs$kg[1L]]] / scale
+  out$manure_ch4_kt <- out[[pairs$kg[2L]]] / scale
+  out$manure_n2o_kt <- out[[pairs$kg[3L]]] / scale
+  whep_carry_access(out, data)
 }
 
 # Private helpers ----
@@ -313,6 +323,28 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     cli::cli_abort(
       "{.arg gridded_livestock} needs a {.field species} or
        {.field species_group} column."
+    )
+  }
+  if (!is.numeric(cells$heads)) {
+    cli::cli_abort(
+      "{.field heads} in {.arg gridded_livestock} must be numeric.",
+      class = "whep_gridded_livestock_heads"
+    )
+  }
+  bad_nf <- is.infinite(cells$heads) | is.nan(cells$heads)
+  if (any(bad_nf)) {
+    cli::cli_abort(
+      "{.field heads} in {.arg gridded_livestock} contains {sum(bad_nf)}
+       non-finite value{?s} ({.val Inf}, {.val -Inf}, or {.val NaN}).",
+      class = "whep_gridded_livestock_heads"
+    )
+  }
+  bad_neg <- !is.na(cells$heads) & cells$heads < 0
+  if (any(bad_neg)) {
+    cli::cli_abort(
+      "{.field heads} in {.arg gridded_livestock} contains {sum(bad_neg)}
+       negative value{?s}.",
+      class = "whep_gridded_livestock_heads"
     )
   }
   cells <- .lve_ensure_polity_key(cells)
@@ -640,8 +672,9 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   cell_climate,
   method_climate_gap = "nearest_cell"
 ) {
-  climate <- (cell_climate %||%
-    build_cell_climate_zone(years = sort(unique(cells$year)))) |>
+  climate_in <- cell_climate %||%
+    build_cell_climate_zone(years = sort(unique(cells$year)))
+  climate <- climate_in |>
     tibble::as_tibble() |>
     dplyr::select(
       lon,
@@ -651,16 +684,25 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
       climate_zone,
       method_climate_zone
     )
-  joined <- if (anyDuplicated(climate[, c("lon", "lat", "year")]) == 0L) {
-    pos <- .lve_match_keys(cells, climate, c("lon", "lat", "year"))
-    out_j <- cells
-    out_j$mean_annual_temp_c <- climate$mean_annual_temp_c[pos]
-    out_j$climate_zone <- climate$climate_zone[pos]
-    out_j$method_climate_zone <- climate$method_climate_zone[pos]
-    out_j
-  } else {
-    dplyr::left_join(cells, climate, by = c("lon", "lat", "year"))
+  if (vctrs::vec_duplicate_any(climate[, c("lon", "lat", "year")])) {
+    n_dup <- sum(vctrs::vec_duplicate_detect(
+      climate[, c("lon", "lat", "year")]
+    ))
+    cli::cli_abort(
+      c(
+        "{.arg cell_climate} contains duplicate {.field (lon, lat, year)}
+         keys ({n_dup} row{?s} involved).",
+        "i" = "Each cell and year must have at most one climate row so herd
+               counts and emissions are not multiplied during the join."
+      ),
+      class = "whep_cell_climate_duplicate"
+    )
   }
+  pos <- .lve_match_keys(cells, climate, c("lon", "lat", "year"))
+  joined <- cells
+  joined$mean_annual_temp_c <- climate$mean_annual_temp_c[pos]
+  joined$climate_zone <- climate$climate_zone[pos]
+  joined$method_climate_zone <- climate$method_climate_zone[pos]
   gap <- is.na(joined$climate_zone)
   if (any(gap)) {
     joined <- .resolve_climate_gaps(
@@ -674,7 +716,7 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     )
   }
   joined$temperature_c <- joined$mean_annual_temp_c
-  joined
+  whep_carry_access(joined, cells, climate_in)
 }
 
 .climate_cols <- function() {
@@ -965,12 +1007,14 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   names(out_list) <- c(keys, method_cols, kt_cols)
   out <- tibble::new_tibble(out_list, nrow = nrow(agg))
 
-  key_df <- tibble::new_tibble(unclass(data)[keys], nrow = n)
+  sum_cols <- c(intersect("heads", keys), kt_cols)
+  group_keys <- setdiff(keys, "heads")
+  key_df <- tibble::new_tibble(unclass(data)[group_keys], nrow = n)
   if (vctrs::vec_duplicate_any(key_df)) {
-    group_cols <- c(keys, method_cols)
-    dt2 <- data.table::setDT(as.list(out)[c(group_cols, kt_cols)])
-    agg2 <- dt2[, lapply(.SD, sum), by = group_cols, .SDcols = kt_cols]
-    out <- .lve_dt_to_tibble(agg2)
+    group_cols <- c(group_keys, method_cols)
+    dt2 <- data.table::setDT(as.list(out)[c(group_cols, sum_cols)])
+    agg2 <- dt2[, lapply(.SD, sum), by = group_cols, .SDcols = sum_cols]
+    out <- .lve_dt_to_tibble(agg2)[names(out)]
   }
   out
 }
@@ -1015,6 +1059,12 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
       year,
       polity_code = .data$polity_code,
       species,
+      enteric_ch4_kt_grid = .data$enteric_ch4_kt_grid,
+      enteric_ch4_kt_nat = .data$enteric_ch4_kt_nat,
+      manure_ch4_kt_grid = .data$manure_ch4_kt_grid,
+      manure_ch4_kt_nat = .data$manure_ch4_kt_nat,
+      manure_n2o_kt_grid = .data$manure_n2o_kt_grid,
+      manure_n2o_kt_nat = .data$manure_n2o_kt_nat,
       divergence_enteric_ch4 = .divergence_ratio(
         enteric_ch4_kt_grid,
         enteric_ch4_kt_nat
@@ -1036,10 +1086,35 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   gridded$divergence_enteric_ch4 <- div_ent
   gridded$divergence_manure_ch4 <- div_mch4
   gridded$divergence_manure_n2o <- div_mn2o
-  gridded$enteric_ch4_national_kt <- gridded$enteric_ch4_kt / div_ent
-  gridded$manure_ch4_national_kt <- gridded$manure_ch4_kt / div_mch4
-  gridded$manure_n2o_national_kt <- gridded$manure_n2o_kt / div_mn2o
+  gridded$enteric_ch4_national_kt <- .rescale_national_kt(
+    gridded$enteric_ch4_kt,
+    div_ent,
+    ratios$enteric_ch4_kt_grid[pos],
+    ratios$enteric_ch4_kt_nat[pos]
+  )
+  gridded$manure_ch4_national_kt <- .rescale_national_kt(
+    gridded$manure_ch4_kt,
+    div_mch4,
+    ratios$manure_ch4_kt_grid[pos],
+    ratios$manure_ch4_kt_nat[pos]
+  )
+  gridded$manure_n2o_national_kt <- .rescale_national_kt(
+    gridded$manure_n2o_kt,
+    div_mn2o,
+    ratios$manure_n2o_kt_grid[pos],
+    ratios$manure_n2o_kt_nat[pos]
+  )
   .warn_unresolved_cells(gridded)
+}
+
+.rescale_national_kt <- function(cell_kt, div, grid_tot, nat_tot) {
+  both_zero <- !is.na(cell_kt) &
+    cell_kt == 0 &
+    !is.na(grid_tot) &
+    grid_tot == 0 &
+    !is.na(nat_tot) &
+    nat_tot == 0
+  dplyr::if_else(both_zero, 0, cell_kt / div)
 }
 
 # Gridded total over national total. A zero or missing national total leaves the

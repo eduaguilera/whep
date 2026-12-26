@@ -199,6 +199,7 @@ correct_n_deposition <- function(
     return(whep_carry_access(out, hani))
   }
   .ndc_check_hani(hani)
+  .check_columns(hani, c("lon", "lat", "year", "value_g"), "hani")
   check_inputs_supplied(
     emep,
     c(emep = "deposition_kgn_ha"),
@@ -208,7 +209,15 @@ correct_n_deposition <- function(
            read."
     )
   )
+  .check_columns(emep, c("lon", "lat", "year", "deposition_kgn_ha"), "emep")
+  .check_columns(
+    cell_polity,
+    c("lon", "lat", "polity_frac", "cell_area_ha"),
+    "cell_polity"
+  )
   polity <- .cb_to_polity_only(cell_polity, allow_static = TRUE)
+  .check_columns(polity, "polity_code", "cell_polity")
+  .ndc_check_reference_years(reference_years)
   polities <- .ndc_target_polities(area_codes)
   cells <- .ndc_cells(polity, polities)
   factors <- .ndc_country_totals(hani, emep, cells) |>
@@ -237,6 +246,7 @@ correct_n_deposition <- function(
   .resolve_whep_path(
     emep_dir,
     "WHEP_EMEP_DIR",
+    must_exist = TRUE,
     label = "EMEP deposition directory",
     arg = "emep_dir",
     hint = c(i = "See {.file inst/scripts/download/download_emep.R}.")
@@ -376,6 +386,11 @@ correct_n_deposition <- function(
 # One country per cell: the polity holding the largest share, so a border cell
 # is counted once in the country totals and gets one factor.
 .ndc_cells <- function(cell_polity, polities) {
+  .check_columns(
+    cell_polity,
+    c("lon", "lat", "polity_code", "polity_frac", "cell_area_ha"),
+    "cell_polity"
+  )
   n <- nrow(cell_polity)
   if (n == 0L) {
     empty <- tibble::tibble(
@@ -630,10 +645,29 @@ correct_n_deposition <- function(
     dplyr::select("polity_code", "year", "deposition_correction")
 }
 
+.ndc_check_reference_years <- function(reference_years) {
+  if (
+    length(reference_years) == 0L ||
+      !is.numeric(reference_years) ||
+      anyNA(reference_years)
+  ) {
+    cli::cli_abort(
+      c(
+        "{.arg reference_years} must be a non-empty numeric vector with no
+         missing values.",
+        i = "Pass one or more calendar years covered by both HaNi and EMEP."
+      ),
+      class = "whep_deposition_reference"
+    )
+  }
+  invisible(reference_years)
+}
+
 # Each country's mean mass over the reference years. A country short of any
 # reference year would be anchored on a different period from its neighbours,
 # so that aborts rather than averaging whatever is there.
 .ndc_reference <- function(totals, reference_years) {
+  .ndc_check_reference_years(reference_years)
   in_ref <- dplyr::filter(totals, .data$year %in% reference_years)
   counts <- dplyr::summarise(in_ref, n_years = dplyr::n(), .by = "polity_code")
   short <- dplyr::filter(
@@ -654,14 +688,19 @@ correct_n_deposition <- function(
 }
 
 .ndc_abort_reference <- function(bad, reference_years) {
+  ref_valid <- reference_years[!is.na(reference_years)]
+  span <- if (length(ref_valid) > 0L) {
+    paste0(" (", min(ref_valid), "-", max(ref_valid), ")")
+  } else {
+    ""
+  }
   cli::cli_abort(
     c(
       "HaNi and EMEP do not both cover every reference year.",
       x = "{cli::qty(length(bad))}{.field polity_code} value{?s} short of a
            reference year: {.val {bad}}.",
       x = if (length(bad) == 0L) "No country has both products at all.",
-      i = "Read both products for {.arg reference_years}
-           ({min(reference_years)}-{max(reference_years)}) as well as the
+      i = "Read both products for {.arg reference_years}{span} as well as the
            years to correct."
     ),
     class = "whep_deposition_reference"
@@ -742,27 +781,26 @@ correct_n_deposition <- function(
   cells_dt <- data.table::data.table(
     lon = cells[["lon"]],
     lat = cells[["lat"]],
-    polity_code = cells[["polity_code"]]
+    ..ndc_polity = cells[["polity_code"]]
   )
   fac_dt <- data.table::data.table(
-    polity_code = fac_pol,
+    ..ndc_polity = fac_pol,
     year = fac_yr,
-    deposition_correction = fac_val
+    ..ndc_corr = fac_val
   )
   h_dt <- data.table::as.data.table(as.list(h_safe))
   h_dt <- cells_dt[h_dt, on = c("lon", "lat"), allow.cartesian = TRUE]
-  h_dt <- fac_dt[h_dt, on = c("polity_code", "year"), allow.cartesian = TRUE]
-  f_raw <- h_dt[["deposition_correction"]]
+  h_dt <- fac_dt[h_dt, on = c("..ndc_polity", "year"), allow.cartesian = TRUE]
+  f_raw <- h_dt[["..ndc_corr"]]
   corrected <- !is.na(f_raw)
-  corr <- ifelse(corrected, f_raw, 1)
+  corr <- dplyr::if_else(corrected, as.double(f_raw), 1)
   meth_out <- h_dt[["method_deposition"]]
   meth_out[corrected] <- "hani_emep_trend"
-  out_cols <- c(names(h_safe), "deposition_correction")
   cols <- as.list(h_dt)[names(h_safe)]
   cols[["value_g"]] <- h_dt[["value_g"]] * corr
   cols[["method_deposition"]] <- meth_out
   cols[["deposition_correction"]] <- corr
-  out <- tibble::new_tibble(cols[out_cols], nrow = nrow(h_dt))
+  out <- tibble::new_tibble(cols, nrow = nrow(h_dt))
   whep_carry_access(out, hani, cells, factors)
 }
 

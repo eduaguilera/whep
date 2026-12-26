@@ -272,7 +272,7 @@ build_human_n <- function(
   generated <- .human_n_generated(population, population_basis)
   source_cells <- .human_source_cells(generated)
   sink_cells <- .human_sink_cells(cropland_in$data)
-  flows <- allocate_manure_transport(source_cells, sink_cells) |>
+  flows <- .human_transport_flows(source_cells, sink_cells) |>
     .human_route_residual(sink_cells, methods$local_residual)
   placed <- .human_place_undelivered(flows, sink_cells, methods$residual)
   out <- .human_finalise(placed, population_basis, methods) |>
@@ -774,6 +774,47 @@ build_urban_n <- function(...) {
       sub_territory = paste0(.data$lon, "_", .data$lat),
       room_n = fixed_ceiling_kg_ha / 1000 * .data$cropland_ha
     )
+}
+
+# Route only rows with a resolved territory through allocate_manure_transport(),
+# which rejects NA territory keys. Cells with NA territory stay local residuals
+# so unrelated unresolved cells never exchange nitrogen.
+.human_transport_flows <- function(source_cells, sink_cells) {
+  src <- .human_as_tibble(source_cells)
+  snk <- .human_as_tibble(sink_cells)
+  na_src_mask <- is.na(src$territory)
+  valid_src <- src[!na_src_mask, , drop = FALSE]
+  valid_snk <- snk[!is.na(snk$territory), , drop = FALSE]
+  moved <- allocate_manure_transport(valid_src, valid_snk)
+  if (!any(na_src_mask)) {
+    return(whep_carry_access(moved, source_cells, sink_cells))
+  }
+  na_src <- src[na_src_mask, , drop = FALSE]
+  dt <- data.table::setDT(list(
+    year = na_src$year,
+    territory = as.character(na_src$territory),
+    sub_territory = as.character(na_src$sub_territory),
+    applied_n = as.double(na_src$surplus_n),
+    applied_c = as.double(na_src$surplus_c),
+    applied_vs = as.double(na_src$surplus_vs)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "territory", "sub_territory"),
+    .SDcols = c("applied_n", "applied_c", "applied_vs")
+  ]
+  na_res <- tibble::tibble(
+    year = agg$year,
+    territory = agg$territory,
+    sub_territory = agg$sub_territory,
+    applied_n = agg$applied_n,
+    applied_c = agg$applied_c,
+    applied_vs = agg$applied_vs,
+    kind = rep("residual", nrow(agg)),
+    method_transport = rep("room_weighted", nrow(agg))
+  )
+  dplyr::bind_rows(moved, na_res) |>
+    whep_carry_access(source_cells, sink_cells)
 }
 
 # ---- Undelivered human N (whep#1171) ------------------------------------

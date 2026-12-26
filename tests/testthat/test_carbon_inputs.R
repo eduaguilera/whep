@@ -3532,3 +3532,919 @@ testthat::test_that("default builders and internal caches delegate offline witho
   testthat::expect_equal(s1$irrigated_share, 0.25)
   testthat::expect_equal(s2$irrigated_share, 0.25)
 })
+
+# -- Regression tests for 16 mechanical bugs (Refs #2177) ---------------------
+
+testthat::test_that("irrigation = none beats data$crop_regime_share", {
+  c1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    year = 2000L,
+    total_c_input_mgc_ha_yr = 3.0,
+    humified_fraction = 0.2,
+    method_c_input = "humified_weighted",
+    crop_area_ha = 40
+  )
+  g1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "grassland",
+    c_input_mgc_ha_yr = 1.0,
+    humified_fraction = 0.12,
+    method_c_input = "g"
+  )
+  sh <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    year = 2000L,
+    irrigated_share = 0.5
+  )
+  cfg <- list(
+    method = "rotation_groups",
+    irrigation = "none",
+    regime = "area_split"
+  )
+  with_sh <- suppressMessages(whep::build_carbon_inputs(
+    data = list(cropland = c1, grass_natural = g1, crop_regime_share = sh),
+    crop_groups = cfg
+  ))
+  no_sh <- suppressMessages(whep::build_carbon_inputs(
+    data = list(cropland = c1, grass_natural = g1),
+    crop_groups = cfg
+  ))
+  testthat::expect_setequal(
+    with_sh$land_use,
+    c("cropland_rainfed_herbaceous", "grassland")
+  )
+  testthat::expect_identical(with_sh, no_sh)
+})
+
+testthat::test_that("polity data.table inputs work cleanly", {
+  dt_c <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    year = 2000L,
+    total_c_input_mgc_ha_yr = 3.0,
+    humified_fraction = 0.2,
+    method_c_input = "humified_weighted",
+    crop_area_ha = 30
+  )
+  dt_ca <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    crop_area_ha = 30
+  )
+  dt_g <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "grassland",
+    c_input_mgc_ha_yr = 4.0,
+    humified_fraction = 0.12,
+    method_c_input = "lpjml"
+  )
+  snap_c <- data.table::copy(dt_c)
+  snap_ca <- data.table::copy(dt_ca)
+  snap_g <- data.table::copy(dt_g)
+
+  for (basis in c("renormalised", "static")) {
+    out <- whep::build_carbon_inputs(
+      resolution = "grid",
+      density_basis = basis,
+      crop_groups = list(method = "none"),
+      data = list(cropland = dt_c, crop_area = dt_ca, grass_natural = dt_g)
+    )
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_false(data.table::is.data.table(out))
+    testthat::expect_null(attr(out, ".internal.selfref"))
+    testthat::expect_identical(nrow(out), 2L)
+  }
+
+  # Direct helper calls with data.table inputs.
+  wc <- whep:::.ci_weighted_cropland(dt_c, dt_ca, "static")
+  testthat::expect_s3_class(wc, "tbl_df")
+  testthat::expect_null(attr(wc, ".internal.selfref"))
+
+  ec <- whep:::.scip_ensure_cols(dt_c, list(input_cn = NA_real_))
+  testthat::expect_s3_class(ec, "tbl_df")
+  testthat::expect_null(attr(ec, ".internal.selfref"))
+
+  dt_fin <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "cropland",
+    c_input_mgc_ha_yr = 3.0,
+    humified_fraction = 0.2,
+    class_area_ha = 30
+  )
+  snap_fin <- data.table::copy(dt_fin)
+  fin <- whep:::.ci_finalise(dt_fin, "grid")
+  testthat::expect_s3_class(fin, "tbl_df")
+  testthat::expect_null(attr(fin, ".internal.selfref"))
+  testthat::expect_identical(dt_fin, snap_fin)
+
+  dt_items <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    year = 2000L,
+    crop_area_ha = 30,
+    irrigated_share = 0.5,
+    total_c_input_mgc_ha_yr = 3.0,
+    humified_fraction = 0.2,
+    residue_factor_rainfed = 1,
+    root_factor_rainfed = 1,
+    method_residue_regime_rainfed = "crop_density"
+  )
+  snap_items <- data.table::copy(dt_items)
+  part <- whep:::.scip_ci_regime_part(
+    dt_items,
+    FALSE,
+    whep:::.sci_humification_lookup(whep::residue_humification),
+    whep:::.ci_regime_item_cols()
+  )
+  testthat::expect_s3_class(part, "tbl_df")
+  testthat::expect_null(attr(part, ".internal.selfref"))
+  testthat::expect_equal(part$crop_area_ha, 15)
+  testthat::expect_identical(dt_items, snap_items)
+  testthat::expect_identical(dt_c, snap_c)
+  testthat::expect_identical(dt_ca, snap_ca)
+  testthat::expect_identical(dt_g, snap_g)
+})
+
+testthat::test_that(".ci_attach_land_use_area normalizes x keys", {
+  x_coord <- tibble::tibble(
+    lon = c(0.2500001, 0.7500001),
+    lat = c(0.25, 0.25),
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "grassland",
+    c_input_mgc_ha_yr = c(4.0, 2.0),
+    humified_fraction = c(0.12, 0.12),
+    method_c_input = "g"
+  )
+  lu_coord <- tibble::tibble(
+    lon = c(0.2500001, 0.7500001),
+    lat = c(0.25, 0.25),
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "grassland",
+    area_ha = c(90, 10)
+  )
+  att_coord <- whep:::.ci_attach_land_use_area(x_coord, lu_coord)
+  testthat::expect_equal(att_coord$class_area_ha, c(90, 10))
+  pol_coord <- whep:::.ci_finalise(x_coord, "polity", land_use = lu_coord)
+  testthat::expect_equal(pol_coord$c_input_mgc_ha_yr, 3.8, tolerance = 1e-12)
+
+  x_case <- dplyr::mutate(
+    x_coord,
+    lon = c(0.25, 0.75),
+    land_use = "Grassland"
+  )
+  lu_case <- dplyr::mutate(
+    lu_coord,
+    lon = c(0.25, 0.75),
+    land_use = "Grassland"
+  )
+  att_case <- whep:::.ci_attach_land_use_area(x_case, lu_case)
+  testthat::expect_equal(att_case$class_area_ha, c(90, 10))
+  pol_case <- whep:::.ci_finalise(x_case, "polity", land_use = lu_case)
+  testthat::expect_equal(pol_case$c_input_mgc_ha_yr, 3.8, tolerance = 1e-12)
+})
+
+testthat::test_that(".ci_stamp_resolve handles >= 31 stamps", {
+  for (k in c(31L, 32L, 35L)) {
+    st <- sprintf("r_%02d", seq_len(k))
+    j <- tibble::tibble(
+      lon = rep(0.25, k),
+      lat = rep(40.25, k),
+      polity_code = rep("ESP-1978-2025", k),
+      year = rep(2015L, k),
+      land_use = rep("cropland_rainfed_herbaceous", k),
+      total_c_input_mgc_ha_yr = rep(2, k),
+      humified_fraction = rep(0.2, k),
+      input_cn = rep(25, k),
+      crop_area_ha = rep(10, k),
+      method_c_input = rep("m", k),
+      method_unspatialized = rep("u", k),
+      method_crop_weights = rep("w", k),
+      method_regime = rep("r", k),
+      method_regime_split = st,
+      method_residue_regime = rep("rr", k),
+      method_regime_cn = rep("rc", k),
+      method_manure_placement = rep("mp", k)
+    )
+    out <- whep:::.ci_collapse_class_dt(j, "renormalised", "known_crops")
+    testthat::expect_identical(
+      out$method_regime_split,
+      whep:::.nb_method_stamp(st)
+    )
+  }
+})
+
+testthat::test_that(".ci_weighted_cropland static normalizes keys", {
+  c1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    year = 2000L,
+    total_c_input_mgc_ha_yr = 3.0,
+    humified_fraction = 0.2,
+    method_c_input = "keep_me",
+    crop_area_ha = 30
+  )
+  # (a) integer item_prod_code on crop_area vs character on cropland.
+  ca_int <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    crop_area_ha = 30
+  )
+  out_int <- whep:::.ci_weighted_cropland(c1, ca_int, "static")
+  testthat::expect_identical(nrow(out_int), 1L)
+  testthat::expect_equal(out_int$crop_area_ha, 30)
+
+  # (b) 1e-12 coordinate jitter joins cleanly.
+  c_jit <- dplyr::mutate(c1, lon = 0.25 + 1e-12)
+  out_jit <- whep:::.ci_weighted_cropland(c_jit, ca_int, "static")
+  testthat::expect_identical(nrow(out_jit), 1L)
+  testthat::expect_equal(out_jit$crop_area_ha, 30)
+
+  # (c) colliding non-key column on crop_area does not overwrite cropland.
+  ca_col <- dplyr::mutate(ca_int, method_c_input = "overwrite_attempt")
+  out_col <- whep:::.ci_weighted_cropland(c1, ca_col, "static")
+  testthat::expect_identical(out_col$method_c_input, "keep_me")
+  testthat::expect_false("i.method_c_input" %in% names(out_col))
+
+  # (d) duplicate keys (exact and post-rounding) abort loudly.
+  ca_dup <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = c(0.25, 0.25),
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    crop_area_ha = c(30, 30)
+  )
+  testthat::expect_error(
+    whep:::.ci_weighted_cropland(c1, ca_dup, "static"),
+    class = "whep_ci_duplicate_crop_area"
+  )
+  ca_dup_rnd <- dplyr::mutate(ca_dup, lon = c(0.25, 0.251))
+  testthat::expect_error(
+    whep:::.ci_weighted_cropland(c1, ca_dup_rnd, "static"),
+    class = "whep_ci_duplicate_crop_area"
+  )
+})
+
+testthat::test_that(".ci_regime_items aborts on dup share keys", {
+  c1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    year = 2000L,
+    total_c_input_mgc_ha_yr = 3.0,
+    humified_fraction = 0.2,
+    method_c_input = "m",
+    crop_area_ha = 30
+  )
+  sh_dup <- tibble::tibble(
+    lon = c(0.25, 0.251),
+    lat = c(0.25, 0.25),
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    year = 2000L,
+    irrigated_share = c(0.5, 0.5)
+  )
+  testthat::expect_error(
+    whep:::.ci_cropland_class(c1, NULL, shares = sh_dup),
+    class = "whep_ci_duplicate_regime_share"
+  )
+})
+
+testthat::test_that(".ci_bounded_ratio normalizes ratio keys", {
+  c1 <- tibble::tibble(
+    lon = 0.2500001,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2010L,
+    crop_area_ha = 40,
+    residue_c_mgc_ha_yr = 1.2,
+    root_c_mgc_ha_yr = 0.8,
+    weed_c_mgc_ha_yr = 0.1,
+    manure_c_mgc_ha_yr = 0.5,
+    total_c_input_mgc_ha_yr = 2.6,
+    humified_fraction = 0.2,
+    input_cn = 25,
+    method_c_input = "humified_weighted"
+  )
+  sh1 <- tibble::tibble(
+    lon = 0.2500001,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2010L,
+    irrigated_share = 0.25
+  )
+  rr_chr <- tibble::tibble(
+    lon = 0.2500001,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2010L,
+    ratio_unbounded = 1.8
+  )
+  prod1 <- tibble::tibble(
+    year = rep(2010L, 6L),
+    polity_code = rep(
+      c("ESP-1800-2025", "FRA-1945-2025", "MAR-1956-2025"),
+      each = 2L
+    ),
+    item_prod_code = 15L,
+    unit = rep(c("tonnes", "ha"), 3L),
+    value = c(160, 40, 1200, 100, 80, 100)
+  )
+  gn1 <- tibble::tibble(
+    lon = 0.2500001,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    land_use = "grassland",
+    c_input_mgc_ha_yr = 1.0,
+    humified_fraction = 0.12,
+    method_c_input = "g"
+  )
+  out <- suppressMessages(whep::build_carbon_inputs(
+    data = list(
+      cropland = c1,
+      grass_natural = gn1,
+      crop_regime_share = sh1,
+      regime_ratio = rr_chr,
+      regime_production = prod1
+    )
+  ))
+  crops <- out[whep:::.soc_is_cropland(out$land_use), ]
+  testthat::expect_true(all(crops$method_regime_split == "yield_ratio"))
+  testthat::expect_true(all(crops$yield_split_c_share == 1))
+  testthat::expect_identical(unique(out$lon), 0.2500001)
+
+  # NA year in rows with ratio_by_year populated does not crash indexing.
+  rows_na <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = NA_integer_,
+    crop_area_ha = 40,
+    irrigated_share = 0.25
+  )
+  reg_ctx <- whep:::.ci_regime_context(
+    list(regime_ratio = rr_chr, regime_production = prod1),
+    2010L,
+    whep:::.ci_group_config()
+  )
+  res_na <- whep:::.ci_bounded_ratio(rows_na, reg_ctx)
+  testthat::expect_identical(res_na$method_regime_split, "area_no_production")
+})
+
+testthat::test_that("restricted provenance propagates from internal readers", {
+  r_flag <- whep:::.mark_access(tibble::tibble(x = 1), "restricted")
+  c1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2010L,
+    crop_area_ha = 40,
+    residue_c_mgc_ha_yr = 1.2,
+    root_c_mgc_ha_yr = 0.8,
+    weed_c_mgc_ha_yr = 0.1,
+    manure_c_mgc_ha_yr = 0.5,
+    total_c_input_mgc_ha_yr = 2.6,
+    humified_fraction = 0.2,
+    input_cn = 25,
+    method_c_input = "humified_weighted"
+  )
+  gn1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    land_use = "grassland",
+    c_input_mgc_ha_yr = 1.0,
+    humified_fraction = 0.12,
+    method_c_input = "g"
+  )
+  cg1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1
+  )
+  sh1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    year = 2010L,
+    irrigated_share = 0.25
+  )
+  prod1 <- tibble::tibble(
+    year = rep(2010L, 6L),
+    polity_code = rep(
+      c("ESP-1800-2025", "FRA-1945-2025", "MAR-1956-2025"),
+      each = 2L
+    ),
+    item_prod_code = 15L,
+    unit = rep(c("tonnes", "ha"), 3L),
+    value = c(160, 40, 1200, 100, 80, 100)
+  )
+  rr1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    year = 2010L,
+    ratio_unbounded = 1.8
+  )
+
+  # (a) Restricted .sci_read_crop_patterns() under static basis.
+  cp_r <- whep::whep_carry_access(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      item_prod_code = "15",
+      crop_area_ha = 40
+    ),
+    r_flag
+  )
+  testthat::local_mocked_bindings(
+    .sci_read_crop_patterns = function(...) cp_r,
+    .package = "whep"
+  )
+  out_cp <- whep::build_carbon_inputs(
+    density_basis = "static",
+    crop_groups = list(method = "none"),
+    data = list(cropland = c1, grass_natural = gn1, country_grid = cg1)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_cp), "restricted")
+
+  # (b) Restricted .sci_engine_crops() for spatialized regime shares.
+  eng_r <- whep::whep_carry_access(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = "15",
+      year = 2010L,
+      rainfed_ha = 30,
+      irrigated_ha = 10
+    ),
+    r_flag
+  )
+  testthat::local_mocked_bindings(
+    .sci_engine_crops = function(...) eng_r,
+    .package = "whep"
+  )
+  out_eng <- whep::build_carbon_inputs(
+    crop_groups = list(method = "rotation_groups", regime = "area_split"),
+    data = list(cropland = c1, grass_natural = gn1, country_grid = cg1)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_eng), "restricted")
+
+  # (c) Restricted build_regime_yield_ratio() under yield_split.
+  rr_r <- whep::whep_carry_access(rr1, r_flag)
+  testthat::local_mocked_bindings(
+    build_regime_yield_ratio = function(...) rr_r,
+    .package = "whep"
+  )
+  out_rr <- whep::build_carbon_inputs(
+    crop_groups = list(method = "rotation_groups", regime = "yield_split"),
+    data = list(
+      cropland = c1,
+      grass_natural = gn1,
+      crop_regime_share = sh1,
+      regime_production = prod1
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rr), "restricted")
+
+  # (d) Restricted get_primary_production() under yield_split.
+  prod_r <- whep::whep_carry_access(prod1, r_flag)
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) prod_r,
+    .package = "whep"
+  )
+  out_pr <- whep::build_carbon_inputs(
+    crop_groups = list(method = "rotation_groups", regime = "yield_split"),
+    data = list(
+      cropland = c1,
+      grass_natural = gn1,
+      crop_regime_share = sh1,
+      regime_ratio = rr1
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(out_pr), "restricted")
+
+  # (e) Restricted .sci_read_country_grid() propagates via regime shares.
+  cg_r <- whep::whep_carry_access(cg1, r_flag)
+  eng_pub <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2010L,
+    rainfed_ha = 30,
+    irrigated_ha = 10
+  )
+  testthat::local_mocked_bindings(
+    .sci_read_country_grid = function(...) cg_r,
+    .sci_engine_crops = function(...) eng_pub,
+    .package = "whep"
+  )
+  out_cg <- whep::build_carbon_inputs(
+    crop_groups = list(method = "rotation_groups", regime = "area_split"),
+    data = list(cropland = c1, grass_natural = gn1)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_cg), "restricted")
+})
+
+testthat::test_that(".ci_group_config rejects bad crop_groups", {
+  testthat::expect_error(
+    whep:::.ci_group_config(list("none")),
+    class = "whep_ci_crop_groups_invalid"
+  )
+  testthat::expect_error(
+    whep:::.ci_group_config(list(method = "none", "bogus")),
+    class = "whep_ci_crop_groups_invalid"
+  )
+  testthat::expect_error(
+    whep:::.ci_group_config("none"),
+    class = "whep_ci_crop_groups_invalid"
+  )
+  testthat::expect_error(
+    whep:::.ci_group_config(NULL),
+    class = "whep_ci_crop_groups_invalid"
+  )
+  testthat::expect_error(
+    whep:::.ci_group_config(tibble::tibble(method = "none")),
+    class = "whep_ci_crop_groups_invalid"
+  )
+})
+
+testthat::test_that("0-row cropland short-circuits share readers", {
+  empty_crop <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    item_prod_code = character(),
+    year = integer(),
+    total_c_input_mgc_ha_yr = numeric(),
+    humified_fraction = numeric(),
+    method_c_input = character(),
+    crop_area_ha = numeric()
+  )
+  empty_gn <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    year = integer(),
+    land_use = character(),
+    c_input_mgc_ha_yr = numeric(),
+    humified_fraction = numeric(),
+    method_c_input = character()
+  )
+  testthat::local_mocked_bindings(
+    .sci_read_country_grid = function(...) {
+      rlang::abort("should not read country_grid for 0-row cropland")
+    },
+    .sci_engine_crops = function(...) {
+      rlang::abort("should not run engine for 0-row cropland")
+    },
+    .package = "whep"
+  )
+  out <- whep::build_carbon_inputs(
+    resolution = "grid",
+    crop_groups = list(method = "rotation_groups", regime = "yield_split"),
+    data = list(cropland = empty_crop, grass_natural = empty_gn)
+  )
+  testthat::expect_identical(nrow(out), 0L)
+  testthat::expect_true("group_area_ha" %in% names(out))
+  testthat::expect_identical(typeof(out$group_area_ha), "double")
+
+  # Direct .ci_regime_shares() with empty years also short-circuits.
+  sh0 <- whep:::.ci_regime_shares(
+    list(),
+    integer(0L),
+    whep:::.ci_group_config()
+  )
+  testthat::expect_identical(nrow(sh0), 0L)
+
+  # Direct .ci_finalise() on grouped cropland without class_area_ha sets NA.
+  df_no_ca <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "cropland_rainfed_herbaceous",
+    c_input_mgc_ha_yr = 2.0,
+    humified_fraction = 0.2,
+    method_c_input = "humified_weighted_rotation_groups"
+  )
+  testthat::expect_no_warning(
+    fin_no_ca <- whep:::.ci_finalise(df_no_ca, "grid")
+  )
+  testthat::expect_true("group_area_ha" %in% names(fin_no_ca))
+  testthat::expect_true(is.na(fin_no_ca$group_area_ha))
+})
+
+testthat::test_that("pipe-only and empty regime stamps resolve NA", {
+  # Bug 12: pipe-only "||" does not inherit another polity's single token.
+  df <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(40.25, 40.25),
+    polity_code = c("ESP-1978-2025", "FRA-1945-2025"),
+    year = c(2015L, 2015L),
+    land_use = rep("cropland_rainfed_herbaceous", 2L),
+    c_input_mgc_ha_yr = c(2.0, 3.0),
+    humified_fraction = c(0.2, 0.2),
+    class_area_ha = c(10, 10),
+    yield_split_c_share = c(0.5, 0.5),
+    method_c_input = c("m", "m"),
+    method_regime_split = c("yield_ratio", "||"),
+    method_residue_regime = c("part_yield", "part_yield"),
+    method_regime_cn = c("crop_input_cn", "crop_input_cn")
+  )
+  pol <- whep:::.ci_finalise(df, "polity")
+  testthat::expect_identical(
+    pol$method_regime_split[pol$polity_code == "ESP-1978-2025"],
+    "yield_ratio"
+  )
+  testthat::expect_true(
+    is.na(pol$method_regime_split[pol$polity_code == "FRA-1945-2025"])
+  )
+
+  # Bug 13: empty string "" gives NA yield_split_c_share matching NA stamp.
+  j_empty <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1978-2025",
+    year = 2015L,
+    land_use = "cropland_rainfed_herbaceous",
+    total_c_input_mgc_ha_yr = 2.0,
+    humified_fraction = 0.2,
+    input_cn = 25,
+    crop_area_ha = 10,
+    method_c_input = "m",
+    method_unspatialized = "u",
+    method_crop_weights = "w",
+    method_regime = "r",
+    method_regime_split = "",
+    method_residue_regime = "",
+    method_regime_cn = "",
+    method_manure_placement = "mp"
+  )
+  out_e <- whep:::.ci_collapse_class_dt(j_empty, "renormalised", "known_crops")
+  testthat::expect_true(is.na(out_e$method_regime_split))
+  testthat::expect_true(is.na(out_e$yield_split_c_share))
+})
+
+testthat::test_that("non-finite regime yields exclude NaN factors", {
+  prod_inf <- tibble::tibble(
+    year = rep(2010L, 4L),
+    polity_code = c(
+      "ESP-1800-2025",
+      "ESP-1800-2025",
+      "FRA-1945-2025",
+      "FRA-1945-2025"
+    ),
+    item_prod_code = 15L,
+    unit = c("tonnes", "ha", "tonnes", "ha"),
+    value = c(Inf, 40, 800, 100)
+  )
+  ny <- whep:::.ci_national_yield(prod_inf, years = 2010L)
+  testthat::expect_identical(ny$polity_code, "FRA-1945-2025")
+  testthat::expect_true(all(is.finite(ny$yield_t_ha)))
+
+  c1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2010L,
+    crop_area_ha = 40,
+    residue_c_mgc_ha_yr = 1.2,
+    root_c_mgc_ha_yr = 0.8,
+    weed_c_mgc_ha_yr = 0.1,
+    manure_c_mgc_ha_yr = 0.5,
+    total_c_input_mgc_ha_yr = 2.6,
+    humified_fraction = 0.2,
+    input_cn = 25,
+    method_c_input = "humified_weighted"
+  )
+  gn1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    land_use = "grassland",
+    c_input_mgc_ha_yr = 1.0,
+    humified_fraction = 0.12,
+    method_c_input = "g"
+  )
+  sh1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    year = 2010L,
+    irrigated_share = 0.25
+  )
+  rr1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    year = 2010L,
+    ratio_unbounded = 1.8
+  )
+  out <- suppressMessages(whep::build_carbon_inputs(
+    data = list(
+      cropland = c1,
+      grass_natural = gn1,
+      crop_regime_share = sh1,
+      regime_ratio = rr1,
+      regime_production = prod_inf
+    )
+  ))
+  crops <- out[whep:::.soc_is_cropland(out$land_use), ]
+  testthat::expect_true(all(crops$method_regime_split == "area_no_production"))
+  testthat::expect_true(all(crops$method_residue_regime == "crop_density"))
+
+  # Wholly irrigated crop (irrigated_share = 1) with Inf production also
+  # falls back to area_no_production rather than emitting NaN factors.
+  sh_full <- dplyr::mutate(sh1, irrigated_share = 1)
+  out_full <- suppressMessages(whep::build_carbon_inputs(
+    data = list(
+      cropland = c1,
+      grass_natural = gn1,
+      crop_regime_share = sh_full,
+      regime_ratio = rr1,
+      regime_production = prod_inf
+    )
+  ))
+  crops_full <- out_full[whep:::.soc_is_cropland(out_full$land_use), ]
+  testthat::expect_true(
+    all(crops_full$method_regime_split == "area_no_production")
+  )
+  testthat::expect_true(
+    all(crops_full$method_residue_regime == "crop_density")
+  )
+
+  # Direct .ci_scale_part() does not silently ignore NaN factors as identity.
+  h <- whep:::.sci_humification_lookup(whep::residue_humification)
+  sc_nan <- whep:::.ci_scale_part(c1, NaN, NaN, h)
+  testthat::expect_true(is.na(sc_nan$total_c_input_mgc_ha_yr))
+})
+
+testthat::test_that("zero-weight NA or Inf rows do not poison", {
+  j <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = c(0.25, 0.25),
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "cropland",
+    total_c_input_mgc_ha_yr = c(Inf, 2.0),
+    humified_fraction = c(0.2, 0.2),
+    input_cn = c(25, 25),
+    crop_area_ha = c(0, 10),
+    method_c_input = "m",
+    method_unspatialized = NA_character_,
+    method_crop_weights = NA_character_,
+    method_regime = NA_character_,
+    method_regime_split = c("no_ratio", "yield_ratio"),
+    method_residue_regime = NA_character_,
+    method_regime_cn = NA_character_,
+    method_manure_placement = NA_character_
+  )
+  cls <- whep:::.ci_collapse_class_dt(j, "renormalised", "known_crops")
+  testthat::expect_equal(cls$c_input_mgc_ha_yr, 2.0)
+  testthat::expect_equal(cls$humified_fraction, 0.2)
+  testthat::expect_equal(cls$input_cn, 25)
+  testthat::expect_equal(cls$yield_split_c_share, 1.0)
+
+  # Zero-weight Inf input_cn under require_all does not emit NaN.
+  j_req <- dplyr::mutate(j, input_cn = c(Inf, 25))
+  cls_req <- whep:::.ci_collapse_class_dt(j_req, "renormalised", "require_all")
+  testthat::expect_equal(cls_req$input_cn, 25)
+
+  df_pol <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(40.25, 40.25),
+    polity_code = "ESP-1978-2025",
+    year = 2015L,
+    land_use = "cropland",
+    c_input_mgc_ha_yr = c(NA_real_, 4.0),
+    humified_fraction = c(NA_real_, 0.2),
+    class_area_ha = c(0, 100),
+    method_c_input = "m"
+  )
+  pol <- whep:::.ci_finalise(df_pol, "polity")
+  testthat::expect_equal(pol$c_input_mgc_ha_yr, 4.0)
+  testthat::expect_equal(pol$humified_fraction, 0.2)
+
+  cg <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 0
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    item_prod_code = "15",
+    crop_area_ha = Inf
+  )
+  ca <- whep:::.ci_crop_area(list(country_grid = cg, crop_patterns = cp))
+  testthat::expect_equal(ca$crop_area_ha, 0)
+})
+
+testthat::test_that("missing required columns abort cleanly", {
+  bad_crop <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    year = 2000L,
+    humified_fraction = 0.2,
+    crop_area_ha = 40
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.ci_cropland_class(bad_crop, NULL, basis = "renormalised"),
+      "total_c_input_mgc_ha_yr",
+      class = "rlang_error"
+    )
+  )
+
+  x_ok <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "grassland",
+    c_input_mgc_ha_yr = 2.0,
+    humified_fraction = 0.2,
+    method_c_input = "g"
+  )
+  bad_lu <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "grassland"
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.ci_attach_land_use_area(x_ok, bad_lu),
+      "area_ha",
+      class = "rlang_error"
+    )
+  )
+
+  # Logical NA in method_residue_anchor coerces cleanly to character.
+  c_log_na <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = "15",
+    year = 2000L,
+    total_c_input_mgc_ha_yr = 3.0,
+    humified_fraction = 0.2,
+    crop_area_ha = 40,
+    method_residue_anchor = NA
+  )
+  out_na <- whep:::.ci_cropland_class(
+    c_log_na,
+    NULL,
+    basis = "renormalised",
+    residue_anchor = "ensemble"
+  )
+  testthat::expect_identical(out_na$method_residue_anchor, "ensemble")
+})

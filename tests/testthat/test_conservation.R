@@ -866,3 +866,102 @@ testthat::test_that("assert_footprint_invariants, labels DT, restricted labels, 
     whep:::.qc_supply_use_balance(.cbs_balance_fixture(), threshold = 0.5)
   )
 })
+
+testthat::test_that(".qc_supply_use_balance warns cleanly when item_cbs_code is absent", {
+  cbs_no_item <- tibble::tribble(
+    ~production, ~import, ~stock_withdrawal,
+    ~export, ~food, ~feed, ~seed, ~processing, ~other_uses, ~stock_addition,
+    100, 0, 0, 1000, 0, 0, 0, 0, 0, 0
+  )
+  testthat::expect_warning(
+    flagged <- whep:::.qc_supply_use_balance(cbs_no_item),
+    "supply-use imbalance"
+  )
+  testthat::expect_identical(nrow(flagged), 1L)
+  testthat::expect_false("item_cbs_code" %in% names(flagged))
+})
+
+testthat::test_that("check_footprint_conservation rejects infinite extensions cleanly", {
+  lbl <- tibble::tibble(polity_code = "ARM-1991-2025", item_cbs_code = 10L)
+  fp <- tibble::tibble(
+    origin_polity_code = "ARM-1991-2025",
+    origin_item = 10L,
+    value = 50
+  )
+  for (bad_ext in list(Inf, -Inf)) {
+    testthat::expect_error(
+      whep::check_footprint_conservation(
+        fp,
+        extensions = bad_ext,
+        labels = lbl,
+        x_vec = 100
+      ),
+      "infinite"
+    )
+    testthat::expect_error(
+      whep::assert_footprint_invariants(
+        fp,
+        extensions = bad_ext,
+        labels = lbl,
+        x_vec = 100
+      ),
+      "infinite"
+    )
+  }
+})
+
+testthat::test_that("check_footprint_conservation carries restricted provenance from extensions and x_vec", {
+  lbl <- tibble::tibble(polity_code = "ARM-1991-2025", item_cbs_code = 10L)
+  fp <- tibble::tibble(
+    origin_polity_code = "ARM-1991-2025",
+    origin_item = 10L,
+    value = 50
+  )
+
+  ext_r <- 50
+  attr(ext_r, "whep_access") <- "restricted"
+  rep_ext <- whep::check_footprint_conservation(
+    fp,
+    extensions = ext_r,
+    labels = lbl,
+    x_vec = 100
+  )
+  testthat::expect_s3_class(rep_ext, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(rep_ext), "restricted")
+
+  x_r <- 100
+  attr(x_r, "whep_access") <- "restricted"
+  rep_x <- whep::check_footprint_conservation(
+    fp,
+    extensions = 50,
+    labels = lbl,
+    x_vec = x_r
+  )
+  testthat::expect_s3_class(rep_x, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(rep_x), "restricted")
+
+  inv_x <- suppressMessages(whep::assert_footprint_invariants(
+    fp,
+    extensions = 50,
+    labels = lbl,
+    x_vec = x_r
+  ))
+  testthat::expect_s3_class(inv_x, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(inv_x), "restricted")
+})
+
+testthat::test_that("summarise_conservation handles NA status rows without wiping counts to NA", {
+  rep_na <- tibble::tibble(
+    direct = c(50, 30, 20),
+    embodied = c(50, 0, 20),
+    status = c("ok", "dropped", NA_character_)
+  )
+  sm <- whep::summarise_conservation(rep_na)
+  testthat::expect_identical(sm$n_origin, 3L)
+  testthat::expect_identical(sm$n_ok, 1L)
+  testthat::expect_identical(sm$n_flagged, 2L)
+  testthat::expect_identical(sm$n_dropped, 1L)
+  testthat::expect_identical(sm$n_under_traced, 0L)
+  testthat::expect_identical(sm$n_over_traced, 0L)
+  testthat::expect_identical(sm$n_ok + sm$n_flagged, sm$n_origin)
+})

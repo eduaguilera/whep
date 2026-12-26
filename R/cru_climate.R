@@ -60,17 +60,59 @@ read_cru_climate <- function(
   data = NULL,
   example = FALSE
 ) {
+  if (!rlang::is_bool(example)) {
+    cli::cli_abort("{.arg example} must be {.code TRUE} or {.code FALSE}.")
+  }
   if (example) {
     return(.example_cru_climate())
   }
   var <- rlang::arg_match(var)
+  years <- .cru_validate_years(years)
+  if (!is.null(data)) {
+    if (!is.data.frame(data)) {
+      cli::cli_abort("{.arg data} must be a data frame or {.code NULL}.")
+    }
+    .check_columns(data, c("lon", "lat", "year", "month", "value"), "data")
+  }
   long <- data %||% .cru_read_var(var, .resolve_cru_dir(cru_dir), years)
-  long <- .filter_years_if_present(tibble::as_tibble(long), years)
-  dplyr::mutate(long, var = var)
+  long <- .cru_as_tibble(long)
+  long <- .filter_years_if_present(long, years)
+  long[["var"]] <- rep(var, nrow(long))
+  whep_carry_access(long, data)
+}
+
+# Coerce a data.frame / data.table / grouped_df to a plain tibble without
+# leaking data.table's `.internal.selfref` while carrying restricted access.
+.cru_as_tibble <- function(x) {
+  out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+  whep_carry_access(out, x)
+}
+
+# Validate optional calendar-year filter, rejecting non-numeric, non-finite,
+# fractional, or out-of-range values instead of silently truncating/warning.
+.cru_validate_years <- function(years) {
+  if (is.null(years)) {
+    return(NULL)
+  }
+  bad <- !is.numeric(years) ||
+    any(!is.finite(years)) ||
+    any(years != trunc(years)) ||
+    any(abs(years) > .Machine$integer.max)
+  if (bad) {
+    cli::cli_abort(
+      "{.arg years} must be {.code NULL} or finite integer calendar years."
+    )
+  }
+  as.integer(years)
 }
 
 # Resolve the CRU directory from the argument, else the environment variable.
 .resolve_cru_dir <- function(cru_dir) {
+  if (!is.null(cru_dir) && (!is.character(cru_dir) || length(cru_dir) != 1L)) {
+    cli::cli_abort(
+      "{.arg cru_dir} must be {.code NULL} or a single directory path."
+    )
+  }
   .resolve_whep_path(
     cru_dir,
     "WHEP_CRU_DIR",
@@ -83,12 +125,29 @@ read_cru_climate <- function(
 # (e.g. cru_ts4.07.1901.2022, cru_ts4.09.1901.2024) rather than hardcoding one,
 # so the reader is robust to the CRU release available on disk.
 .cru_file <- function(var, cru_dir) {
-  pattern <- paste0("^cru_ts.*\\.", var, "\\.dat\\.nc$")
+  if (!rlang::is_string(var) || !nzchar(var)) {
+    cli::cli_abort("{.arg var} must be a single non-empty character string.")
+  }
+  if (!rlang::is_string(cru_dir) || !nzchar(cru_dir)) {
+    cli::cli_abort("{.arg cru_dir} must be a single non-empty directory path.")
+  }
+  if (file.exists(cru_dir) && !dir.exists(cru_dir)) {
+    cli::cli_abort(
+      "{.arg cru_dir} must be a directory, not a file: {.file {cru_dir}}."
+    )
+  }
+  esc_var <- gsub("([][{}()+*^$.|\\\\?])", "\\\\\\1", var)
+  pattern <- paste0("^cru_ts.*\\.", esc_var, "\\.dat\\.nc$")
   hits <- list.files(cru_dir, pattern = pattern, full.names = TRUE)
+  hits <- hits[!dir.exists(hits)]
   if (length(hits) == 0L) {
     cli::cli_abort(c(
       "No CRU file for variable {.val {var}} in {.file {cru_dir}}.",
-      i = "Expected a file like {.file cru_ts<version>.<years>.{var}.dat.nc}.",
+      i = paste0(
+        "Expected a file like {.file ",
+        "{paste0('cru_ts<version>.<years>.', var, '.dat.nc')}",
+        "}."
+      ),
       i = paste(
         "Run {.file inst/scripts/download/download_climate.R}: it skips",
         "the files already present and fetches only the missing ones."
@@ -105,14 +164,16 @@ read_cru_climate <- function(
 # read time and dropping ocean fill cells. Returns a long tibble.
 .cru_read_var <- function(var, cru_dir, years) {
   rlang::check_installed("ncdf4")
+  years <- .cru_validate_years(years)
   path <- .cru_file(var, cru_dir)
-  if (!file.exists(path)) {
+  if (!file.exists(path) || dir.exists(path)) {
     cli::cli_abort("CRU climate file not found: {.file {path}}.")
   }
   nc <- ncdf4::nc_open(path)
-  on.exit(ncdf4::nc_close(nc))
-  lon <- ncdf4::ncvar_get(nc, "lon")
-  lat <- ncdf4::ncvar_get(nc, "lat")
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
+  .cru_check_nc(nc, var, path)
+  lon <- as.numeric(ncdf4::ncvar_get(nc, "lon"))
+  lat <- as.numeric(ncdf4::ncvar_get(nc, "lat"))
   stamps <- .cru_time_stamps(nc)
   keep <- .cru_keep_indices(stamps$year, years)
   if (length(keep) == 0L) {
@@ -127,31 +188,107 @@ read_cru_climate <- function(
   parts <- purrr::map(keep, function(ti) {
     .cru_slice_to_long(nc, var, lon, lat, ti, stamps$year[ti], stamps$month[ti])
   })
-  tibble::as_tibble(data.table::rbindlist(parts))
+  .cru_as_tibble(data.table::rbindlist(parts))
 }
 
-# Decode the monthly time axis ("days since 1900-1-1") into calendar year and
+# Verify the CRU NetCDF carries the expected (lon, lat, time) structure.
+.cru_check_nc <- function(nc, var, path) {
+  miss_dims <- setdiff(c("lon", "lat", "time"), names(nc$dim))
+  if (length(miss_dims) > 0L) {
+    cli::cli_abort(
+      "CRU file {.file {path}} is missing dimension{?s} {.field {miss_dims}}."
+    )
+  }
+  if (!var %in% names(nc$var)) {
+    cli::cli_abort(
+      "CRU file {.file {path}} does not contain variable {.val {var}}."
+    )
+  }
+  v_dims <- vapply(nc$var[[var]]$dim, \(d) d$name, character(1L))
+  if (!identical(v_dims, c("lon", "lat", "time"))) {
+    cli::cli_abort(c(
+      "Variable {.val {var}} in {.file {path}} has unexpected dimensions.",
+      x = "Found ({.field {v_dims}}); expected ({.field lon}, {.field lat},
+           {.field time})."
+    ))
+  }
+  invisible(nc)
+}
+
+# Decode the monthly time axis ("days since YYYY-M-D") into calendar year and
 # month vectors, one per time step.
 .cru_time_stamps <- function(nc) {
-  dates <- as.Date(nc$dim[["time"]]$vals, origin = "1900-01-01")
+  tdim <- nc$dim[["time"]]
+  if (is.null(tdim)) {
+    cli::cli_abort("CRU NetCDF file is missing the {.field time} dimension.")
+  }
+  vals <- tdim$vals
+  if (length(vals) == 0L) {
+    return(list(year = integer(), month = integer()))
+  }
+  if (!is.numeric(vals) || any(!is.finite(vals))) {
+    cli::cli_abort(
+      "CRU NetCDF {.field time} axis contains non-finite values."
+    )
+  }
+  origin <- .cru_time_origin(tdim$units)
+  dates <- as.Date(vals, origin = origin)
   list(
     year = as.integer(format(dates, "%Y")),
     month = as.integer(format(dates, "%m"))
   )
 }
 
+# Parse the reference date from CF-style "days since YYYY-M-D" units.
+.cru_time_origin <- function(units) {
+  if (is.null(units) || !nzchar(trimws(units))) {
+    return("1900-01-01")
+  }
+  m <- stringr::str_match(
+    trimws(units),
+    "^days\\s+since\\s+(\\d{4}-\\d{1,2}-\\d{1,2})(?:[T\\s].*)?$"
+  )
+  origin <- m[1L, 2L]
+  parsed <- if (!is.na(origin)) {
+    tryCatch(as.Date(origin), error = \(e) as.Date(NA))
+  } else {
+    as.Date(NA)
+  }
+  if (is.na(parsed)) {
+    cli::cli_abort(c(
+      "Unsupported CRU {.field time} axis units: {.val {units}}.",
+      i = "Expected {.val days since YYYY-MM-DD}."
+    ))
+  }
+  format(parsed, "%Y-%m-%d")
+}
+
 # Time-step indices to read: all of them, or only those in the requested years.
 .cru_keep_indices <- function(stamp_years, years) {
+  years <- .cru_validate_years(years)
   if (is.null(years)) {
     seq_along(stamp_years)
   } else {
-    which(stamp_years %in% as.integer(years))
+    which(stamp_years %in% years)
   }
 }
 
 # Read a single month slab and reshape it into a long data.table of finite
 # (land) cells: lon, lat, year, month, value.
 .cru_slice_to_long <- function(nc, var, lon, lat, time_index, year, month) {
+  lon <- as.numeric(lon)
+  lat <- as.numeric(lat)
+  year <- as.integer(year)
+  month <- as.integer(month)
+  if (length(lon) == 0L || length(lat) == 0L) {
+    return(data.table::data.table(
+      lon = double(),
+      lat = double(),
+      year = integer(),
+      month = integer(),
+      value = double()
+    ))
+  }
   slab <- ncdf4::ncvar_get(
     nc,
     var,
@@ -163,7 +300,7 @@ read_cru_climate <- function(
     lat = rep(lat, each = length(lon)),
     year = year,
     month = month,
-    value = as.vector(slab)
+    value = as.double(as.vector(slab))
   )
   dt[is.finite(value)]
 }

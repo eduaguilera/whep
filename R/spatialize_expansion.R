@@ -82,9 +82,12 @@ diagnose_spatialize_expansion <- function(
   config = list(),
   expansion_threshold = 100L
 ) {
+  cfg_names <- names(config)
   if (
     !is.list(config) ||
-      (length(config) > 0L && is.null(names(config)))
+      is.data.frame(config) ||
+      (length(config) > 0L &&
+        (is.null(cfg_names) || any(is.na(cfg_names) | !nzchar(cfg_names))))
   ) {
     cli::cli_abort(
       "{.arg config} must be a named list.",
@@ -133,6 +136,10 @@ diagnose_spatialize_expansion <- function(
   alloc_none <- parts_none$allocation
   geo_col <- if (rlang::has_name(alloc_none, "polity_code")) {
     "polity_code"
+  } else if (rlang::has_name(alloc_none, "area_code")) {
+    "area_code"
+  } else if (rlang::has_name(country_areas, "polity_code")) {
+    "polity_code"
   } else {
     "area_code"
   }
@@ -163,33 +170,75 @@ diagnose_spatialize_expansion <- function(
   br_exp <- .spe_diag_breach_item(parts_exp$breach, group_cols, "expanded")
   rm(parts_exp)
 
-  cell_res <- .spe_diag_cell_stats(
-    alloc_none,
-    alloc_exp,
-    group_cols,
-    cell_cols
+  if (nrow(alloc_none) == 0L && nrow(alloc_exp) == 0L) {
+    out <- .spe_empty_diag(geo_col)
+    n_exp_cells <- 0L
+    max_diff <- 0
+  } else {
+    cell_res <- .spe_diag_cell_stats(
+      alloc_none,
+      alloc_exp,
+      group_cols,
+      cell_cols
+    )
+    out <- .spe_diag_combine(cell_res$by_item, br_none, br_exp, group_cols)
+    n_exp_cells <- cell_res$n_expanded_cells_distinct
+    max_diff <- cell_res$max_abs_target_diff
+  }
+  cfg_dfs <- Filter(is.data.frame, config)
+  out <- do.call(
+    whep_carry_access,
+    unname(c(
+      list(
+        out,
+        country_areas,
+        crop_patterns,
+        gridded_cropland,
+        country_grid,
+        alloc_none,
+        alloc_exp
+      ),
+      cfg_dfs
+    ))
   )
   rm(alloc_none, alloc_exp)
-
-  out <- .spe_diag_combine(cell_res$by_item, br_none, br_exp, group_cols)
-  out <- whep_carry_access(
-    out,
-    country_areas,
-    crop_patterns,
-    gridded_cropland,
-    country_grid
-  )
   attr(out, "summary") <- .spe_diag_summary(
     out,
     geo_col = geo_col,
     expansion_threshold = expansion_threshold,
-    n_expanded_cells = cell_res$n_expanded_cells_distinct,
-    max_abs_target_diff = cell_res$max_abs_target_diff
+    n_expanded_cells = n_exp_cells,
+    max_abs_target_diff = max_diff
   )
   out
 }
 
 # --- Private helpers --------------------------------------------------------
+
+.spe_empty_diag <- function(geo_col) {
+  cols <- list(
+    year = integer(),
+    geo = if (identical(geo_col, "polity_code")) character() else integer(),
+    item_prod_code = integer(),
+    target_ha = double(),
+    overflow_none_rf_ha = double(),
+    overflow_none_ir_ha = double(),
+    overflow_none_ha = double(),
+    overflow_expanded_rf_ha = double(),
+    overflow_expanded_ir_ha = double(),
+    overflow_expanded_ha = double(),
+    area_recovered_rf_ha = double(),
+    area_recovered_ir_ha = double(),
+    area_recovered_ha = double(),
+    n_cells_none = integer(),
+    n_cells_expanded = integer(),
+    n_cells_added = integer(),
+    area_expanded_cells_ha = double(),
+    area_relocated_ha = double(),
+    status = character()
+  )
+  names(cols)[[2L]] <- geo_col
+  tibble::new_tibble(cols, nrow = 0L)
+}
 
 # LandInG's `redist_exp_thresh <- 100` (Ostberg et al. 2023, GMD 16,
 # 3375-3406, doi:10.5194/gmd-16-3375-2023).
@@ -217,6 +266,7 @@ diagnose_spatialize_expansion <- function(
     !is.na(threshold) &&
     is.finite(threshold) &&
     threshold >= 1 &&
+    threshold <= .Machine$integer.max &&
     threshold == trunc(threshold)
   if (!ok) {
     cli::cli_abort(
@@ -259,6 +309,7 @@ diagnose_spatialize_expansion <- function(
   opts,
   tolerance = 1e-4
 ) {
+  work <- data.table::copy(work)
   cell_cols <- .compartment_cell_cols(work)
   unit_keyed <- "level_polity_code" %in% opts$alloc_cols
   local_cell_cols <- setdiff(cell_cols, c("polity_code", "area_code"))
@@ -346,9 +397,10 @@ diagnose_spatialize_expansion <- function(
 
   cap_vals <- as.numeric(cap_cells[[cols$cap]])
   is_fin <- is.finite(cap_vals)
+  eff_cap <- pmax(cap_vals, 0)
   excess <- data.table::fifelse(
-    is_fin & tot_vec > cap_vals + tolerance & tot_vec > 0,
-    tot_vec - cap_vals,
+    is_fin & tot_vec > eff_cap + tolerance & tot_vec > 0,
+    tot_vec - eff_cap,
     0
   )
   if (!any(excess > 0)) {
@@ -561,10 +613,27 @@ diagnose_spatialize_expansion <- function(
     )
   }
   if (rlang::has_name(work, "method_irrigation")) {
-    u_crop <- !duplicated(work[["item_prod_code"]])
-    c_codes <- work[["item_prod_code"]][u_crop]
-    c_mi <- work[["method_irrigation"]][u_crop]
-    mi_val <- c_mi[match(new_rows[["item_prod_code"]], c_codes)]
+    if (
+      rlang::has_name(work, "level_polity_code") &&
+        rlang::has_name(new_rows, "level_polity_code")
+    ) {
+      mi_cols <- c("level_polity_code", "item_prod_code")
+      w_mi <- unique(
+        work[, c(mi_cols, "method_irrigation"), with = FALSE],
+        by = mi_cols
+      )
+      mi_idx <- w_mi[
+        new_rows[, mi_cols, with = FALSE],
+        on = mi_cols,
+        which = TRUE
+      ]
+      mi_val <- w_mi[["method_irrigation"]][mi_idx]
+    } else {
+      u_crop <- !duplicated(work[["item_prod_code"]])
+      c_codes <- work[["item_prod_code"]][u_crop]
+      c_mi <- work[["method_irrigation"]][u_crop]
+      mi_val <- c_mi[match(new_rows[["item_prod_code"]], c_codes)]
+    }
     data.table::set(new_rows, j = "method_irrigation", value = mi_val)
   }
   data.table::rbindlist(list(work, new_rows), use.names = TRUE, fill = TRUE)

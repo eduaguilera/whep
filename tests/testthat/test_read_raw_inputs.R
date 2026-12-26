@@ -2040,3 +2040,230 @@ testthat::test_that(".supply_sides_agree, .test_cbs, and .untest_cbs satisfy bal
       names(scored0)
   ))
 })
+
+# ---- Bugfix regression tests (whep#2168 bugs 9-14) ---------------------------
+
+testthat::test_that(".filter_years handles NA/fractional years, character years, and empty years without warnings", {
+  df <- tibble::tibble(year = 2000L:2002L, v = 1:3)
+  out_na <- whep:::.filter_years(df, c(2000L, 2002L, NA_integer_))
+  testthat::expect_identical(out_na$year, c(2000L, 2002L))
+
+  out_frac <- whep:::.filter_years(df, c(2000, 2000.5, 2002))
+  testthat::expect_identical(out_frac$year, c(2000L, 2002L))
+
+  df_chr <- tibble::tibble(year = c("999", "1000", "1001"), v = 1:3)
+  out_chr <- whep:::.filter_years(df_chr, 999:1001)
+  testthat::expect_identical(out_chr$year, c("999", "1000", "1001"))
+
+  testthat::expect_no_warning(
+    out_empty <- whep:::.filter_years(df, integer(0L))
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+
+  testthat::expect_no_warning(
+    out_all_na <- whep:::.filter_years(df, NA_integer_)
+  )
+  testthat::expect_identical(nrow(out_all_na), 0L)
+})
+
+testthat::test_that(".aggregate_to_polities, .extract_fao, and .extract_cb preserve restricted provenance", {
+  mk_res <- function(x) {
+    whep::whep_carry_access(x, tibble::tibble(data_access = "restricted"))
+  }
+
+  # Singleton fast path and multi-row aggregation path
+  dt_single <- mk_res(data.table::data.table(
+    area_code = 203L,
+    year = 2015L,
+    element = "production",
+    unit = "tonnes",
+    item_cbs_code = 2511L,
+    value = 100
+  ))
+  dt_multi <- mk_res(data.table::data.table(
+    area_code = c(203L, 203L),
+    year = c(2015L, 2015L),
+    element = c("production", "production"),
+    unit = c("tonnes", "tonnes"),
+    item_cbs_code = c(2511L, 2511L),
+    value = c(60, 40)
+  ))
+  agg_s <- whep:::.aggregate_to_polities(dt_single, item_cbs_code)
+  agg_m <- whep:::.aggregate_to_polities(dt_multi, item_cbs_code)
+  testthat::expect_identical(whep::whep_data_access(agg_s), "restricted")
+  testthat::expect_identical(whep::whep_data_access(agg_m), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(agg_s),
+    class = "whep_restricted_publish"
+  )
+
+  raw_res <- whep:::.mark_access(
+    data.table::data.table(
+      `Area Code` = 203L,
+      Area = "Spain",
+      `Item Code` = 2511L,
+      Item = "Wheat and products",
+      Element = "Production",
+      Unit = "tonnes",
+      Year = 2015L,
+      Value = 100.0,
+      Flag = "A"
+    ),
+    "restricted"
+  )
+  testthat::with_mocked_bindings(
+    {
+      out_fao <- whep:::.extract_fao("faostat-fbs-new", years = 2015L)
+      out_cb <- whep:::.extract_cb("faostat-fbs-new", years = 2015L)
+      testthat::expect_identical(whep::whep_data_access(out_fao), "restricted")
+      testthat::expect_identical(whep::whep_data_access(out_cb), "restricted")
+      testthat::expect_error(
+        whep::whep_assert_publishable(out_fao),
+        class = "whep_restricted_publish"
+      )
+      testthat::expect_error(
+        whep::whep_assert_publishable(out_cb),
+        class = "whep_restricted_publish"
+      )
+    },
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      data.table::copy(raw_res)
+    },
+    .package = "whep"
+  )
+})
+
+testthat::test_that(".fix_item_codes promotes integer value before rice extraction scaling", {
+  dt <- data.table::data.table(
+    year = 2010L,
+    area_code = 203L,
+    area = "Spain",
+    item_cbs_code = 2807L,
+    item_cbs = "Rice, paddy",
+    element = "production",
+    unit = "tonnes",
+    value = 10L
+  )
+  testthat::expect_no_warning(out <- whep:::.fix_item_codes(dt))
+  testthat::expect_type(out$value, "double")
+  testthat::expect_equal(out$value, 6.7)
+})
+
+testthat::test_that("read_raw_inputs helpers do not mutate caller data.table or tibble in place", {
+  # 1. .iso3_to_fao_area_code (double year on data.table, and tibble input)
+  dt_iso <- data.table::data.table(area_code = "ESP", year = 2015, value = 10)
+  snap_iso_dt <- serialize(dt_iso, NULL)
+  invisible(whep:::.iso3_to_fao_area_code(dt_iso))
+  testthat::expect_identical(serialize(dt_iso, NULL), snap_iso_dt)
+
+  tbl_iso <- tibble::tibble(area_code = "ESP", year = 2015L, value = 10)
+  snap_iso_tbl <- serialize(tbl_iso, NULL)
+  invisible(whep:::.iso3_to_fao_area_code(tbl_iso))
+  testthat::expect_identical(serialize(tbl_iso, NULL), snap_iso_tbl)
+
+  # 2. .untest_cbs on scored data.table and tibble
+  wide <- whep:::.test_cbs(data.table::data.table(
+    year = 2010L,
+    area_code = 203L,
+    item_cbs_code = 2511L,
+    element = c("production", "domestic_supply", "food"),
+    value = c(100, 100, 100)
+  ))
+  snap_wide <- serialize(wide, NULL)
+  invisible(whep:::.untest_cbs(wide))
+  testthat::expect_identical(serialize(wide, NULL), snap_wide)
+
+  # 3. .harmonize_element_names on tibble and data.table
+  tbl_el <- tibble::tibble(element = "Production", value = 1)
+  snap_el_tbl <- serialize(tbl_el, NULL)
+  invisible(whep:::.harmonize_element_names(tbl_el))
+  testthat::expect_identical(serialize(tbl_el, NULL), snap_el_tbl)
+  dt_el <- data.table::data.table(element = "Production", value = 1)
+  snap_el_dt <- serialize(dt_el, NULL)
+  invisible(whep:::.harmonize_element_names(dt_el))
+  testthat::expect_identical(serialize(dt_el, NULL), snap_el_dt)
+
+  # 4. .normalise_units on tibble and data.table
+  tbl_u <- tibble::tibble(unit = "1000 tonnes", value = 2)
+  snap_u_tbl <- serialize(tbl_u, NULL)
+  invisible(whep:::.normalise_units(tbl_u))
+  testthat::expect_identical(serialize(tbl_u, NULL), snap_u_tbl)
+  dt_u <- data.table::data.table(unit = "1000 tonnes", value = 2)
+  snap_u_dt <- serialize(dt_u, NULL)
+  invisible(whep:::.normalise_units(dt_u))
+  testthat::expect_identical(serialize(dt_u, NULL), snap_u_dt)
+
+  # 5. .fix_item_codes on tibble and data.table
+  tbl_ic <- tibble::tibble(
+    year = 2010L,
+    area_code = 203L,
+    area = "Spain",
+    item_cbs_code = c(2807L, 2820L, 2749L),
+    item_cbs = c("Rice, paddy", "Groundnuts", "Meat Meal"),
+    element = "production",
+    unit = "tonnes",
+    value = c(100, 50, 20)
+  )
+  snap_ic_tbl <- serialize(tbl_ic, NULL)
+  invisible(whep:::.fix_item_codes(tbl_ic))
+  testthat::expect_identical(serialize(tbl_ic, NULL), snap_ic_tbl)
+  dt_ic <- data.table::as.data.table(tbl_ic)
+  snap_ic_dt <- serialize(dt_ic, NULL)
+  invisible(whep:::.fix_item_codes(dt_ic))
+  testthat::expect_identical(serialize(dt_ic, NULL), snap_ic_dt)
+})
+
+testthat::test_that(".correct_processed avoids 0 * Inf = NaN when value_proc is zero", {
+  proc <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~item_cbs,      ~element,     ~value_proc,
+    2010L, "Spain",       203L, "Soyabean Oil", "production",           0,
+    2011L, "Spain",       203L, "Soyabean Oil", "production",          50,
+    2012L, "Spain",       203L, "Soyabean Oil", "production",          60
+  )
+  cbs <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~item_cbs,      ~element,     ~value,
+    2010L, "Spain",       203L, "Soyabean Oil", "production",     50,
+    2012L, "Spain",       203L, "Soyabean Oil", "production",     60
+  )
+  out <- whep:::.correct_processed(proc, cbs)
+  testthat::expect_true(all(is.finite(out$value_final)))
+  testthat::expect_equal(out$value_final[out$year == 2010L], 0)
+  # Year 2011 carries the finite 2012 anchor (1.0), not an Inf anchor clamped to 5
+  testthat::expect_equal(out$scaling[out$year == 2011L], 1)
+  testthat::expect_equal(out$value_final[out$year == 2011L], 50)
+})
+
+testthat::test_that(".read_input falls back to CSV when no parquet file is present", {
+  csv_path <- withr::local_tempfile(fileext = ".csv")
+  readr::write_csv(
+    tibble::tibble(
+      Year = c(2010L, 2011L, 2012L),
+      Grp = c("a", "b", "a"),
+      Val = 1:3
+    ),
+    csv_path
+  )
+  attr(csv_path, "data_access") <- "restricted"
+  testthat::with_mocked_bindings(
+    {
+      dt <- suppressMessages(
+        whep:::.with_read_pushdown(
+          whep:::.read_input(
+            "csv_only_pin",
+            years = c(2010L, 2012L),
+            year_col = "Year"
+          ),
+          col_select = c("Year", "Val"),
+          row_filter = list(list(Grp = "a"))
+        )
+      )
+      testthat::expect_true(data.table::is.data.table(dt))
+      testthat::expect_identical(as.integer(dt$Year), c(2010L, 2012L))
+      testthat::expect_equal(dt$Val, c(1, 3))
+      testthat::expect_false("Grp" %in% names(dt))
+      testthat::expect_identical(whep::whep_data_access(dt), "restricted")
+    },
+    .download_input = function(file_alias, ...) csv_path,
+    .package = "whep"
+  )
+})

@@ -78,13 +78,20 @@
   method <- rlang::arg_match(method)
   .check_landuse_floor_input(lu, cell_cols)
   if (method == "hectare") {
-    .check_landuse_floor_hectare(lu, min_ha)
+    .check_landuse_floor_hectare(lu, min_ha, cell_cols)
   }
   if (method == "none" || nrow(lu) == 0L) {
-    return(lu)
+    out <- data.table::copy(data.table::as.data.table(lu))
+    return(whep_carry_access(out, lu))
   }
   dt <- data.table::copy(data.table::as.data.table(lu))
-  dt[, cell_total_ := sum(value), by = cell_cols]
+  if (is.integer(dt[["value"]])) {
+    data.table::set(dt, j = "value", value = as.double(dt[["value"]]))
+  }
+  st <- .floor_rename_clashes(dt, cell_cols)
+  dt <- st$dt
+  by_cols <- st$cell_cols
+  dt[, cell_total_ := sum(value), by = by_cols]
   rel <- if (method == "denormal") 0 else .float32_epsilon()
   dt[,
     keep_ := value >= .float32_min_normal() & value >= cell_total_ * rel
@@ -93,18 +100,68 @@
     dt[,
       keep_ := keep_ &
         (value * cell_area_ha >= min_ha | value == max(value)),
-      by = cell_cols
+      by = by_cols
     ]
   }
-  dt[, kept_total_ := sum(value[keep_]), by = cell_cols]
+  dt[, kept_total_ := sum(value[keep_]), by = by_cols]
   out <- dt[keep_ == TRUE]
   out[, value := value * (cell_total_ / kept_total_)]
   out[, c("cell_total_", "keep_", "kept_total_") := NULL]
-  out[]
+  if (length(st$old) > 0L) {
+    data.table::setnames(out, st$tmp, st$old)
+  }
+  whep_carry_access(out[], lu)
+}
+
+#' @noRd
+.floor_rename_clashes <- function(dt, cell_cols) {
+  scratch <- c("cell_total_", "keep_", "kept_total_")
+  clash <- intersect(scratch, names(dt))
+  if (length(clash) == 0L) {
+    return(list(
+      dt = dt,
+      cell_cols = cell_cols,
+      old = character(),
+      tmp = character()
+    ))
+  }
+  used <- c(names(dt), scratch)
+  tmp <- character(length(clash))
+  for (i in seq_along(clash)) {
+    cand <- paste0(".whep_usr_", clash[[i]])
+    while (cand %in% used) {
+      cand <- paste0(cand, "_")
+    }
+    tmp[[i]] <- cand
+    used <- c(used, cand)
+  }
+  data.table::setnames(dt, clash, tmp)
+  hit <- match(cell_cols, clash)
+  cell_cols[!is.na(hit)] <- tmp[hit[!is.na(hit)]]
+  list(dt = dt, cell_cols = cell_cols, old = clash, tmp = tmp)
 }
 
 #' @noRd
 .check_landuse_floor_input <- function(lu, cell_cols) {
+  if (!is.data.frame(lu)) {
+    cli::cli_abort(
+      "{.arg lu} must be a data frame or data.table.",
+      class = "whep_landuse_floor_columns"
+    )
+  }
+  bad_cols <- !is.character(cell_cols) ||
+    length(cell_cols) == 0L ||
+    anyNA(cell_cols) ||
+    any(!nzchar(cell_cols)) ||
+    anyDuplicated(cell_cols) > 0L ||
+    "value" %in% cell_cols
+  if (bad_cols) {
+    cli::cli_abort(
+      "{.arg cell_cols} must be unique non-empty column names excluding
+       {.field value}.",
+      class = "whep_landuse_floor_columns"
+    )
+  }
   missing <- setdiff(c(cell_cols, "value"), names(lu))
   if (length(missing) > 0L) {
     cli::cli_abort(
@@ -112,7 +169,8 @@
       class = "whep_landuse_floor_columns"
     )
   }
-  if (any(!is.finite(lu$value)) || any(lu$value < 0)) {
+  val <- lu[["value"]]
+  if (!is.numeric(val) || any(!is.finite(val)) || any(val < 0)) {
     cli::cli_abort(
       "Column {.field value} of {.arg lu} must be finite and non-negative.",
       class = "whep_landuse_floor_values"
@@ -122,19 +180,35 @@
 }
 
 #' @noRd
-.check_landuse_floor_hectare <- function(lu, min_ha) {
+.check_landuse_floor_hectare <- function(
+  lu,
+  min_ha,
+  cell_cols = character()
+) {
+  if ("cell_area_ha" %in% cell_cols) {
+    cli::cli_abort(
+      "{.arg cell_cols} must not include {.field cell_area_ha} for the hectare
+       floor.",
+      class = "whep_landuse_floor_columns"
+    )
+  }
   if (!rlang::has_name(lu, "cell_area_ha")) {
     cli::cli_abort(
       "{.arg lu} needs column {.field cell_area_ha} for the hectare floor.",
       class = "whep_landuse_floor_columns"
     )
   }
-  area <- lu$cell_area_ha
+  area <- lu[["cell_area_ha"]]
   bad_min <- !is.numeric(min_ha) ||
     length(min_ha) != 1L ||
     !is.finite(min_ha) ||
     min_ha < 0
-  if (bad_min || any(!is.finite(area)) || any(area <= 0)) {
+  if (
+    bad_min ||
+      !is.numeric(area) ||
+      any(!is.finite(area)) ||
+      any(area <= 0)
+  ) {
     cli::cli_abort(
       "{.arg min_ha} must be one non-negative number and {.field
        cell_area_ha} finite and positive.",

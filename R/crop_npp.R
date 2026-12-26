@@ -28,6 +28,7 @@ calculate_potential_npp <- function(
   lpjml = list()
 ) {
   method <- rlang::arg_match(method)
+  x <- .cnwp_as_tibble(x)
   out <- switch(
     method,
     lpjml = .potential_npp_lpjml(x, lpjml),
@@ -93,7 +94,7 @@ calculate_crop_residues <- function(
   method <- rlang::arg_match(method)
   residue_anchor <- rlang::arg_match(residue_anchor)
   ipcc_crop_scope <- rlang::arg_match(ipcc_crop_scope)
-  .crop_npp_validate(
+  x <- .crop_npp_validate(
     x,
     c("item_prod_code", "production_t", "area_ha"),
     "calculate_crop_residues"
@@ -190,7 +191,7 @@ calculate_crop_roots <- function(
   irrigation <- rlang::arg_match(irrigation)
   unmapped_root_n <- rlang::arg_match(unmapped_root_n)
   ipcc_crop_scope <- rlang::arg_match(ipcc_crop_scope)
-  .crop_npp_validate(
+  x <- .crop_npp_validate(
     x,
     c("item_prod_code", "product_dm_t", "residue_dm_t", "area_ha"),
     "calculate_crop_roots"
@@ -262,10 +263,10 @@ calculate_crop_npp <- function(
   residue_anchor <- rlang::arg_match(residue_anchor)
   unmapped_root_n <- rlang::arg_match(unmapped_root_n)
   ipcc_crop_scope <- rlang::arg_match(ipcc_crop_scope)
-  .crop_npp_validate(
+  x <- .crop_npp_validate(
     x,
     c("item_prod_code", "production_t", "area_ha"),
-    "calculate_crop_residues"
+    "calculate_crop_npp"
   )
   w_ipcc <- .residue_weight(weights)
   w_ref <- .root_weight(weights)
@@ -328,7 +329,7 @@ calculate_crop_npp_components <- function(
   .by = NULL,
   potential = list(method = "lpjml")
 ) {
-  .crop_npp_validate(
+  x <- .crop_npp_validate(
     x,
     c(
       "item_prod_code",
@@ -374,7 +375,7 @@ calculate_crop_npp_components <- function(
 #'   calculate_crop_npp() |>
 #'   calculate_npp_carbon_nitrogen()
 calculate_npp_carbon_nitrogen <- function(x) {
-  .crop_npp_validate(
+  x <- .crop_npp_validate(
     x,
     c("item_prod_code", "product_dm_t", "residue_dm_t", "root_dm_t"),
     "calculate_npp_carbon_nitrogen"
@@ -399,6 +400,11 @@ calculate_npp_carbon_nitrogen <- function(x) {
 }
 
 .potential_npp_miami <- function(x) {
+  x <- .crop_npp_validate(
+    x,
+    c("temp_c", "water_input_mm"),
+    "calculate_potential_npp"
+  )
   coefs <- whep::whep_coef_table("npp_model_coefs")
   t_max <- .npp_coef(coefs, "Miami", "Max_gCm2yr", "F_MAT")
   t_mid <- .npp_coef(coefs, "Miami", "Midpoint", "F_MAT")
@@ -415,6 +421,7 @@ calculate_npp_carbon_nitrogen <- function(x) {
 }
 
 .potential_npp_nceas <- function(x) {
+  x <- .crop_npp_validate(x, "water_input_mm", "calculate_potential_npp")
   coefs <- whep::whep_coef_table("npp_model_coefs")
   carbon_fraction <- whep::whep_coef_table("weed_coefs")$residue_c_kgdm_weed
   a_max <- .npp_coef(coefs, "NCEAS_nontree_ANPP", "Max_gCm2yr")
@@ -428,6 +435,13 @@ calculate_npp_carbon_nitrogen <- function(x) {
 }
 
 .potential_npp_rosenzweig <- function(x) {
+  x <- .crop_npp_validate(x, "aet_mm", "calculate_potential_npp")
+  if (any(x$aet_mm < 0, na.rm = TRUE)) {
+    cli::cli_abort(
+      "calculate_potential_npp(method = \"rosenzweig\"): {.field aet_mm} \\
+       must be non-negative."
+    )
+  }
   coefs <- whep::whep_coef_table("npp_model_coefs")
   slope <- .npp_coef(coefs, "Rosenzweig", "Slope")
   intercept <- .npp_coef(coefs, "Rosenzweig", "Intercept")
@@ -447,7 +461,8 @@ calculate_npp_carbon_nitrogen <- function(x) {
   # Gross above-ground grass NPP: grass_access_shares() keeps grazable = 1, so
   # .lpjml_grass_to_dm() applies only the above-ground (0.46) and carbon-to-DM
   # conversion, not the grazing access reduction.
-  grass <- do.call(read_lpjml_grass_productivity, options) |>
+  grass_raw <- do.call(read_lpjml_grass_productivity, options)
+  grass <- grass_raw |>
     dplyr::mutate(
       lon = round(lon, 2),
       lat = round(lat, 2),
@@ -459,18 +474,32 @@ calculate_npp_carbon_nitrogen <- function(x) {
     dplyr::select(lon, lat, year, npp_potential_dm_t_ha)
   x |>
     dplyr::mutate(lon = round(lon, 2), lat = round(lat, 2)) |>
-    dplyr::inner_join(grass, by = c("lon", "lat", "year"))
+    dplyr::inner_join(grass, by = c("lon", "lat", "year")) |>
+    whep_carry_access(x, grass_raw)
+}
+
+.cnwp_as_tibble <- function(x) {
+  if (!is.data.frame(x)) {
+    cli::cli_abort("{.arg x} must be a data frame or tibble.")
+  }
+  if (tibble::is_tibble(x) && is.null(attr(x, ".internal.selfref"))) {
+    return(x)
+  }
+  tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x)) |>
+    whep_carry_access(x)
 }
 
 .crop_npp_validate <- function(x, required, fn) {
+  x <- .cnwp_as_tibble(x)
   missing <- required[!rlang::has_name(x, required)]
   if (length(missing) > 0L) {
     cli::cli_abort("{fn}: missing required column{?s} {.field {missing}}.")
   }
-  invisible(x)
+  x
 }
 
 .cnwp_drop_cols <- function(x, drop_cols) {
+  x <- .cnwp_as_tibble(x)
   nms <- names(x)
   drop <- nms %in% drop_cols
   if (!any(drop)) {
@@ -514,15 +543,16 @@ calculate_npp_carbon_nitrogen <- function(x) {
   prod_t <- as.numeric(x$production_t)
   prod_t[is.na(prod_t)] <- 0
   prod_dm <- prod_t * bio$product_dm_kgfm[b_idx]
-  area <- x$area_ha
-  yield_dm <- data.table::fifelse(area > 0, prod_dm / area, 0)
+  area <- as.numeric(x$area_ha)
+  area_pos <- pmax(area, 0)
+  yield_dm <- dplyr::if_else(area > 0, prod_dm / area, 0, missing = 0)
 
   rc <- whep::whep_coef_table("ipcc_residue_coefs")
   c_idx <- match(lookup$ipcc_crop, rc$ipcc_crop)
   slope <- rc$slope_ag[c_idx]
   intercept <- rc$intercept_ag_dm_t_ha[c_idx]
   res_ha <- slope * yield_dm + intercept
-  residue_ipcc_t <- pmax(res_ha, 0) * area
+  residue_ipcc_t <- pmax(res_ha, 0) * area_pos
   residue_ratio_t <- prod_t *
     bio$residue_kg_product_fm_kg[b_idx] *
     bio$residue_dm_kgfm[b_idx]
@@ -685,15 +715,32 @@ calculate_npp_carbon_nitrogen <- function(x) {
   mod_share
 }
 
-.residue_weight <- function(weights) {
-  w <- weights[["w_ipcc"]]
+.cnwp_unit_weight <- function(weights, name) {
+  if (!is.null(weights) && !is.list(weights)) {
+    cli::cli_abort("{.arg weights} must be a named list.")
+  }
+  w <- weights[[name]]
   if (is.null(w)) {
-    w <- 0.5
+    return(0.5)
   }
-  if (w < 0 || w > 1) {
-    cli::cli_abort("{.arg w_ipcc} must be between 0 and 1, not {w}.")
+  if (
+    !is.numeric(w) ||
+      is.object(w) ||
+      !is.null(dim(w)) ||
+      length(w) != 1L ||
+      !is.finite(w) ||
+      w < 0 ||
+      w > 1
+  ) {
+    cli::cli_abort(
+      "{.arg {name}} must be a single finite number between 0 and 1."
+    )
   }
-  w
+  as.double(w)
+}
+
+.residue_weight <- function(weights) {
+  .cnwp_unit_weight(weights, "w_ipcc")
 }
 
 # Resolve `ipcc_crop` under `ipcc_crop_scope` (whep#1498):
@@ -891,14 +938,7 @@ calculate_npp_carbon_nitrogen <- function(x) {
 
 
 .root_weight <- function(weights) {
-  w <- weights[["w_ref"]]
-  if (is.null(w)) {
-    w <- 0.5
-  }
-  if (w < 0 || w > 1) {
-    cli::cli_abort("{.arg w_ref} must be between 0 and 1, not {w}.")
-  }
-  w
+  .cnwp_unit_weight(weights, "w_ref")
 }
 
 .cnwp_crop_roots <- function(
@@ -943,7 +983,7 @@ calculate_npp_carbon_nitrogen <- function(x) {
     bg_ref_dm_t_ha,
     bg_biomass_dm_kg_ha / 1000
   )
-  root_ref_t <- bg_ref_used * x$area_ha
+  root_ref_t <- bg_ref_used * pmax(as.numeric(x$area_ha), 0)
 
   root_dm_t <- .root_pick(method, w_ref, root_rs_t, root_ref_t)
   root_dm_t <- .root_cap(root_dm_t, aerial_dm_t, rs_base)
@@ -1123,8 +1163,16 @@ calculate_npp_carbon_nitrogen <- function(x) {
   } else {
     weed_ag <- out$weed_ag_dm_t
     na_weed <- is.na(weed_ag)
-    out$method_weed_npp <- data.table::fifelse(
-      na_weed,
+    prev_absent <- if (rlang::has_name(out, "method_weed_npp")) {
+      !is.na(out$method_weed_npp) &
+        out$method_weed_npp == "absent_zero" &
+        !na_weed &
+        weed_ag == 0
+    } else {
+      rep(FALSE, n)
+    }
+    out$method_weed_npp <- dplyr::if_else(
+      na_weed | prev_absent,
       "absent_zero",
       "supplied"
     )
@@ -1299,7 +1347,7 @@ calculate_npp_carbon_nitrogen <- function(x) {
     ws[is.na(ws)] <- .mean_or_na(ws)
     return(ws)
   }
-  dt <- data.table::as.data.table(x[.by])
+  dt <- data.table::as.data.table(.subset(x, .by))
   data.table::set(dt, j = "..cnwp_ws", value = ws)
   grp <- dt[,
     list(..cnwp_ws = .mean_or_na(.SD[[1L]])),

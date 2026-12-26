@@ -919,3 +919,153 @@ testthat::test_that("edge cases: 0-row applied/cell_area, optional columns, NA v
   testthat::expect_identical(seen$eng_yr, 2020L)
   testthat::expect_equal(intake_out$intake_dm_t, 42)
 })
+
+testthat::test_that("BUG-SCM-1: zero-area cropland cells never produce NaN C/N mass", {
+  ca_zero <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha,
+    0.25, 0.25, "ESP-1800-2025", "15",            2020L, 0,
+    0.75, 0.25, "ESP-1800-2025", "15",            2020L, 100
+  )
+  app_zero <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~land_use,  ~crop,         ~applied_n, ~applied_c, ~over_cap,
+    2020L, "ESP-1800-2025", "0.25_0.25",    "Cropland", NA_character_, 1,          10,         TRUE
+  )
+  pl_zero <- whep:::.sci_place_cell_manure(app_zero, ca_zero)
+  testthat::expect_true(all(is.finite(pl_zero$rows$c_mass_mg)))
+  testthat::expect_true(all(is.finite(pl_zero$rows$n_mass_mg)))
+  testthat::expect_equal(pl_zero$rows$lon, 0.75)
+  testthat::expect_equal(pl_zero$rows$c_mass_mg, 10, tolerance = 1e-12)
+  testthat::expect_equal(pl_zero$rows$n_mass_mg, 1, tolerance = 1e-12)
+
+  app_zero_dir <- dplyr::mutate(app_zero, crop = "15")
+  pl_zdir <- whep:::.sci_place_cell_manure(app_zero_dir, ca_zero)
+  testthat::expect_equal(pl_zdir$rows$lon, 0.75)
+  testthat::expect_equal(pl_zdir$rows$c_mass_mg, 10, tolerance = 1e-12)
+
+  ca_all0 <- dplyr::mutate(ca_zero, crop_area_ha = 0)
+  pl_all0 <- whep:::.sci_place_cell_manure(app_zero, ca_all0)
+  testthat::expect_identical(nrow(pl_all0$rows), 0L)
+  testthat::expect_equal(sum(pl_all0$dropped$c_mass_mg), 10, tolerance = 1e-12)
+
+  sp_zero <- whep:::.sci_spread_manure(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      polity_code = "ESP-1800-2025",
+      year = 2020L,
+      c_mass_mg = 10,
+      n_mass_mg = 1
+    ),
+    ca_zero,
+    by = c("lon", "lat", "polity_code", "year")
+  )
+  testthat::expect_identical(nrow(sp_zero$rows), 0L)
+  testthat::expect_equal(sp_zero$unplaced$c_mass_mg, 10, tolerance = 1e-12)
+})
+
+testthat::test_that("BUG-SCM-2: reallocated excludes dropped manure and reporting is disjoint", {
+  ca_esp <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha,
+    0.25, 0.25, "ESP-1800-2025", "15",            2020L, 100
+  )
+  app_aut <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~land_use,  ~crop,         ~applied_n, ~applied_c, ~over_cap,
+    2020L, "AUT-1919-2025", "5.25_0.25",    "Cropland", NA_character_, 1,          10,         TRUE
+  )
+  pl_aut <- whep:::.sci_place_cell_manure(app_aut, ca_esp)
+  testthat::expect_equal(sum(pl_aut$rows$c_mass_mg), 0)
+  testthat::expect_equal(sum(pl_aut$reallocated$c_mass_mg), 0)
+  testthat::expect_equal(sum(pl_aut$dropped$c_mass_mg), 10)
+  testthat::expect_no_message(
+    testthat::expect_warning(
+      whep:::.sci_report_cell_manure(list(
+        list(
+          reallocated = pl_aut$reallocated,
+          dropped = pl_aut$dropped
+        )
+      )),
+      class = "whep_sci_manure_no_cropland"
+    ),
+    class = "whep_sci_manure_reallocated"
+  )
+
+  app_mix <- dplyr::bind_rows(
+    tibble::tribble(
+      ~year, ~territory,      ~sub_territory, ~land_use,  ~crop,         ~applied_n, ~applied_c, ~over_cap,
+      2020L, "ESP-1800-2025", "5.25_0.25",    "Cropland", NA_character_, 0.7,        7,          FALSE
+    ),
+    app_aut
+  )
+  pl_mix <- whep:::.sci_place_cell_manure(app_mix, ca_esp)
+  testthat::expect_equal(sum(pl_mix$rows$c_mass_mg), 7, tolerance = 1e-12)
+  testthat::expect_equal(
+    sum(pl_mix$reallocated$c_mass_mg),
+    7,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(sum(pl_mix$dropped$c_mass_mg), 10, tolerance = 1e-12)
+})
+
+testthat::test_that("BUG-SCM-3: integer item_prod_code joins cleanly in cell area and placement", {
+  w_int <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    area_weight = 1,
+    crop_area_ha = 30
+  )
+  ha_int <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    year = 2020L,
+    faostat_area_ha = 80
+  )
+  ca_int <- whep:::.sci_manure_cell_area(w_int, 2020L, ha_int)
+  testthat::expect_identical(ca_int$item_prod_code, "15")
+  testthat::expect_equal(ca_int$crop_area_ha, 80, tolerance = 1e-12)
+
+  ca_int_raw <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha,
+    0.25, 0.25, "ESP-1800-2025", 15L,             2020L, 100
+  )
+  app_esp <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~land_use,  ~crop, ~applied_n, ~applied_c, ~over_cap,
+    2020L, "ESP-1800-2025", "0.25_0.25",    "Cropland", "15",  2,          20,         FALSE
+  )
+  pl_int <- whep:::.sci_place_cell_manure(app_esp, ca_int_raw)
+  testthat::expect_equal(sum(pl_int$rows$c_mass_mg), 20, tolerance = 1e-12)
+})
+
+testthat::test_that("BUG-SCM-4: duplicate keys in cell_area or harvested_area abort loudly", {
+  app_esp <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~land_use,  ~crop, ~applied_n, ~applied_c, ~over_cap,
+    2020L, "ESP-1800-2025", "0.25_0.25",    "Cropland", "15",  2,          20,         FALSE
+  )
+  ca_dup <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha,
+    0.25, 0.25, "ESP-1800-2025", "15",            2020L, 30,
+    0.25, 0.25, "ESP-1800-2025", "15",            2020L, 30
+  )
+  testthat::expect_error(
+    whep:::.sci_place_cell_manure(app_esp, ca_dup),
+    class = "whep_sci_duplicate_keys"
+  )
+  w_chr <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    area_weight = 1,
+    crop_area_ha = 30
+  )
+  ha_dup <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~year, ~faostat_area_ha,
+    "ESP-1800-2025", "15",            2020L, 100,
+    "ESP-1800-2025", "15",            2020L, 100
+  )
+  testthat::expect_error(
+    whep:::.sci_manure_cell_area(w_chr, 2020L, ha_dup),
+    class = "whep_sci_duplicate_keys"
+  )
+})

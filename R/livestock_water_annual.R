@@ -446,9 +446,10 @@ as_annual_livestock_water <- function(
   .annual_water_numbers(drink_f)
   .annual_water_numbers(serv_f)
   calculated <- drink_m3 * drink_f + serv_m3 * serv_f
+  tol <- sqrt(.Machine$double.eps) * pmax(1, abs(calculated))
   if (
     any(drink_f > 1 | serv_f > 1) ||
-      any(!is.na(cons) & cons != calculated)
+      any(!is.na(cons) & abs(cons - calculated) > tol)
   ) {
     .annual_water_abort("Consumption must match explicit withdrawal fractions.")
   }
@@ -492,17 +493,13 @@ as_annual_livestock_water <- function(
 
 .annual_water_labels <- function(data, columns) {
   .annual_water_columns(data, columns)
-  if (nrow(data) == 0L) {
-    return(invisible(NULL))
-  }
   vals <- lapply(columns, \(k) data[[k]])
-  is_chr <- vapply(vals, is.character, logical(1L))
-  if (!all(is_chr)) {
-    if (!all(.annual_water_known(unlist(vals, use.names = FALSE)))) {
-      .annual_water_abort(
-        "Annual scope and inventory source labels are required."
-      )
-    }
+  if (!all(vapply(vals, is.character, logical(1L)))) {
+    .annual_water_abort(
+      "Annual scope and inventory source labels are required."
+    )
+  }
+  if (nrow(data) == 0L) {
     return(invisible(NULL))
   }
   for (v in vals) {

@@ -72,6 +72,7 @@ build_footprint <- function(
   if (!rlang::is_bool(project_fabio)) {
     cli::cli_abort("{.arg project_fabio} must be `TRUE` or `FALSE`.")
   }
+  orig_ext <- extension
   extension <- .ext_enter_polity(extension)
   extension <- .check_extension_table(extension, value_col)
   check_inputs_supplied(
@@ -90,6 +91,15 @@ build_footprint <- function(
     io <- build_io_model(years = years, method = method)
   }
   .check_io_model(io)
+
+  if (nrow(io) == 0L) {
+    out <- .empty_build_footprint(io[["year"]][0L]) |>
+      whep_carry_access(orig_ext, extension, io)
+    if (isTRUE(project_fabio)) {
+      return(.project_fp_to_fabio(out))
+    }
+    return(out)
+  }
 
   io_years <- io[["year"]]
   u_io_yrs <- unique(io_years)
@@ -145,11 +155,19 @@ build_footprint <- function(
       res
     }
   )
-  out <- dplyr::bind_rows(out_list)
+  out <- dplyr::bind_rows(out_list) |>
+    whep_carry_access(orig_ext, extension, io)
 
   if (isTRUE(project_fabio)) {
     return(.project_fp_to_fabio(out))
   }
+  out
+}
+
+.empty_build_footprint <- function(year_ptype = integer()) {
+  out <- .empty_footprint_by_item()
+  out[["method_a_denominator"]] <- character()
+  out[["year"]] <- year_ptype
   out
 }
 
@@ -177,9 +195,11 @@ build_footprint <- function(
   drop_step1 <- c(
     "origin_area",
     "origin_polity_code",
+    "origin_polity_area_code",
     "origin_polity_name",
     "origin_polity_has_geometry",
     "target_area",
+    "target_polity_area_code",
     "target_polity_name",
     "target_polity_has_geometry"
   )
@@ -357,6 +377,12 @@ build_footprint <- function(
 #' )
 #' align_extension(extension, labels, 2000L)
 align_extension <- function(extension, labels, year, value_col = "impact_u") {
+  if (!is.numeric(year) || length(year) != 1L || !is.finite(year)) {
+    cli::cli_abort(
+      "{.arg year} must be a single finite number.",
+      class = "whep_error_invalid_year"
+    )
+  }
   extension <- .ext_enter_polity(extension)
   extension <- .check_extension_table(extension, value_col)
   keep <- extension[["year"]] == year & !is.na(extension[["polity_code"]])

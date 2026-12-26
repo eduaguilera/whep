@@ -275,3 +275,160 @@ test_that("a file that is not Parquet is rejected, not misread", {
   writeBin(as.raw(rep(0L, 40)), wrong)
   expect_error(whep:::.parquet_data_end(wrong), "Parquet magic")
 })
+
+test_that("path, directory, deep, and data inputs are validated cleanly", {
+  dir_path <- withr::local_tempdir()
+  sound <- withr::local_tempfile(fileext = ".parquet")
+  write_multi_group(integrity_fixture(), sound)
+
+  expect_error(whep::check_parquet_integrity(dir_path), "directory")
+  expect_error(whep::check_parquet_integrity(NA_character_), "path")
+  expect_error(whep::check_parquet_integrity(""), "path")
+  expect_error(whep::check_parquet_integrity(character(0)), "path")
+  expect_error(whep::check_parquet_integrity(c(sound, sound)), "path")
+  expect_error(whep::check_parquet_integrity(sound, deep = NA), "deep")
+  expect_error(whep::check_parquet_integrity(sound, deep = "TRUE"), "deep")
+  expect_error(whep::check_parquet_integrity(sound, deep = 1), "deep")
+  expect_error(
+    whep::check_parquet_integrity(sound, deep = c(TRUE, FALSE)),
+    "deep"
+  )
+
+  expect_error(whep::write_parquet_checked("not-a-df", sound), "data")
+  expect_error(
+    whep::write_parquet_checked(integrity_fixture(), dir_path),
+    "directory"
+  )
+  expect_error(
+    whep::write_parquet_checked(integrity_fixture(), sound, deep = NA),
+    "deep"
+  )
+  missing_parent <- file.path(dir_path, "missing_sub", "out.parquet")
+  expect_error(
+    whep::write_parquet_checked(integrity_fixture(), missing_parent),
+    "directory|exist"
+  )
+})
+
+test_that(".parquet_data_end rejects missing header magic and bad footer_len", {
+  no_hdr <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(
+    c(
+      as.raw(c(0, 0, 0, 0)),
+      as.raw(1:4),
+      as.raw(c(0, 0, 0, 0)),
+      charToRaw("PAR1")
+    ),
+    no_hdr
+  )
+  expect_error(whep:::.parquet_data_end(no_hdr), "Parquet magic")
+
+  # 0x80000000 decodes to NA_integer_ under signed 32-bit readBin().
+  na_len <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(
+    c(
+      charToRaw("PAR1"),
+      as.raw(1:4),
+      as.raw(c(0x00, 0x00, 0x00, 0x80)),
+      charToRaw("PAR1")
+    ),
+    na_len
+  )
+  expect_error(whep:::.parquet_data_end(na_len), "footer")
+
+  # 0xFFFFFFFF decodes to -1L under signed 32-bit readBin().
+  neg_len <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(
+    c(
+      charToRaw("PAR1"),
+      as.raw(1:4),
+      as.raw(c(0xff, 0xff, 0xff, 0xff)),
+      charToRaw("PAR1")
+    ),
+    neg_len
+  )
+  expect_error(whep:::.parquet_data_end(neg_len), "footer")
+
+  # Oversized footer_len exceeding size - 12 would yield negative data_end.
+  huge_len <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(
+    c(
+      charToRaw("PAR1"),
+      as.raw(1:4),
+      as.raw(c(0x64, 0x00, 0x00, 0x00)),
+      charToRaw("PAR1")
+    ),
+    huge_len
+  )
+  expect_error(whep:::.parquet_data_end(huge_len), "footer")
+
+  expect_error(
+    whep:::.parquet_data_end(tempfile(fileext = ".parquet")),
+    "not found"
+  )
+  expect_error(whep:::.parquet_data_end(withr::local_tempdir()), "directory")
+})
+
+test_that(".parquet_offset_anomalies rejects NA, Inf, negative size", {
+  base <- sound_chunk_metadata()
+
+  na_off <- base
+  na_off$data_page_offset[[1L]] <- NA_real_
+  expect_error(
+    whep:::.parquet_offset_anomalies(na_off, data_end = 1e6),
+    "offset|missing|finite"
+  )
+
+  neg_sz <- base
+  neg_sz$total_compressed_size[[1L]] <- -50
+  expect_error(
+    whep:::.parquet_offset_anomalies(neg_sz, data_end = 1e6),
+    "size|negative"
+  )
+
+  na_sz <- base
+  na_sz$total_compressed_size[[2L]] <- NA_real_
+  expect_error(
+    whep:::.parquet_offset_anomalies(na_sz, data_end = 1e6),
+    "size|missing|finite"
+  )
+
+  na_rg <- base
+  na_rg$row_group[[1L]] <- NA_integer_
+  expect_error(
+    whep:::.parquet_offset_anomalies(na_rg, data_end = 1e6),
+    "row_group|missing|finite"
+  )
+
+  expect_error(
+    whep:::.parquet_offset_anomalies(base, data_end = NA_real_),
+    "data_end"
+  )
+  expect_error(
+    whep:::.parquet_offset_anomalies(base, data_end = 2),
+    "data_end"
+  )
+  expect_error(
+    whep:::.parquet_offset_anomalies(as.list(base), data_end = 1e6),
+    "chunks"
+  )
+})
+
+test_that(".parquet_read_anomalies keeps schema and catches open fail", {
+  sound <- withr::local_tempfile(fileext = ".parquet")
+  write_multi_group(integrity_fixture(), sound)
+
+  ok <- whep:::.parquet_read_anomalies(sound)
+  expect_equal(nrow(ok), 0L)
+  expect_named(
+    ok,
+    c("row_group", "column", "issue", "chunk_start", "chunk_end", "detail")
+  )
+
+  bad <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(c(charToRaw("PAR1"), as.raw(1:20), charToRaw("PAR1")), bad)
+  failed <- whep:::.parquet_read_anomalies(bad)
+  expect_equal(nrow(failed), 1L)
+  expect_true(is.na(failed$row_group))
+  expect_equal(failed$issue, "row_group_unreadable")
+})

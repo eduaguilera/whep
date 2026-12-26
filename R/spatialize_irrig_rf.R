@@ -92,7 +92,7 @@ map_irrig_rf_ratios <- function(
   }
 
   keep <- resolved$matched
-  tibble::tibble(
+  out <- tibble::tibble(
     item_prod_code = resolved$item_prod_code[keep],
     cft_name = resolved$cft_name[keep],
     ratio_cft = resolved$ratio_cft[keep],
@@ -100,6 +100,7 @@ map_irrig_rf_ratios <- function(
     n_rate_ratio = resolved$n_rate_ratio[keep],
     method_irrig_rf_map = resolved$method_irrig_rf_map[keep]
   )
+  whep_carry_access(out, cft_mapping, irrig_rf_ratios)
 }
 
 #' Diagnose irrigated-to-rainfed ratio coverage across crop items
@@ -134,7 +135,7 @@ diagnose_irrig_rf_coverage <- function(
   .validate_irrig_rf_inputs(cft_mapping, irrig_rf_ratios, method)
   resolved <- .resolve_irrig_rf_rows(cft_mapping, irrig_rf_ratios, method)
   attr(resolved, "summary") <- .irrig_rf_diag_summary(resolved, method)
-  resolved
+  whep_carry_access(resolved, cft_mapping, irrig_rf_ratios)
 }
 
 .lpjml_cft_classes <- function() {
@@ -165,6 +166,12 @@ diagnose_irrig_rf_coverage <- function(
       method <- if (nzchar(env_val)) env_val else "legacy"
     }
   }
+  if (!rlang::is_string(method)) {
+    cli::cli_abort(
+      "{.arg method} must be a single string: {.val legacy} or \\
+       {.val cft_lpjml}."
+    )
+  }
   rlang::arg_match(method, values = c("legacy", "cft_lpjml"))
 }
 
@@ -172,6 +179,12 @@ diagnose_irrig_rf_coverage <- function(
   if (!is.data.frame(cft_mapping)) {
     cli::cli_abort(
       "{.arg cft_mapping} must be a data frame.",
+      class = "whep_irrig_rf_schema"
+    )
+  }
+  if (anyDuplicated(names(cft_mapping)) > 0L) {
+    cli::cli_abort(
+      "{.arg cft_mapping} must not have duplicate column names.",
       class = "whep_irrig_rf_schema"
     )
   }
@@ -189,20 +202,44 @@ diagnose_irrig_rf_coverage <- function(
       class = "whep_irrig_rf_schema"
     )
   }
-  codes <- cft_mapping$item_prod_code
+  codes <- cft_mapping[["item_prod_code"]]
   if (
     !is.numeric(codes) ||
+      !is.null(dim(codes)) ||
       anyNA(codes) ||
       any(!is.finite(codes)) ||
-      any(codes != floor(codes))
+      any(codes != floor(codes)) ||
+      any(abs(codes) > .Machine$integer.max)
   ) {
     cli::cli_abort(
       "{.field item_prod_code} in {.arg cft_mapping} must be non-NA integers.",
       class = "whep_irrig_rf_schema"
     )
   }
+  chr_cols <- intersect(
+    c("cft_name", "item_prod_name", "cft_lpjml", "luh2_type"),
+    names(cft_mapping)
+  )
+  for (col in chr_cols) {
+    .assert_irrig_rf_chr_col(cft_mapping, col, "cft_mapping")
+  }
   .assert_unique_cft_mapping(cft_mapping)
   .validate_irrig_rf_table(irrig_rf_ratios)
+  invisible(TRUE)
+}
+
+.assert_irrig_rf_chr_col <- function(df, col, arg) {
+  vals <- df[[col]]
+  ok <- is.null(dim(vals)) &&
+    (is.character(vals) ||
+      is.factor(vals) ||
+      (is.logical(vals) && all(is.na(vals))))
+  if (!ok) {
+    cli::cli_abort(
+      "{.field {col}} in {.arg {arg}} must be a character column.",
+      class = "whep_irrig_rf_schema"
+    )
+  }
   invisible(TRUE)
 }
 
@@ -210,6 +247,12 @@ diagnose_irrig_rf_coverage <- function(
   if (!is.data.frame(irrig_rf_ratios)) {
     cli::cli_abort(
       "{.arg irrig_rf_ratios} must be a data frame.",
+      class = "whep_irrig_rf_schema"
+    )
+  }
+  if (anyDuplicated(names(irrig_rf_ratios)) > 0L) {
+    cli::cli_abort(
+      "{.arg irrig_rf_ratios} must not have duplicate column names.",
       class = "whep_irrig_rf_schema"
     )
   }
@@ -224,10 +267,17 @@ diagnose_irrig_rf_coverage <- function(
       class = "whep_irrig_rf_schema"
     )
   }
-  keys <- irrig_rf_ratios$cft_name
-  if (!is.character(keys) || anyNA(keys) || any(!nzchar(keys))) {
+  keys <- irrig_rf_ratios[["cft_name"]]
+  if (
+    !is.character(keys) ||
+      !is.null(dim(keys)) ||
+      anyNA(keys) ||
+      any(!nzchar(trimws(keys))) ||
+      any(trimws(keys) != keys)
+  ) {
     cli::cli_abort(
-      "{.field cft_name} in {.arg irrig_rf_ratios} must be non-empty strings.",
+      "{.field cft_name} in {.arg irrig_rf_ratios} must be trimmed \\
+       non-empty strings.",
       class = "whep_irrig_rf_schema"
     )
   }
@@ -248,9 +298,15 @@ diagnose_irrig_rf_coverage <- function(
 
 .assert_positive_ratio <- function(df, col) {
   vals <- df[[col]]
-  if (!is.numeric(vals) || anyNA(vals) || any(!is.finite(vals) | vals <= 0)) {
+  if (
+    !is.numeric(vals) ||
+      !is.null(dim(vals)) ||
+      anyNA(vals) ||
+      any(!is.finite(vals) | vals <= 0)
+  ) {
     cli::cli_abort(
-      "{.field {col}} in {.arg irrig_rf_ratios} must be positive finite numbers.",
+      "{.field {col}} in {.arg irrig_rf_ratios} must be positive finite \\
+       numbers.",
       class = "whep_irrig_rf_schema"
     )
   }
@@ -288,9 +344,13 @@ diagnose_irrig_rf_coverage <- function(
   } else if (identical(method, "legacy")) {
     direct <- !is.na(cft_name) & cft_name %in% ratio_keys
     res <- list(
-      ratio_cft = ifelse(direct, cft_name, NA_character_),
-      match_source = ifelse(direct, "direct_cft_name", "unmapped"),
-      unmapped_reason = ifelse(direct, NA_character_, "unmatched_cft_name")
+      ratio_cft = dplyr::if_else(direct, cft_name, NA_character_),
+      match_source = dplyr::if_else(direct, "direct_cft_name", "unmapped"),
+      unmapped_reason = dplyr::if_else(
+        direct,
+        NA_character_,
+        "unmatched_cft_name"
+      )
     )
   } else {
     res <- .resolve_cft_lpjml_keys(
@@ -344,7 +404,7 @@ diagnose_irrig_rf_coverage <- function(
   match_source[by_lpjml] <- "cft_lpjml"
 
   rem <- valid_lpjml & is.na(ratio_cft)
-  is_others <- rem & cft_lpjml == "others"
+  is_others <- rem & !is.na(cft_lpjml) & cft_lpjml == "others"
   if (any(is_others)) {
     if (!has_luh2) {
       unmapped_reason[is_others] <- "missing_luh2_type"
@@ -352,7 +412,9 @@ diagnose_irrig_rf_coverage <- function(
       annual_types <- c("c3ann", "c4ann", "c3nfx")
       cand <- rep(NA_character_, n)
       cand[is_others & luh2_type %in% annual_types] <- "others_annual"
-      cand[is_others & luh2_type == "c3per"] <- "others_perennial"
+      cand[
+        is_others & !is.na(luh2_type) & luh2_type == "c3per"
+      ] <- "others_perennial"
       unmapped_reason[is_others & is.na(cand)] <- "unknown_luh2_type"
 
       hit <- is_others & !is.na(cand) & cand %in% ratio_keys
@@ -378,7 +440,7 @@ diagnose_irrig_rf_coverage <- function(
   n_bad <- nrow(unmapped)
   reasons <- sort(unique(unmapped$unmapped_reason))
   sample_idx <- seq_len(min(n_bad, 10L))
-  labels <- ifelse(
+  labels <- dplyr::if_else(
     is.na(unmapped$item_prod_name[sample_idx]),
     unmapped$cft_name[sample_idx],
     unmapped$item_prod_name[sample_idx]
@@ -391,20 +453,32 @@ diagnose_irrig_rf_coverage <- function(
     unmapped$cft_name[sample_idx],
     ", cft_lpjml=",
     unmapped$cft_lpjml[sample_idx],
-    ")"
+    ")",
+    recycle0 = TRUE
   )
-  cli::cli_abort(
-    c(
-      paste0(
-        "{cli::qty(n_bad)}{n_bad} crop item{?s} could not be mapped ",
-        "to {.arg irrig_rf_ratios} under {.val cft_lpjml}."
-      ),
-      x = "{cli::qty(length(reasons))}Unmapped reason{?s}: {.val {reasons}}.",
+  bullets <- c(
+    paste0(
+      "{cli::qty(n_bad)}{n_bad} crop item{?s} could not be mapped ",
+      "to {.arg irrig_rf_ratios} under {.val cft_lpjml}."
+    )
+  )
+  if (length(reasons) > 0L) {
+    bullets <- c(
+      bullets,
+      x = "{cli::qty(length(reasons))}Unmapped reason{?s}: {.val {reasons}}."
+    )
+  }
+  if (length(sample_desc) > 0L) {
+    bullets <- c(
+      bullets,
       i = paste0(
         "{cli::qty(n_bad)}Unmapped item{?s} ",
         "(first {length(sample_idx)} of {n_bad}): {.val {sample_desc}}."
       )
-    ),
+    )
+  }
+  cli::cli_abort(
+    bullets,
     class = "whep_irrig_rf_unmapped_cft"
   )
 }

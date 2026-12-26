@@ -1312,3 +1312,142 @@ testthat::test_that("SPAM zip discovery, MD5 verification, and edge-case column 
     testthat::expect_identical(whep::whep_data_access(res), "restricted")
   }
 })
+
+testthat::test_that(".spam_combine_variables rejects unmatched duplicate LHS keys and accepts data.table inputs (S1, S3)", {
+  # S1: duplicate keys in harvested_area absent from production/yield must abort.
+  lhs_dup <- tibble::tibble(
+    cell5m = c(999L, 999L),
+    technology = c("I", "I"),
+    spam_crop = c("whea", "whea"),
+    harvested_area_ha = c(10, 20)
+  )
+  rhs_other <- tibble::tibble(
+    cell5m = 1001L,
+    technology = "I",
+    spam_crop = "whea",
+    production_t = 50,
+    yield_kg_ha = 5000
+  )
+  testthat::expect_error(
+    whep:::.spam_combine_variables(list(
+      harvested_area = lhs_dup,
+      production = rhs_other,
+      yield = rhs_other
+    )),
+    "Duplicate"
+  )
+
+  # S3: data.table inputs match tibble output identically and strip selfref.
+  ha_tbl <- tibble::tibble(
+    cell5m = c(1L, 2L),
+    technology = c("I", "R"),
+    spam_crop = c("whea", "maiz"),
+    harvested_area_ha = c(10, 20)
+  )
+  pr_tbl <- tibble::tibble(
+    cell5m = c(2L, 1L),
+    technology = c("R", "I"),
+    spam_crop = c("maiz", "whea"),
+    production_t = c(60, 40)
+  )
+  yl_tbl <- tibble::tibble(
+    cell5m = c(1L, 2L),
+    technology = c("I", "R"),
+    spam_crop = c("whea", "maiz"),
+    yield_kg_ha = c(4000, 3000)
+  )
+  ref <- whep:::.spam_combine_variables(list(
+    harvested_area = ha_tbl,
+    production = pr_tbl,
+    yield = yl_tbl
+  ))
+  got_dt <- whep:::.spam_combine_variables(list(
+    harvested_area = data.table::as.data.table(ha_tbl),
+    production = data.table::as.data.table(pr_tbl),
+    yield = data.table::as.data.table(yl_tbl)
+  ))
+  testthat::expect_identical(got_dt, ref)
+  testthat::expect_null(attr(got_dt, ".internal.selfref"))
+})
+
+testthat::test_that("read_spam_yields types 0-row CSVs and rejects case-duplicate crop columns (S2)", {
+  # Trigger A: header-only (0-row) CSVs return typed columns, never logical(0).
+  empty_base <- withr::local_tempdir()
+  empty_ext <- file.path(empty_base, "2010", "extracted")
+  dir.create(empty_ext, recursive = TRUE)
+  hdr_base <- paste(
+    c(
+      "iso3",
+      "alloc_key",
+      "cell5m",
+      "x",
+      "y",
+      "name_cntr",
+      "name_adm1",
+      "name_adm2"
+    ),
+    collapse = ","
+  )
+  for (v in c("harvested_area", "production", "yield")) {
+    writeLines(
+      paste0(hdr_base, ",whea_i,maiz_i"),
+      file.path(empty_ext, sprintf("spam_2010_%s_i.csv", v))
+    )
+    writeLines(
+      paste0(hdr_base, ",whea_r,maiz_r"),
+      file.path(empty_ext, sprintf("spam_2010_%s_r.csv", v))
+    )
+  }
+  out0 <- whep::read_spam_yields("2010", dir = empty_base)
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_type(out0$cell5m, "integer")
+  testthat::expect_type(out0$lon, "double")
+  testthat::expect_type(out0$lat, "double")
+  testthat::expect_type(out0$iso3, "character")
+  testthat::expect_type(out0$name_cntr, "character")
+  testthat::expect_type(out0$name_adm1, "character")
+  testthat::expect_type(out0$name_adm2, "character")
+  testthat::expect_type(out0$alloc_key, "character")
+  testthat::expect_type(out0$spam_crop, "character")
+  testthat::expect_type(out0$technology, "character")
+  testthat::expect_type(out0$harvested_area_ha, "double")
+  testthat::expect_type(out0$production_t, "double")
+  testthat::expect_type(out0$yield_kg_ha, "double")
+
+  mem0 <- whep:::.spam_read_member(
+    file.path(empty_ext, "spam_2010_harvested_area_i.csv"),
+    "I",
+    "harvested_area_ha",
+    whep:::.spam_full_id_cols()
+  )
+  testthat::expect_type(mem0$cell5m, "integer")
+  testthat::expect_type(mem0$x, "double")
+  testthat::expect_type(mem0$iso3, "character")
+  testthat::expect_type(mem0$alloc_key, "character")
+
+  # Trigger B: case-colliding crop columns (whea_i + whea_I) abort cleanly.
+  dup_base <- withr::local_tempdir()
+  dup_ext <- file.path(dup_base, "2010", "extracted")
+  dir.create(dup_ext, recursive = TRUE)
+  for (v in c("harvested_area", "production", "yield")) {
+    writeLines(
+      c(
+        paste0(hdr_base, ",whea_i,whea_I"),
+        "ESP,AK001,1001,-3.5,40.5,Spain,Madrid,Madrid,10,20"
+      ),
+      file.path(dup_ext, sprintf("spam_2010_%s_i.csv", v))
+    )
+    writeLines(
+      c(
+        paste0(hdr_base, ",whea_r"),
+        "ESP,AK001,1001,-3.5,40.5,Spain,Madrid,Madrid,5"
+      ),
+      file.path(dup_ext, sprintf("spam_2010_%s_r.csv", v))
+    )
+  }
+  testthat::expect_error(
+    whep::read_spam_yields("2010", dir = dup_base),
+    "duplicate",
+    class = "rlang_error"
+  )
+})

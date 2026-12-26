@@ -2977,3 +2977,240 @@ testthat::test_that("consolidate_sources validates all option, schema, and relia
     class = "whep_source_correlation_error"
   )
 })
+
+testthat::test_that("data.table reliability works in precision mode (#2162)", {
+  panel_tb <- tibble::tribble(
+    ~year, ~region, ~source, ~fao_flag, ~value,
+    2020L, "ESP",   "s1",    "A",       100,
+    2020L, "ESP",   "s2",    "E",       110
+  )
+  rel_tb <- tibble::tibble(flag = c("A", "E"), obs_sd_log = c(0.03, 0.15))
+  rel_dt <- data.table::as.data.table(rel_tb)
+  res_rel_dt <- whep::consolidate_sources(
+    panel_tb,
+    value,
+    source,
+    .by = "region",
+    mode = "precision",
+    reliability = rel_dt,
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  res_rel_tb <- whep::consolidate_sources(
+    panel_tb,
+    value,
+    source,
+    .by = "region",
+    mode = "precision",
+    reliability = rel_tb,
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_identical(res_rel_dt, res_rel_tb)
+  testthat::expect_null(attr(res_rel_dt, ".internal.selfref"))
+
+  dup_rel_dt <- data.table::data.table(
+    flag = c("A", "A"),
+    obs_sd_log = c(0.03, 0.05)
+  )
+  testthat::expect_error(
+    whep::consolidate_sources(
+      panel_tb,
+      value,
+      source,
+      .by = "region",
+      mode = "precision",
+      reliability = dup_rel_dt,
+      verbose = FALSE
+    ),
+    "duplicate key"
+  )
+})
+
+testthat::test_that("data.table data input strips selfref across modes and 0-row (#2162)", {
+  panel_tb <- tibble::tribble(
+    ~year, ~region, ~source, ~fao_flag, ~value,
+    2020L, "ESP",   "s1",    "A",       100,
+    2020L, "ESP",   "s2",    "E",       110
+  )
+  panel_dt <- data.table::as.data.table(panel_tb)
+  dt_snap <- data.table::copy(panel_dt)
+
+  res_pr_dt <- whep::consolidate_sources(
+    panel_dt,
+    value,
+    source,
+    priority = c(s1 = 1L, s2 = 2L),
+    .by = "region",
+    verbose = FALSE
+  )
+  res_pr_tb <- whep::consolidate_sources(
+    panel_tb,
+    value,
+    source,
+    priority = c(s1 = 1L, s2 = 2L),
+    .by = "region",
+    verbose = FALSE
+  )
+  res_pc_dt <- whep::consolidate_sources(
+    panel_dt,
+    value,
+    source,
+    .by = "region",
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  res_pc_tb <- whep::consolidate_sources(
+    panel_tb,
+    value,
+    source,
+    .by = "region",
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  res_0_dt <- whep::consolidate_sources(
+    panel_dt[0L, ],
+    value,
+    source,
+    priority = c(s1 = 1L),
+    .by = "region",
+    verbose = FALSE
+  )
+
+  testthat::expect_identical(panel_dt, dt_snap)
+  testthat::expect_identical(res_pr_dt, res_pr_tb)
+  testthat::expect_identical(res_pc_dt, res_pc_tb)
+  for (obj in list(res_pr_dt, res_pc_dt, res_0_dt)) {
+    testthat::expect_s3_class(obj, "tbl_df")
+    testthat::expect_false(inherits(obj, "data.table"))
+    testthat::expect_null(attr(obj, ".internal.selfref"))
+  }
+})
+
+testthat::test_that("drop_at validates cleanly (#2162)", {
+  p1 <- tibble::tibble(
+    year = 2020L,
+    region = "ESP",
+    source = "s1",
+    value = 100
+  )
+  for (bad_drop in list(
+    NA_integer_,
+    NA_real_,
+    NA,
+    NaN,
+    Inf,
+    NULL,
+    c(1L, 2L),
+    "10"
+  )) {
+    testthat::expect_error(
+      whep::consolidate_sources(
+        p1,
+        value,
+        source,
+        priority = c(s1 = 1L),
+        .by = "region",
+        drop_at = bad_drop,
+        verbose = FALSE
+      ),
+      "drop_at"
+    )
+  }
+})
+
+testthat::test_that("measure$penalty validates cleanly (#2162)", {
+  p2 <- tibble::tribble(
+    ~year, ~region, ~category, ~source, ~value,
+    2020L, "ESP",   "Oil",     "A",     10,
+    2020L, "ESP",   "Oil",     "B",     20
+  )
+  basis_oil <- tibble::tibble(source = "A", category = "Oil")
+  for (bad_pen in list(
+    NA_integer_,
+    NA_real_,
+    NaN,
+    Inf,
+    -5L,
+    NULL,
+    c(1L, 2L),
+    "5"
+  )) {
+    testthat::expect_error(
+      whep::consolidate_sources(
+        p2,
+        value,
+        source,
+        priority = c(A = 1L, B = 4L),
+        .by = c("region", "category"),
+        measure = list(basis = basis_oil, penalty = bad_pen),
+        verbose = FALSE
+      ),
+      "penalty"
+    )
+  }
+})
+
+testthat::test_that("non-numeric time_col aborts when continuity_override is on (#2162)", {
+  p_chr_t <- tibble::tribble(
+    ~year,     ~region, ~source, ~value,
+    "2020-Q1", "ESP",   "A",     10,
+    "2020-Q2", "ESP",   "A",     11,
+    "2020-Q2", "ESP",   "B",     99,
+    "2020-Q3", "ESP",   "A",     12
+  )
+  testthat::expect_no_warning(testthat::expect_error(
+    whep::consolidate_sources(
+      p_chr_t,
+      value,
+      source,
+      priority = c(B = 1L, A = 4L),
+      .by = "region",
+      verbose = FALSE
+    ),
+    "must be numeric"
+  ))
+  res_no_cont <- testthat::expect_no_warning(whep::consolidate_sources(
+    p_chr_t,
+    value,
+    source,
+    priority = c(B = 1L, A = 4L),
+    .by = "region",
+    continuity_override = FALSE,
+    verbose = FALSE
+  ))
+  testthat::expect_identical(nrow(res_no_cont), 3L)
+})
+
+testthat::test_that("non-numeric obs_sd_log in data aborts without warnings (#2162)", {
+  p_chr_sd <- tibble::tribble(
+    ~year, ~region, ~source, ~fao_flag, ~obs_sd_log, ~value,
+    2020L, "ESP",   "s1",    "A",       "bad",       100,
+    2020L, "ESP",   "s2",    "E",       "0.1",       110
+  )
+  testthat::expect_no_warning(testthat::expect_error(
+    whep::consolidate_sources(
+      p_chr_sd,
+      value,
+      source,
+      .by = "region",
+      mode = "precision",
+      verbose = FALSE
+    ),
+    "must be numeric"
+  ))
+  testthat::expect_no_warning(testthat::expect_error(
+    whep::consolidate_sources(
+      p_chr_sd,
+      value,
+      source,
+      priority = c(s1 = 1L, s2 = 2L),
+      .by = "region",
+      include_uncertainty = TRUE,
+      verbose = FALSE
+    ),
+    "must be numeric"
+  ))
+})

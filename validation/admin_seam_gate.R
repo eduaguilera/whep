@@ -85,12 +85,14 @@
 #
 # Exits non-zero when any recorded row moved, so CI can gate on it.
 
-suppressPackageStartupMessages({
-  pkgload::load_all(".", quiet = TRUE)
-  library(dplyr)
-})
+if (sys.nframe() == 0L) {
+  suppressPackageStartupMessages({
+    pkgload::load_all(".", quiet = TRUE)
+    library(dplyr)
+  })
 
-source("validation/validate.R")
+  source("validation/validate.R")
+}
 
 asg_baseline <- "validation/gt_admin_seam_gate.json"
 asg_cache <- "validation/cache"
@@ -322,10 +324,18 @@ asg_recorded_tbl <- function(recorded) {
 asg_judge <- function(measured, recorded, num_fields) {
   reference <- asg_recorded_tbl(recorded)
   if (nrow(measured) == 0L) {
-    return(tibble::tibble(
-      key = character(),
-      fail = logical(),
-      why = character()
+    if (is.null(reference)) {
+      return(tibble::tibble(
+        key = character(),
+        fail = logical(),
+        why = character()
+      ))
+    }
+    return(dplyr::transmute(
+      reference,
+      key = .data$key,
+      fail = TRUE,
+      why = "recorded row no longer measured"
     ))
   }
   if (is.null(reference)) {
@@ -334,16 +344,23 @@ asg_judge <- function(measured, recorded, num_fields) {
   joined <- measured |>
     dplyr::left_join(reference, by = "key", suffix = c("", "_rec"))
   drifted <- purrr::map(num_fields, function(f) {
-    recorded_value <- as.numeric(joined[[paste0(f, "_rec")]])
-    abs(joined[[f]] - recorded_value) /
-      pmax(abs(recorded_value), .asg_floor) >
-      .asg_floor
+    was <- as.numeric(joined[[paste0(f, "_rec")]])
+    now <- as.numeric(joined[[f]])
+    both_na <- is.na(was) & is.na(now)
+    dplyr::coalesce(
+      !both_na & abs(now - was) / pmax(abs(was), .asg_floor) > .asg_floor,
+      !both_na
+    )
   })
+  moved <- if (length(drifted) == 0L) {
+    rep(FALSE, nrow(joined))
+  } else {
+    Reduce(`|`, drifted)
+  }
   judged <- joined |>
     dplyr::mutate(
-      missing_record = is.na(.data[[paste0(num_fields[[1]], "_rec")]]),
-      fail = .data$missing_record |
-        dplyr::coalesce(Reduce(`|`, drifted), TRUE),
+      missing_record = !.data$key %in% reference$key,
+      fail = .data$missing_record | dplyr::coalesce(moved, TRUE),
       why = dplyr::case_when(
         .data$missing_record ~ "not recorded",
         .data$fail ~ "moved against baseline",
@@ -370,288 +387,331 @@ asg_record_group <- function(measured, drop_cols) {
   )
 }
 
+.asg_parse_perturb <- function(raw) {
+  val <- suppressWarnings(as.numeric(raw))
+  if (length(val) != 1L || !is.finite(val) || val <= 0) {
+    cli::cli_abort(
+      "{.envvar VAL_ASG_PERTURB} must be a finite positive number, got
+       {.val {raw}}."
+    )
+  }
+  val
+}
+
+.asg_parse_window <- function(raw) {
+  val <- suppressWarnings(as.integer(raw))
+  num <- suppressWarnings(as.numeric(raw))
+  if (
+    length(val) != 1L ||
+      is.na(val) ||
+      !is.finite(num) ||
+      num != val ||
+      val < 0L
+  ) {
+    cli::cli_abort(
+      "{.envvar VAL_ASG_WINDOW} must be a non-negative integer, got
+       {.val {raw}}."
+    )
+  }
+  val
+}
+
 # --- Driver -------------------------------------------------------------------
 
-args <- commandArgs(trailingOnly = TRUE)
-record <- "--record" %in% args
-perturb <- as.numeric(Sys.getenv(
-  "VAL_ASG_PERTURB",
-  if ("--perturb" %in% args) "3" else "1"
-))
-window <- as.integer(Sys.getenv("VAL_ASG_WINDOW", "2"))
+asg_main <- function() {
+  args <- commandArgs(trailingOnly = TRUE)
+  record <- "--record" %in% args
+  perturb <- .asg_parse_perturb(Sys.getenv(
+    "VAL_ASG_PERTURB",
+    if ("--perturb" %in% args) "3" else "1"
+  ))
+  window <- .asg_parse_window(Sys.getenv("VAL_ASG_WINDOW", "2"))
 
-# `--perturb` only proves anything against a RECORDED baseline: without one,
-# `asg_judge()` fails every row with why = "not recorded" regardless of the
-# perturbation, `n_moved` is > 0 either way, and the script aborts at line
-# ~527 for a reason that looks like the tripwire firing but is not one (#1000,
-# T34-7). Say so up front instead of letting that unrelated abort masquerade
-# as the tripwire working.
-if (perturb != 1 && !record && !file.exists(asg_baseline)) {
-  cli::cli_abort(c(
-    "{.code --perturb} (or {.envvar VAL_ASG_PERTURB}) needs a recorded
+  # `--perturb` only proves anything against a RECORDED baseline: without one,
+  # `asg_judge()` fails every row with why = "not recorded" regardless of the
+  # perturbation, `n_moved` is > 0 either way, and the script aborts at line
+  # ~527 for a reason that looks like the tripwire firing but is not one (#1000,
+  # T34-7). Say so up front instead of letting that unrelated abort masquerade
+  # as the tripwire working.
+  if (perturb != 1 && !record && !file.exists(asg_baseline)) {
+    cli::cli_abort(c(
+      "{.code --perturb} (or {.envvar VAL_ASG_PERTURB}) needs a recorded
      baseline to prove it moved something.",
-    x = "No {.path {asg_baseline}} yet, so every row would already read
+      x = "No {.path {asg_baseline}} yet, so every row would already read
          {.val not recorded} and abort for that reason, not because the
          perturbation was caught.",
-    i = "Run {.code Rscript validation/admin_seam_gate.R --record} on a
+      i = "Run {.code Rscript validation/admin_seam_gate.R --record} on a
          clean run first, then repeat with {.code --perturb}."
-  ))
-}
+    ))
+  }
 
-out_dir <- Sys.getenv("WHEP_SPATIALIZE_OUT_DIR")
-crops_path <- file.path(out_dir, "gridded_landuse_crops.parquet")
-coverage_path <- file.path(out_dir, "admin_coverage.csv")
-if (!nzchar(out_dir) || !dir.exists(out_dir) || !file.exists(crops_path)) {
-  cli::cli_alert_info(
-    "Skipping the seam gate: {.envvar WHEP_SPATIALIZE_OUT_DIR} is unset or
+  out_dir <- Sys.getenv("WHEP_SPATIALIZE_OUT_DIR")
+  crops_path <- file.path(out_dir, "gridded_landuse_crops.parquet")
+  coverage_path <- file.path(out_dir, "admin_coverage.csv")
+  if (!nzchar(out_dir) || !dir.exists(out_dir) || !file.exists(crops_path)) {
+    cli::cli_alert_info(
+      "Skipping the seam gate: {.envvar WHEP_SPATIALIZE_OUT_DIR} is unset or
      holds no {.path gridded_landuse_crops.parquet}."
-  )
-  cat("METRIC status=skipped reason=no_WHEP_SPATIALIZE_OUT_DIR\n")
-  quit(save = "no", status = 0L)
-}
+    )
+    cat("METRIC status=skipped reason=no_WHEP_SPATIALIZE_OUT_DIR\n")
+    quit(save = "no", status = 0L)
+  }
 
-cli::cli_h1("Seam gate on {.path {basename(out_dir)}}")
-if (perturb != 1) {
-  cli::cli_alert_warning(
-    "{.envvar VAL_ASG_PERTURB}={perturb}: every other cell is scaled from the
+  cli::cli_h1("Seam gate on {.path {basename(out_dir)}}")
+  if (perturb != 1) {
+    cli::cli_alert_warning(
+      "{.envvar VAL_ASG_PERTURB}={perturb}: every other cell is scaled from the
      seam year on, so the recorded rows are expected to FAIL."
-  )
-}
+    )
+  }
 
-seams_path <- Sys.getenv("VAL_ASG_SEAMS")
-seams <- if (nzchar(seams_path) && file.exists(seams_path)) {
-  asg_read_table(seams_path)
-} else if (file.exists(coverage_path)) {
-  cli::cli_alert_info(
-    "No {.envvar VAL_ASG_SEAMS}: rebuilding the seam list from
+  seams_path <- Sys.getenv("VAL_ASG_SEAMS")
+  seams <- if (nzchar(seams_path) && file.exists(seams_path)) {
+    asg_read_table(seams_path)
+  } else if (file.exists(coverage_path)) {
+    cli::cli_alert_info(
+      "No {.envvar VAL_ASG_SEAMS}: rebuilding the seam list from
      {.path admin_coverage.csv}, which carries no indicator or NUTS version,
      so those two seam kinds cannot appear."
-  )
-  asg_seams_from_coverage(coverage_path)
-} else {
-  cli::cli_abort(c(
-    "No seam list.",
-    i = "Point {.envvar VAL_ASG_SEAMS} at the resolver's {.field seams} table,
+    )
+    asg_seams_from_coverage(coverage_path)
+  } else {
+    cli::cli_abort(c(
+      "No seam list.",
+      i = "Point {.envvar VAL_ASG_SEAMS} at the resolver's {.field seams} table,
          or run {.fn run_spatialize} at a granted depth so it writes
          {.path admin_coverage.csv}."
-  ))
-}
+    ))
+  }
 
-if (nrow(seams) == 0L) {
-  cli::cli_alert_info("No seams in this run: nothing to gate.")
-  cat("METRIC status=skipped reason=no_seams\n")
-  quit(save = "no", status = 0L)
-}
+  if (nrow(seams) == 0L) {
+    cli::cli_alert_info("No seams in this run: nothing to gate.")
+    cat("METRIC status=skipped reason=no_seams\n")
+    quit(save = "no", status = 0L)
+  }
 
-cli::cli_alert_info(
-  "{nrow(seams)} seam row{?s} over
+  cli::cli_alert_info(
+    "{nrow(seams)} seam row{?s} over
    {dplyr::n_distinct(seams$area_code)} container{?s}; kinds:
    {.val {sort(unique(seams$seam_kind))}}."
-)
+  )
 
-cells <- asg_read_cells(crops_path, asg_cell_years(seams, window)) |>
-  asg_perturb(seams, perturb)
-cli::cli_alert_info(
-  "{nrow(cells)} cell row{?s} read over
+  cells <- asg_read_cells(crops_path, asg_cell_years(seams, window)) |>
+    asg_perturb(seams, perturb)
+  cli::cli_alert_info(
+    "{nrow(cells)} cell row{?s} read over
    {dplyr::n_distinct(cells$year)} year{?s}."
-)
+  )
 
-shares_path <- Sys.getenv("VAL_ASG_SHARES")
-shares <- if (nzchar(shares_path) && file.exists(shares_path)) {
-  asg_read_table(shares_path)
-} else {
-  cli::cli_alert_warning(c(
-    "Tiers A and B skipped: {.envvar VAL_ASG_SHARES} is unset or does not
+  shares_path <- Sys.getenv("VAL_ASG_SHARES")
+  shares <- if (nzchar(shares_path) && file.exists(shares_path)) {
+    asg_read_table(shares_path)
+  } else {
+    cli::cli_alert_warning(c(
+      "Tiers A and B skipped: {.envvar VAL_ASG_SHARES} is unset or does not
      point at a file.",
-    i = "They want the {.field shares} element of
+      i = "They want the {.field shares} element of
          {.fn backcast_admin_shares}, which {.fn run_spatialize} does not
          write today."
-  ))
-  NULL
-}
+    ))
+    NULL
+  }
 
-extent_path <- Sys.getenv("VAL_ASG_EXTENT")
-holdout <- if (is.null(shares)) {
-  NULL
-} else if (nzchar(extent_path) && file.exists(extent_path)) {
-  list(extent = asg_read_table(extent_path))
-} else {
-  cli::cli_alert_warning(c(
-    "Tier B's hold-out is skipped: {.envvar VAL_ASG_EXTENT} is unset or does
+  extent_path <- Sys.getenv("VAL_ASG_EXTENT")
+  holdout <- if (is.null(shares)) {
+    NULL
+  } else if (nzchar(extent_path) && file.exists(extent_path)) {
+    list(extent = asg_read_table(extent_path))
+  } else {
+    cli::cli_alert_warning(c(
+      "Tier B's hold-out is skipped: {.envvar VAL_ASG_EXTENT} is unset or does
      not point at a file.",
-    i = "Every {.val start} seam is then gated by tier A alone -- tier B is
+      i = "Every {.val start} seam is then gated by tier A alone -- tier B is
          vacuous there by construction and reports itself so."
-  ))
-  NULL
-}
+    ))
+    NULL
+  }
 
-gated <- if (is.null(shares)) {
-  # Tier C alone still needs a share table's shape to reach the gate, so a
-  # zero-row one is passed: tiers A and B then report themselves unevaluated.
-  seam_gate(
-    tibble::tibble(
-      area_code = integer(),
-      level = integer(),
-      item_prod_code = integer(),
-      level_polity_code = character(),
-      year = integer(),
-      share = numeric(),
-      treatment = character()
-    ),
-    seams,
-    cells = cells
+  gated <- if (is.null(shares)) {
+    # Tier C alone still needs a share table's shape to reach the gate, so a
+    # zero-row one is passed: tiers A and B then report themselves unevaluated.
+    seam_gate(
+      tibble::tibble(
+        area_code = integer(),
+        level = integer(),
+        item_prod_code = integer(),
+        level_polity_code = character(),
+        year = integer(),
+        share = numeric(),
+        treatment = character()
+      ),
+      seams,
+      cells = cells
+    )
+  } else {
+    seam_gate(shares, seams, cells = cells, holdout = holdout)
+  }
+
+  window_gated <- if (is.null(shares)) {
+    NULL
+  } else {
+    cli::cli_h2("Window scan, {window} year{?s} before each series' first seam")
+    seam_gate(shares, asg_window_seams(seams, window))
+  }
+
+  tier_a <- asg_tier_a_summary(gated$tier_a)
+  tier_b <- asg_tier_b_summary(gated$tier_b)
+  holdout_b <- asg_holdout_summary(gated$tier_b_holdout)
+  tier_c <- asg_tier_c_summary(gated$tier_c)
+  window_b <- if (is.null(window_gated)) {
+    asg_tier_b_summary(gated$tier_b[0, ])
+  } else {
+    asg_tier_b_summary(window_gated$tier_b)
+  }
+
+  cli::cli_h2("Tier C, per container")
+  gated$tier_c |> print(n = 40, width = Inf)
+
+  dir.create(asg_cache, showWarnings = FALSE, recursive = TRUE)
+  readr::write_csv(gated$tier_c, file.path(asg_cache, "admin_seam_gate_c.csv"))
+  readr::write_csv(gated$tier_b, file.path(asg_cache, "admin_seam_gate_b.csv"))
+  readr::write_csv(
+    gated$tier_b_holdout,
+    file.path(asg_cache, "admin_seam_gate_holdout.csv")
   )
-} else {
-  seam_gate(shares, seams, cells = cells, holdout = holdout)
-}
 
-window_gated <- if (is.null(shares)) {
-  NULL
-} else {
-  cli::cli_h2("Window scan, {window} year{?s} before each series' first seam")
-  seam_gate(shares, asg_window_seams(seams, window))
-}
+  if (record) {
+    baseline <- list(
+      recorded_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
+      run = list(
+        env = "WHEP_SPATIALIZE_OUT_DIR",
+        dir = basename(out_dir),
+        n_seams = nrow(seams),
+        n_cell_rows = nrow(cells),
+        window = window,
+        shares = nzchar(shares_path),
+        holdout = !is.null(holdout)
+      ),
+      note = paste(
+        "Seam-gate state of one spatialization run: tier A identity at each",
+        "anchor, tier B seam log-ratios against the observed distribution, tier",
+        "C cell-share jump rates around each seam. Not a tolerance: every number",
+        "is a measurement to be re-recorded when the run changes."
+      ),
+      tier_a = asg_record_group(tier_a, "area_code"),
+      tier_b = asg_record_group(tier_b, c("area_code", "level", "basis")),
+      holdout_b = asg_record_group(
+        holdout_b,
+        c("area_code", "level", "item_prod_code")
+      ),
+      tier_c = asg_record_group(tier_c, "area_code"),
+      window_b = asg_record_group(window_b, c("area_code", "level", "basis"))
+    )
+    writeLines(
+      jsonlite::toJSON(baseline, auto_unbox = TRUE, pretty = TRUE, digits = 17),
+      asg_baseline
+    )
+    cli::cli_alert_success("Recorded into {.path {asg_baseline}}.")
+  }
 
-tier_a <- asg_tier_a_summary(gated$tier_a)
-tier_b <- asg_tier_b_summary(gated$tier_b)
-holdout_b <- asg_holdout_summary(gated$tier_b_holdout)
-tier_c <- asg_tier_c_summary(gated$tier_c)
-window_b <- if (is.null(window_gated)) {
-  asg_tier_b_summary(gated$tier_b[0, ])
-} else {
-  asg_tier_b_summary(window_gated$tier_b)
-}
+  baseline <- if (file.exists(asg_baseline)) {
+    jsonlite::fromJSON(asg_baseline, simplifyVector = FALSE)
+  } else {
+    list()
+  }
 
-cli::cli_h2("Tier C, per container")
-gated$tier_c |> print(n = 40, width = Inf)
-
-dir.create(asg_cache, showWarnings = FALSE, recursive = TRUE)
-readr::write_csv(gated$tier_c, file.path(asg_cache, "admin_seam_gate_c.csv"))
-readr::write_csv(gated$tier_b, file.path(asg_cache, "admin_seam_gate_b.csv"))
-readr::write_csv(
-  gated$tier_b_holdout,
-  file.path(asg_cache, "admin_seam_gate_holdout.csv")
-)
-
-if (record) {
-  baseline <- list(
-    recorded_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
-    run = list(
-      env = "WHEP_SPATIALIZE_OUT_DIR",
-      dir = basename(out_dir),
-      n_seams = nrow(seams),
-      n_cell_rows = nrow(cells),
-      window = window,
-      shares = nzchar(shares_path),
-      holdout = !is.null(holdout)
-    ),
-    note = paste(
-      "Seam-gate state of one spatialization run: tier A identity at each",
-      "anchor, tier B seam log-ratios against the observed distribution, tier",
-      "C cell-share jump rates around each seam. Not a tolerance: every number",
-      "is a measurement to be re-recorded when the run changes."
-    ),
-    tier_a = asg_record_group(tier_a, "area_code"),
-    tier_b = asg_record_group(tier_b, c("area_code", "level", "basis")),
-    holdout_b = asg_record_group(
+  verdict <- dplyr::bind_rows(
+    asg_judge(
+      tier_a,
+      baseline$tier_a,
+      c("n_series", "n_failing", "n_value_basis", "max_share_sum_dev")
+    ) |>
+      dplyr::mutate(group = "tier_a"),
+    asg_judge(
+      tier_b,
+      baseline$tier_b,
+      c("n_pairs", "n_gated", "n_beyond", "frac_beyond", "n_failing")
+    ) |>
+      dplyr::mutate(group = "tier_b"),
+    asg_judge(
       holdout_b,
-      c("area_code", "level", "item_prod_code")
+      baseline$holdout_b,
+      c(
+        "n_rows",
+        "n_scored",
+        "n_gated",
+        "n_units_gated",
+        "n_beyond",
+        "n_failing"
+      )
+    ) |>
+      dplyr::mutate(group = "holdout_b"),
+    asg_judge(
+      tier_c,
+      baseline$tier_c,
+      c("n_gates", "n_failing", "n_regime_mismatch", "n_flag_seam")
+    ) |>
+      dplyr::mutate(group = "tier_c"),
+    asg_judge(
+      window_b,
+      baseline$window_b,
+      c("n_pairs", "n_gated", "n_beyond", "frac_beyond", "n_failing")
+    ) |>
+      dplyr::mutate(group = "window_b")
+  )
+
+  cli::cli_h2("Judged against {.path {asg_baseline}}")
+  verdict |>
+    dplyr::select("group", "key", "fail", "why") |>
+    dplyr::filter(.data$fail) |>
+    print(n = 40, width = Inf)
+
+  n_moved <- sum(verdict$fail)
+  # The hold-out is a gate like any other, so its failures join the count the
+  # scorecard flags on. It is reported separately as well, because a start seam
+  # gated by nothing at all (`holdout_scored=0`) and one gated and passing look
+  # identical in a failure count.
+  n_gate_fail <- sum(tier_a$n_failing) +
+    sum(tier_b$n_failing) +
+    sum(holdout_b$n_failing) +
+    sum(tier_c$n_failing)
+  cat(sprintf(
+    paste0(
+      "METRIC status=run n_seams=%d n_seam_kinds=%d n_cell_rows=%d ",
+      "n_tier_c_gates=%d n_gate_failures=%d n_moved=%d window=%d perturb=%s ",
+      "holdout_scored=%d holdout_failing=%d tier_a_ungated=%d\n"
     ),
-    tier_c = asg_record_group(tier_c, "area_code"),
-    window_b = asg_record_group(window_b, c("area_code", "level", "basis"))
-  )
-  writeLines(
-    jsonlite::toJSON(baseline, auto_unbox = TRUE, pretty = TRUE, digits = 17),
-    asg_baseline
-  )
-  cli::cli_alert_success("Recorded into {.path {asg_baseline}}.")
-}
-
-baseline <- if (file.exists(asg_baseline)) {
-  jsonlite::fromJSON(asg_baseline, simplifyVector = FALSE)
-} else {
-  list()
-}
-
-verdict <- dplyr::bind_rows(
-  asg_judge(
-    tier_a,
-    baseline$tier_a,
-    c("n_series", "n_failing", "n_value_basis", "max_share_sum_dev")
-  ) |>
-    dplyr::mutate(group = "tier_a"),
-  asg_judge(
-    tier_b,
-    baseline$tier_b,
-    c("n_pairs", "n_gated", "n_beyond", "frac_beyond", "n_failing")
-  ) |>
-    dplyr::mutate(group = "tier_b"),
-  asg_judge(
-    holdout_b,
-    baseline$holdout_b,
-    c("n_rows", "n_scored", "n_gated", "n_units_gated", "n_beyond", "n_failing")
-  ) |>
-    dplyr::mutate(group = "holdout_b"),
-  asg_judge(
-    tier_c,
-    baseline$tier_c,
-    c("n_gates", "n_failing", "n_regime_mismatch", "n_flag_seam")
-  ) |>
-    dplyr::mutate(group = "tier_c"),
-  asg_judge(
-    window_b,
-    baseline$window_b,
-    c("n_pairs", "n_gated", "n_beyond", "frac_beyond", "n_failing")
-  ) |>
-    dplyr::mutate(group = "window_b")
-)
-
-cli::cli_h2("Judged against {.path {asg_baseline}}")
-verdict |>
-  dplyr::select("group", "key", "fail", "why") |>
-  dplyr::filter(.data$fail) |>
-  print(n = 40, width = Inf)
-
-n_moved <- sum(verdict$fail)
-# The hold-out is a gate like any other, so its failures join the count the
-# scorecard flags on. It is reported separately as well, because a start seam
-# gated by nothing at all (`holdout_scored=0`) and one gated and passing look
-# identical in a failure count.
-n_gate_fail <- sum(tier_a$n_failing) +
-  sum(tier_b$n_failing) +
-  sum(holdout_b$n_failing) +
-  sum(tier_c$n_failing)
-cat(sprintf(
-  paste0(
-    "METRIC status=run n_seams=%d n_seam_kinds=%d n_cell_rows=%d ",
-    "n_tier_c_gates=%d n_gate_failures=%d n_moved=%d window=%d perturb=%s ",
-    "holdout_scored=%d holdout_failing=%d tier_a_ungated=%d\n"
-  ),
-  nrow(seams),
-  dplyr::n_distinct(seams$seam_kind),
-  nrow(cells),
-  nrow(gated$tier_c),
-  n_gate_fail,
-  n_moved,
-  window,
-  format(perturb),
-  sum(holdout_b$n_scored),
-  sum(holdout_b$n_failing),
-  sum(tier_a$n_ungated)
-))
-
-if (n_moved > 0) {
-  cli::cli_abort(
-    "{n_moved} recorded row{?s} moved against {.path {asg_baseline}}; re-record
-     with {.code --record} once the change is understood."
-  )
-}
-if (perturb != 1 && !record) {
-  cli::cli_abort(c(
-    "The perturbation moved no recorded row, so it proved nothing.",
-    x = "{.envvar VAL_ASG_PERTURB}={perturb} left every gate where it was.",
-    i = "Raise the factor until the untouched half's share ratio leaves
-         {.fn check_series_jumps}'s band, or fix the gate."
+    nrow(seams),
+    dplyr::n_distinct(seams$seam_kind),
+    nrow(cells),
+    nrow(gated$tier_c),
+    n_gate_fail,
+    n_moved,
+    window,
+    format(perturb),
+    sum(holdout_b$n_scored),
+    sum(holdout_b$n_failing),
+    sum(tier_a$n_ungated)
   ))
+
+  if (n_moved > 0) {
+    cli::cli_abort(
+      "{n_moved} recorded row{?s} moved against {.path {asg_baseline}}; re-record
+     with {.code --record} once the change is understood."
+    )
+  }
+  if (perturb != 1 && !record) {
+    cli::cli_abort(c(
+      "The perturbation moved no recorded row, so it proved nothing.",
+      x = "{.envvar VAL_ASG_PERTURB}={perturb} left every gate where it was.",
+      i = "Raise the factor until the untouched half's share ratio leaves
+         {.fn check_series_jumps}'s band, or fix the gate."
+    ))
+  }
+  cli::cli_alert_success("All {nrow(verdict)} recorded rows match.")
+  invisible(verdict)
 }
-cli::cli_alert_success("All {nrow(verdict)} recorded rows match.")
+
+if (sys.nframe() == 0L) {
+  asg_main()
+}

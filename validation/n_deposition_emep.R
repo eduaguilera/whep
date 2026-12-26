@@ -118,15 +118,39 @@
 # Defaults to 1990-2019, the overlap of EMEP rv5.6 (1990-) and HaNi (-2019).
 # The HaNi aggregate is cached, because reading it is the slow half.
 
-suppressPackageStartupMessages({
-  devtools::load_all(".")
-  library(dplyr)
-})
+if (sys.nframe() == 0L) {
+  suppressPackageStartupMessages({
+    devtools::load_all(".")
+    library(dplyr)
+  })
+}
 
-args <- commandArgs(trailingOnly = TRUE)
-year_min <- as.integer(if (length(args) >= 1) args[[1]] else "1990")
-year_max <- as.integer(if (length(args) >= 2) args[[2]] else "2019")
-years <- seq(year_min, year_max)
+.vd_parse_years <- function(args) {
+  min_raw <- if (length(args) >= 1L) args[[1L]] else "1990"
+  max_raw <- if (length(args) >= 2L) args[[2L]] else "2019"
+  year_min <- suppressWarnings(as.integer(min_raw))
+  year_max <- suppressWarnings(as.integer(max_raw))
+  num_min <- suppressWarnings(as.numeric(min_raw))
+  num_max <- suppressWarnings(as.numeric(max_raw))
+  if (
+    is.na(year_min) ||
+      is.na(year_max) ||
+      !is.finite(num_min) ||
+      !is.finite(num_max) ||
+      num_min != year_min ||
+      num_max != year_max ||
+      year_min > year_max
+  ) {
+    cli::cli_abort(
+      "Invalid year range: year_min={.val {min_raw}}, year_max={.val {max_raw}}."
+    )
+  }
+  list(
+    year_min = year_min,
+    year_max = year_max,
+    years = seq(year_min, year_max)
+  )
+}
 
 emep_dir <- "validation/cache/emep"
 emep_base <- paste0(
@@ -206,7 +230,24 @@ emep_core_iso3 <- c(
     return(path)
   }
   cli::cli_alert("Downloading EMEP {year} (~78 MB)...")
-  utils::download.file(.vd_emep_url(year), path, mode = "wb", quiet = TRUE)
+  tmp <- paste0(path, ".tmp")
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  status <- utils::download.file(
+    .vd_emep_url(year),
+    tmp,
+    mode = "wb",
+    quiet = TRUE
+  )
+  if (
+    !identical(as.integer(status), 0L) ||
+      !file.exists(tmp) ||
+      isTRUE(file.size(tmp) <= 1e7)
+  ) {
+    cli::cli_abort("Failed to download EMEP {year} NetCDF from met.no.")
+  }
+  if (!file.rename(tmp, path)) {
+    cli::cli_abort("Failed to move downloaded EMEP file to {.path {path}}.")
+  }
   path
 }
 
@@ -293,14 +334,18 @@ emep_core_iso3 <- c(
 # the polities valid in 2000 so a cell is not counted once per period. A cell
 # under ~98% territory is coastal, where a land-referenced HaNi mass and a
 # whole-cell EMEP density cannot be compared on level.
-.vd_land_share <- function() {
-  read_polycell_support() |>
-    dplyr::filter(.data$start_year <= 2000, .data$end_year >= 2000) |>
+.vd_land_share_from <- function(support) {
+  support |>
+    dplyr::filter(.data$start_year <= 2000, .data$end_year > 2000) |>
     dplyr::summarise(
       territory_share = sum(.data$polity_area_ha) /
         dplyr::first(.data$cell_area_ha),
       .by = c("lon", "lat")
     )
+}
+
+.vd_land_share <- function() {
+  .vd_land_share_from(read_polycell_support())
 }
 
 .vd_weighted <- function(x, by) {
@@ -321,103 +366,149 @@ emep_core_iso3 <- c(
     )
 }
 
-emep <- purrr::map_dfr(years, .vd_emep_year)
-cells <- .vd_cells()
-matched <- .vd_hani(years) |>
-  dplyr::inner_join(cells, by = c("lon", "lat")) |>
-  dplyr::mutate(hani_kgn_ha = .data$hani_g / 1000 / .data$cell_area_ha) |>
-  dplyr::inner_join(emep, by = c("lon", "lat", "year")) |>
-  # A zero in either product is an out-of-domain cell, not a measurement of no
-  # deposition: HaNi is zero outside its land mask and EMEP outside its grid.
-  dplyr::filter(.data$hani_kgn_ha > 0, .data$emep_kgn_ha > 0) |>
-  add_area_name()
+.vd_fmt_num <- function(x, fmt) {
+  if (length(x) == 1L && is.finite(x)) sprintf(fmt, x) else "NA"
+}
 
-by_country <- matched |>
-  .vd_weighted(c("area_code", "area_name", "year")) |>
-  dplyr::left_join(
-    whep:::.area_region_attributes("iso3c"),
-    by = "area_code"
+.vd_format_metric <- function(core, by_country, year_min, year_max) {
+  first <- core[core$year == year_min, ]
+  last <- core[core$year == year_max, ]
+  n_cells <- if (nrow(first) == 1L) first$n_cells[[1L]] else NA_integer_
+  r_first <- if (nrow(first) == 1L) first$ratio[[1L]] else NA_real_
+  r_last <- if (nrow(last) == 1L) last$ratio[[1L]] else NA_real_
+  hani_chg <- if (
+    nrow(first) == 1L &&
+      nrow(last) == 1L &&
+      is.finite(first$hani_kgn_ha[[1L]]) &&
+      first$hani_kgn_ha[[1L]] > 0
+  ) {
+    100 * (last$hani_kgn_ha[[1L]] / first$hani_kgn_ha[[1L]] - 1)
+  } else {
+    NA_real_
+  }
+  emep_chg <- if (
+    nrow(first) == 1L &&
+      nrow(last) == 1L &&
+      is.finite(first$emep_kgn_ha[[1L]]) &&
+      first$emep_kgn_ha[[1L]] > 0
+  ) {
+    100 * (last$emep_kgn_ha[[1L]] / first$emep_kgn_ha[[1L]] - 1)
+  } else {
+    NA_real_
+  }
+  paste0(
+    sprintf("METRIC n_cells=%s ", .vd_fmt_num(n_cells, "%.0f")),
+    sprintf(
+      "n_countries=%d ",
+      dplyr::n_distinct(by_country$area_code[by_country$emep_core])
+    ),
+    sprintf(
+      "ratio_first=%s ratio_last=%s ",
+      .vd_fmt_num(r_first, "%.3f"),
+      .vd_fmt_num(r_last, "%.3f")
+    ),
+    sprintf("hani_change_pct=%s ", .vd_fmt_num(hani_chg, "%.1f")),
+    sprintf("emep_change_pct=%s ", .vd_fmt_num(emep_chg, "%.1f")),
+    sprintf("cum_gap_tg=%s\n", .vd_fmt_num(sum(core$gap_tg), "%.1f"))
+  )
+}
+
+.vd_main <- function() {
+  parsed <- .vd_parse_years(commandArgs(trailingOnly = TRUE))
+  year_min <- parsed$year_min
+  year_max <- parsed$year_max
+  years <- parsed$years
+
+  emep <- purrr::map_dfr(years, .vd_emep_year)
+  cells <- .vd_cells()
+  matched <- .vd_hani(years) |>
+    dplyr::inner_join(cells, by = c("lon", "lat")) |>
+    dplyr::mutate(hani_kgn_ha = .data$hani_g / 1000 / .data$cell_area_ha) |>
+    dplyr::inner_join(emep, by = c("lon", "lat", "year")) |>
+    # A zero in either product is an out-of-domain cell, not a measurement of no
+    # deposition: HaNi is zero outside its land mask and EMEP outside its grid.
+    dplyr::filter(.data$hani_kgn_ha > 0, .data$emep_kgn_ha > 0) |>
+    add_area_name()
+
+  by_country <- matched |>
+    .vd_weighted(c("area_code", "area_name", "year")) |>
+    dplyr::left_join(
+      whep:::.area_region_attributes("iso3c"),
+      by = "area_code"
+    ) |>
+    dplyr::mutate(emep_core = .data$iso3c %in% emep_core_iso3) |>
+    dplyr::arrange(.data$area_name, .data$year)
+
+  core <- dplyr::semi_join(
+    matched,
+    dplyr::filter(by_country, .data$emep_core),
+    by = c("area_code", "year")
   ) |>
-  dplyr::mutate(emep_core = .data$iso3c %in% emep_core_iso3) |>
-  dplyr::arrange(.data$area_name, .data$year)
+    .vd_weighted("year") |>
+    dplyr::arrange(.data$year)
 
-core <- dplyr::semi_join(
-  matched,
-  dplyr::filter(by_country, .data$emep_core),
-  by = c("area_code", "year")
-) |>
-  .vd_weighted("year") |>
-  dplyr::arrange(.data$year)
+  out_csv <- "validation/cache/hani_emep_by_country.csv"
+  dir.create(dirname(out_csv), recursive = TRUE, showWarnings = FALSE)
+  utils::write.csv(by_country, out_csv, row.names = FALSE)
 
-out_csv <- "validation/cache/hani_emep_by_country.csv"
-utils::write.csv(by_country, out_csv, row.names = FALSE)
+  cat("\n=== HaNi vs EMEP MSC-W rv5.6, EMEP core countries ===\n")
+  print(
+    dplyr::select(
+      core,
+      "year",
+      "n_cells",
+      "hani_kgn_ha",
+      "emep_kgn_ha",
+      "ratio",
+      "gap_tg"
+    ),
+    n = Inf
+  )
 
-cat("\n=== HaNi vs EMEP MSC-W rv5.6, EMEP core countries ===\n")
-print(
-  dplyr::select(
-    core,
-    "year",
-    "n_cells",
-    "hani_kgn_ha",
-    "emep_kgn_ha",
-    "ratio",
-    "gap_tg"
-  ),
-  n = Inf
-)
-
-core_interior <- dplyr::semi_join(
-  dplyr::filter(matched, .data$territory_share >= 0.98),
-  dplyr::filter(by_country, .data$emep_core),
-  by = c("area_code", "year")
-) |>
-  .vd_weighted("year") |>
-  dplyr::arrange(.data$year)
-
-cat("\n=== Same, cells at least 98% territory (no coastal artifact) ===\n")
-print(
-  dplyr::select(
-    core_interior,
-    "year",
-    "n_cells",
-    "hani_kgn_ha",
-    "emep_kgn_ha",
-    "ratio"
-  ),
-  n = Inf
-)
-
-cat("\n--- worst-biased core countries at", year_min, "---\n")
-by_country |>
-  dplyr::filter(.data$emep_core, .data$year == year_min, .data$n_cells >= 20) |>
-  dplyr::arrange(.data$ratio) |>
-  dplyr::select(
-    "area_name",
-    "n_cells",
-    "hani_kgn_ha",
-    "emep_kgn_ha",
-    "ratio"
+  core_interior <- dplyr::semi_join(
+    dplyr::filter(matched, .data$territory_share >= 0.98),
+    dplyr::filter(by_country, .data$emep_core),
+    by = c("area_code", "year")
   ) |>
-  head(10) |>
-  print()
+    .vd_weighted("year") |>
+    dplyr::arrange(.data$year)
 
-first <- core[core$year == year_min, ]
-last <- core[core$year == year_max, ]
-cat("\nPer-country ratios written to", out_csv, "\n")
-cat(paste0(
-  sprintf("METRIC n_cells=%d ", first$n_cells),
-  sprintf(
-    "n_countries=%d ",
-    dplyr::n_distinct(by_country$area_code[by_country$emep_core])
-  ),
-  sprintf("ratio_first=%.3f ratio_last=%.3f ", first$ratio, last$ratio),
-  sprintf(
-    "hani_change_pct=%.1f ",
-    100 * (last$hani_kgn_ha / first$hani_kgn_ha - 1)
-  ),
-  sprintf(
-    "emep_change_pct=%.1f ",
-    100 * (last$emep_kgn_ha / first$emep_kgn_ha - 1)
-  ),
-  sprintf("cum_gap_tg=%.1f\n", sum(core$gap_tg))
-))
+  cat("\n=== Same, cells at least 98% territory (no coastal artifact) ===\n")
+  print(
+    dplyr::select(
+      core_interior,
+      "year",
+      "n_cells",
+      "hani_kgn_ha",
+      "emep_kgn_ha",
+      "ratio"
+    ),
+    n = Inf
+  )
+
+  cat("\n--- worst-biased core countries at", year_min, "---\n")
+  by_country |>
+    dplyr::filter(
+      .data$emep_core,
+      .data$year == year_min,
+      .data$n_cells >= 20
+    ) |>
+    dplyr::arrange(.data$ratio) |>
+    dplyr::select(
+      "area_name",
+      "n_cells",
+      "hani_kgn_ha",
+      "emep_kgn_ha",
+      "ratio"
+    ) |>
+    utils::head(10) |>
+    print()
+
+  cat("\nPer-country ratios written to", out_csv, "\n")
+  cat(.vd_format_metric(core, by_country, year_min, year_max))
+  invisible(list(core = core, by_country = by_country))
+}
+
+if (sys.nframe() == 0L) {
+  .vd_main()
+}

@@ -340,6 +340,12 @@ consolidate_sources <- function(
     ),
     "tie_break"
   )
+  if (is.data.frame(reliability)) {
+    reliability <- tibble::new_tibble(
+      as.list(reliability),
+      nrow = nrow(reliability)
+    )
+  }
   continuity <- .cs_continuity_opts(continuity_override)
   .cs_check_mode_args(
     cols = cols,
@@ -350,7 +356,17 @@ consolidate_sources <- function(
     include_uncertainty = include_uncertainty,
     source_correlation = source_correlation
   )
-  .cs_check_inputs(data, cols, measure, tie_break, mode, include_uncertainty)
+  .cs_check_inputs(
+    data,
+    cols,
+    measure,
+    tie_break,
+    mode,
+    include_uncertainty,
+    drop_at = drop_at,
+    continuity_on = continuity$on,
+    reliability = reliability
+  )
 
   cell_keys <- c(.by, cols$time)
   work <- .cs_prepare_work(
@@ -471,8 +487,34 @@ consolidate_sources <- function(
   measure,
   tie_break,
   mode = "priority",
-  include_uncertainty = FALSE
+  include_uncertainty = FALSE,
+  drop_at = 100L,
+  continuity_on = FALSE,
+  reliability = NULL
 ) {
+  if (
+    !is.numeric(drop_at) ||
+      length(drop_at) != 1L ||
+      !is.finite(drop_at) ||
+      abs(drop_at) > .Machine$integer.max
+  ) {
+    cli::cli_abort(
+      "{.arg drop_at} must be a single finite integer-range number."
+    )
+  }
+  pen <- measure$penalty
+  if (
+    !is.numeric(pen) ||
+      length(pen) != 1L ||
+      !is.finite(pen) ||
+      pen < 0 ||
+      pen > .Machine$integer.max
+  ) {
+    cli::cli_abort(
+      "{.arg measure$penalty} must be a single finite non-negative
+       integer-range number."
+    )
+  }
   needed <- c(
     cols$value,
     cols$source,
@@ -484,6 +526,17 @@ consolidate_sources <- function(
   if (length(missing) > 0L) {
     cli::cli_abort("Column{?s} not found in `data`: {.val {missing}}.")
   }
+  if (
+    identical(mode, "priority") &&
+      continuity_on &&
+      !is.numeric(data[[cols$time]])
+  ) {
+    cli::cli_abort(c(
+      "{.arg time_col} ({.field {cols$time}}) must be numeric when
+       {.arg continuity_override} is enabled.",
+      "i" = "{.field {cols$time}} is {.cls {class(data[[cols$time]])}}."
+    ))
+  }
   .cs_check_tie_break(data, cols, tie_break)
   .cs_check_measure_basis(data, measure$basis, cols$source)
   if (
@@ -494,6 +547,14 @@ consolidate_sources <- function(
       "{.code mode = \"precision\"} and {.code include_uncertainty = TRUE} require a numeric value column.",
       "i" = "{.val {cols$value}} is {.cls {class(data[[cols$value]])}}."
     ))
+  }
+  if (
+    (identical(mode, "precision") || include_uncertainty) &&
+      is.null(reliability) &&
+      "obs_sd_log" %in% names(data) &&
+      !is.numeric(data[["obs_sd_log"]])
+  ) {
+    cli::cli_abort("{.field obs_sd_log} in {.arg data} must be numeric.")
   }
   reserved <- .cs_reserved_cols(mode, include_uncertainty)
   clash <- intersect(reserved, names(data))
@@ -580,6 +641,7 @@ consolidate_sources <- function(
       "{.arg reliability} must be {.code NULL}, a named numeric vector, or a data frame."
     )
   }
+  reliability <- tibble::as_tibble(reliability)
   key_cols <- intersect(c(source_name, "flag"), names(reliability))
   if (!"obs_sd_log" %in% names(reliability) || length(key_cols) == 0L) {
     cli::cli_abort(
@@ -910,7 +972,7 @@ consolidate_sources <- function(
   drop_at,
   verbose
 ) {
-  tbl <- tibble::as_tibble(data)
+  tbl <- tibble::new_tibble(as.list(data), nrow = nrow(data))
   if (is.null(priority)) {
     tbl$.base_rank <- rep(NA_integer_, nrow(tbl))
     tbl$.rank_scoped <- rep(FALSE, nrow(tbl))
@@ -925,7 +987,7 @@ consolidate_sources <- function(
 # erroring, so a panel of only pinned sources consolidates to zero rows just
 # like any other.
 .cs_empty_result <- function(data, cols, mode, include_uncertainty) {
-  out <- tibble::as_tibble(data)[0, , drop = FALSE]
+  out <- tibble::new_tibble(lapply(as.list(data), `[`, 0L), nrow = 0L)
   if (identical(mode, "precision")) {
     out[[cols$source]] <- character(0)
     out[[cols$value]] <- numeric(0)
@@ -1790,6 +1852,9 @@ consolidate_sources <- function(
 
 .cs_resolve_default_sd <- function(work, flag_col, conflict_z, default_sd) {
   if ("obs_sd_log" %in% names(work)) {
+    if (!is.numeric(work[["obs_sd_log"]])) {
+      cli::cli_abort("{.field obs_sd_log} in {.arg data} must be numeric.")
+    }
     sd_raw <- as.numeric(work[["obs_sd_log"]])
     .cs_check_sd_values(sd_raw, "obs_sd_log")
     if (is.null(flag_col)) {
@@ -2014,6 +2079,6 @@ consolidate_sources <- function(
   if (!already_sorted && nrow(out) > 1L) {
     out <- dplyr::arrange(out, dplyr::across(dplyr::all_of(cell_keys)))
   }
-  out <- tibble::new_tibble(unclass(out), nrow = nrow(out))
+  out <- tibble::new_tibble(as.list(out), nrow = nrow(out))
   whep_carry_access(out, data)
 }

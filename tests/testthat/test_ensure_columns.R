@@ -397,3 +397,134 @@ testthat::test_that("ensure_columns matches WHEP zero-default helpers", {
     )
   )
 })
+
+testthat::test_that("ensure_columns preserves restricted provenance across drop", {
+  proto <- tibble::tibble(id = integer(), value = double())
+
+  col_only <- tibble::tibble(id = 1L, data_access = "restricted")
+  out_col <- whep::ensure_columns(col_only, proto, extra = "drop")
+  testthat::expect_identical(whep::whep_data_access(out_col), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_col),
+    class = "whep_restricted_publish"
+  )
+
+  nested <- tibble::tibble(
+    id = 1L,
+    secret = list(whep::whep_carry_access(
+      tibble::tibble(k = 1L, data_access = "restricted")
+    ))
+  )
+  out_nested <- whep::ensure_columns(nested, proto, extra = "drop")
+  testthat::expect_identical(whep::whep_data_access(out_nested), "restricted")
+
+  grp_attr <- structure(
+    dplyr::group_by(tibble::tibble(id = 1:2, g = c("a", "b")), .data$g),
+    whep_access = "restricted"
+  )
+  out_grp <- whep::ensure_columns(grp_attr, proto, extra = "drop")
+  testthat::expect_identical(whep::whep_data_access(out_grp), "restricted")
+  testthat::expect_false(dplyr::is_grouped_df(out_grp))
+
+  pub <- tibble::tibble(id = 1L)
+  out_pub <- whep::ensure_columns(pub, proto)
+  testthat::expect_identical(whep::whep_data_access(out_pub), "unknown")
+  testthat::expect_identical(class(out_pub), c("tbl_df", "tbl", "data.frame"))
+})
+
+testthat::test_that("ensure_columns strips .internal.selfref from dt tibbles", {
+  dt <- data.table::data.table(id = 1:2, value = c(10, 20))
+  tbl_from_dt <- tibble::as_tibble(dt)
+  out <- whep::ensure_columns(
+    tbl_from_dt,
+    tibble::tibble(id = integer(), value = double(), note = character())
+  )
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("ensure_columns raises default cast errors without wrapper", {
+  proto <- tibble::tibble(
+    id = integer(),
+    nested = tibble::tibble(a = integer())
+  )
+
+  cnd_flat <- tryCatch(
+    whep::ensure_columns(
+      tibble::tibble(id = 1L),
+      proto,
+      defaults = list(id = 1.5)
+    ),
+    whep_error_columns_default = function(e) e,
+    error = function(e) e
+  )
+  testthat::expect_s3_class(cnd_flat, "whep_error_columns_default")
+  testthat::expect_s3_class(cnd_flat, "whep_error_ensure_columns")
+  testthat::expect_false(inherits(cnd_flat, "purrr_error_indexed"))
+
+  cnd_nested <- tryCatch(
+    whep::ensure_columns(
+      tibble::tibble(id = 1L),
+      proto,
+      defaults = list(nested = tibble::tibble(a = 1.5))
+    ),
+    whep_error_columns_default = function(e) e,
+    error = function(e) e
+  )
+  testthat::expect_s3_class(cnd_nested, "whep_error_columns_default")
+  testthat::expect_s3_class(cnd_nested, "whep_error_ensure_columns")
+  testthat::expect_false(inherits(cnd_nested, "purrr_error_indexed"))
+})
+
+testthat::test_that("ensure_columns rejects nameless tibbles and df defaults", {
+  proto <- tibble::tibble(id = integer(), value = double())
+
+  nameless_data <- structure(
+    list(1L),
+    class = c("tbl_df", "tbl", "data.frame"),
+    row.names = 1L
+  )
+  testthat::expect_error(
+    whep::ensure_columns(nameless_data, proto),
+    "non-empty",
+    class = "whep_error_columns_input"
+  )
+
+  nameless_proto <- structure(
+    list(integer()),
+    class = c("tbl_df", "tbl", "data.frame"),
+    row.names = integer()
+  )
+  testthat::expect_error(
+    whep::ensure_columns(tibble::tibble(id = 1L), nameless_proto),
+    "non-empty",
+    class = "whep_error_columns_input"
+  )
+
+  testthat::expect_error(
+    whep::ensure_columns(
+      tibble::tibble(value = 1),
+      proto,
+      defaults = tibble::tibble(id = 1L)
+    ),
+    "named list",
+    class = "whep_error_columns_default"
+  )
+  testthat::expect_error(
+    whep::ensure_columns(
+      tibble::tibble(value = 1),
+      proto,
+      defaults = tibble::tibble()
+    ),
+    "named list",
+    class = "whep_error_columns_default"
+  )
+  testthat::expect_error(
+    whep::ensure_columns(
+      tibble::tibble(value = 1),
+      proto,
+      defaults = data.frame(id = 1L)
+    ),
+    "named list",
+    class = "whep_error_columns_default"
+  )
+})

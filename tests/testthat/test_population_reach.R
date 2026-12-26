@@ -616,3 +616,96 @@ testthat::test_that("population_source_reach collapses duplicate periods, drops 
     )
   }
 })
+
+testthat::test_that("custom crosswalk polities preserve direct-reach invariants under both policies", {
+  # P1a: custom polity absent from whep::polities with own_iso3 in vocabulary.
+  cw_custom <- tibble::tibble(
+    polity_area_code = 999L,
+    polity_code = "ZZZ-1900-2025",
+    polity_name = "FakeLand",
+    iso3_code = "ZZZ",
+    map_year_start = 1961L,
+    map_year_end = 2024L
+  )
+  for (pol in c("stop_at_iso3", "descend_partition")) {
+    out <- whep::population_source_reach(
+      "ZZZ",
+      crosswalk = cw_custom,
+      reused_iso3_policy = pol
+    )
+    testthat::expect_identical(out$reach, "direct")
+    testthat::expect_identical(out$n_iso3, 1L)
+    testthat::expect_identical(out$iso3_reached, "ZZZ")
+    testthat::expect_false(unname(out$extent_exceeds_iso3))
+  }
+
+  # P1b: custom crosswalk whose iso3_code disagrees with whep::polities stays
+  # consistent between own_iso3, reach, n_iso3, and iso3_reached.
+  cw_override <- tibble::tibble(
+    polity_area_code = 167L,
+    polity_code = "CZE-1993-2025",
+    polity_name = "Czechia Override",
+    iso3_code = "ZZZ",
+    map_year_start = 1993L,
+    map_year_end = 2024L
+  )
+  out_hit <- whep::population_source_reach("ZZZ", crosswalk = cw_override)
+  testthat::expect_identical(out_hit$reach, "direct")
+  testthat::expect_identical(out_hit$n_iso3, 1L)
+  testthat::expect_identical(out_hit$iso3_reached, out_hit$own_iso3)
+
+  out_miss <- whep::population_source_reach("CZE", crosswalk = cw_override)
+  testthat::expect_identical(out_miss$reach, "unreachable")
+  testthat::expect_identical(out_miss$n_iso3, 0L)
+  testthat::expect_true(is.na(out_miss$iso3_reached))
+})
+
+testthat::test_that("sf crosswalk carrying a data_access column propagates restricted provenance", {
+  # P2: sf crosswalk marked only via a `data_access = "restricted"` column.
+  sf_cw <- whep::polities[seq_len(5L), ]
+  sf_cw$data_access <- "restricted"
+  testthat::expect_identical(whep::whep_data_access(sf_cw), "restricted")
+
+  out_sf <- whep::population_source_reach("CZE", crosswalk = sf_cw)
+  testthat::expect_identical(whep::whep_data_access(out_sf), "restricted")
+
+  sf_empty <- sf_cw[0L, ]
+  sf_empty_r <- whep::whep_carry_access(sf_empty, sf_cw)
+  out_empty <- whep::population_source_reach("CZE", crosswalk = sf_empty_r)
+  testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
+})
+
+testthat::test_that("missing crosswalk columns abort cleanly and partial NA map_year_end preserves known max", {
+  # P3: missing required columns abort with rlang_error instead of warning.
+  full_cw <- tibble::tibble(
+    polity_code = "CZE-1993-2025",
+    polity_name = "Czechia",
+    iso3_code = "CZE",
+    map_year_start = 1993L,
+    map_year_end = 2024L
+  )
+  for (col in names(full_cw)) {
+    bad_cw <- dplyr::select(full_cw, -dplyr::all_of(col))
+    testthat::expect_error(
+      whep::population_source_reach("CZE", crosswalk = bad_cw),
+      class = "rlang_error"
+    )
+  }
+
+  # P4: duplicate rows mixing a known map_year_end with NA preserve the known max;
+  # all-NA duplicate rows return NA_integer_ without warning.
+  cw_mix_end <- tibble::tribble(
+    ~polity_area_code, ~polity_code,    ~polity_name, ~iso3_code, ~map_year_start, ~map_year_end,
+    167L,              "CZE-1993-2025", "Czechia",    "CZE",      1993L,           2010L,
+    167L,              "CZE-1993-2025", "Czechia",    "CZE",      2011L,           NA_integer_
+  )
+  out_mix <- whep::population_source_reach("CZE", crosswalk = cw_mix_end)
+  testthat::expect_identical(out_mix$map_year_start, 1993L)
+  testthat::expect_identical(out_mix$map_year_end, 2010L)
+
+  cw_all_na <- cw_mix_end |> dplyr::mutate(map_year_end = NA_integer_)
+  out_na <- testthat::expect_no_warning(
+    whep::population_source_reach("CZE", crosswalk = cw_all_na)
+  )
+  testthat::expect_identical(out_na$map_year_end, NA_integer_)
+})

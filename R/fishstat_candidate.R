@@ -30,40 +30,78 @@
 .prepare_fishstat_candidate <- function(trade, commodities, countries, bridge) {
   rows <- .fishstat_candidate_items(trade, commodities, bridge)
   rows <- .fishstat_resolve_reporters(rows, countries)
-  .fishstat_candidate_rows(rows)
+  .fishstat_candidate_rows(rows) |>
+    whep_carry_access(trade, commodities, countries, bridge)
 }
 
 # One row per original observation: never aggregate away the conversion key
 # or silently turn an unknown quantity into zero by summing with na.rm = TRUE.
 .fishstat_candidate_rows <- function(rows) {
-  out <- rows |>
-    dplyr::transmute(
-      `Artifact Type` = "fishstat_classified_raw_v1",
-      `Weight Basis` = "net_product_weight",
-      Year = .data$year,
-      `Reporter Code` = .data$reporter_code,
-      `Area Code` = .data$area_code,
-      `Polity Code` = .data$polity_code,
-      `Coverage Status` = .data$coverage_status,
-      `Source Commodity Code` = .data$fao_code,
-      `Source ISSCAAP Group` = .data$isscaap_group,
-      `Source Measure` = .data$source_measure,
-      `Source Flag` = .data$source_flag,
-      `Product Form` = .data$product_form,
-      `Species Item Code` = .data$species_item_cbs_code,
-      `Item Code` = .data$item_cbs_code,
-      `Classification Status` = .data$classification_status,
-      Element = dplyr::if_else(
-        .data$flow == "I",
-        "Import quantity",
-        "Export quantity"
-      ),
-      Value = .data$value,
-      Unit = "tonnes"
+  tbl <- .validate_candidate_rows(rows)
+  n <- nrow(tbl)
+  out <- list(
+    `Artifact Type` = rep("fishstat_classified_raw_v1", n),
+    `Weight Basis` = rep("net_product_weight", n),
+    Year = tbl$year,
+    `Reporter Code` = tbl$reporter_code,
+    `Area Code` = tbl$area_code,
+    `Polity Code` = tbl$polity_code,
+    `Coverage Status` = tbl$coverage_status,
+    `Source Commodity Code` = tbl$fao_code,
+    `Source ISSCAAP Group` = tbl$isscaap_group,
+    `Source Measure` = tbl$source_measure,
+    `Source Flag` = tbl$source_flag,
+    `Product Form` = tbl$product_form,
+    `Species Item Code` = tbl$species_item_cbs_code,
+    `Item Code` = tbl$item_cbs_code,
+    `Classification Status` = tbl$classification_status,
+    Element = dplyr::if_else(
+      tbl$flow == "I",
+      "Import quantity",
+      "Export quantity"
+    ),
+    Value = tbl$value,
+    Unit = rep("tonnes", n)
+  )
+  # fread inputs can carry a process-local data.table self-reference.
+  # Build a fresh tibble container and preserve each column and access mark.
+  tibble::new_tibble(out, nrow = n) |>
+    whep_carry_access(rows)
+}
+
+.validate_candidate_rows <- function(rows) {
+  required <- c(
+    "year",
+    "reporter_code",
+    "area_code",
+    "polity_code",
+    "coverage_status",
+    "fao_code",
+    "isscaap_group",
+    "source_measure",
+    "source_flag",
+    "product_form",
+    "species_item_cbs_code",
+    "item_cbs_code",
+    "classification_status",
+    "flow",
+    "value"
+  )
+  if (!is.data.frame(rows) || !all(rlang::has_name(rows, required))) {
+    cli::cli_abort(
+      "FishStat candidate rows require a data frame with all resolved columns.",
+      class = "whep_fishstat_source_schema"
     )
-  # fread inputs can carry a process-local data.table self-reference through
-  # dplyr. Rebuild only the container; preserve each column exactly.
-  tibble::as_tibble(lapply(out, identity))
+  }
+  tbl <- tibble::new_tibble(.subset(rows, seq_along(rows)), nrow = nrow(rows))
+  flow <- tbl$flow
+  if (!is.character(flow) || anyNA(flow) || any(!flow %in% c("I", "E"))) {
+    cli::cli_abort(
+      "FishStat candidate rows require {.field flow} in {.val {c('I', 'E')}}.",
+      class = "whep_fishstat_invalid_flow"
+    )
+  }
+  tbl
 }
 
 # Fingerprint the objects actually resolved in this loaded namespace. Ambient
@@ -91,11 +129,17 @@
 }
 
 .fishstat_table_hash <- function(table) {
+  if (!is.data.frame(table)) {
+    cli::cli_abort("{.arg table} must be a data frame.")
+  }
   # All named columns and their attributes; no process-local container pointer.
   rlang::hash(lapply(table, identity))
 }
 
 .fishstat_code_signature <- function(fun) {
+  if (!is.function(fun)) {
+    cli::cli_abort("{.arg fun} must be a function.")
+  }
   list(
     formals = formals(fun),
     body = paste(deparse(body(fun)), collapse = "\n")

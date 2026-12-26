@@ -1078,3 +1078,139 @@ testthat::test_that("data.table parity, restricted regime provenance, and full v
     )
   }
 })
+
+testthat::test_that("out-of-int32 year and item_prod_code abort cleanly without warnings (BUG-GCY-1)", {
+  base_a <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    item_prod_code = 15L,
+    cell_area_ha = 100
+  )
+  base_p <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    item_prod_code = 15L,
+    production_t = 300
+  )
+  base_i <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    item_prod_code = 15L,
+    yield_index = 1.0
+  )
+
+  # Out-of-int32 item_prod_code (character and numeric)
+  for (bad_code in list("9999999999", "2147483648", 3e9, -3e9, -2147483648)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::build_gridded_crop_yield(
+          dplyr::mutate(base_a, item_prod_code = bad_code),
+          base_p,
+          method = "uniform_national"
+        ),
+        class = "whep_gridded_yield_measure"
+      )
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::build_gridded_crop_yield(
+          base_a,
+          base_p,
+          dplyr::mutate(base_i, item_prod_code = bad_code)
+        ),
+        class = "whep_gridded_yield_measure"
+      )
+    )
+  }
+
+  # Out-of-int32 year
+  for (bad_yr in c(3e9, -3e9, 2147483648, -2147483648)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::build_gridded_crop_yield(
+          dplyr::mutate(base_a, year = bad_yr),
+          base_p,
+          method = "uniform_national"
+        ),
+        class = "whep_gridded_yield_measure"
+      )
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::build_gridded_crop_yield(
+          base_a,
+          dplyr::mutate(base_p, year = bad_yr),
+          method = "uniform_national"
+        ),
+        class = "whep_gridded_yield_measure"
+      )
+    )
+  }
+})
+
+testthat::test_that("extreme yield_index values under index_bounds = NULL conserve tonnage without overflow (BUG-GCY-2)", {
+  areas <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~item_prod_code, ~cell_area_ha,
+    -3.75, 40.25, "ESP-1800-2025", 2010L, 15L,             1e6,
+    -1.25, 41.75, "ESP-1800-2025", 2010L, 15L,             1e6,
+     0.25, 41.25, "ESP-1800-2025", 2010L, 15L,             1e6
+  )
+  prod <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    item_prod_code = 15L,
+    production_t = 900
+  )
+  idx_huge <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~yield_index,
+    -3.75, 40.25, 15L,             1e305,
+    -1.25, 41.75, 15L,             3e305
+  )
+  idx_ref <- dplyr::mutate(idx_huge, yield_index = c(1, 3))
+
+  out_huge <- whep::build_gridded_crop_yield(
+    areas,
+    prod,
+    idx_huge,
+    index_bounds = NULL
+  )
+  out_ref <- whep::build_gridded_crop_yield(
+    areas,
+    prod,
+    idx_ref,
+    index_bounds = NULL
+  )
+
+  testthat::expect_true(all(is.finite(out_huge$yield_t_ha)))
+  testthat::expect_true(all(is.finite(out_huge$production_t)))
+  testthat::expect_true(all(is.finite(out_huge$yield_index_used)))
+  testthat::expect_true(all(is.finite(out_huge$renorm_factor)))
+  testthat::expect_equal(sum(out_huge$production_t), 900, tolerance = 1e-10)
+  testthat::expect_equal(
+    out_huge$yield_t_ha,
+    out_ref$yield_t_ha,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_huge$production_t,
+    out_ref$production_t,
+    tolerance = 1e-10
+  )
+
+  # Tiny subnormal-prone yield_index also conserves tonnage
+  idx_tiny <- dplyr::mutate(idx_huge, yield_index = c(1e-305, 3e-305))
+  out_tiny <- whep::build_gridded_crop_yield(
+    dplyr::mutate(areas, cell_area_ha = 1e-20),
+    prod,
+    idx_tiny,
+    index_bounds = NULL
+  )
+  testthat::expect_equal(sum(out_tiny$production_t), 900, tolerance = 1e-10)
+  testthat::expect_equal(
+    out_tiny$production_t,
+    out_ref$production_t,
+    tolerance = 1e-10
+  )
+})

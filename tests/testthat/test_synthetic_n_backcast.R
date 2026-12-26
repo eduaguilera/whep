@@ -771,3 +771,114 @@ testthat::test_that("backcast validates typed error classes and carries restrict
   testthat::expect_s3_class(out_rraw, "whep_restricted_tbl")
   testthat::expect_identical(whep::whep_data_access(out_rraw), "restricted")
 })
+
+testthat::test_that(".snb_check_smil rejects fractional, Inf, out-of-range, and non-numeric years without warnings", {
+  fao <- .snb_full_anchor_fixture()
+  bad_years <- list(
+    c(1913, 1950.5, 1965),
+    c(1913, Inf, 1965),
+    c(1913, -Inf, 1965),
+    c(1913, 1e12, 1965),
+    c(1913, NA_real_, 1965),
+    c("1913", "1950", "1965")
+  )
+  for (yrs in bad_years) {
+    smil_bad <- tibble::tibble(year = yrs, global_kt_n = c(7, 3700, 19000))
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::backcast_synthetic_n_smil(
+          fao,
+          years = 1950L,
+          smil_global = smil_bad
+        ),
+        class = "whep_synthetic_n_backcast_smil"
+      )
+    )
+  }
+
+  smil_chr_val <- tibble::tibble(
+    year = c(1913L, 1965L),
+    global_kt_n = c("7", "bad")
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::backcast_synthetic_n_smil(
+        fao,
+        years = 1950L,
+        smil_global = smil_chr_val
+      ),
+      class = "whep_synthetic_n_backcast_smil"
+    )
+  )
+})
+
+testthat::test_that("Inf values in raw FAOSTAT pin and polity_code+Element+Item inputs drop cleanly like native input", {
+  native_ref <- whep::backcast_synthetic_n_smil(
+    tibble::tibble(
+      year = c(1961L, 1962L),
+      polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+      synthetic_n_t = c(100, Inf)
+    ),
+    years = c(1950L, 1961L, 1962L)
+  )
+
+  # Raw FAOSTAT pin with Inf in a separate year matches native input bit-exact.
+  raw_inf <- tibble::tibble(
+    Year = c(1961L, 1962L),
+    `Area Code` = c(203L, 203L),
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = c(100, Inf)
+  )
+  out_raw <- whep::backcast_synthetic_n_smil(
+    raw_inf,
+    years = c(1950L, 1961L, 1962L)
+  )
+  testthat::expect_true(all(is.finite(out_raw$synthetic_n_t)))
+  testthat::expect_identical(out_raw, native_ref)
+
+  # Same-year Inf row must not poison a finite sibling row, and DT stays intact.
+  raw_dup_dt <- data.table::data.table(
+    Year = c(1961L, 1961L),
+    `Area Code` = c(203L, 203L),
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = c(100, Inf)
+  )
+  snap_dt <- data.table::copy(raw_dup_dt)
+  out_dup <- whep::backcast_synthetic_n_smil(
+    raw_dup_dt,
+    years = c(1950L, 1961L)
+  )
+  testthat::expect_identical(raw_dup_dt, snap_dt)
+  testthat::expect_identical(out_dup, native_ref)
+
+  # polity_code + Element + Item with Value = Inf or synthetic_n_t = Inf.
+  pol_el_val <- tibble::tibble(
+    year = c(1961L, 1962L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = c(100, Inf)
+  )
+  pol_el_syn <- dplyr::rename(pol_el_val, synthetic_n_t = "Value")
+  testthat::expect_identical(
+    whep::backcast_synthetic_n_smil(pol_el_val, years = c(1950L, 1961L, 1962L)),
+    native_ref
+  )
+  testthat::expect_identical(
+    whep::backcast_synthetic_n_smil(pol_el_syn, years = c(1950L, 1961L, 1962L)),
+    native_ref
+  )
+
+  # All-Inf raw pin on observed-only years returns valid 0-row output.
+  raw_all_inf <- tibble::tibble(
+    Year = 1961L,
+    `Area Code` = 203L,
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = Inf
+  )
+  out_empty <- whep::backcast_synthetic_n_smil(raw_all_inf, years = 1961L)
+  testthat::expect_identical(nrow(out_empty), 0L)
+})

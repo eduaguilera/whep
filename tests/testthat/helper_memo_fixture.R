@@ -32,13 +32,13 @@ memo_fixture <- function(key, build) {
 # hashed to when it was built, and that the memo was really used, so the check
 # is not vacuous.
 expect_memo_fixtures_untouched <- function(prefix) {
-  keys <- ls(.memo_fixture_cache)
+  keys <- ls(.memo_fixture_cache, all.names = TRUE)
   keys <- keys[startsWith(keys, prefix)]
   testthat::expect_gt(length(keys), 0L)
   for (key in keys) {
     testthat::expect_identical(
-      rlang::hash(get(key, envir = .memo_fixture_cache)),
-      get(key, envir = .memo_fixture_hashes),
+      rlang::hash(get(key, envir = .memo_fixture_cache, inherits = FALSE)),
+      get(key, envir = .memo_fixture_hashes, inherits = FALSE),
       label = paste("hash of memoised fixture", key)
     )
   }

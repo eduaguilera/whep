@@ -39,10 +39,7 @@
 #'
 #' @noRd
 .iso3_to_fao_area_code <- function(df) {
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
-  }
-  dt <- df
+  dt <- data.table::setDT(as.list(df))
   has_year <- "year" %in% names(dt)
   if (has_year && !is.integer(dt$year)) {
     dt[, year := as.integer(year)]
@@ -72,7 +69,7 @@
   }
   dt[, area_code := NULL]
   data.table::setnames(dt, "area_code_fao", "area_code")
-  dt
+  whep_carry_access(dt, df)
 }
 
 # One FAOSTAT `area_code` per ISO3 (or `(iso3c, year)` when `years` is given),
@@ -98,29 +95,46 @@
   }
 
   year_col <- .detect_year_col(df)
+  yr <- df[[year_col]]
 
   # Fast path for contiguous ranges (common case in build pipelines).
-  # Dedupe first: duplicated years must not inflate the length past the
-  # distinct-year count, or a request like c(2000, 2000, 2002) (length 3,
-  # range 2000-2002 also length 3) wrongly takes this branch and returns the
-  # unrequested 2001 too (whep#157). Avoid deep-copying a non-data.table
-  # frame into a data.table before filtering (whep#777).
-  years_unique <- unique(years)
-  y_min <- min(years_unique, na.rm = TRUE)
-  y_max <- max(years_unique, na.rm = TRUE)
-  yr <- df[[year_col]]
-  keep <- if (length(years_unique) == (y_max - y_min + 1L)) {
-    !is.na(yr) & yr >= y_min & yr <= y_max
+  # Strip NAs and dedupe first, and require numeric whole years on both sides
+  # so NA / fractional requests cannot falsely trigger the range path and
+  # character years are never compared lexicographically (whep#157, whep#2168).
+  years_clean <- unique(years[!is.na(years)])
+  if (length(years_clean) == 0L) {
+    out <- if (data.table::is.data.table(df)) {
+      df[0L]
+    } else {
+      df[0L, , drop = FALSE]
+    }
+    return(whep_carry_access(out, df))
+  }
+  use_range <- is.numeric(yr) &&
+    is.numeric(years_clean) &&
+    all(is.finite(years_clean)) &&
+    all(years_clean == trunc(years_clean)) &&
+    (is.integer(yr) || all(yr[is.finite(yr)] == trunc(yr[is.finite(yr)])))
+  keep <- if (use_range) {
+    y_min <- min(years_clean)
+    y_max <- max(years_clean)
+    if (length(years_clean) == (as.double(y_max) - as.double(y_min) + 1)) {
+      !is.na(yr) & yr >= y_min & yr <= y_max
+    } else {
+      yr %in% years_clean
+    }
   } else {
-    yr %in% years_unique
+    yr %in% years_clean
   }
   if (all(keep)) {
     return(df)
   }
-  if (data.table::is.data.table(df)) {
-    return(df[keep])
+  out <- if (data.table::is.data.table(df)) {
+    df[keep]
+  } else {
+    df[keep, , drop = FALSE]
   }
-  df[keep, , drop = FALSE]
+  whep_carry_access(out, df)
 }
 
 .detect_year_col <- function(df) {
@@ -182,15 +196,37 @@
   cli::cli_alert_info("Fetching files for {pin_alias}...")
   paths <- .download_input(pin_alias)
   parquet_path <- grep("\\.parquet$", paths, value = TRUE)
-
-  if (length(parquet_path) == 0L) {
-    dt <- whep_read_file(pin_alias)
-    data.table::setDT(dt)
-    return(dt)
-  }
-
   effective_years <- if (!is.null(years) && !is.null(year_col)) years else NULL
   effective_col <- year_col %||% "year"
+
+  if (length(parquet_path) == 0L) {
+    csv_path <- grep("\\.csv$", paths, value = TRUE)
+    res <- if (length(csv_path) > 0L) {
+      .read_file(
+        paths,
+        "csv",
+        years = effective_years,
+        year_col = effective_col
+      )
+    } else {
+      whep_read_file(
+        pin_alias,
+        years = effective_years,
+        year_col = effective_col
+      )
+    }
+    if (!is.null(spec$row_filter)) {
+      res <- .apply_df_row_filter(res, spec$row_filter)
+    }
+    if (!is.null(spec$col_select)) {
+      keep_cols <- intersect(spec$col_select, names(res))
+      res <- dplyr::select(res, dplyr::all_of(keep_cols))
+    }
+    dt <- data.table::setDT(as.list(res))
+    dt <- .mark_access(dt, attr(paths, "data_access"))
+    return(whep_carry_access(dt, res))
+  }
+
   dt <- .read_parquet_years(
     parquet_path,
     years = effective_years,
@@ -243,17 +279,16 @@
   # the last link's `other_uses`. Booking "Processed" as well counts it twice:
   # on a real 2020 build it adds 12.9 Mt to Rubber `other_uses` (13.5 -> 26.3
   # Mt) and balances it with a 12.2 Mt stock withdrawal (whep#811).
-  if (!data.table::is.data.table(dt)) {
-    data.table::setDT(dt)
-  }
+  src <- dt
+  dt <- data.table::setDT(as.list(src))
   el <- dt[["element"]]
   if (length(el) == 0L) {
-    return(dt)
+    return(whep_carry_access(dt, src))
   }
   u <- unique(el)
   u_chr <- as.character(u)
   u_mapped <- unname(lookup[u_chr])
-  u_new <- ifelse(is.na(u_mapped), u_chr, u_mapped)
+  u_new <- dplyr::if_else(is.na(u_mapped), u_chr, u_mapped)
   if (!identical(u_new, u_chr) || !is.character(el)) {
     idx <- if (is.character(el)) {
       data.table::chmatch(el, u)
@@ -262,7 +297,7 @@
     }
     data.table::set(dt, j = "element", value = u_new[idx])
   }
-  dt
+  whep_carry_access(dt, src)
 }
 
 # FAOSTAT's bulk CSVs label tonnes `t`, and readr's type guesser parses `t`
@@ -316,15 +351,14 @@
 }
 
 .normalise_units <- function(dt) {
-  if (!data.table::is.data.table(dt)) {
-    data.table::setDT(dt)
-  }
+  src <- dt
+  dt <- data.table::setDT(as.list(src))
   u_col <- dt[["unit"]]
   if (length(u_col) == 0L) {
     if (!is.character(u_col)) {
       data.table::set(dt, j = "unit", value = character(0L))
     }
-    return(dt)
+    return(whep_carry_access(dt, src))
   }
   u_vals <- unique(u_col)
   u_chr <- as.character(u_vals)
@@ -332,7 +366,7 @@
   is_kd <- !is.na(u_chr) & u_chr == "1000 US$"
   if (any(is_kt)) {
     kt_hit <- which(u_col %in% u_vals[is_kt])
-    vals <- dt[["value"]]
+    vals <- data.table::copy(dt[["value"]])
     if (is.integer(vals)) {
       vals <- as.double(vals)
     }
@@ -350,7 +384,7 @@
     }
     data.table::set(dt, j = "unit", value = u_new[idx])
   }
-  dt
+  whep_carry_access(dt, src)
 }
 
 # Paddy-to-milled extraction rate. FAO's Technical Conversion Factors for
@@ -438,9 +472,8 @@
   paddy_rice_names = .paddy_rice_names(),
   paddy_by_source = FALSE
 ) {
-  if (!data.table::is.data.table(dt)) {
-    data.table::setDT(dt)
-  }
+  src <- dt
+  dt <- data.table::setDT(as.list(src))
 
   rice_key_cols <- intersect(
     c("year", "area_code", "area", "element", "unit"),
@@ -491,20 +524,21 @@
       }
       hit <- rice_idx[by_name | by_source]
       if (length(hit) > 0L) {
-        data.table::set(
-          dt,
-          i = hit,
-          j = "value",
-          value = dt[["value"]][hit] * .rice_milled_extraction_rate()
-        )
+        vals <- data.table::copy(dt[["value"]])
+        if (is.integer(vals)) {
+          vals <- as.double(vals)
+        }
+        vals[hit] <- vals[hit] * .rice_milled_extraction_rate()
+        data.table::set(dt, j = "value", value = vals)
       }
     }
   }
 
   ic <- dt[["item_cbs_code"]]
   ic_is_int <- is.integer(ic)
-  if ("item_cbs" %in% names(dt)) {
-    hit_rice <- which(
+  has_nm <- "item_cbs" %in% names(dt)
+  hit_rice <- if (has_nm) {
+    which(
       ic %in%
         c(2804L, 2805L, 2807L) &
         dt[["item_cbs"]] %in%
@@ -514,53 +548,42 @@
             "Rice (Paddy Equivalent)"
           )
     )
-    if (length(hit_rice) > 0L) {
-      data.table::set(
-        dt,
-        i = hit_rice,
-        j = "item_cbs_code",
-        value = if (ic_is_int) 2807L else 2807
-      )
-      data.table::set(
-        dt,
-        i = hit_rice,
-        j = "item_cbs",
-        value = "Rice and products"
-      )
-    }
+  } else {
+    integer(0L)
   }
-
   hit_gnut <- which(ic == 2820L)
-  if (length(hit_gnut) > 0L) {
-    data.table::set(
-      dt,
-      i = hit_gnut,
-      j = "item_cbs_code",
-      value = if (ic_is_int) 2552L else 2552
-    )
-    if ("item_cbs" %in% names(dt)) {
-      data.table::set(dt, i = hit_gnut, j = "item_cbs", value = "Groundnuts")
-    }
-  }
-
   # `faostat-cbs-old-animal` reports Meat Meal as 2749, `items_full` books it
   # as 2112. Without this the code-keyed join in `.extract_cb()` dropped the
   # item's whole 1961-2013 balance, so Meat Meal had no CBS row anywhere
   # (whep#1450). No other source carries 2749.
   hit_mm <- which(ic == 2749L)
-  if (length(hit_mm) > 0L) {
-    data.table::set(
-      dt,
-      i = hit_mm,
-      j = "item_cbs_code",
-      value = if (ic_is_int) 2112L else 2112
-    )
-    if ("item_cbs" %in% names(dt)) {
-      data.table::set(dt, i = hit_mm, j = "item_cbs", value = "Meat Meal")
+
+  if (length(hit_rice) > 0L || length(hit_gnut) > 0L || length(hit_mm) > 0L) {
+    ic_out <- data.table::copy(ic)
+    nm_out <- if (has_nm) data.table::copy(dt[["item_cbs"]]) else NULL
+    if (length(hit_rice) > 0L) {
+      ic_out[hit_rice] <- if (ic_is_int) 2807L else 2807
+      nm_out[hit_rice] <- "Rice and products"
+    }
+    if (length(hit_gnut) > 0L) {
+      ic_out[hit_gnut] <- if (ic_is_int) 2552L else 2552
+      if (has_nm) {
+        nm_out[hit_gnut] <- "Groundnuts"
+      }
+    }
+    if (length(hit_mm) > 0L) {
+      ic_out[hit_mm] <- if (ic_is_int) 2112L else 2112
+      if (has_nm) {
+        nm_out[hit_mm] <- "Meat Meal"
+      }
+    }
+    data.table::set(dt, j = "item_cbs_code", value = ic_out)
+    if (has_nm) {
+      data.table::set(dt, j = "item_cbs", value = nm_out)
     }
   }
 
-  dt
+  whep_carry_access(dt, src)
 }
 
 # THE GRAIN THIS FOLD PRODUCES IS A POLITY-PERIOD, NOT A REPORTING AREA ACROSS
@@ -623,13 +646,16 @@
       is.numeric(dt[["value"]]) &&
       anyDuplicated(dt, by = by_cols) == 0L
   ) {
-    return(.agg_polities_singleton(
-      dt = dt,
-      by_cols = by_cols,
-      grp_cols = grp_cols,
-      use_keyby = use_keyby,
-      has_flag = has_flag,
-      did_subset = did_subset
+    return(whep_carry_access(
+      .agg_polities_singleton(
+        dt = dt,
+        by_cols = by_cols,
+        grp_cols = grp_cols,
+        use_keyby = use_keyby,
+        has_flag = has_flag,
+        did_subset = did_subset
+      ),
+      df
     ))
   }
   if (has_flag) {
@@ -736,7 +762,7 @@
   } else {
     data.table::setcolorder(out, c("year", "area_code", "area"))
   }
-  out
+  whep_carry_access(out, df)
 }
 
 .agg_polities_singleton <- function(
@@ -1046,6 +1072,7 @@
     col_select = read_cols,
     row_filter = row_filter
   )
+  raw_in <- dt
   dt <- .filter_years(dt, years = years)
   data.table::setnames(
     dt,
@@ -1139,7 +1166,7 @@
   }
   data.table::setattr(out, "source_accounts", source_accounts)
   data.table::setattr(out, "stock_convention", "addition_positive")
-  out
+  whep_carry_access(out, raw_in)
 }
 
 .extract_cb <- function(
@@ -1220,7 +1247,7 @@
       names(out)
     )
   )
-  out
+  whep_carry_access(out, dt)
 }
 
 # The FAOSTAT commodity- and food-balance codes `.extract_cb()` drops on
@@ -1415,6 +1442,9 @@
   }
   dt[, scaling_raw := value / value_proc]
   dt[scaling_raw == 0, scaling_raw := NA_real_]
+  if (any(is.infinite(dt[["scaling_raw"]]))) {
+    dt[is.infinite(scaling_raw), scaling_raw := NA_real_]
+  }
 
   # This fill is unbounded along the year axis, and it decides whether a
   # processing output EXISTS, not only what it is worth: with no anchor in the
@@ -1462,7 +1492,7 @@
     )
   ]
   dt[, value_final := value_proc * scaling]
-  dt
+  whep_carry_access(dt, processed_df, cbs)
 }
 
 # -- CBS testing helpers -------------------------------------------------------
@@ -1829,10 +1859,7 @@
 }
 
 .untest_cbs <- function(df) {
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
-  }
-  dt <- df
+  dt <- data.table::setDT(as.list(df))
 
   # Remove test columns
   drop_cols <- intersect(
@@ -1866,10 +1893,11 @@
     "stock_variation"
   )
   measure_cols <- intersect(element_cols, names(dt))
-  data.table::melt(
+  out <- data.table::melt(
     dt,
     measure.vars = measure_cols,
     variable.name = "element",
     value.name = "value"
   )
+  whep_carry_access(out, df)
 }
