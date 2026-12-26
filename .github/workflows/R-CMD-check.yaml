@@ -38,10 +38,10 @@ jobs:
     #
     # The job budget then only has to absorb setup, which is pure download and
     # is not steady: setup-r p50 0.6 min but 16.4 on a bad CDN day, and the
-    # dependency install p50 1.2 min warm. 80 covers the worst observed setup
-    # alongside the 60-minute check budget below, and still kills a runaway job
+    # dependency install p50 1.2 min warm. 120 covers the worst observed setup
+    # alongside the 100-minute check budget below, and still kills a runaway job
     # well inside GitHub's 360-minute default (#1102, #1823).
-    timeout-minutes: 80
+    timeout-minutes: 120
 
     name: ${{ matrix.config.os }} (${{ matrix.config.r }})
 
@@ -108,13 +108,14 @@ jobs:
           cache-hit: ${{ steps.apt-cache.outputs.cache-hit }}
 
       - uses: r-lib/actions/check-r-package@v2
-        # The hang backstop, on the step that can hang. By December 2026
-        # (29,336 assertions; parallel testthat workers OOM past 16 GB per
-        # #1347), the sequential check step on main ran 27-39m on Windows
-        # (timing out at 40m05s in run 51243017051) and up to 36m on Ubuntu
-        # oldrel-1. 60 clears normal runner variance while still bounding a
-        # true hang (#1823).
-        timeout-minutes: 60
+        # The hang backstop, on the step that can hang. By late December 2026
+        # (81,077 assertions after offline test hardening; parallel testthat
+        # workers OOM past 16 GB per #1347), the sequential check step on main
+        # ran 37m on Ubuntu release, 38m on macOS, 43.5m on Ubuntu oldrel-1,
+        # and timed out at 60m05s on Windows in run 51886242184 (20m build/
+        # examples/spelling + 40m into testthat.R). 100 clears normal Windows
+        # runner variance while still bounding a true hang (#1823).
+        timeout-minutes: 100
         with:
           upload-snapshots: true
           build_args: 'c("--no-manual","--compact-vignettes=gs+qpdf")'
