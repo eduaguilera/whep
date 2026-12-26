@@ -186,3 +186,181 @@ test_that("a stage row carries its counts, and none is NA for a ran stage", {
   expect_equal(skipped$warnings, 0L)
   expect_equal(skipped$messages, 0L)
 })
+
+test_that(".nbd_capture_conditions handles conditions signalled without muffle restart", {
+  result <- whep:::.nbd_capture_conditions({
+    signalCondition(simpleMessage("bare message"))
+    7L
+  })
+  expect_identical(result$value, 7L)
+  expect_identical(result$warnings, 0L)
+  expect_identical(result$messages, 1L)
+  expect_identical(result$conditions$class, "message")
+  expect_identical(result$conditions$message, "bare message")
+
+  # Direct warning handler call with no active muffleWarning restart must not crash
+  log <- new.env(parent = emptyenv())
+  log$conditions <- list()
+  log$counts <- c(warning = 0L, message = 0L)
+  whep:::.nbd_log_condition(log, simpleWarning("bare warning"), "warning")
+  expect_identical(log$counts[["warning"]], 1L)
+  expect_identical(log$conditions[[1L]]$message, "bare warning")
+})
+
+test_that(".nbd_capture_conditions collapses multi-element condition messages", {
+  multi_warn <- structure(
+    list(message = c("line one", "line two"), call = NULL),
+    class = c("warning", "condition")
+  )
+  result <- whep:::.nbd_capture_conditions({
+    warning(multi_warn)
+    42L
+  })
+  expect_identical(result$value, 42L)
+  expect_identical(result$warnings, 1L)
+  expect_identical(nrow(result$conditions), 1L)
+  expect_identical(result$conditions$class, "warning")
+  expect_identical(result$conditions$message, "line one\nline two")
+})
+
+test_that(".nbd_capture_conditions keeps count and value when conditionMessage fails", {
+  state <- new.env(parent = emptyenv())
+  state$calls <- 0L
+  bad_warn <- structure(
+    list(message = "x", call = NULL, state = state),
+    class = c("whep_test_bad_cnd", "warning", "condition")
+  )
+  # First call (inside base::warning()) succeeds so the warning is signalled;
+  # second call (inside .nbd_log_condition()) throws to exercise capture-time
+  # formatter failure.
+  old <- get0("conditionMessage.whep_test_bad_cnd", envir = .GlobalEnv)
+  withr::defer({
+    if (is.null(old)) {
+      if (exists("conditionMessage.whep_test_bad_cnd", envir = .GlobalEnv)) {
+        rm("conditionMessage.whep_test_bad_cnd", envir = .GlobalEnv)
+      }
+    } else {
+      assign("conditionMessage.whep_test_bad_cnd", old, envir = .GlobalEnv)
+    }
+  })
+  assign(
+    "conditionMessage.whep_test_bad_cnd",
+    function(c) {
+      c$state$calls <- c$state$calls + 1L
+      if (c$state$calls > 1L) {
+        stop("broken formatter")
+      }
+      "signalled"
+    },
+    envir = .GlobalEnv
+  )
+
+  result <- whep:::.nbd_capture_conditions({
+    warning(bad_warn)
+    99L
+  })
+  expect_identical(result$value, 99L)
+  expect_identical(result$warnings, 1L)
+  expect_identical(nrow(result$conditions), 0L)
+})
+
+test_that(".nbd_stage_row normalizes NULL/vector detail, partial/atomic counts, and NULL rows", {
+  row_null_detail <- whep:::.nbd_stage_row("a", "ok", 0.5, 2L, NULL)
+  expect_identical(nrow(row_null_detail), 1L)
+  expect_true(is.na(row_null_detail$detail))
+  expect_type(row_null_detail$detail, "character")
+
+  row_vec_detail <- whep:::.nbd_stage_row(
+    "a",
+    "FAIL",
+    0.5,
+    NA_integer_,
+    c("err", "detail")
+  )
+  expect_identical(nrow(row_vec_detail), 1L)
+  expect_identical(row_vec_detail$detail, "err detail")
+
+  row_partial <- whep:::.nbd_stage_row(
+    "a",
+    "ok",
+    0.5,
+    2L,
+    NA_character_,
+    counts = list(warnings = 3L)
+  )
+  expect_identical(nrow(row_partial), 1L)
+  expect_identical(row_partial$warnings, 3L)
+  expect_true(is.na(row_partial$messages))
+
+  row_atomic <- whep:::.nbd_stage_row(
+    "a",
+    "ok",
+    0.5,
+    2L,
+    NA_character_,
+    counts = c(warnings = 2L, messages = 1L)
+  )
+  expect_identical(nrow(row_atomic), 1L)
+  expect_identical(row_atomic$warnings, 2L)
+  expect_identical(row_atomic$messages, 1L)
+
+  row_null_rows <- whep:::.nbd_stage_row("a", "ok", 0.5, NULL, NA_character_)
+  expect_true("rows" %in% names(row_null_rows))
+  expect_identical(nrow(row_null_rows), 1L)
+  expect_true(is.na(row_null_rows$rows))
+
+  # Overflow count does not warn and becomes NA_integer_
+  row_ovf <- expect_no_warning(
+    whep:::.nbd_stage_row(
+      "a",
+      "ok",
+      0.5,
+      1L,
+      NA_character_,
+      counts = list(warnings = 3e9, messages = 0L)
+    )
+  )
+  expect_true(is.na(row_ovf$warnings))
+})
+
+test_that(".nbd_stage_row rejects non-scalar inputs and coerces data.table conditions", {
+  expect_error(
+    whep:::.nbd_stage_row(c("a", "b"), "ok", 0.5, 1L, NA_character_),
+    class = "whep_nbd_stage_input_error"
+  )
+  expect_error(
+    whep:::.nbd_stage_row(
+      "a",
+      "ok",
+      0.5,
+      1L,
+      NA_character_,
+      counts = list(warnings = c(1L, 2L), messages = 0L)
+    ),
+    class = "whep_nbd_stage_input_error"
+  )
+  expect_error(
+    whep:::.nbd_stage_row(
+      "a",
+      "ok",
+      0.5,
+      1L,
+      NA_character_,
+      conditions = "bad"
+    ),
+    class = "whep_nbd_stage_input_error"
+  )
+
+  cnd_dt <- data.table::data.table(class = "warning", message = "w")
+  row_dt <- whep:::.nbd_stage_row(
+    "a",
+    "ok",
+    0.5,
+    1L,
+    NA_character_,
+    conditions = cnd_dt,
+    counts = list(warnings = 1L, messages = 0L)
+  )
+  expect_s3_class(row_dt$conditions[[1L]], "tbl_df")
+  expect_null(attr(row_dt$conditions[[1L]], ".internal.selfref", exact = TRUE))
+})
