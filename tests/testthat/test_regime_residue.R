@@ -317,3 +317,263 @@ testthat::test_that(".rr_part_factors threads residue_anchor and conserves CBS c
     class = "rlang_error"
   )
 })
+
+# ---- Mechanical invariant hardening -----------------------------------------
+
+testthat::test_that("data.table and grouped_df inputs match tibble without leaks or mutation", {
+  parts <- .rrs_maize_parts()
+  ref_factors <- whep:::.rr_part_factors(parts)
+  ref_rows <- whep:::.rr_model_rows(parts)
+  ref_at <- whep:::.rr_model_at(ref_rows, "yield_part", with_regime = TRUE)
+
+  parts_dt <- data.table::as.data.table(parts)
+  parts_dt_snap <- data.table::copy(parts_dt)
+  got_dt <- whep:::.rr_part_factors(parts_dt)
+  testthat::expect_identical(got_dt, ref_factors)
+  testthat::expect_identical(parts_dt, parts_dt_snap)
+  testthat::expect_null(attr(got_dt, ".internal.selfref", exact = TRUE))
+
+  rows_dt <- whep:::.rr_model_rows(parts_dt)
+  testthat::expect_identical(rows_dt, ref_rows)
+  testthat::expect_false(data.table::is.data.table(rows_dt))
+  testthat::expect_null(attr(rows_dt, ".internal.selfref", exact = TRUE))
+
+  base_dt <- data.table::as.data.table(ref_rows)
+  base_dt_snap <- data.table::copy(base_dt)
+  at_dt <- whep:::.rr_model_at(base_dt, "yield_part", with_regime = TRUE)
+  testthat::expect_identical(at_dt, ref_at)
+  testthat::expect_identical(base_dt, base_dt_snap)
+  testthat::expect_null(attr(at_dt, ".internal.selfref", exact = TRUE))
+
+  parts_grp <- dplyr::group_by(
+    dplyr::mutate(parts, grp = c("a", "b")),
+    .data$grp
+  )
+  testthat::expect_no_message(rows_grp <- whep:::.rr_model_rows(parts_grp))
+  testthat::expect_identical(rows_grp, ref_rows)
+  testthat::expect_false(dplyr::is_grouped_df(rows_grp))
+  testthat::expect_identical(whep:::.rr_part_factors(parts_grp), ref_factors)
+})
+
+testthat::test_that(".rr_model_regime maps factor by label, not integer code, and rejects bad types", {
+  fac_reg <- factor(c("irrigated", "rainfed"))
+  testthat::expect_identical(
+    whep:::.rr_model_regime(fac_reg),
+    c("Irrigated", "Rainfed")
+  )
+
+  parts_fac <- dplyr::mutate(
+    .rrs_maize_parts(),
+    water_regime = factor(.data$water_regime)
+  )
+  testthat::expect_identical(
+    whep:::.rr_part_factors(parts_fac),
+    whep:::.rr_part_factors(.rrs_maize_parts())
+  )
+
+  for (bad_reg in list(c(1L, 2L), c(TRUE, FALSE), matrix("rainfed", 1L, 1L))) {
+    testthat::expect_error(
+      whep:::.rr_model_regime(bad_reg),
+      class = "whep_regime_label"
+    )
+  }
+
+  cnd_brace <- testthat::expect_error(
+    whep:::.rr_model_regime("{1+1}"),
+    class = "whep_regime_label"
+  )
+  testthat::expect_match(conditionMessage(cnd_brace), "\\{1\\+1\\}")
+})
+
+testthat::test_that(".rr_model_rows and .rr_model_at reject bad yields, years, and schemas", {
+  parts <- .rrs_maize_parts()
+
+  for (bad_y in c(Inf, -Inf, NaN, -1)) {
+    testthat::expect_error(
+      whep:::.rr_part_factors(dplyr::mutate(parts, yield_part = c(bad_y, 7.2))),
+      class = "whep_regime_part_yield"
+    )
+    testthat::expect_error(
+      whep:::.rr_part_factors(dplyr::mutate(parts, yield_mean = c(bad_y, 6))),
+      class = "whep_regime_part_yield"
+    )
+  }
+
+  parts_chr_y <- dplyr::mutate(parts, yield_mean = c("bad", "6"))
+  testthat::expect_error(
+    testthat::expect_no_warning(whep:::.rr_model_rows(parts_chr_y)),
+    class = "whep_regime_part_yield"
+  )
+
+  parts_pm <- data.frame(
+    item_prod_code = 56L,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    yield_mean_x = 6,
+    yield_part = 4.8,
+    water_regime = "rainfed",
+    stringsAsFactors = FALSE
+  )
+  testthat::expect_error(
+    whep:::.rr_model_rows(parts_pm),
+    class = "whep_regime_schema"
+  )
+  testthat::expect_error(
+    whep:::.rr_model_rows("not_a_df"),
+    class = "whep_regime_schema"
+  )
+  testthat::expect_error(
+    whep:::.rr_model_rows(dplyr::mutate(parts, year = c(2010.5, 2010))),
+    class = "whep_regime_schema"
+  )
+  testthat::expect_error(
+    testthat::expect_no_warning(
+      whep:::.rr_model_rows(dplyr::mutate(parts, year = c(3e9, 2010)))
+    ),
+    class = "whep_regime_schema"
+  )
+
+  base_int <- tibble::tibble(
+    item_prod_code = 56L,
+    year = 2010L,
+    region_hanpp = "West Europe",
+    yield_t_ha = 6L,
+    water_regime = "Irrigated"
+  )
+  base_chr <- dplyr::mutate(
+    base_int,
+    item_prod_code = "56",
+    yield_t_ha = 6
+  )
+  testthat::expect_identical(
+    whep:::.rr_model_at(base_int, "yield_t_ha", with_regime = TRUE),
+    whep:::.rr_model_at(base_chr, "yield_t_ha", with_regime = TRUE)
+  )
+
+  testthat::expect_error(
+    whep:::.rr_model_at(base_chr, "yield_t_ha", with_regime = NA),
+    class = "whep_regime_schema"
+  )
+  testthat::expect_error(
+    whep:::.rr_model_at(base_chr, "missing_col", with_regime = FALSE),
+    class = "whep_regime_schema"
+  )
+  testthat::expect_error(
+    whep:::.rr_model_at(
+      dplyr::mutate(base_chr, yield_t_ha = Inf),
+      "yield_t_ha",
+      with_regime = TRUE
+    ),
+    class = "whep_regime_part_yield"
+  )
+
+  old_nr <- data.table::getNumericRounding()
+  withr::defer(data.table::setNumericRounding(old_nr))
+  parts_tiny <- tibble::tribble(
+    ~item_prod_code, ~polity_code,    ~year, ~yield_mean, ~yield_part,     ~water_regime,
+    56L,             "ESP-1800-2025", 2010L, 6.0,         4.8,             "rainfed",
+    56L,             "ESP-1800-2025", 2010L, 6.0,         4.8 + 1e-12,     "rainfed"
+  )
+  data.table::setNumericRounding(0L)
+  ref_tiny <- whep:::.rr_part_factors(parts_tiny)
+  data.table::setNumericRounding(2L)
+  got_tiny <- whep:::.rr_part_factors(parts_tiny)
+  testthat::expect_identical(got_tiny, ref_tiny)
+  testthat::expect_identical(data.table::getNumericRounding(), 2L)
+})
+
+testthat::test_that(".rr_check_model_labels aborts on 0-row irrigation_adj", {
+  read_coef_orig <- whep:::.read_coef
+  testthat::local_mocked_bindings(
+    .read_coef = function(name) {
+      out <- read_coef_orig(name)
+      if (identical(name, "irrigation_adj")) {
+        out[0L, , drop = FALSE]
+      } else {
+        out
+      }
+    },
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep:::.rr_check_model_labels(),
+    class = "whep_absent_label"
+  )
+})
+
+testthat::test_that(".rr_part_yields, .rr_residue_stamp, and .rr_ratio enforce invariants", {
+  # Conservation invariant across yield / share / ratio grid
+  y_grid <- c(0, 2.5, 6, 12.4)
+  s_grid <- c(0, 0.25, 0.5, 1)
+  r_grid <- c(0.6, 1, 1.5, 2.2)
+  res <- whep:::.rr_part_yields(y_grid, s_grid, r_grid)
+  testthat::expect_equal(
+    (1 - s_grid) * res$rainfed + s_grid * res$irrigated,
+    y_grid,
+    tolerance = 1e-12
+  )
+  pos <- y_grid > 0
+  testthat::expect_equal(
+    res$irrigated[pos] / res$rainfed[pos],
+    r_grid[pos],
+    tolerance = 1e-12
+  )
+
+  # Zero/negative denominator, invalid domain, and bad lengths abort
+  testthat::expect_error(whep:::.rr_part_yields(6, 1, 0))
+  testthat::expect_error(whep:::.rr_part_yields(6, 0.5, -1))
+  testthat::expect_error(whep:::.rr_part_yields(-1, 0.5, 1.5))
+  testthat::expect_error(whep:::.rr_part_yields(6, -0.1, 1.5))
+  testthat::expect_error(whep:::.rr_part_yields(6, 1.1, 1.5))
+  testthat::expect_error(whep:::.rr_part_yields(Inf, 0.5, 1.5))
+  testthat::expect_error(whep:::.rr_part_yields(c(4, 6), c(0.5, 0.5, 0.5), 1.5))
+
+  # .rr_residue_stamp rejects NA and non-logical inputs
+  testthat::expect_error(whep:::.rr_residue_stamp(NA, FALSE))
+  testthat::expect_error(whep:::.rr_residue_stamp(TRUE, NA))
+  testthat::expect_error(whep:::.rr_residue_stamp(1L, FALSE))
+  testthat::expect_identical(
+    whep:::.rr_residue_stamp(logical(0L), FALSE),
+    character(0L)
+  )
+
+  # .rr_ratio rejects Inf/NaN and incompatible lengths
+  testthat::expect_error(whep:::.rr_ratio(Inf, 2))
+  testthat::expect_error(whep:::.rr_ratio(1, NaN))
+  testthat::expect_error(whep:::.rr_ratio(c(1, 2), c(1, 2, 3)))
+})
+
+testthat::test_that("regime_residue propagates restricted provenance including 0-row", {
+  parts <- .rrs_maize_parts()
+  parts_rest <- whep::whep_carry_access(
+    dplyr::mutate(parts, data_access = "restricted")
+  )
+  parts_rest_dt <- whep::whep_carry_access(
+    data.table::as.data.table(dplyr::mutate(parts, data_access = "restricted"))
+  )
+
+  f_rest <- whep:::.rr_part_factors(parts_rest)
+  testthat::expect_identical(whep::whep_data_access(f_rest), "restricted")
+  testthat::expect_s3_class(f_rest, "whep_restricted_tbl")
+
+  f_rest_dt <- whep:::.rr_part_factors(parts_rest_dt)
+  testthat::expect_identical(whep::whep_data_access(f_rest_dt), "restricted")
+  testthat::expect_s3_class(f_rest_dt, "whep_restricted_tbl")
+  testthat::expect_null(attr(f_rest_dt, ".internal.selfref", exact = TRUE))
+
+  f_rest_0 <- whep:::.rr_part_factors(parts_rest[0L, ])
+  testthat::expect_identical(nrow(f_rest_0), 0L)
+  testthat::expect_identical(whep::whep_data_access(f_rest_0), "restricted")
+
+  r_rest <- whep:::.rr_model_rows(parts_rest)
+  testthat::expect_identical(whep::whep_data_access(r_rest), "restricted")
+
+  at_rest <- whep:::.rr_model_at(r_rest, "yield_part", with_regime = TRUE)
+  testthat::expect_identical(whep::whep_data_access(at_rest), "restricted")
+  at_rest_0 <- whep:::.rr_model_at(
+    r_rest[0L, ],
+    "yield_part",
+    with_regime = TRUE
+  )
+  testthat::expect_identical(whep::whep_data_access(at_rest_0), "restricted")
+})

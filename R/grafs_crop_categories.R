@@ -40,19 +40,36 @@
 }
 
 .read_grafs_crop_categories <- function(path = .grafs_crop_categories_path()) {
-  if (!is.character(path) || length(path) != 1L || !file.exists(path)) {
+  if (!rlang::is_string(path) || !nzchar(path)) {
+    cli::cli_abort(
+      "{.arg path} must be a single non-empty file path.",
+      class = "whep_grafs_crop_categories_invalid"
+    )
+  }
+  if (!file.exists(path) || dir.exists(path)) {
     cli::cli_abort(
       "Curated crop-category file {.path {path}} does not exist.",
       class = "whep_grafs_crop_categories_invalid"
     )
   }
 
-  raw <- readr::read_csv(
-    path,
-    col_types = readr::cols(.default = readr::col_character()),
-    na = "",
-    progress = FALSE
+  raw <- withCallingHandlers(
+    readr::read_csv(
+      path,
+      col_types = readr::cols(.default = readr::col_character()),
+      na = "",
+      progress = FALSE
+    ),
+    vroom_parse_issue = function(w) invokeRestart("muffleWarning")
   )
+  probs <- readr::problems(raw)
+  if (nrow(probs) > 0L) {
+    cli::cli_abort(
+      "{cli::qty(nrow(probs))}Curated crop-category file {.path {path}} has \\
+       {nrow(probs)} CSV parsing issue{?s}.",
+      class = "whep_grafs_crop_categories_invalid"
+    )
+  }
   expected <- c("Name_biomass", "crop_type", "provenance", "citation")
   if (!identical(names(raw), expected)) {
     cli::cli_abort(
@@ -65,7 +82,8 @@
     )
   }
 
-  tibble::as_tibble(lapply(raw, identity))
+  out <- tibble::new_tibble(.subset(raw, seq_along(raw)), nrow = nrow(raw))
+  whep_carry_access(out, path)
 }
 
 .check_grafs_crop_categories <- function(table) {
@@ -76,9 +94,21 @@
 }
 
 .check_grafs_crop_cols <- function(table) {
+  if (!is.data.frame(table)) {
+    cli::cli_abort(
+      "{.arg table} must be a data frame.",
+      class = "whep_grafs_crop_categories_invalid"
+    )
+  }
+  if (anyDuplicated(names(table)) > 0L) {
+    cli::cli_abort(
+      "Curated crop categories must not have duplicate column names.",
+      class = "whep_grafs_crop_categories_invalid"
+    )
+  }
   required <- c("Name_biomass", "crop_type", "provenance", "citation")
   missing_cols <- setdiff(required, names(table))
-  if (!is.data.frame(table) || length(missing_cols) > 0L) {
+  if (length(missing_cols) > 0L) {
     cli::cli_abort(
       "{cli::qty(length(missing_cols))}Curated crop categories missing \\
        required column{?s}: {.val {missing_cols}}.",
@@ -94,23 +124,35 @@
   invisible(table)
 }
 
+.check_grafs_chr_col <- function(table, col, class) {
+  vals <- table[[col]]
+  if (!is.character(vals) || !is.null(dim(vals))) {
+    cli::cli_abort(
+      "Column {.field {col}} must be a character vector.",
+      class = class
+    )
+  }
+  vals
+}
+
 .check_grafs_crop_values <- function(table) {
-  names_col <- table[["Name_biomass"]]
-  types_col <- table[["crop_type"]]
+  cls <- "whep_grafs_crop_categories_invalid"
+  names_col <- .check_grafs_chr_col(table, "Name_biomass", cls)
+  types_col <- .check_grafs_chr_col(table, "crop_type", cls)
   valid_types <- .grafs_crop_types()
 
   if (any(is.na(names_col) | !nzchar(trimws(names_col)))) {
     cli::cli_abort(
       "Curated crop categories contain missing or blank {.field Name_biomass}.",
-      class = "whep_grafs_crop_categories_invalid"
+      class = cls
     )
   }
-  if (any(trimws(names_col) != names_col)) {
-    bad <- unique(names_col[trimws(names_col) != names_col])
+  bad <- unique(names_col[trimws(names_col) != names_col])
+  if (length(bad) > 0L) {
     cli::cli_abort(
       "{cli::qty(length(bad))}Untrimmed {.field Name_biomass} value{?s}: \\
        {.val {bad}}.",
-      class = "whep_grafs_crop_categories_invalid"
+      class = cls
     )
   }
 
@@ -119,7 +161,7 @@
     cli::cli_abort(
       "{cli::qty(length(dup_names))}Duplicate {.field Name_biomass} \\
        value{?s}: {.val {dup_names}}.",
-      class = "whep_grafs_crop_categories_invalid"
+      class = cls
     )
   }
 
@@ -132,7 +174,7 @@
         "i" = "Allowed categories: {.val {valid_types}}.",
         "x" = "Got: {.val {bad_types}}."
       ),
-      class = "whep_grafs_crop_categories_invalid"
+      class = cls
     )
   }
 
@@ -140,14 +182,23 @@
 }
 
 .check_grafs_crop_provenance <- function(table) {
-  prov <- table[["provenance"]]
-  cit <- table[["citation"]]
+  cls <- "whep_grafs_crop_categories_invalid"
+  prov <- .check_grafs_chr_col(table, "provenance", cls)
+  cit <- .check_grafs_chr_col(table, "citation", cls)
   legacy_tag <- .grafs_crop_legacy_provenance()
 
   if (any(is.na(prov) | !nzchar(trimws(prov)))) {
     cli::cli_abort(
       "Curated crop categories contain missing or blank {.field provenance}.",
-      class = "whep_grafs_crop_categories_invalid"
+      class = cls
+    )
+  }
+  bad_prov <- unique(prov[trimws(prov) != prov])
+  if (length(bad_prov) > 0L) {
+    cli::cli_abort(
+      "{cli::qty(length(bad_prov))}Untrimmed {.field provenance} value{?s}: \\
+       {.val {bad_prov}}.",
+      class = cls
     )
   }
 
@@ -159,7 +210,7 @@
     cli::cli_abort(
       "{cli::qty(length(missing_cit))}Non-legacy crop-category entr{?y/ies} \\
        missing {.field citation}: {.val {missing_cit}}.",
-      class = "whep_grafs_crop_categories_invalid"
+      class = cls
     )
   }
 
@@ -180,17 +231,50 @@
   cropland_value = "Cropland",
   source_name = "source"
 ) {
+  cls <- "whep_grafs_crop_coverage_error"
+  if (!rlang::is_string(source_name) || !nzchar(source_name)) {
+    cli::cli_abort(
+      "{.arg source_name} must be a non-empty string.",
+      class = cls
+    )
+  }
   if (!is.data.frame(data)) {
     cli::cli_abort(
       "Source {.val {source_name}} must be a data frame.",
-      class = "whep_grafs_crop_coverage_error"
+      class = cls
     )
   }
-  if (!is.character(value_cols) || length(value_cols) == 0L) {
+  if (anyDuplicated(names(data)) > 0L) {
+    cli::cli_abort(
+      "Source {.val {source_name}} must not have duplicate column names.",
+      class = cls
+    )
+  }
+  if (
+    !is.character(value_cols) ||
+      !is.null(dim(value_cols)) ||
+      length(value_cols) == 0L ||
+      anyNA(value_cols) ||
+      any(!nzchar(trimws(value_cols)))
+  ) {
     cli::cli_abort(
       "{.arg value_cols} must name at least one numeric column.",
-      class = "whep_grafs_crop_coverage_error"
+      class = cls
     )
+  }
+  if (!is.null(land_use_col)) {
+    if (!rlang::is_string(land_use_col) || !nzchar(land_use_col)) {
+      cli::cli_abort(
+        "{.arg land_use_col} must be NULL or a single column name.",
+        class = cls
+      )
+    }
+    if (!rlang::is_string(cropland_value) || !nzchar(cropland_value)) {
+      cli::cli_abort(
+        "{.arg cropland_value} must be a single non-empty string.",
+        class = cls
+      )
+    }
   }
 
   required <- c("Name_biomass", value_cols, land_use_col)
@@ -199,39 +283,67 @@
     cli::cli_abort(
       "{cli::qty(length(missing_cols))}Source {.val {source_name}} is missing \\
        column{?s}: {.val {missing_cols}}.",
-      class = "whep_grafs_crop_coverage_error"
+      class = cls
     )
   }
 
-  scoped <- data
+  .check_grafs_src_chr(data[["Name_biomass"]], "Name_biomass", source_name)
+  keep <- rep(TRUE, nrow(data))
   if (!is.null(land_use_col)) {
-    scoped <- scoped[
-      !is.na(scoped[[land_use_col]]) & scoped[[land_use_col]] == cropland_value,
-      ,
-      drop = FALSE
-    ]
+    lu_raw <- data[[land_use_col]]
+    .check_grafs_src_chr(lu_raw, land_use_col, source_name)
+    lu <- as.character(lu_raw)
+    keep <- !is.na(lu) & lu == cropland_value
   }
 
-  is_pos <- purrr::map(value_cols, function(col) {
-    vals <- scoped[[col]]
-    is.finite(vals) & vals > 0
-  }) |>
-    purrr::reduce(`|`, .init = rep(FALSE, nrow(scoped)))
+  is_pos <- rep(FALSE, sum(keep))
+  for (col in value_cols) {
+    col_vals <- data[[col]]
+    if (!is.numeric(col_vals) || !is.null(dim(col_vals))) {
+      cli::cli_abort(
+        "Column {.field {col}} in source {.val {source_name}} must be numeric.",
+        class = cls
+      )
+    }
+    vals <- col_vals[keep]
+    if (any(is.infinite(vals) | is.nan(vals))) {
+      cli::cli_abort(
+        "Column {.field {col}} in source {.val {source_name}} contains \\
+         non-finite values.",
+        class = cls
+      )
+    }
+    is_pos <- is_pos | (!is.na(vals) & vals > 0)
+  }
 
-  pos_names <- scoped[["Name_biomass"]][is_pos]
+  pos_names <- as.character(data[["Name_biomass"]][keep][is_pos])
   if (any(is.na(pos_names) | !nzchar(trimws(pos_names)))) {
     cli::cli_abort(
       "Positive rows in {.val {source_name}} contain missing or blank \\
        {.field Name_biomass}.",
-      class = "whep_grafs_crop_coverage_error"
+      class = cls
     )
   }
 
-  sort(unique(as.character(pos_names)))
+  whep_carry_access(sort(unique(pos_names)), data)
+}
+
+.check_grafs_src_chr <- function(vals, col, source_name) {
+  ok <- is.null(dim(vals)) &&
+    (is.character(vals) ||
+      is.factor(vals) ||
+      (is.logical(vals) && all(is.na(vals))))
+  if (!ok) {
+    cli::cli_abort(
+      "Column {.field {col}} in source {.val {source_name}} must be character.",
+      class = "whep_grafs_crop_coverage_error"
+    )
+  }
+  invisible(vals)
 }
 
 .check_one_crop_source <- function(parents, source_name, known) {
-  if (!is.character(parents)) {
+  if (!is.character(parents) || !is.null(dim(parents))) {
     cli::cli_abort(
       "Source {.val {source_name}} parents must be a character vector.",
       class = "whep_grafs_crop_coverage_error"
@@ -260,24 +372,40 @@
   )
 }
 
+.check_grafs_cat_tbl <- function(crop_categories) {
+  cls <- "whep_grafs_crop_categories_invalid"
+  if (
+    !is.data.frame(crop_categories) ||
+      anyDuplicated(names(crop_categories)) > 0L ||
+      !all(rlang::has_name(crop_categories, c("Name_biomass", "crop_type"))) ||
+      nrow(crop_categories) == 0L
+  ) {
+    cli::cli_abort(
+      "{.arg crop_categories} must be a non-empty table carrying unique \\
+       {.field Name_biomass} and {.field crop_type} columns.",
+      class = cls
+    )
+  }
+  .check_grafs_crop_values(crop_categories)
+}
+
 .check_grafs_crop_coverage <- function(
   crop_categories,
   sources,
   legacy_pin = NULL
 ) {
+  .check_grafs_cat_tbl(crop_categories)
   if (
-    !is.data.frame(crop_categories) ||
-      !all(rlang::has_name(crop_categories, c("Name_biomass", "crop_type")))
+    !is.list(sources) ||
+      is.data.frame(sources) ||
+      length(sources) == 0L ||
+      !rlang::is_named(sources) ||
+      anyDuplicated(names(sources)) > 0L ||
+      any(!nzchar(trimws(names(sources))))
   ) {
     cli::cli_abort(
-      "{.arg crop_categories} must carry {.field Name_biomass} and \\
-       {.field crop_type}.",
-      class = "whep_grafs_crop_categories_invalid"
-    )
-  }
-  if (!is.list(sources) || length(sources) == 0L || !rlang::is_named(sources)) {
-    cli::cli_abort(
-      "{.arg sources} must be a non-empty named list of parent vectors.",
+      "{.arg sources} must be a non-empty uniquely named list of parent \\
+       vectors.",
       class = "whep_grafs_crop_coverage_error"
     )
   }
@@ -298,15 +426,16 @@
 
   missing_tbl <- purrr::map(checked, "missing") |>
     dplyr::bind_rows()
-  if (nrow(missing_tbl) > 0L) {
-    labels <- paste0(
-      missing_tbl[["source"]],
-      ": ",
-      missing_tbl[["Name_biomass"]]
-    )
+  labels <- paste0(
+    missing_tbl[["source"]],
+    ": ",
+    missing_tbl[["Name_biomass"]],
+    recycle0 = TRUE
+  )
+  if (length(labels) > 0L) {
     cli::cli_abort(
       c(
-        "{cli::qty(nrow(missing_tbl))}Positive source parent{?s} missing \\
+        "{cli::qty(length(labels))}Positive source parent{?s} missing \\
          from curated crop categories.",
         "x" = "Missing: {.val {labels}}."
       ),
@@ -319,52 +448,73 @@
     .check_grafs_crop_legacy(crop_categories, legacy_pin)
   }
 
-  invisible(summary_tbl)
+  invisible(whep_carry_access(
+    summary_tbl,
+    crop_categories,
+    sources,
+    legacy_pin
+  ))
 }
 
 .check_grafs_crop_legacy <- function(crop_categories, legacy_pin) {
+  .check_grafs_cat_tbl(crop_categories)
+  cls <- "whep_grafs_crop_remap_error"
   if (
     !is.data.frame(legacy_pin) ||
+      anyDuplicated(names(legacy_pin)) > 0L ||
       !all(rlang::has_name(legacy_pin, c("Name_biomass", "crop_type"))) ||
       nrow(legacy_pin) == 0L
   ) {
     cli::cli_abort(
       "{.arg legacy_pin} must be a non-empty table with {.field Name_biomass} \\
        and {.field crop_type}.",
-      class = "whep_grafs_crop_remap_error"
+      class = cls
+    )
+  }
+  leg_names <- .check_grafs_chr_col(legacy_pin, "Name_biomass", cls)
+  old_types <- .check_grafs_chr_col(legacy_pin, "crop_type", cls)
+  if (any(is.na(leg_names) | !nzchar(trimws(leg_names)))) {
+    cli::cli_abort(
+      "{.arg legacy_pin} contains missing or blank {.field Name_biomass}.",
+      class = cls
+    )
+  }
+  dup_leg <- unique(leg_names[duplicated(leg_names)])
+  if (length(dup_leg) > 0L) {
+    cli::cli_abort(
+      "{cli::qty(length(dup_leg))}{.arg legacy_pin} contains duplicate \\
+       {.field Name_biomass} value{?s}: {.val {dup_leg}}.",
+      class = cls
     )
   }
 
-  dropped <- setdiff(
-    legacy_pin[["Name_biomass"]],
-    crop_categories[["Name_biomass"]]
-  )
+  dropped <- setdiff(leg_names, crop_categories[["Name_biomass"]])
   if (length(dropped) > 0L) {
     cli::cli_abort(
       "{cli::qty(length(dropped))}Curated crop categories dropped legacy \\
        entr{?y/ies}: {.val {dropped}}.",
-      class = "whep_grafs_crop_remap_error",
+      class = cls,
       dropped = dropped
     )
   }
 
-  idx <- match(legacy_pin[["Name_biomass"]], crop_categories[["Name_biomass"]])
-  old_types <- legacy_pin[["crop_type"]]
+  idx <- match(leg_names, crop_categories[["Name_biomass"]])
   new_types <- crop_categories[["crop_type"]][idx]
   changed <- is.na(old_types) | is.na(new_types) | old_types != new_types
-  if (any(changed)) {
+  changes <- paste0(
+    leg_names[changed],
+    " (",
+    old_types[changed],
+    " -> ",
+    new_types[changed],
+    ")",
+    recycle0 = TRUE
+  )
+  if (length(changes) > 0L) {
     remapped <- tibble::tibble(
-      Name_biomass = legacy_pin[["Name_biomass"]][changed],
+      Name_biomass = leg_names[changed],
       legacy_type = old_types[changed],
       new_type = new_types[changed]
-    )
-    changes <- paste0(
-      remapped[["Name_biomass"]],
-      " (",
-      remapped[["legacy_type"]],
-      " -> ",
-      remapped[["new_type"]],
-      ")"
     )
     cli::cli_abort(
       c(
@@ -372,10 +522,10 @@
          explicit entr{?y/ies}.",
         "x" = "Changed: {.val {changes}}."
       ),
-      class = "whep_grafs_crop_remap_error",
+      class = cls,
       remapped = remapped
     )
   }
 
-  invisible(crop_categories)
+  invisible(whep_carry_access(crop_categories, legacy_pin))
 }
