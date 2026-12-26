@@ -30,24 +30,46 @@
 # hands back. A large `reclaimable_gb` means the process is not holding data,
 # it is holding address space.
 
-suppressPackageStartupMessages({
-  devtools::load_all(".")
-})
+if (sys.nframe() == 0L) {
+  suppressPackageStartupMessages({
+    devtools::load_all(".")
+  })
+}
 
-year_min <- as.integer(Sys.getenv("VAL_MEM_YEAR_MIN", "2005"))
-year_max <- as.integer(Sys.getenv("VAL_MEM_YEAR_MAX", "2015"))
-do_trim <- Sys.getenv("VAL_MEM_TRIM", "1") != "0"
+.parse_mem_window <- function(
+  ymin_raw = Sys.getenv("VAL_MEM_YEAR_MIN", "2005"),
+  ymax_raw = Sys.getenv("VAL_MEM_YEAR_MAX", "2015")
+) {
+  year_min <- suppressWarnings(as.integer(ymin_raw))
+  year_max <- suppressWarnings(as.integer(ymax_raw))
+  if (
+    length(year_min) != 1L ||
+      length(year_max) != 1L ||
+      is.na(year_min) ||
+      is.na(year_max) ||
+      year_min > year_max
+  ) {
+    cli::cli_abort(
+      "Invalid memory_floor year window: {.val {ymin_raw}} to {.val {ymax_raw}}."
+    )
+  }
+  list(year_min = year_min, year_max = year_max)
+}
 
 # glibc's malloc_trim()/mallinfo2() are not reachable from R, so the numbers
 # that separate "freed but not returned" from "still live" need a three-call
 # shim. No compiler, or not glibc (macOS, Windows): those columns come back NA
 # and the live/resident pair still works.
 .mem_shim <- function() {
-  if (Sys.info()[["sysname"]] != "Linux" || !nzchar(Sys.which("gcc"))) {
+  if (
+    !identical(Sys.info()[["sysname"]], "Linux") || !nzchar(Sys.which("gcc"))
+  ) {
     return(NULL)
   }
   dir <- tempfile("whep_mem_shim")
-  dir.create(dir)
+  if (!dir.create(dir)) {
+    return(NULL)
+  }
   src <- file.path(dir, "shim.c")
   writeLines(
     c(
@@ -81,32 +103,34 @@ do_trim <- Sys.getenv("VAL_MEM_TRIM", "1") != "0"
   TRUE
 }
 
-.has_shim <- !is.null(.mem_shim())
-
-.proc_gb <- function(field) {
-  if (!file.exists("/proc/self/status")) {
+.proc_gb <- function(field, status_path = "/proc/self/status") {
+  if (!file.exists(status_path)) {
     return(NA_real_)
   }
-  status <- readLines("/proc/self/status")
+  status <- readLines(status_path, warn = FALSE)
   line <- grep(paste0("^", field, ":"), status, value = TRUE)
   if (length(line) == 0L) {
     return(NA_real_)
   }
-  as.numeric(gsub("[^0-9]", "", line)) / 1024^2
+  digits <- gsub("[^0-9]", "", line[[1L]])
+  if (!nzchar(digits)) {
+    return(NA_real_)
+  }
+  as.numeric(digits) / 1024^2
 }
 
 .malloc_fields <- c("arena", "mmapped", "in_use", "freed_kept")
 
-.malloc_gb <- function() {
-  if (!.has_shim) {
+.malloc_gb <- function(has_shim = FALSE) {
+  if (!isTRUE(has_shim)) {
     return(stats::setNames(rep(NA_real_, 4), .malloc_fields))
   }
   out <- .C("whep_info", out = double(4))$out
   stats::setNames(out / 1024^3, .malloc_fields)
 }
 
-.malloc_trim <- function() {
-  if (!.has_shim) {
+.malloc_trim <- function(has_shim = FALSE) {
+  if (!isTRUE(has_shim)) {
     return(NA_integer_)
   }
   .C("whep_trim", res = integer(1))$res
@@ -117,9 +141,11 @@ do_trim <- Sys.getenv("VAL_MEM_TRIM", "1") != "0"
     return(c(allocated = NA_real_, max = NA_real_))
   }
   pool <- arrow::default_memory_pool()
+  alloc <- suppressWarnings(as.numeric(pool$bytes_allocated))
+  mx <- suppressWarnings(as.numeric(pool$max_memory))
   c(
-    allocated = pool$bytes_allocated / 1024^3,
-    max = pool$max_memory / 1024^3
+    allocated = if (length(alloc) == 1L) alloc / 1024^3 else NA_real_,
+    max = if (length(mx) == 1L) mx / 1024^3 else NA_real_
   )
 }
 
@@ -129,9 +155,9 @@ do_trim <- Sys.getenv("VAL_MEM_TRIM", "1") != "0"
 .mf_state <- new.env(parent = emptyenv())
 .mf_state$checkpoints <- list()
 
-.checkpoint <- function(label) {
+.checkpoint <- function(label, has_shim = FALSE, state = .mf_state) {
   collected <- gc(verbose = FALSE, full = FALSE)
-  malloc <- .malloc_gb()
+  malloc <- .malloc_gb(has_shim = has_shim)
   arrow_pool <- .arrow_pool_gb()
   row <- tibble::tibble(
     label = label,
@@ -145,7 +171,7 @@ do_trim <- Sys.getenv("VAL_MEM_TRIM", "1") != "0"
     arrow_allocated_gb = arrow_pool[["allocated"]],
     arrow_max_gb = arrow_pool[["max"]]
   )
-  .mf_state$checkpoints[[length(.mf_state$checkpoints) + 1L]] <- row
+  state$checkpoints[[length(state$checkpoints) + 1L]] <- row
   cat(sprintf(
     "%-28s resident %6.2f peak %6.2f live %6.2f glibc-freed-kept %6.2f\n",
     label,
@@ -164,86 +190,121 @@ do_trim <- Sys.getenv("VAL_MEM_TRIM", "1") != "0"
   invisible(NULL)
 }
 
-.checkpoint("00 session start")
-
-years <- year_min:year_max
-started <- proc.time()[["elapsed"]]
-production <- whep::get_primary_production(years = years)
-.checkpoint("01 primary production")
-cbs <- whep::get_wide_cbs(years = years)
-.checkpoint("02 wide cbs")
-build_seconds <- proc.time()[["elapsed"]] - started
-
-.collect_hard()
-after_gc <- .checkpoint("03 after 3x gc(full)")
-
-if (do_trim) {
-  trim_started <- proc.time()[["elapsed"]]
-  .malloc_trim()
-  trim_seconds <- proc.time()[["elapsed"]] - trim_started
-  after_trim <- .checkpoint("04 after malloc_trim(0)")
-} else {
-  trim_seconds <- NA_real_
-  after_trim <- after_gc
+.summarize_mem_floor <- function(after_gc, after_trim, trim_seconds, did_trim) {
+  list(
+    floor_gb = after_gc$resident_gb - after_gc$live_gb,
+    reclaimable_gb = if (isTRUE(did_trim)) {
+      after_gc$resident_gb - after_trim$resident_gb
+    } else {
+      NA_real_
+    },
+    trim_seconds = if (isTRUE(did_trim)) as.numeric(trim_seconds) else NA_real_
+  )
 }
 
-# The cache is the one part of the residue that is genuinely live. An explicit
-# `years =` request caches TWO primary-production builds -- the window asked
-# for and the +/-5 context window the CBS build needs -- so both show up here.
-cache_gb <- vapply(
-  ls(whep:::.build_cache),
-  function(key) {
-    as.numeric(utils::object.size(whep:::.build_cache[[key]])) / 1024^3
-  },
-  numeric(1)
-)
+main <- function() {
+  win <- .parse_mem_window()
+  year_min <- win$year_min
+  year_max <- win$year_max
+  do_trim <- Sys.getenv("VAL_MEM_TRIM", "1") != "0"
+  has_shim <- !is.null(.mem_shim())
+  did_trim <- do_trim && isTRUE(has_shim)
 
-rm(production, cbs)
-whep::whep_clear_cache()
-.collect_hard()
-.checkpoint("05 cache cleared")
-if (do_trim) {
-  .malloc_trim()
-  .checkpoint("06 after malloc_trim(0)")
+  state <- new.env(parent = emptyenv())
+  state$checkpoints <- list()
+
+  .checkpoint("00 session start", has_shim = has_shim, state = state)
+
+  years <- seq.int(year_min, year_max)
+  started <- proc.time()[["elapsed"]]
+  production <- whep::get_primary_production(years = years)
+  .checkpoint("01 primary production", has_shim = has_shim, state = state)
+  cbs <- whep::get_wide_cbs(years = years)
+  .checkpoint("02 wide cbs", has_shim = has_shim, state = state)
+  build_seconds <- proc.time()[["elapsed"]] - started
+
+  .collect_hard()
+  after_gc <- .checkpoint(
+    "03 after 3x gc(full)",
+    has_shim = has_shim,
+    state = state
+  )
+
+  if (did_trim) {
+    trim_started <- proc.time()[["elapsed"]]
+    .malloc_trim(has_shim = has_shim)
+    trim_seconds <- proc.time()[["elapsed"]] - trim_started
+    after_trim <- .checkpoint(
+      "04 after malloc_trim(0)",
+      has_shim = has_shim,
+      state = state
+    )
+  } else {
+    trim_seconds <- NA_real_
+    after_trim <- after_gc
+  }
+
+  # The cache is the one part of the residue that is genuinely live. An explicit
+  # `years =` request caches TWO primary-production builds -- the window asked
+  # for and the +/-5 context window the CBS build needs -- so both show up here.
+  cache_gb <- vapply(
+    ls(whep:::.build_cache),
+    function(key) {
+      as.numeric(utils::object.size(whep:::.build_cache[[key]])) / 1024^3
+    },
+    numeric(1)
+  )
+
+  rm(production, cbs)
+  whep::whep_clear_cache()
+  .collect_hard()
+  .checkpoint("05 cache cleared", has_shim = has_shim, state = state)
+  if (did_trim) {
+    .malloc_trim(has_shim = has_shim)
+    .checkpoint("06 after malloc_trim(0)", has_shim = has_shim, state = state)
+  }
+
+  summary <- .summarize_mem_floor(after_gc, after_trim, trim_seconds, did_trim)
+
+  cat(sprintf(
+    paste0(
+      "\nMETRIC years=%d-%d build_seconds=%.0f peak_gb=%.2f live_gb=%.2f",
+      " floor_gb=%.2f reclaimable_gb=%.2f trim_seconds=%.3f",
+      " arrow_max_gb=%.2f cache_gb=%.2f cache_slots=%d shim=%s\n"
+    ),
+    year_min,
+    year_max,
+    build_seconds,
+    after_gc$peak_gb,
+    after_gc$live_gb,
+    summary$floor_gb,
+    summary$reclaimable_gb,
+    summary$trim_seconds,
+    after_gc$arrow_max_gb,
+    sum(cache_gb),
+    length(cache_gb),
+    has_shim
+  ))
+
+  cat("\nCHECKPOINTS_JSON_START\n")
+  cat(jsonlite::toJSON(
+    dplyr::bind_rows(state$checkpoints),
+    dataframe = "rows",
+    auto_unbox = TRUE,
+    digits = 3,
+    pretty = TRUE
+  ))
+  cat("\nCHECKPOINTS_JSON_END\n")
+
+  cat("\nCACHE_JSON_START\n")
+  cat(jsonlite::toJSON(
+    as.list(round(cache_gb, 3)),
+    auto_unbox = TRUE,
+    pretty = TRUE
+  ))
+  cat("\nCACHE_JSON_END\n")
 }
 
-floor_gb <- after_gc$resident_gb - after_gc$live_gb
-reclaimable_gb <- after_gc$resident_gb - after_trim$resident_gb
-
-cat(sprintf(
-  paste0(
-    "\nMETRIC years=%d-%d build_seconds=%.0f peak_gb=%.2f live_gb=%.2f",
-    " floor_gb=%.2f reclaimable_gb=%.2f trim_seconds=%.3f",
-    " arrow_max_gb=%.2f cache_gb=%.2f cache_slots=%d shim=%s\n"
-  ),
-  year_min,
-  year_max,
-  build_seconds,
-  after_gc$peak_gb,
-  after_gc$live_gb,
-  floor_gb,
-  reclaimable_gb,
-  trim_seconds,
-  after_gc$arrow_max_gb,
-  sum(cache_gb),
-  length(cache_gb),
-  .has_shim
-))
-
-cat("\nCHECKPOINTS_JSON_START\n")
-cat(jsonlite::toJSON(
-  dplyr::bind_rows(.mf_state$checkpoints),
-  dataframe = "rows",
-  auto_unbox = TRUE,
-  digits = 3,
-  pretty = TRUE
-))
-cat("\nCHECKPOINTS_JSON_END\n")
-
-cat("\nCACHE_JSON_START\n")
-cat(jsonlite::toJSON(
-  as.list(round(cache_gb, 3)),
-  auto_unbox = TRUE,
-  pretty = TRUE
-))
-cat("\nCACHE_JSON_END\n")
+if (sys.nframe() == 0L) {
+  main()
+}
