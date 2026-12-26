@@ -2471,3 +2471,238 @@ testthat::test_that("regime split helpers handle 0-row inputs, polity/none no-op
   testthat::expect_identical(rec$inputs, sentinel)
   testthat::expect_identical(got_areas, fake_areas)
 })
+
+testthat::test_that(".nb_regime_items skips production and ratio fetches when all covered production_t are NA (NBR-1)", {
+  d <- list(
+    .npp_cache = tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 15L,
+      item_cbs_code = 2511L,
+      year = 2010L,
+      production_t = NA_real_,
+      area_ha = 40
+    ),
+    regime_areas = tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 15L,
+      year = 2010L,
+      rainfed_ha = 30,
+      irrigated_ha = 10
+    )
+  )
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) {
+      cli::cli_abort("get_primary_production must not be called on 0 rows")
+    },
+    build_regime_yield_ratio = function(...) {
+      cli::cli_abort("build_regime_yield_ratio must not be called on 0 rows")
+    },
+    .package = "whep"
+  )
+  items <- whep:::.nb_regime_items(d)
+  testthat::expect_identical(nrow(items), 1L)
+  testthat::expect_true(is.na(items$production_t))
+  testthat::expect_true(items$covered_row)
+  shares <- whep:::.nb_regime_shares_by_key(items, .regime_key)
+  testthat::expect_identical(shares$method_regime_share, "area_no_production")
+  testthat::expect_equal(shares$irrigated_area_share, 0.25)
+  testthat::expect_equal(shares$irrigated_yield_share, 0.25)
+  parts <- whep:::.nb_item_part_factors(items, whep:::.nb_residue_item_key())
+  testthat::expect_identical(nrow(parts), 2L)
+  testthat::expect_true(all(parts$method_residue_regime == "crop_density"))
+})
+
+testthat::test_that(".nb_split_tables and .nb_split_regime handle data.table inputs without crash or selfref leak (NBR-2)", {
+  w_dt <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    synthetic = 100,
+    recycling = 40,
+    bnf = 10,
+    prod_n_t = 80,
+    area_ha = 50
+  ) |>
+    whep:::.nb_ensure_fert_cols() |>
+    whep:::.nb_input_totals() |>
+    data.table::as.data.table()
+  l_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    fert_type = c("synthetic", "recycling", "bnf"),
+    n_input_t = c(100, 40, 10)
+  )
+  s_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    irrigated_area_share = 0.3,
+    irrigated_yield_share = 0.6
+  )
+
+  w_snap <- data.table::copy(w_dt)
+  l_snap <- data.table::copy(l_dt)
+  s_snap <- data.table::copy(s_dt)
+
+  st <- whep:::.nb_split_tables(w_dt, l_dt, s_dt, .regime_key, "yield_split")
+  for (slot in c("x", "n_inputs")) {
+    testthat::expect_s3_class(st[[slot]], "tbl_df")
+    testthat::expect_false(inherits(st[[slot]], "data.table"))
+    testthat::expect_null(attr(st[[slot]], ".internal.selfref", exact = TRUE))
+  }
+
+  sr <- whep:::.nb_split_regime(
+    w_dt,
+    s_dt,
+    .regime_key,
+    area_cols = "bnf",
+    yield_cols = "synthetic"
+  )
+  testthat::expect_s3_class(sr, "tbl_df")
+  testthat::expect_false(inherits(sr, "data.table"))
+  testthat::expect_null(attr(sr, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(w_dt, w_snap)
+  testthat::expect_identical(l_dt, l_snap)
+  testthat::expect_identical(s_dt, s_snap)
+})
+
+testthat::test_that("restricted provenance propagates through divergence diagnostic and regime split helpers (NBR-3)", {
+  rr <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    year = 2010L,
+    ratio = 1.5
+  )
+  rr_res <- whep::whep_carry_access(
+    dplyr::mutate(rr, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  d_c <- whep::diagnose_regime_ratio_divergence(rr_res, rr)
+  d_n <- whep::diagnose_regime_ratio_divergence(rr, rr_res)
+  for (slot in c("summary", "by_group", "cells")) {
+    testthat::expect_identical(
+      whep::whep_data_access(d_c[[slot]]),
+      "restricted"
+    )
+    testthat::expect_identical(
+      whep::whep_data_access(d_n[[slot]]),
+      "restricted"
+    )
+  }
+
+  s_res <- whep::whep_carry_access(
+    dplyr::mutate(.regime_shares(), data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  sr <- whep:::.nb_split_regime(
+    .regime_rows(),
+    s_res,
+    .regime_key,
+    area_cols = "bnf",
+    yield_cols = "synthetic"
+  )
+  testthat::expect_identical(whep::whep_data_access(sr), "restricted")
+
+  ni_res <- whep::whep_carry_access(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      year = 2010L,
+      fert_type = "synthetic",
+      n_input_t = 100,
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  sb_none <- whep:::.nb_split_balance(
+    ni_res,
+    list(),
+    .regime_key,
+    "grid",
+    "none"
+  )
+  testthat::expect_identical(whep::whep_data_access(sb_none$x), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(sb_none$n_inputs),
+    "restricted"
+  )
+
+  sb_split <- whep:::.nb_split_balance(
+    ni_res,
+    list(regime_shares = .regime_shares()),
+    .regime_key,
+    "grid",
+    "yield_split"
+  )
+  testthat::expect_identical(whep::whep_data_access(sb_split$x), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(sb_split$n_inputs),
+    "restricted"
+  )
+})
+
+testthat::test_that("diagnose_regime_ratio_divergence flags differing infinities and .nb_rescale_regime_area rejects negatives (NBR-4)", {
+  c1 <- tibble::tibble(
+    lon = c(0.25, 0.75, 1.25, 1.75),
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    year = 2010L,
+    ratio = c(Inf, Inf, Inf, -Inf)
+  )
+  n1 <- tibble::tibble(
+    lon = c(0.25, 0.75, 1.25, 1.75),
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    year = 2010L,
+    ratio = c(-Inf, NA_real_, Inf, -Inf)
+  )
+  d <- whep::diagnose_regime_ratio_divergence(c1, n1)
+  testthat::expect_identical(d$summary$n_shared, 4L)
+  testthat::expect_identical(d$summary$n_divergent, 2L)
+  testthat::expect_identical(d$summary$n_na_mismatch, 1L)
+  testthat::expect_identical(
+    d$cells$divergent,
+    c(TRUE, TRUE, FALSE, FALSE)
+  )
+  d_swap <- whep::diagnose_regime_ratio_divergence(n1, c1)
+  testthat::expect_identical(d_swap$summary$n_divergent, 2L)
+  testthat::expect_identical(d_swap$summary$n_na_mismatch, 1L)
+
+  testthat::expect_error(
+    whep:::.nb_rescale_regime_area(
+      tibble::tibble(
+        area_ha = 100,
+        rainfed_share_ha = -10,
+        irrigated_share_ha = 20
+      )
+    ),
+    class = "whep_regime_area_range"
+  )
+  testthat::expect_error(
+    whep:::.nb_rescale_regime_area(
+      tibble::tibble(
+        area_ha = 100,
+        rainfed_share_ha = 10,
+        irrigated_share_ha = Inf
+      )
+    ),
+    class = "whep_regime_area_range"
+  )
+})
