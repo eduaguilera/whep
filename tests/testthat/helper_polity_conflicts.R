@@ -48,6 +48,9 @@
   if (is.null(years)) {
     years <- .reporting_era_years(cw)
   }
+  if (length(years) == 0L) {
+    return(.empty_conflict_frame())
+  }
   if (!rlang::has_name(cw, "map_year_end")) {
     cw$map_year_end <- NA_integer_
   }
@@ -74,18 +77,24 @@
     cw$polity_start_year,
     cw$applies_from_year
   )
-  .area_year_span_conflicts(tibble::tibble(
+  out <- .area_year_span_conflicts(tibble::tibble(
     area_code = cw$area_code,
     polity_code = cw$polity_code,
     span_start = pmax(span_start, min(years)),
     span_end = pmin(span_end, max(years) + 1)
   ))
+  out[out$year %in% as.integer(years), , drop = FALSE]
 }
 
 .bucket_year_polity_conflicts <- function(years = NULL) {
   cw <- whep:::.polity_crosswalk(include_unmapped = TRUE)
   if (is.null(years)) {
     years <- .reporting_era_years(cw)
+  }
+  if (length(years) == 0L) {
+    out <- .empty_conflict_frame()
+    names(out)[names(out) == "area_code"] <- "polity_area_code"
+    return(out)
   }
   areas <- sort(unique(stats::na.omit(cw$area_code)))
   grid <- tibble::tibble(
@@ -109,6 +118,9 @@
   spans <- unique(spans[!is.na(spans$span_start) & !is.na(spans$span_end), ])
   if (nrow(spans) == 0L) {
     return(.empty_conflict_frame())
+  }
+  if (any(!is.finite(spans$span_start) | !is.finite(spans$span_end))) {
+    cli::cli_abort("Span bounds must be finite.")
   }
   long <- Map(
     function(a, p, s, e) {

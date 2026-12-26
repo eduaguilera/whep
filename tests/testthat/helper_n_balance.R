@@ -39,13 +39,13 @@ memo_n_fixture <- function(key, build) {
 # data.table `:=` does not). It does not rebuild, so it costs a hash instead
 # of a second build per fixture.
 expect_n_fixtures_unchanged <- function(prefix) {
-  keys <- ls(.n_fixture_cache)
+  keys <- ls(.n_fixture_cache, all.names = TRUE)
   keys <- keys[startsWith(keys, prefix)]
   testthat::expect_gt(length(keys), 0L)
   for (key in keys) {
     testthat::expect_identical(
-      rlang::hash(get(key, envir = .n_fixture_cache)),
-      get(key, envir = .n_fixture_hashes),
+      rlang::hash(get(key, envir = .n_fixture_cache, inherits = FALSE)),
+      get(key, envir = .n_fixture_hashes, inherits = FALSE),
       label = paste("hash of cached fixture", key)
     )
   }
@@ -56,13 +56,15 @@ expect_n_fixtures_unchanged <- function(prefix) {
 # the shared value. Also asserts the memo was really used, so the check is
 # not vacuous.
 expect_n_fixtures_untouched <- function(prefix) {
-  keys <- ls(.n_fixture_cache)
+  keys <- ls(.n_fixture_cache, all.names = TRUE)
   keys <- keys[startsWith(keys, prefix)]
   testthat::expect_gt(length(keys), 0L)
   for (key in keys) {
-    fresh <- suppressMessages(get(key, envir = .n_fixture_builds)())
+    fresh <- suppressMessages(
+      get(key, envir = .n_fixture_builds, inherits = FALSE)()
+    )
     testthat::expect_identical(
-      get(key, envir = .n_fixture_cache),
+      get(key, envir = .n_fixture_cache, inherits = FALSE),
       fresh,
       label = paste("cached fixture", key)
     )
