@@ -1140,7 +1140,12 @@ format_split_report_md <- function(res) {
     )
     return(dplyr::mutate(tbl, polity_code = code))
   }
-  dplyr::mutate(tbl, polity_code = as.character(.data$area_code))
+  if ("area_code" %in% names(tbl)) {
+    return(dplyr::mutate(tbl, polity_code = as.character(.data$area_code)))
+  }
+  cli::cli_abort(
+    "Country table lacks {.field polity_code}, {.field reporting_polity_code}, and {.field area_code}."
+  )
 }
 
 .country_totals_one <- function(country_tbl, prefix) {
@@ -1646,13 +1651,16 @@ format_split_report_md <- function(res) {
     out_rds = NULL
   )
   out <- purrr::reduce(args, .parse_one_cli_arg, .init = init)
-  if (is.null(out$input) || !nzchar(out$input)) {
+  if (is.null(out$input) || is.na(out$input) || !nzchar(out$input)) {
     cli::cli_abort("Pass {.code --input=<nbd.rds|balance.parquet|dir>}.")
   }
   out
 }
 
 .parse_one_cli_arg <- function(out, arg) {
+  if (is.na(arg)) {
+    cli::cli_abort("CLI argument must not be {.val NA}.")
+  }
   if (identical(arg, "--with-sjos")) {
     out$with_sjos <- TRUE
     return(out)
@@ -1682,7 +1690,20 @@ format_split_report_md <- function(res) {
   }
   field <- key_map[[key]]
   val <- m[[3L]]
-  out[[field]] <- if (field %in% c("year", "top_n")) as.integer(val) else val
+  if (field %in% c("year", "top_n")) {
+    parsed <- suppressWarnings(as.integer(val))
+    if (is.na(parsed) || !grepl("^-?[0-9]+$", trimws(val))) {
+      cli::cli_abort(
+        "Option {.code --{key}} must be an integer, not {.val {val}}."
+      )
+    }
+    if (identical(field, "top_n") && parsed < 1L) {
+      cli::cli_abort("Option {.code --top-n} must be a positive integer.")
+    }
+    out[[field]] <- parsed
+  } else {
+    out[[field]] <- val
+  }
   out
 }
 
@@ -1724,11 +1745,11 @@ format_split_report_md <- function(res) {
   )
   md <- format_split_report_md(res)
   cat(md, "\n")
-  if (!is.null(opts$out_md)) {
+  if (!is.null(opts$out_md) && !is.na(opts$out_md) && nzchar(opts$out_md)) {
     dir.create(dirname(opts$out_md), recursive = TRUE, showWarnings = FALSE)
     writeLines(md, opts$out_md)
   }
-  if (!is.null(opts$out_rds)) {
+  if (!is.null(opts$out_rds) && !is.na(opts$out_rds) && nzchar(opts$out_rds)) {
     dir.create(dirname(opts$out_rds), recursive = TRUE, showWarnings = FALSE)
     saveRDS(res, opts$out_rds)
   }

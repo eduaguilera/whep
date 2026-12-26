@@ -8,39 +8,36 @@ suppressPackageStartupMessages({
   library(stringr)
 })
 
-if (!requireNamespace("devtools", quietly = TRUE)) {
-  stop("Package 'devtools' is required to run this script.")
+if (!isNamespaceLoaded("whep")) {
+  if (!requireNamespace("devtools", quietly = TRUE)) {
+    stop("Package 'devtools' is required to run this script.")
+  }
+  devtools::load_all(".")
 }
 
-devtools::load_all(".")
-
-
-build_indicator_data <- function() {
-  flows <- create_n_prov_destiny()
-  npp_ygpit <- whep_read_file("npp-ygpit")
-
+assemble_indicator_data <- function(flows, npp_ygpit, typology_raw) {
   area_df <- npp_ygpit |>
-    dplyr::group_by(Year, Province_name) |>
+    dplyr::group_by(.data$Year, .data$Province_name) |>
     dplyr::summarise(
-      area_ha = sum(Area_ygpit_ha, na.rm = TRUE),
+      area_ha = sum(.data$Area_ygpit_ha, na.rm = TRUE),
       .groups = "drop"
     )
 
   n_inputs <- flows |>
     dplyr::filter(
-      Origin %in% c("Synthetic", "Deposition", "Fixation"),
-      Destiny %in% c("Cropland", "semi_natural_agroecosystems")
+      .data$origin %in% c("Synthetic", "Deposition", "Fixation"),
+      .data$destiny %in% c("Cropland", "semi_natural_agroecosystems")
     ) |>
-    dplyr::group_by(Year, Province_name) |>
+    dplyr::group_by(Year = .data$year, Province_name = .data$province_name) |>
     dplyr::summarise(
-      total_new_input_mgn = sum(MgN, na.rm = TRUE),
+      total_new_input_mgn = sum(.data$mg_n, na.rm = TRUE),
       .groups = "drop"
     )
 
   soil_input_shares <- flows |>
     dplyr::filter(
-      Destiny %in% c("Cropland", "semi_natural_agroecosystems"),
-      Origin %in%
+      .data$destiny %in% c("Cropland", "semi_natural_agroecosystems"),
+      .data$origin %in%
         c(
           "Synthetic",
           "Livestock",
@@ -49,12 +46,12 @@ build_indicator_data <- function() {
           "People"
         )
     ) |>
-    dplyr::group_by(Year, Province_name) |>
+    dplyr::group_by(Year = .data$year, Province_name = .data$province_name) |>
     dplyr::summarise(
       synthetic_share = dplyr::if_else(
-        sum(MgN, na.rm = TRUE) > 0,
-        sum(MgN[Origin == "Synthetic"], na.rm = TRUE) /
-          sum(MgN, na.rm = TRUE),
+        sum(.data$mg_n, na.rm = TRUE) > 0,
+        sum(.data$mg_n[.data$origin == "Synthetic"], na.rm = TRUE) /
+          sum(.data$mg_n, na.rm = TRUE),
         NA_real_
       ),
       .groups = "drop"
@@ -62,26 +59,26 @@ build_indicator_data <- function() {
 
   feed_import_share <- flows |>
     dplyr::filter(
-      Destiny %in% c("livestock_mono", "livestock_rum"),
-      Origin %in% c("Cropland", "semi_natural_agroecosystems", "Outside")
+      .data$destiny %in% c("livestock_mono", "livestock_rum"),
+      .data$origin %in% c("Cropland", "semi_natural_agroecosystems", "Outside")
     ) |>
-    dplyr::group_by(Year, Province_name) |>
+    dplyr::group_by(Year = .data$year, Province_name = .data$province_name) |>
     dplyr::summarise(
       feed_import_share = dplyr::if_else(
-        sum(MgN, na.rm = TRUE) > 0,
-        sum(MgN[Origin == "Outside"], na.rm = TRUE) /
-          sum(MgN, na.rm = TRUE),
+        sum(.data$mg_n, na.rm = TRUE) > 0,
+        sum(.data$mg_n[.data$origin == "Outside"], na.rm = TRUE) /
+          sum(.data$mg_n, na.rm = TRUE),
         NA_real_
       ),
       .groups = "drop"
     )
 
-  typology_df <- create_typo_ts_plot() |>
-    dplyr::select(Year, Province_name, Typology_base) |>
-    dplyr::rename(Typology = Typology_base) |>
-    dplyr::mutate(
+  typology_df <- typology_raw |>
+    dplyr::transmute(
+      Year = .data$year,
+      Province_name = .data$province_name,
       Typology = stringr::str_remove(
-        Typology,
+        .data$Typology_base,
         " \\((intensive|extensive)\\)"
       )
     )
@@ -93,28 +90,36 @@ build_indicator_data <- function() {
     dplyr::left_join(typology_df, by = c("Year", "Province_name")) |>
     dplyr::mutate(
       intensification_kg_ha = dplyr::if_else(
-        area_ha > 0,
-        (total_new_input_mgn * 1000) / area_ha,
+        .data$area_ha > 0,
+        (.data$total_new_input_mgn * 1000) / .data$area_ha,
         NA_real_
       ),
-      specialization_max = pmax(synthetic_share, feed_import_share),
-      specialization_mean = (synthetic_share + feed_import_share) / 2,
+      specialization_max = pmax(.data$synthetic_share, .data$feed_import_share),
+      specialization_mean = (.data$synthetic_share + .data$feed_import_share) /
+        2,
       specialization_l2 = sqrt(
-        (synthetic_share^2 + feed_import_share^2) / 2
+        (.data$synthetic_share^2 + .data$feed_import_share^2) / 2
       ),
       Period = dplyr::case_when(
-        Year < 1900 ~ "1860-1900",
-        Year < 1950 ~ "1900-1950",
-        Year < 1990 ~ "1950-1990",
+        .data$Year < 1900 ~ "1860-1900",
+        .data$Year < 1950 ~ "1900-1950",
+        .data$Year < 1990 ~ "1950-1990",
         TRUE ~ "1990-2021"
       )
     ) |>
     dplyr::filter(
-      !is.na(Typology),
-      !is.na(intensification_kg_ha),
-      !is.na(synthetic_share),
-      !is.na(feed_import_share)
+      !is.na(.data$Typology),
+      !is.na(.data$intensification_kg_ha),
+      !is.na(.data$synthetic_share),
+      !is.na(.data$feed_import_share)
     )
+}
+
+build_indicator_data <- function() {
+  flows <- whep::create_n_prov_destiny()
+  npp_ygpit <- whep::whep_read_file("npp_ygpit")
+  typology_raw <- whep:::create_typo_ts_plot(n_prov_destiny = flows)
+  assemble_indicator_data(flows, npp_ygpit, typology_raw)
 }
 
 build_toy_indicator_data <- function() {

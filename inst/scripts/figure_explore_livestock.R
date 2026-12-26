@@ -76,6 +76,18 @@ world <- rnaturalearth::ne_countries(
   returnclass = "sf"
 )
 
+.fig_area_lookup <- function() {
+  whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      area_name = .data$area_name,
+      continent = .data$continent
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+}
+
 # ==== Helper function ===================================================
 
 robinson_theme <- function() {
@@ -345,10 +357,11 @@ cli::cli_alert_success("Saved {basename(fname)}")
 
 cli::cli_h2("Figure 6: Top countries by heads")
 
-devtools::load_all(".")
-polities <- whep::polities |>
-  select(area_code, area_name) |>
-  distinct()
+if (!isNamespaceLoaded("whep")) {
+  devtools::load_all(".")
+}
+polities <- .fig_area_lookup() |>
+  select(area_code, area_name)
 
 yr_range <- c(1961L, max(gridded$year))
 country_heads <- gridded |>
@@ -487,10 +500,9 @@ cli::cli_alert_success("Saved {basename(fname)}")
 
 cli::cli_h2("Figure 8: Continental heads breakdown")
 
-# Use whep::polities which already has continent column
-polity_continent <- whep::polities |>
+# Use polity_area_crosswalk for area_code -> continent mapping
+polity_continent <- .fig_area_lookup() |>
   select(area_code, continent) |>
-  distinct() |>
   filter(!is.na(continent))
 
 # Merge country heads with continents

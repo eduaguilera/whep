@@ -34,8 +34,19 @@
   wide <- get_wide_cbs()
   mins <- as.numeric(difftime(Sys.time(), started, units = "mins"))
   cli::cli_inform("Built in {round(mins, 2)} min.")
+  dir.create(dirname(out), recursive = TRUE, showWarnings = FALSE)
   saveRDS(wide, out, compress = FALSE)
   invisible(wide)
+}
+
+.cbs_geo_col <- function(x) {
+  if ("polity_code" %in% names(x)) {
+    return("polity_code")
+  }
+  if ("area_code" %in% names(x)) {
+    return("area_code")
+  }
+  cli::cli_abort("Expected {.field polity_code} or {.field area_code} column.")
 }
 
 .cbs_value_cols <- function(wide) {
@@ -50,12 +61,19 @@
 # because the polity name is periodized -- so the year has to be in the key
 # or this metric reports every relabelling as a split.
 .cbs_split_labels <- function(x) {
-  lab <- unique(x[, c("area_code", "year", "reporting_polity_name")])
-  sum(table(lab$area_code, lab$year) > 1L)
+  if (nrow(x) == 0L || !"reporting_polity_name" %in% names(x)) {
+    return(0L)
+  }
+  geo <- .cbs_geo_col(x)
+  lab <- unique(x[, c(geo, "year", "reporting_polity_name")])
+  sum(table(lab[[geo]], lab$year) > 1L)
 }
 
 .cbs_totals_structure <- function(a, b) {
-  key <- c("year", "area_code", "item_cbs_code")
+  geo_a <- .cbs_geo_col(a)
+  geo_b <- .cbs_geo_col(b)
+  key_a <- c("year", geo_a, "item_cbs_code")
+  key_b <- c("year", geo_b, "item_cbs_code")
   data.frame(
     metric = c(
       "rows",
@@ -67,17 +85,17 @@
     ),
     a = c(
       nrow(a),
-      nrow(unique(a[, key])),
-      nrow(a) - nrow(unique(a[, key])),
-      length(unique(a$area_code)),
+      nrow(unique(a[, key_a, drop = FALSE])),
+      nrow(a) - nrow(unique(a[, key_a, drop = FALSE])),
+      length(unique(a[[geo_a]])),
       length(unique(a$item_cbs_code)),
       .cbs_split_labels(a)
     ),
     b = c(
       nrow(b),
-      nrow(unique(b[, key])),
-      nrow(b) - nrow(unique(b[, key])),
-      length(unique(b$area_code)),
+      nrow(unique(b[, key_b, drop = FALSE])),
+      nrow(b) - nrow(unique(b[, key_b, drop = FALSE])),
+      length(unique(b[[geo_b]])),
       length(unique(b$item_cbs_code)),
       .cbs_split_labels(b)
     )
@@ -85,6 +103,9 @@
 }
 
 .cbs_sum_by <- function(x, group, value) {
+  if (nrow(x) == 0L) {
+    return(data.frame(g = x[[group]][0L], x = numeric(0L)))
+  }
   stats::aggregate(
     x[[value]],
     by = list(g = x[[group]]),
@@ -104,7 +125,7 @@
   out$x_a[is.na(out$x_a)] <- 0
   out$x_b[is.na(out$x_b)] <- 0
   out$delta <- out$x_b - out$x_a
-  out$ratio <- out$x_b / out$x_a
+  out$ratio <- ifelse(out$x_a != 0, out$x_b / out$x_a, NA_real_)
   names(out)[names(out) == "g"] <- group
   out[order(-abs(out$delta)), ]
 }
@@ -123,15 +144,19 @@
     a = vapply(cols, \(n) sum(a[[n]], na.rm = TRUE), numeric(1)),
     b = vapply(cols, \(n) sum(b[[n]], na.rm = TRUE), numeric(1))
   )
-  totals$ratio <- totals$b / totals$a
+  totals$ratio <- ifelse(totals$a != 0, totals$b / totals$a, NA_real_)
   print(totals, row.names = FALSE)
 
-  for (value in c("feed", "production")) {
-    cat("\n== top 10 areas by |", value, "| delta\n", sep = "")
-    print(
-      utils::head(.cbs_totals_by(a, b, "area_code", value), 10),
-      row.names = FALSE
-    )
+  geo_a <- .cbs_geo_col(a)
+  geo_b <- .cbs_geo_col(b)
+  for (value in intersect(c("feed", "production"), cols)) {
+    if (identical(geo_a, geo_b)) {
+      cat("\n== top 10 areas by |", value, "| delta\n", sep = "")
+      print(
+        utils::head(.cbs_totals_by(a, b, geo_a, value), 10),
+        row.names = FALSE
+      )
+    }
     cat("\n== top 10 items by |", value, "| delta\n", sep = "")
     print(
       utils::head(.cbs_totals_by(a, b, "item_cbs_code", value), 10),

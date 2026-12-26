@@ -1,5 +1,7 @@
 suppressPackageStartupMessages({
-  devtools::load_all(".")
+  if (!isNamespaceLoaded("whep")) {
+    devtools::load_all(".")
+  }
   library(dplyr)
   library(Matrix)
   library(purrr)
@@ -12,13 +14,26 @@ suppressPackageStartupMessages({
 # compare them with WHEP footprints. FABIO input files are downloaded to
 # .fabio_compare if missing.
 
+.parse_compare_years <- function(raw) {
+  if (!rlang::is_string(raw) || !nzchar(trimws(raw))) {
+    stop(
+      "`FABIO_COMPARE_YEARS` must be a comma-separated list of years.",
+      call. = FALSE
+    )
+  }
+  parts <- trimws(strsplit(raw, ",", fixed = TRUE)[[1L]])
+  yrs <- suppressWarnings(as.integer(parts))
+  if (length(yrs) == 0L || anyNA(yrs)) {
+    stop("`FABIO_COMPARE_YEARS` contains invalid year(s): ", raw, call. = FALSE)
+  }
+  yrs
+}
+
 fabio_dir <- Sys.getenv("FABIO_DIR", ".fabio_compare")
-years <- strsplit(
-  Sys.getenv("FABIO_COMPARE_YEARS", "1986,2000,2013"),
-  ",",
-  fixed = TRUE
-)[[1]] |>
-  as.integer()
+years <- .parse_compare_years(Sys.getenv(
+  "FABIO_COMPARE_YEARS",
+  "1986,2000,2013"
+))
 grassland_metric <- tolower(Sys.getenv("WHEP_GRASSLAND_METRIC", "occupation"))
 usable_grass_yield_dm_t_ha <- as.numeric(
   Sys.getenv("WHEP_USABLE_GRASS_YIELD_DM_T_HA", "2.06")
@@ -72,12 +87,17 @@ fabio_files <- c(
 
 download_fabio_file <- function(file) {
   path <- file.path(fabio_dir, file)
-  if (file.exists(path) && file.info(path)$size > 0) {
+  if (file.exists(path) && isTRUE(file.info(path)$size > 0)) {
     return(path)
   }
   url <- paste0(fabio_base_url, "/", file, "?download=1")
   message("Downloading ", url)
-  download.file(url, path, mode = "wb", quiet = FALSE)
+  tmp <- tempfile(pattern = ".fabio_", tmpdir = fabio_dir)
+  on.exit(unlink(tmp), add = TRUE)
+  download.file(url, tmp, mode = "wb", quiet = FALSE)
+  if (!file.rename(tmp, path)) {
+    stop("Failed to move downloaded file to ", path, call. = FALSE)
+  }
   path
 }
 
@@ -237,7 +257,7 @@ land_use <- map_dfr(land_metrics, function(metric) {
     grassland_metric = metric,
     usable_grass_yield_dm_t_ha = usable_grass_yield_dm_t_ha
   ) |>
-    dplyr::select(year, area_code, item_cbs_code, impact_u)
+    dplyr::select(year, polity_code, item_cbs_code, impact_u)
   dplyr::bind_rows(crop_land, grass) |>
     dplyr::mutate(extension_scope = metric)
 })
@@ -246,10 +266,15 @@ land_use_scope_names <- unique(land_use$extension_scope)
 whep_item_groups <- whep::items_full |>
   distinct(.data$item_cbs_code, .data$group)
 
-whep_area_codes <- function(target_iso) {
-  whep::polity_area_crosswalk |>
-    filter(.data$area_iso3c %in% target_iso, !is.na(.data$area_code)) |>
-    pull(.data$area_code) |>
+whep_polity_codes <- function(target_iso) {
+  pol_raw <- unclass(whep::polities)
+  pol_tbl <- tibble::as_tibble(pol_raw[setdiff(names(pol_raw), "geom")])
+  pol_tbl |>
+    dplyr::filter(
+      .data$iso3c %in% target_iso | .data$iso3_code %in% target_iso,
+      !is.na(.data$polity_code)
+    ) |>
+    dplyr::pull(.data$polity_code) |>
     unique()
 }
 
@@ -257,13 +282,13 @@ make_whep_demand <- function(
   y_mat,
   fd_labels,
   labels,
-  area_codes,
+  polity_codes,
   fd,
   product_class
 ) {
   whep_fd <- if (identical(fd, "other")) "other_uses" else fd
   cols <- which(
-    fd_labels$area_code %in% area_codes & fd_labels$fd_col == whep_fd
+    fd_labels$polity_code %in% polity_codes & fd_labels$fd_col == whep_fd
   )
   if (length(cols) == 0L) {
     return(rep(0, nrow(y_mat)))
@@ -333,10 +358,13 @@ calc_whep_year <- function(io_row) {
     product_class = product_classes
   ) |>
     mutate(
-      area_codes = map(.data$iso3c, whep_area_codes),
-      area_codes = map(.data$area_codes, ~ intersect(.x, fd_labels$area_code)),
+      polity_codes = map(.data$iso3c, whep_polity_codes),
+      polity_codes = map(
+        .data$polity_codes,
+        ~ intersect(.x, fd_labels$polity_code)
+      ),
       demand = pmap(
-        list(.data$area_codes, .data$fd, .data$product_class),
+        list(.data$polity_codes, .data$fd, .data$product_class),
         ~ make_whep_demand(y_mat, fd_labels, labels, ..1, ..2, ..3)
       )
     )
@@ -352,7 +380,7 @@ calc_whep_year <- function(io_row) {
       ) |>
       right_join(
         labels,
-        by = c("area_code", "item_cbs_code")
+        by = c("polity_code", "item_cbs_code")
       ) |>
       arrange(.data$index) |>
       mutate(impact_u = tidyr::replace_na(.data$impact_u, 0)) |>
@@ -366,7 +394,7 @@ calc_whep_year <- function(io_row) {
 
       map_dfr(seq_len(ncol(required)), function(j) {
         fp <- intensity * as.numeric(required[, j])
-        target_codes <- demands$area_codes[[j]]
+        target_codes <- demands$polity_codes[[j]]
         bind_cols(
           tibble(
             model = "WHEP",
@@ -380,7 +408,7 @@ calc_whep_year <- function(io_row) {
           ),
           summarise_positive_fp(
             fp,
-            !labels$area_code %in% target_codes
+            !labels$polity_code %in% target_codes
           )
         )
       })
@@ -412,8 +440,16 @@ comparison <- whep_results |>
     by = c("year", "target", "fd", "product_class")
   ) |>
   mutate(
-    ratio = .data$value / .data$fabio_value,
-    positive_ratio = .data$positive_value / .data$fabio_positive_value,
+    ratio = dplyr::if_else(
+      .data$fabio_value != 0,
+      .data$value / .data$fabio_value,
+      NA_real_
+    ),
+    positive_ratio = dplyr::if_else(
+      .data$fabio_positive_value != 0,
+      .data$positive_value / .data$fabio_positive_value,
+      NA_real_
+    ),
     import_share_diff = .data$import_share - .data$fabio_import_share
   )
 

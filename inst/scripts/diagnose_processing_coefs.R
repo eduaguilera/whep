@@ -4,33 +4,60 @@
 # 2. Cross-country: how does a country's coefficient compare to global?
 
 suppressPackageStartupMessages({
-  devtools::load_all(".")
+  if (!isNamespaceLoaded("whep")) {
+    devtools::load_all(".")
+  }
   library(dplyr)
   library(ggplot2)
 })
+
+.dpc_geo_col <- function(df) {
+  if ("polity_code" %in% names(df)) "polity_code" else "area_code"
+}
+
+.dpc_geo_lookup <- function(geo_col = "polity_code") {
+  if (identical(geo_col, "polity_code")) {
+    pol_raw <- unclass(whep::polities)
+    return(
+      tibble::as_tibble(pol_raw[setdiff(names(pol_raw), "geom")]) |>
+        dplyr::transmute(
+          polity_code = .data$polity_code,
+          geo_name = .data$polity_name
+        ) |>
+        dplyr::distinct(.data$polity_code, .keep_all = TRUE)
+    )
+  }
+  whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      geo_name = .data$area_name
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+}
 
 cat("Building pipeline...\n")
 primary <- whep::build_primary_production()
 cbs <- whep::build_commodity_balances(primary)
 coefs <- whep::build_processing_coefs(cbs)
 
+geo_col <- .dpc_geo_col(coefs)
 items_lookup <- whep::items_full |>
-  dplyr::select(item_cbs_code, item_cbs) |>
+  dplyr::select("item_cbs_code", "item_cbs") |>
   dplyr::distinct()
-polities_lookup <- whep::polities |>
-  dplyr::select(area_code, area_name) |>
-  dplyr::distinct()
+polities_lookup <- .dpc_geo_lookup(geo_col)
 
 coefs <- coefs |>
   dplyr::left_join(
-    items_lookup |> dplyr::rename(item_to_process = item_cbs),
+    items_lookup |> dplyr::rename(item_to_process = "item_cbs"),
     by = c("item_cbs_code_to_process" = "item_cbs_code")
   ) |>
   dplyr::left_join(
-    items_lookup |> dplyr::rename(item_processed = item_cbs),
+    items_lookup |> dplyr::rename(item_processed = "item_cbs"),
     by = c("item_cbs_code_processed" = "item_cbs_code")
   ) |>
-  dplyr::left_join(polities_lookup, by = "area_code")
+  dplyr::left_join(polities_lookup, by = geo_col)
 
 # == 1. Scaling factor distribution ============================================
 
@@ -62,42 +89,42 @@ extreme |>
 
 cat("\n=== Year-to-year scaling jumps ===\n")
 jumps <- coefs |>
-  dplyr::filter(year >= 1961) |>
+  dplyr::filter(.data$year >= 1961) |>
   dplyr::arrange(
-    area_code,
-    item_cbs_code_to_process,
-    item_cbs_code_processed,
-    year
+    .data[[geo_col]],
+    .data$item_cbs_code_to_process,
+    .data$item_cbs_code_processed,
+    .data$year
   ) |>
   dplyr::group_by(
-    area_code,
-    item_cbs_code_to_process,
-    item_cbs_code_processed
+    .data[[geo_col]],
+    .data$item_cbs_code_to_process,
+    .data$item_cbs_code_processed
   ) |>
   dplyr::mutate(
-    prev_cf = dplyr::lag(final_conversion_factor),
-    cf_ratio = final_conversion_factor / prev_cf
+    prev_cf = dplyr::lag(.data$final_conversion_factor),
+    cf_ratio = .data$final_conversion_factor / .data$prev_cf
   ) |>
   dplyr::ungroup() |>
   dplyr::filter(
-    is.finite(cf_ratio),
-    cf_ratio > 0,
-    abs(log10(cf_ratio)) > 1
+    is.finite(.data$cf_ratio),
+    .data$cf_ratio > 0,
+    abs(log10(.data$cf_ratio)) > 1
   )
 
 cat("Series with >10x year-to-year CF jump:", nrow(jumps), "\n")
 
 cat("\n=== Top 20 jumps by magnitude ===\n")
 jumps |>
-  dplyr::arrange(dplyr::desc(abs(log10(cf_ratio)))) |>
+  dplyr::arrange(dplyr::desc(abs(log10(.data$cf_ratio)))) |>
   dplyr::select(
-    year,
-    area_name,
-    item_to_process,
-    item_processed,
-    prev_cf,
-    final_conversion_factor,
-    cf_ratio
+    "year",
+    "geo_name",
+    "item_to_process",
+    "item_processed",
+    "prev_cf",
+    "final_conversion_factor",
+    "cf_ratio"
   ) |>
   utils::head(20) |>
   print()
@@ -107,28 +134,37 @@ jumps |>
 cat("\n=== Cross-country coefficient comparison ===\n")
 # Global median CF per item pair
 global_cf <- coefs |>
-  dplyr::filter(year >= 1990, final_conversion_factor > 0) |>
-  dplyr::group_by(item_cbs_code_to_process, item_cbs_code_processed) |>
+  dplyr::filter(.data$year >= 1990, .data$final_conversion_factor > 0) |>
+  dplyr::group_by(
+    .data$item_cbs_code_to_process,
+    .data$item_cbs_code_processed
+  ) |>
   dplyr::summarise(
-    global_median_cf = median(final_conversion_factor, na.rm = TRUE),
-    global_mad_cf = mad(final_conversion_factor, na.rm = TRUE),
-    n_countries = dplyr::n_distinct(area_code),
+    global_median_cf = stats::median(
+      .data$final_conversion_factor,
+      na.rm = TRUE
+    ),
+    global_mad_cf = stats::mad(.data$final_conversion_factor, na.rm = TRUE),
+    n_countries = dplyr::n_distinct(.data[[geo_col]]),
     .groups = "drop"
   )
 
 # Country CFs that deviate > 5x from global median
 outliers <- coefs |>
-  dplyr::filter(year >= 1990, final_conversion_factor > 0) |>
+  dplyr::filter(.data$year >= 1990, .data$final_conversion_factor > 0) |>
   dplyr::group_by(
-    area_code,
-    area_name,
-    item_cbs_code_to_process,
-    item_to_process,
-    item_cbs_code_processed,
-    item_processed
+    .data[[geo_col]],
+    .data$geo_name,
+    .data$item_cbs_code_to_process,
+    .data$item_to_process,
+    .data$item_cbs_code_processed,
+    .data$item_processed
   ) |>
   dplyr::summarise(
-    country_median_cf = median(final_conversion_factor, na.rm = TRUE),
+    country_median_cf = stats::median(
+      .data$final_conversion_factor,
+      na.rm = TRUE
+    ),
     .groups = "drop"
   ) |>
   dplyr::left_join(
@@ -136,24 +172,24 @@ outliers <- coefs |>
     by = c("item_cbs_code_to_process", "item_cbs_code_processed")
   ) |>
   dplyr::mutate(
-    ratio_to_global = country_median_cf / global_median_cf
+    ratio_to_global = .data$country_median_cf / .data$global_median_cf
   ) |>
   dplyr::filter(
-    is.finite(ratio_to_global),
-    abs(log10(ratio_to_global)) > log10(5)
+    is.finite(.data$ratio_to_global),
+    abs(log10(.data$ratio_to_global)) > log10(5)
   )
 
 cat("Country-item pairs with CF >5x off global median:", nrow(outliers), "\n")
 cat("\n=== Top 20 outliers ===\n")
 outliers |>
-  dplyr::arrange(dplyr::desc(abs(log10(ratio_to_global)))) |>
+  dplyr::arrange(dplyr::desc(abs(log10(.data$ratio_to_global)))) |>
   dplyr::select(
-    area_name,
-    item_to_process,
-    item_processed,
-    country_median_cf,
-    global_median_cf,
-    ratio_to_global
+    "geo_name",
+    "item_to_process",
+    "item_processed",
+    "country_median_cf",
+    "global_median_cf",
+    "ratio_to_global"
   ) |>
   utils::head(20) |>
   print()
@@ -185,8 +221,10 @@ p <- ggplot(plot_data, aes(x = year, y = conversion_factor_scaling)) +
   ) +
   theme_minimal(base_size = 10)
 
+out_plot <- "inst/scripts/diagnostic_processing_coefs.png"
+dir.create(dirname(out_plot), recursive = TRUE, showWarnings = FALSE)
 ggsave(
-  "inst/scripts/diagnostic_processing_coefs.png",
+  out_plot,
   p,
   width = 12,
   height = 8,

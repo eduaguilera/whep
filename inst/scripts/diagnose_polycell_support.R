@@ -117,6 +117,12 @@ suppressPackageStartupMessages({
 # below it would still look plausible.
 .pc_nc_years <- function(nc, what) {
   units <- nc$dim$time$units
+  if (!rlang::is_string(units) || !nzchar(units)) {
+    cli::cli_abort(c(
+      "{what}'s time axis has no units attribute.",
+      i = "Expected CF units of the form {.val years since <year>-...}."
+    ))
+  }
   origin <- stringr::str_match(units, "^\\s*years\\s+since\\s+(-?[0-9]+)-")
   if (is.na(origin[1, 1])) {
     cli::cli_abort(c(
@@ -415,19 +421,22 @@ suppressPackageStartupMessages({
     !cells,
     on = c("lon", "lat")
   ]
+  agg_terr <- sum(agg$terrestrial_ha)
   cli::cli_text(
     "LUH2 terrestrial cells absent from the crosswalk: {nrow(outside)}"
   )
   cli::cli_text(sprintf(
     "their terrestrial area: %.4f Gha (%.2f%% of global land)",
     sum(outside$terrestrial_ha) / 1e9,
-    100 * sum(outside$terrestrial_ha) / sum(agg$terrestrial_ha)
+    if (agg_terr > 0) 100 * sum(outside$terrestrial_ha) / agg_terr else NA_real_
   ))
-  cli::cli_text(sprintf(
-    "their latitude range: [%.2f, %.2f]",
-    min(outside$lat),
-    max(outside$lat)
-  ))
+  if (nrow(outside) > 0L) {
+    cli::cli_text(sprintf(
+      "their latitude range: [%.2f, %.2f]",
+      min(outside$lat),
+      max(outside$lat)
+    ))
+  }
   invisible(cells)
 }
 
@@ -504,10 +513,16 @@ suppressPackageStartupMessages({
       NA_real_
     )
   ]
-  out[, shared_share_cellbase := shared_cell_ha_w / cell_ha_w]
+  out[,
+    shared_share_cellbase := data.table::fifelse(
+      cell_ha_w > 0,
+      shared_cell_ha_w / cell_ha_w,
+      NA_real_
+    )
+  ]
   cli::cli_text(
     "same count on a cell-area basis: \\
-     {out[shared_share_cellbase > 0.5, .N]}"
+     {out[!is.na(shared_share_cellbase) & shared_share_cellbase > 0.5, .N]}"
   )
   out[]
 }
@@ -518,12 +533,16 @@ suppressPackageStartupMessages({
   .pc_h1("Z - the zero-terrestrial cells and the zero-land island states")
   .pc_h2("LUH2's own masks")
   no_states <- grid[is.na(states_sum)]
-  cli::cli_text(sprintf(
-    "native cells with no state field: %d, icwtr range [%g, %g]",
-    nrow(no_states),
-    min(no_states$icwtr),
-    max(no_states$icwtr)
-  ))
+  if (nrow(no_states) > 0L) {
+    cli::cli_text(sprintf(
+      "native cells with no state field: %d, icwtr range [%g, %g]",
+      nrow(no_states),
+      min(no_states$icwtr, na.rm = TRUE),
+      max(no_states$icwtr, na.rm = TRUE)
+    ))
+  } else {
+    cli::cli_text("native cells with no state field: 0")
+  }
   with_states <- grid[!is.na(states_sum)]
   cli::cli_text(sprintf(
     "native cells with a state field but icwtr == 1: %d of %d",
@@ -574,6 +593,10 @@ suppressPackageStartupMessages({
 # downloaded and no layer is added to the pipeline.
 .pc_natural_earth_land <- function(zero, ne_path) {
   .pc_h2("Natural Earth country land inside those cells")
+  if (nrow(zero) == 0L) {
+    zero[, ne_land_ha := numeric()]
+    return(zero[])
+  }
   countries <- sf::st_read(ne_path, quiet = TRUE) |> sf::st_make_valid()
   land <- sf::st_union(sf::st_geometry(countries))
   cells_sf <- .pc_cells_to_sf(as.data.frame(zero))
@@ -705,8 +728,15 @@ suppressPackageStartupMessages({
   nx <- nrow(m)
   ny <- ncol(m)
   out <- matrix(fill, nx, ny)
-  xs <- max(1L, 1L - dx):min(nx, nx - dx)
-  ys <- max(1L, 1L - dy):min(ny, ny - dy)
+  x_lo <- max(1L, 1L - dx)
+  x_hi <- min(nx, nx - dx)
+  y_lo <- max(1L, 1L - dy)
+  y_hi <- min(ny, ny - dy)
+  if (x_lo > x_hi || y_lo > y_hi) {
+    return(out)
+  }
+  xs <- seq.int(x_lo, x_hi)
+  ys <- seq.int(y_lo, y_hi)
   out[xs + dx, ys + dy] <- m[xs, ys]
   out
 }

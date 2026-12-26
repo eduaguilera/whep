@@ -56,57 +56,76 @@
 # symbols, which only occur beside a FAO-90 one, are not needed. The symbols
 # are exported because the labels of both tables also hold "* TRIAL *".
 
+.export_hwsd_sqlite <- function(sqlite_path, out_path) {
+  if (!file.exists(sqlite_path)) {
+    stop("HWSD.SQLite not found at: ", sqlite_path, call. = FALSE)
+  }
+  db <- DBI::dbConnect(RSQLite::SQLite(), sqlite_path)
+  on.exit(DBI::dbDisconnect(db), add = TRUE)
+  hwsd_attr <- DBI::dbGetQuery(
+    db,
+    "SELECT h.mu_global, h.t_usda_tex_class AS t_usda_tex, h.share, h.t_clay,
+            h.t_ph_h2o, h.t_sand, h.t_silt, h.t_oc, h.t_bulk_density,
+            h.t_ref_bulk_density, h.t_gravel, h.drainage,
+            s74.symbol AS su_symbol74, s90.symbol AS su_symbol90
+     FROM hwsd_data AS h
+     LEFT JOIN d_symbol74 AS s74 ON s74.code = h.su_code74
+     LEFT JOIN d_symbol90 AS s90 ON s90.code = h.su_code90
+     ORDER BY h.id"
+  )
+  n_source_rows <- DBI::dbGetQuery(db, "SELECT count(*) AS n FROM hwsd_data")$n
+
+  # The joins are on the primary keys of the symbol tables, so they cannot change
+  # the number of rows; a changed count means a join duplicated or dropped
+  # components.
+  if (nrow(hwsd_attr) != n_source_rows) {
+    stop(
+      "The export holds ",
+      nrow(hwsd_attr),
+      " rows but hwsd_data holds ",
+      n_source_rows,
+      "; the symbol joins duplicated or dropped components.",
+      call. = FALSE
+    )
+  }
+
+  hwsd_attr <- tibble::as_tibble(hwsd_attr)
+
+  # Stamp the provenance INTO the artifact. Two scripts write this filename --
+  # this one from HWSD v1.2, whose topsoil is 0-30 cm, and
+  # inst/scripts/download/download_hwsd.R from HWSD2, whose D1 layer is
+  # 0-20 cm. Same path, same name, different depth, and until now nothing in
+  # the file said which had run. Every HWSD reader silently got whichever was
+  # last (whep#851).
+  hwsd_attr$source <- "hwsd_v1.2"
+  hwsd_attr$topsoil_depth_cm <- 30
+
+  dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+  tmp <- tempfile(
+    pattern = ".hwsd_",
+    tmpdir = dirname(out_path),
+    fileext = ".csv"
+  )
+  on.exit(unlink(tmp), add = TRUE)
+  readr::write_csv(hwsd_attr, tmp)
+  if (!file.rename(tmp, out_path)) {
+    stop("Failed to move ", tmp, " to ", out_path, call. = FALSE)
+  }
+  hwsd_attr
+}
+
 hwsd_dir <- Sys.getenv("WHEP_HWSD_DIR")
 if (!nzchar(hwsd_dir)) {
   stop(
     "Set WHEP_HWSD_DIR to a local directory holding HWSD.SQLite before ",
-    "running this script."
+    "running this script.",
+    call. = FALSE
   )
 }
 
 sqlite_path <- file.path(hwsd_dir, "HWSD.SQLite")
-if (!file.exists(sqlite_path)) {
-  stop("HWSD.SQLite not found at: ", sqlite_path)
-}
-
-db <- DBI::dbConnect(RSQLite::SQLite(), sqlite_path)
-hwsd_attr <- DBI::dbGetQuery(
-  db,
-  "SELECT h.mu_global, h.t_usda_tex_class AS t_usda_tex, h.share, h.t_clay,
-          h.t_ph_h2o, h.t_sand, h.t_silt, h.t_oc, h.t_bulk_density,
-          h.t_ref_bulk_density, h.t_gravel, h.drainage,
-          s74.symbol AS su_symbol74, s90.symbol AS su_symbol90
-   FROM hwsd_data AS h
-   LEFT JOIN d_symbol74 AS s74 ON s74.code = h.su_code74
-   LEFT JOIN d_symbol90 AS s90 ON s90.code = h.su_code90
-   ORDER BY h.id"
+hwsd_attr <- .export_hwsd_sqlite(
+  sqlite_path,
+  file.path(hwsd_dir, "hwsd_data.csv")
 )
-n_source_rows <- DBI::dbGetQuery(db, "SELECT count(*) AS n FROM hwsd_data")$n
-DBI::dbDisconnect(db)
-
-# The joins are on the primary keys of the symbol tables, so they cannot change
-# the number of rows; a changed count means a join duplicated or dropped
-# components.
-if (nrow(hwsd_attr) != n_source_rows) {
-  stop(
-    "The export holds ",
-    nrow(hwsd_attr),
-    " rows but hwsd_data holds ",
-    n_source_rows,
-    "; the symbol joins duplicated or dropped components."
-  )
-}
-
-hwsd_attr <- tibble::as_tibble(hwsd_attr)
-
-# Stamp the provenance INTO the artifact. Two scripts write this filename --
-# this one from HWSD v1.2, whose topsoil is 0-30 cm, and
-# inst/scripts/download/download_hwsd.R from HWSD2, whose D1 layer is
-# 0-20 cm. Same path, same name, different depth, and until now nothing in
-# the file said which had run. Every HWSD reader silently got whichever was
-# last (whep#851).
-hwsd_attr$source <- "hwsd_v1.2"
-hwsd_attr$topsoil_depth_cm <- 30
-
-readr::write_csv(hwsd_attr, file.path(hwsd_dir, "hwsd_data.csv"))
 cli::cli_alert_success("hwsd_data.csv: {nrow(hwsd_attr)} rows")

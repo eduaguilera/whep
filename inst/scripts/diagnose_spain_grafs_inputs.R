@@ -21,6 +21,16 @@ suppressPackageStartupMessages({
   library(dplyr)
 })
 
+.dsg_safe_min <- function(x) {
+  x <- x[!is.na(x)]
+  if (length(x) == 0L) NA_real_ else min(x)
+}
+
+.dsg_safe_max <- function(x) {
+  x <- x[!is.na(x)]
+  if (length(x) == 0L) NA_real_ else max(x)
+}
+
 cat("Reading Spain GRAFS input pins...\n")
 crop_nf <- whep::whep_read_file("crop_area_npp_ygpitr_no_fallow") |>
   dplyr::filter(.data$Year >= 1961L, .data$Year <= 2020L)
@@ -83,9 +93,9 @@ cat(
   sprintf(
     "Years checked: %d | Flagged double-counted (>1.35x): %d | Ratio range: %.2fx-%.2fx\n",
     nrow(area_check),
-    sum(area_check$flag_double_counted),
-    min(area_check$area_ratio, na.rm = TRUE),
-    max(area_check$area_ratio, na.rm = TRUE)
+    sum(area_check$flag_double_counted, na.rm = TRUE),
+    .dsg_safe_min(area_check$area_ratio),
+    .dsg_safe_max(area_check$area_ratio)
   )
 )
 area_check |>
@@ -147,9 +157,9 @@ cat(
   sprintf(
     "Province-crop-year cells checked: %d | Flagged mismatches: %d | Max prod diff: %.3e t | Max N diff: %.3e t N\n",
     nrow(parity),
-    sum(parity$flag_mismatch),
-    max(parity$diff_prod_t, na.rm = TRUE),
-    max(parity$diff_prod_n, na.rm = TRUE)
+    sum(parity$flag_mismatch, na.rm = TRUE),
+    .dsg_safe_max(parity$diff_prod_t),
+    .dsg_safe_max(parity$diff_prod_n)
   )
 )
 rm(cotton_nf_slice, npp_slice, nbal_slice)

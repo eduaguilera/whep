@@ -145,7 +145,13 @@
       value = .data$value * 1000
     ) |>
     dplyr::select("area_code", "area_name", "quantity", "value") |>
-    tidyr::pivot_wider(names_from = "quantity", values_from = "value") |>
+    tidyr::pivot_wider(names_from = "quantity", values_from = "value")
+  for (col in names(.RPA_ITEMS)) {
+    if (!col %in% names(wide)) {
+      wide[[col]] <- NA_real_
+    }
+  }
+  wide |>
     dplyr::mutate(
       area_code = as.integer(.data$area_code),
       coastal_ha = dplyr::coalesce(.data$coastal_ha, 0),
@@ -303,10 +309,37 @@
     data = list(luh2 = luh2, crosswalk = crosswalk, crosswalk_year = year)
   )
   if (!is.null(cache)) {
+    dir.create(dirname(cache), recursive = TRUE, showWarnings = FALSE)
     saveRDS(support, cache)
     cli::cli_alert_info("Cached the support at {.file {cache}}.")
   }
   support
+}
+
+.rpa_ensure_area_code <- function(at_year) {
+  if ("area_code" %in% names(at_year)) {
+    return(at_year)
+  }
+  lkp <- whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
+    dplyr::distinct(
+      .data$polity_code,
+      .data$area_code,
+      .data$polity_area_code
+    ) |>
+    dplyr::mutate(n_areas = dplyr::n(), .by = "polity_code") |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$n_areas == 1L,
+        as.integer(.data$area_code),
+        as.integer(.data$polity_area_code)
+      )
+    ) |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::distinct(.data$polity_code, .keep_all = TRUE) |>
+    dplyr::select("polity_code", "area_code")
+  dplyr::left_join(at_year, lkp, by = "polity_code")
 }
 
 # ---- The reconciliation -----------------------------------------------------
@@ -315,7 +348,8 @@
 # geometry-table attributes needed to attribute a discrepancy, and the
 # official reference joined through iso3c.
 .rpa_polity_table <- function(support, official, bridge, year) {
-  at_year <- whep::expand_polycell_years(support, year)
+  at_year <- whep::expand_polycell_years(support, year) |>
+    .rpa_ensure_area_code()
   shared <- at_year |>
     dplyr::count(.data$cell_id, name = "cell_polycells") |>
     dplyr::filter(.data$cell_polycells > 1L)
@@ -463,15 +497,36 @@
 # territory, and that is the convention working, not a defect.
 .rpa_decomposition <- function(matched) {
   usable <- dplyr::filter(matched, .data$inland_reported)
+  off_sum <- sum(usable$official_ha, na.rm = TRUE)
+  land_below_pct <- if (off_sum > 0) {
+    round(100 * (sum(usable$land_area_ha, na.rm = TRUE) / off_sum - 1), 2)
+  } else {
+    NA_real_
+  }
+  med_solid <- if (nrow(usable) > 0L) {
+    pos <- usable$land_ha > 0
+    if (any(pos)) {
+      signif(
+        stats::median(
+          (usable$land_area_ha[pos] + usable$ice_area_ha[pos]) /
+            usable$land_ha[pos],
+          na.rm = TRUE
+        ),
+        4
+      )
+    } else {
+      NA_real_
+    }
+  } else {
+    NA_real_
+  }
   cli::cli_text(
     "DA-3 decomposition on the {nrow(usable)} polities whose FAO area reports
      inland waters: median land+ice / FAO land area
-     {signif(stats::median((usable$land_area_ha + usable$ice_area_ha) /
-       usable$land_ha), 4)};
-     WHEP inland water {round(sum(usable$inland_water_ha) / 1e6, 1)} Mha
-     against FAO {round(sum(usable$inland_ha) / 1e6, 1)} Mha;
-     land_area_ha alone sits {round(100 * (sum(usable$land_area_ha) /
-       sum(usable$official_ha) - 1), 2)}% below the official total, which is
+     {med_solid};
+     WHEP inland water {round(sum(usable$inland_water_ha, na.rm = TRUE) / 1e6, 1)} Mha
+     against FAO {round(sum(usable$inland_ha, na.rm = TRUE) / 1e6, 1)} Mha;
+     land_area_ha alone sits {land_below_pct}% below the official total, which is
      DA-3 and not a discrepancy."
   )
 }
@@ -589,7 +644,8 @@
 }
 
 .rpa_shared_polycell <- function(support, year) {
-  at_year <- whep::expand_polycell_years(support, year)
+  at_year <- whep::expand_polycell_years(support, year) |>
+    .rpa_ensure_area_code()
   shared <- at_year |>
     dplyr::count(.data$cell_id, name = "cell_polycells") |>
     dplyr::filter(.data$cell_polycells > 1L)
@@ -988,6 +1044,12 @@
     return(invisible(NULL))
   }
   live <- dplyr::semi_join(edges, polities, by = "polity_code")
+  if (nrow(live) == 0L) {
+    cli::cli_text(
+      "{nrow(edges)} long edges over all intervals, 0 on polities live at the reconciliation year."
+    )
+    return(invisible(character()))
+  }
   cli::cli_text(
     "{nrow(edges)} long edges over all intervals, {nrow(live)} on polities
      live at the reconciliation year; worst bulge
@@ -1142,10 +1204,18 @@
 # ---- Run --------------------------------------------------------------------
 
 .rpa_main <- function(
-  year = as.integer(Sys.getenv("WHEP_RPA_YEAR", "2015")),
+  year = suppressWarnings(as.integer(trimws(Sys.getenv(
+    "WHEP_RPA_YEAR",
+    "2015"
+  )))),
   threshold = 0.05,
   polity_codes = .rpa_codes_from_env()
 ) {
+  if (length(year) != 1L || is.na(year)) {
+    cli::cli_abort(
+      "{.arg year} / {.envvar WHEP_RPA_YEAR} must be a valid integer year."
+    )
+  }
   rlang::check_installed(c("sf", "terra"))
   official <- .rpa_official(year)
   bridge <- .rpa_bridge(official)

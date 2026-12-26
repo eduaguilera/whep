@@ -10,6 +10,24 @@
 library(dplyr)
 library(cli)
 
+.dic_trace_in_fao <- function(codes, fao_raw) {
+  fao_codes <- suppressWarnings(as.integer(fao_raw[["Item Code"]]))
+  valid_codes <- codes[!is.na(codes)]
+  purrr::map(valid_codes, \(code) {
+    code_int <- suppressWarnings(as.integer(code))
+    hit_idx <- if (!is.na(code_int)) which(fao_codes == code_int) else integer()
+    rows <- fao_raw[hit_idx, , drop = FALSE]
+    tibble::tibble(
+      code = as.character(code),
+      in_fao = length(hit_idx) > 0L,
+      n_rows = nrow(rows),
+      n_areas = length(unique(rows[["Area Code"]])),
+      n_years = length(unique(rows[["Year"]]))
+    )
+  }) |>
+    dplyr::bind_rows()
+}
+
 # == 1. Build production and check item coverage ==============================
 
 cli::cli_h1("Building primary production")
@@ -18,11 +36,17 @@ result <- whep::build_primary_production()
 # -- Expected items -----------------------------------------------------------
 
 expected_crops <- whep::items_prod_full |>
-  dplyr::filter(group %in% c("Primary crops", "Livestock products")) |>
+  dplyr::filter(
+    group %in% c("Primary crops", "Livestock products"),
+    !is.na(item_prod_code)
+  ) |>
   dplyr::pull(item_prod_code) |>
+  as.character() |>
   unique()
 
-expected_animals <- unique(as.character(whep::animals_codes$item_cbs_code))
+expected_animals <- unique(as.character(
+  whep::animals_codes$item_cbs_code[!is.na(whep::animals_codes$item_cbs_code)]
+))
 expected_all <- unique(c(expected_crops, expected_animals))
 
 output_items <- unique(as.character(result$item_prod_code))
@@ -73,16 +97,15 @@ if (length(missing) > 0L) {
     years = 1961:2021,
     year_col = "Year"
   )
-  fao_item_codes <- unique(as.integer(fao_raw[["Item Code"]]))
+  traced <- .dic_trace_in_fao(missing, fao_raw)
 
-  for (code in missing) {
-    in_fao <- as.integer(code) %in% fao_item_codes
+  for (i in seq_len(nrow(traced))) {
+    code <- traced$code[[i]]
     name <- item_name(code)
-    if (in_fao) {
-      rows <- fao_raw[fao_raw[["Item Code"]] == as.integer(code), ]
-      n_rows <- nrow(rows)
-      n_areas <- length(unique(rows[["Area Code"]]))
-      n_years <- length(unique(rows[["Year"]]))
+    if (isTRUE(traced$in_fao[[i]])) {
+      n_rows <- traced$n_rows[[i]]
+      n_areas <- traced$n_areas[[i]]
+      n_years <- traced$n_years[[i]]
       cli::cli_alert_warning(
         "{name} ({code}): PRESENT in faostat-production ({n_rows} rows, {n_areas} areas, {n_years} years) -- dropped during pipeline"
       )

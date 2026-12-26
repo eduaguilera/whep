@@ -35,10 +35,6 @@
 # export the variables in the shell.
 
 .ccb_crosswalk <- function() {
-  path <- Sys.getenv("WHEP_POLITY_FRACTION_PATH", "")
-  if (!nzchar(path)) {
-    cli::cli_abort("Set {.envvar WHEP_POLITY_FRACTION_PATH} and re-run.")
-  }
   whep::build_cell_polity()
 }
 
@@ -118,12 +114,17 @@
 .ccb_deposition <- function(crosswalk) {
   cli::cli_h2("B: deposition conserves the source mass (R/n_deposition.R)")
   cells <- dplyr::distinct(crosswalk, lon, lat)
-  nhx <- dplyr::mutate(cells, year = 2000L, value_g = 1e9)
+  nhx <- dplyr::mutate(cells, year = 2000L, value_g = 5e8)
+  noy <- dplyr::mutate(cells, year = 2000L, value_g = 5e8)
   out <- whep::build_n_deposition(
-    data = list(nhx = nhx, noy = nhx[0, ], cell_polity = crosswalk)
+    data = list(nhx = nhx, noy = noy, cell_polity = crosswalk)
   )
-  source_g <- sum(nhx$value_g)
-  gap <- abs(sum(out$deposition_n_t) * 1e6 - source_g) / source_g
+  source_g <- sum(nhx$value_g) + sum(noy$value_g)
+  gap <- if (source_g > 0) {
+    abs(sum(out$deposition_n_t) * 1e6 - source_g) / source_g
+  } else {
+    NA_real_
+  }
   cli::cli_alert_info(
     "{nrow(out)} rows; source {sprintf('%.17g', source_g)} g,
      recovered {sprintf('%.17g', sum(out$deposition_n_t) * 1e6)} g."
@@ -132,7 +133,7 @@
     "relative gap {sprintf('%.3g', gap)} (DA-18 bound 1e-9)."
   )
   .ccb_deposition_identity(crosswalk, out)
-  .ccb_deposition_area(crosswalk, nhx, out)
+  .ccb_deposition_area(crosswalk, nhx, noy, out)
 }
 
 # The row-wise algebraic identity today: deposition_n_t is the cell mass
@@ -167,23 +168,33 @@
 # couple of ulp rather than bitwise. Both numbers are reported, because
 # quoting the bare bit-identity flag would read as a failure when it is
 # nothing but IEEE-754 noise.
-.ccb_deposition_area <- function(crosswalk, nhx, base) {
+.ccb_deposition_area <- function(crosswalk, nhx, noy, base) {
   tripled <- whep::build_n_deposition(
     data = list(
       nhx = nhx,
-      noy = nhx[0, ],
+      noy = noy,
       cell_polity = dplyr::mutate(crosswalk, cell_area_ha = cell_area_ha * 3)
     )
   )
   moved <- tripled$deposition_n_t - base$deposition_n_t
+  pos <- base$deposition_n_t > 0
+  max_rel <- if (any(pos)) {
+    max(abs(moved[pos]) / base$deposition_n_t[pos])
+  } else {
+    NA_real_
+  }
+  base_sum <- sum(base$deposition_n_t)
+  tot_rel <- if (base_sum > 0) {
+    abs(sum(tripled$deposition_n_t) - base_sum) / base_sum
+  } else {
+    NA_real_
+  }
   cli::cli_alert_info(
     "3x cell_area_ha moves {sum(moved != 0)} of {nrow(base)} rows;
      max relative move
-     {sprintf('%.3g', max(abs(moved) / base$deposition_n_t))};
+     {sprintf('%.3g', max_rel)};
      total relative move
-     {sprintf('%.3g',
-       abs(sum(tripled$deposition_n_t) - sum(base$deposition_n_t)) /
-         sum(base$deposition_n_t))}."
+     {sprintf('%.3g', tot_rel)}."
   )
   .ccb_deposition_rate(base)
 }

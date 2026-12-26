@@ -38,6 +38,15 @@ diagnose_fbs_dropouts <- function(
   fbs_old <- fbs_old %||% whep::whep_read_file("faostat-fbs-old")
   fbs_new <- fbs_new %||% whep::whep_read_file("faostat-fbs-new")
   if (is.null(candidate_new) && !is.null(candidate_new_path)) {
+    if (
+      !rlang::is_string(candidate_new_path) ||
+        !nzchar(candidate_new_path) ||
+        !file.exists(candidate_new_path)
+    ) {
+      cli::cli_abort(
+        "Candidate FBS file {.file {candidate_new_path}} does not exist."
+      )
+    }
     candidate_new <- data.table::fread(
       candidate_new_path,
       select = c(

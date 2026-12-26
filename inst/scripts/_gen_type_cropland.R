@@ -56,19 +56,38 @@ target_res <- 0.5
     rlang::set_names(var_names)
 }
 
+.read_luh2_carea <- function(static_path) {
+  nc <- ncdf4::nc_open(static_path)
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
+  lat <- ncdf4::ncvar_get(nc, "lat")
+  vals <- ncdf4::ncvar_get(nc, "carea")
+  carea_r <- terra::rast(t(vals), extent = terra::ext(-180, 180, -90, 90))
+  if (lat[1] < lat[length(lat)]) {
+    carea_r <- terra::flip(carea_r, direction = "vertical")
+  }
+  carea_r * 100 # km^2 -> ha
+}
+
+.write_parquet_atomic <- function(tbl, path) {
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  tmp <- tempfile(
+    pattern = ".type_cropland_",
+    tmpdir = dirname(path),
+    fileext = ".parquet"
+  )
+  on.exit(unlink(tmp), add = TRUE)
+  nanoparquet::write_parquet(tbl, tmp)
+  if (!file.rename(tmp, path)) {
+    cli::cli_abort("Failed to move {.file {tmp}} to {.file {path}}.")
+  }
+  invisible(path)
+}
+
 cli::cli_h1("Generating type_cropland.parquet")
 
 # Read cell area
 static_path <- file.path(luh2_dir, "staticData_quarterdeg.nc")
-nc <- ncdf4::nc_open(static_path)
-lat <- ncdf4::ncvar_get(nc, "lat")
-vals <- ncdf4::ncvar_get(nc, "carea")
-ncdf4::nc_close(nc)
-carea_r <- terra::rast(t(vals), extent = terra::ext(-180, 180, -90, 90))
-if (lat[1] < lat[length(lat)]) {
-  carea_r <- terra::flip(carea_r, direction = "vertical")
-}
-carea_ha <- carea_r * 100 # km^2 -> ha
+carea_ha <- .read_luh2_carea(static_path)
 
 crop_vars <- c("c3ann", "c4ann", "c3per", "c4per", "c3nfx")
 states_path <- file.path(luh2_dir, "states.nc")
@@ -82,11 +101,12 @@ by_type <- purrr::map(year_range, \(yr) {
     cli::cli_alert("Year {yr}")
   }
   time_idx <- whep:::.luh2_clamped_time_idx(states_path, yr)
+  mgmt_time_idx <- whep:::.luh2_clamped_time_idx(mgmt_path, yr)
   crop_r <- .read_luh2_variables(states_path, crop_vars, time_idx)
   irrig_r <- .read_luh2_variables(
     mgmt_path,
     paste0("irrig_", crop_vars),
-    time_idx
+    mgmt_time_idx
   )
 
   purrr::map(crop_vars, \(cv) {
@@ -131,7 +151,7 @@ by_type <- purrr::map(year_range, \(yr) {
   )
 
 type_path <- file.path(output_dir, "type_cropland.parquet")
-nanoparquet::write_parquet(by_type, type_path)
+.write_parquet_atomic(by_type, type_path)
 cli::cli_alert_success(
   "type_cropland: {nrow(by_type)} rows, {dplyr::n_distinct(by_type$luh2_type)} types"
 )

@@ -103,6 +103,46 @@ harmonise_global_coefs <- function(df) {
 
 # -- Harmonise WHEP pipeline output to comparison format -----------------------
 
+.area_lookup_table <- function() {
+  whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      area = .data$area_name
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+}
+
+.ensure_area_code <- function(df) {
+  if ("area_code" %in% names(df)) {
+    return(dplyr::mutate(df, area_code = as.integer(.data$area_code)))
+  }
+  if (!"polity_code" %in% names(df)) {
+    return(df)
+  }
+  lkp <- whep::polity_area_crosswalk |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
+    dplyr::distinct(
+      .data$polity_code,
+      .data$area_code,
+      .data$polity_area_code
+    ) |>
+    dplyr::mutate(n_areas = dplyr::n(), .by = "polity_code") |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$n_areas == 1L,
+        as.integer(.data$area_code),
+        as.integer(.data$polity_area_code)
+      )
+    ) |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::distinct(.data$polity_code, .keep_all = TRUE) |>
+    dplyr::select("polity_code", "area_code")
+  dplyr::left_join(df, lkp, by = "polity_code")
+}
+
 harmonise_whep_primary <- function(df) {
   # Build comprehensive name map: crops from items_prod, livestock from
 
@@ -115,10 +155,10 @@ harmonise_whep_primary <- function(df) {
   item_names <- dplyr::bind_rows(crop_names, livestock_names) |>
     dplyr::distinct(item_prod_code, .keep_all = TRUE)
 
-  polities <- whep::polities |>
-    dplyr::select(area_code, area = area_name)
+  polities <- .area_lookup_table()
 
   df |>
+    .ensure_area_code() |>
     dplyr::mutate(
       item_prod_code = as.integer(item_prod_code),
       live_anim_code = as.integer(live_anim_code)
@@ -131,8 +171,8 @@ harmonise_whep_primary <- function(df) {
 harmonise_whep_cbs <- function(df) {
   items <- whep::items_full |>
     dplyr::select(item_cbs_code, item_cbs)
-  polities <- whep::polities |>
-    dplyr::select(area_code, area = area_name)
+  polities <- .area_lookup_table()
+  df <- .ensure_area_code(df)
 
   # CBS output is now long format with element column
   if ("element" %in% names(df)) {
@@ -255,9 +295,9 @@ compare_outputs <- function(
     n_exact <- sum(w == g, na.rm = TRUE)
     n_close <- sum(rel_diff <= rel_tol, na.rm = TRUE)
     n_differ <- sum(rel_diff > rel_tol, na.rm = TRUE)
-    n_differ_total <- n_differ_total + n_differ
     n_na_whep <- sum(is.na(w) & !is.na(g))
     n_na_glob <- sum(!is.na(w) & is.na(g))
+    n_differ_total <- n_differ_total + n_differ + n_na_whep + n_na_glob
     max_rel <- if (n_differ > 0) {
       max(rel_diff[rel_diff > rel_tol], na.rm = TRUE)
     } else {
@@ -280,7 +320,7 @@ compare_outputs <- function(
       cli::cli_text("  Max rel diff:       {signif(max_rel, 5)}")
 
       # Show worst mismatches
-      idx <- order(rel_diff, decreasing = TRUE)[1:min(10, n_differ)]
+      idx <- order(rel_diff, decreasing = TRUE)[seq_len(min(10L, n_differ))]
       cli::cli_alert_warning("Top mismatches:")
       print(merged[idx, c(shared_keys, w_col, g_col)] |> as.data.frame())
     }
@@ -353,6 +393,7 @@ cli::cli_alert_success("WHEP pipeline complete")
 # Harmonise WHEP outputs to comparison format
 whep_primary <- harmonise_whep_primary(whep_primary_raw)
 whep_cbs <- harmonise_whep_cbs(whep_cbs_raw)
+whep_coefs <- .ensure_area_code(whep_coefs)
 
 # == 1. Tolerance-based comparison =============================================
 
@@ -422,10 +463,8 @@ cli::cli_h1("Deep-dive: Primary mismatch patterns")
 
 # Helper: build a name lookup for area_code (for display)
 .area_name <- function(code) {
-  nms <- whep::polities |>
-    dplyr::select(area_code, name = area_name) |>
-    dplyr::distinct()
-  out <- nms$name[match(code, nms$area_code)]
+  nms <- .area_lookup_table()
+  out <- nms$area[match(as.integer(code), nms$area_code)]
   dplyr::if_else(is.na(out), paste0("code_", code), out)
 }
 

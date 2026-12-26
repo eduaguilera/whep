@@ -49,7 +49,7 @@ diagnose_int_yields <- function(
   )
 
   cli::cli_h2(
-    "Sustained scale breaks ({nrow(res$scale_breaks)} stretches; {sum(res$scale_breaks$stretch_class == 'pow10_scale_break')} power-of-10)"
+    "Sustained scale breaks ({nrow(res$scale_breaks)} stretches; {sum(res$scale_breaks$stretch_class == 'pow10_scale_break', na.rm = TRUE)} power-of-10)"
   )
   print(res$scale_breaks, n = 40)
 
@@ -69,7 +69,8 @@ diagnose_int_yields <- function(
   print(res$spike_guard_audit, n = 25)
 
   dropped_bad <- res$dropped_high_yield[
-    res$dropped_high_yield$is_scale_break,
+    !is.na(res$dropped_high_yield$is_scale_break) &
+      res$dropped_high_yield$is_scale_break,
     ,
     drop = FALSE
   ]
@@ -78,7 +79,7 @@ diagnose_int_yields <- function(
   )
   print(dropped_bad, n = 25)
 
-  if (!is.null(out_dir)) {
+  if (!is.null(out_dir) && !is.na(out_dir) && nzchar(out_dir)) {
     dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
     utils::write.csv(
       res$scale_breaks,

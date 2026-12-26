@@ -26,6 +26,20 @@ if (length(args) > 0) {
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
+.safe_rprof_top <- function(path, n = 10L) {
+  if (!file.exists(path) || !isTRUE(file.info(path)$size > 0)) {
+    return(NULL)
+  }
+  sp <- tryCatch(
+    utils::summaryRprof(path)$by.self,
+    error = function(e) NULL
+  )
+  if (is.null(sp) || nrow(sp) == 0L) {
+    return(NULL)
+  }
+  utils::head(sp, n)
+}
+
 .profile_one <- function(label, start_year, end_year) {
   cat("\n")
   cat(strrep("=", 70), "\n")
@@ -42,14 +56,22 @@ if (length(args) > 0) {
 
   # -- Production --
   prof_prod <- tempfile("prof_prod_", fileext = ".out")
-  Rprof(prof_prod, interval = 0.02)
+  prof_cbs <- tempfile("prof_cbs_", fileext = ".out")
+  on.exit(
+    {
+      utils::Rprof(NULL)
+      unlink(c(prof_prod, prof_cbs))
+    },
+    add = TRUE
+  )
+  utils::Rprof(prof_prod, interval = 0.02)
   t0 <- proc.time()
   prod <- build_primary_production(
     start_year = start_year,
     end_year = end_year
   )
   t_prod <- (proc.time() - t0)[["elapsed"]]
-  Rprof(NULL)
+  utils::Rprof(NULL)
   mem_prod <- gc()
   peak_prod <- mem_prod[2, 6]
 
@@ -59,13 +81,14 @@ if (length(args) > 0) {
     peak_prod
   ))
   cat("  Top self-time:\n")
-  sp <- summaryRprof(prof_prod)$by.self
-  print(head(sp, 10))
+  sp <- .safe_rprof_top(prof_prod, 10L)
+  if (!is.null(sp)) {
+    print(sp)
+  }
 
   # -- CBS --
   gc(reset = TRUE)
-  prof_cbs <- tempfile("prof_cbs_", fileext = ".out")
-  Rprof(prof_cbs, interval = 0.02)
+  utils::Rprof(prof_cbs, interval = 0.02)
   t0 <- proc.time()
   cbs <- build_commodity_balances(
     prod,
@@ -73,7 +96,7 @@ if (length(args) > 0) {
     end_year = end_year
   )
   t_cbs <- (proc.time() - t0)[["elapsed"]]
-  Rprof(NULL)
+  utils::Rprof(NULL)
   mem_cbs <- gc()
   peak_cbs <- mem_cbs[2, 6]
 
@@ -83,8 +106,10 @@ if (length(args) > 0) {
     peak_cbs
   ))
   cat("  Top self-time:\n")
-  sp <- summaryRprof(prof_cbs)$by.self
-  print(head(sp, 10))
+  sp <- .safe_rprof_top(prof_cbs, 10L)
+  if (!is.null(sp)) {
+    print(sp)
+  }
 
   cat(sprintf(
     "\n  TOTAL: %.1f s | peak memory: %.0f MB\n",
