@@ -252,6 +252,10 @@
   }
 }
 
+.pins_is_interactive <- function() {
+  interactive()
+}
+
 .pins_show_progress <- function(size = 0) {
   if (is.character(size)) {
     size <- suppressWarnings(as.numeric(size))
@@ -266,5 +270,5 @@
     is.finite(large_file) &&
     size > large_file
   identical(getOption("pins.progress", is_large), TRUE) &&
-    interactive()
+    .pins_is_interactive()
 }

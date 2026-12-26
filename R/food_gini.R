@@ -211,6 +211,10 @@ disaggregate_ussr <- function(x, ussr_shares, cutoff_year = 1992L) {
   if (sum(value * pop) <= 0) {
     return(NA_real_)
   }
+  pos <- pop > 0
+  if (length(unique(value[pos])) <= 1L) {
+    return(0)
+  }
   pmin(pmax(1 - sum(.food_gini_score(value, pop)), 0), 1)
 }
 

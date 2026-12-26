@@ -100,17 +100,17 @@ testthat::test_that(".pins_is_success_status accepts the whole 2xx range", {
 
 testthat::test_that(".pins_show_progress returns FALSE in non-interactive", {
   testthat::local_mocked_bindings(
-    interactive = function() FALSE,
-    .package = "base"
+    .pins_is_interactive = function() FALSE,
+    .package = "whep"
   )
-  testthat::expect_false(.pins_show_progress())
-  testthat::expect_false(.pins_show_progress(size = 10^8))
+  testthat::expect_false(whep:::.pins_show_progress())
+  testthat::expect_false(whep:::.pins_show_progress(size = 10^8))
 })
 
 testthat::test_that(".pins_show_progress handles >2 GiB string sizes", {
   testthat::local_mocked_bindings(
-    interactive = function() TRUE,
-    .package = "base"
+    .pins_is_interactive = function() TRUE,
+    .package = "whep"
   )
   withr::local_options(list(pins.progress = NULL, pins.progress.size = 10^7))
   testthat::expect_no_warning(

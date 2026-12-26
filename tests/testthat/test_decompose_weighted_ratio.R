@@ -1348,12 +1348,14 @@ test_that("small-weight and zero-change tiny shifts pass closure across all meth
 })
 
 test_that("Inf - Inf intermediate overflows fail closed with whep_ratio_numerical", {
-  k <- 5L
+  # d = 0.3 repeated 3 times sums below 0.9 in both 64-bit and 80-bit IEEE-754,
+  # so w = d / sum(d) > 1/3 and sum(w * xmax) overflows to Inf across CPUs.
+  k <- 3L
   overflow_both <- tibble::tibble(
     year = rep(c(2000, 2020), each = k),
     taxon = rep(paste0("g", seq_len(k)), 2L),
-    numerator = rep(.Machine$double.xmax, 2L * k),
-    denominator = rep(1, 2L * k)
+    numerator = rep(0.3 * .Machine$double.xmax, 2L * k),
+    denominator = rep(0.3, 2L * k)
   )
   for (m in c("kitagawa", "lmdi", "weights_first", "ratios_first")) {
     expect_error(

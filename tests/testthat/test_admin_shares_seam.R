@@ -952,6 +952,8 @@ test_that("the seam core hardcodes no calendar year and reads no LUH2", {
     grep("^\\.(aue|backcast)_", ls(ns, all.names = TRUE), value = TRUE)
   ))
   src <- unlist(lapply(nms, function(nm) deparse(get(nm, envir = ns))))
+  # Exclude covr:::count() counter keys whose source line numbers can hit 1800+.
+  src <- src[!grepl("covr:::count\\(", src)]
 
   expect_false(any(grepl("\\b(18|19|20)[0-9]{2}\\b", src)))
   expect_false(any(grepl("read_luh2_landuse", src)))
