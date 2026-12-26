@@ -67,7 +67,7 @@ series <- build_constant_territory_series(
   covariate = cropland_density, # function(centroids_sf, year) -> density; NULL = area
   resolution = 25000            # grid cell size in metres
 )
-# series: target_polity_code, year, value, covered, imputed, imputed_share, n_sources
+# series: target_polity_code, year, value, covered, imputed, imputed_share, n_sources, unallocated
 ```
 
 Boundaries come from

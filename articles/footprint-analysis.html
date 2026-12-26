@@ -470,10 +470,10 @@ them separately and pass them in:</p>
 <code>X</code>: The total output vector.</li>
 <li>
 <code>labels</code>: A tibble mapping row/column indices to
-<code>area_code</code> and <code>item_cbs_code</code>.</li>
+<code>polity_code</code> and <code>item_cbs_code</code>.</li>
 <li>
 <code>fd_labels</code>: A tibble mapping each Y column to its
-<code>area_code</code> (consuming country) and <code>fd_col</code>
+<code>polity_code</code> (consuming polity) and <code>fd_col</code>
 (demand category).</li>
 </ul>
 <p>You can inspect a single year:</p>
@@ -532,17 +532,17 @@ native land extension by combining the per-crop physical cropland
 <div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">crop_land</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/build_cropgrids_land_extension.html">build_cropgrids_land_extension</a></span><span class="op">(</span>source <span class="op">=</span> <span class="st">"cropgrids_fallow"</span><span class="op">)</span></span>
 <span><span class="va">grass_land</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/build_grassland_land_extension.html">build_grassland_land_extension</a></span><span class="op">(</span><span class="op">)</span> <span class="op">|&gt;</span></span>
-<span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">year</span>, <span class="va">area_code</span>, <span class="va">item_cbs_code</span>, <span class="va">impact_u</span><span class="op">)</span></span>
+<span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">year</span>, <span class="va">polity_code</span>, <span class="va">item_cbs_code</span>, <span class="va">impact_u</span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">land_use_data</span> <span class="op">&lt;-</span> <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/bind_rows.html" class="external-link">bind_rows</a></span><span class="op">(</span><span class="va">crop_land</span>, <span class="va">grass_land</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">year</span> <span class="op">==</span> <span class="va">selected_year</span><span class="op">)</span> <span class="op">|&gt;</span></span>
-<span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">area_code</span>, <span class="va">item_cbs_code</span>, hectares <span class="op">=</span> <span class="va">impact_u</span><span class="op">)</span></span>
+<span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">polity_code</span>, <span class="va">item_cbs_code</span>, hectares <span class="op">=</span> <span class="va">impact_u</span><span class="op">)</span></span>
 <span></span>
 <span><span class="co"># Match it to the IO model's label order</span></span>
 <span><span class="va">extensions</span> <span class="op">&lt;-</span> <span class="va">labels</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">left_join</a></span><span class="op">(</span></span>
 <span>    <span class="va">land_use_data</span>,</span>
-<span>    by <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"area_code"</span>, <span class="st">"item_cbs_code"</span><span class="op">)</span></span>
+<span>    by <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"polity_code"</span>, <span class="st">"item_cbs_code"</span><span class="op">)</span></span>
 <span>  <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span></span>
 <span>    hectares <span class="op">=</span> <span class="fu">tidyr</span><span class="fu">::</span><span class="fu"><a href="https://tidyr.tidyverse.org/reference/replace_na.html" class="external-link">replace_na</a></span><span class="op">(</span><span class="va">hectares</span>, <span class="fl">0</span><span class="op">)</span></span>
@@ -594,16 +594,16 @@ does not produce a <code>target_fd</code> column.</p>
 </tr></thead>
 <tbody>
 <tr class="odd">
-<td><code>origin_area</code></td>
-<td>Country where the pressure physically occurs</td>
+<td><code>origin_polity_code</code></td>
+<td>Polity where the pressure physically occurs</td>
 </tr>
 <tr class="even">
 <td><code>origin_item</code></td>
 <td>Product causing the pressure</td>
 </tr>
 <tr class="odd">
-<td><code>target_area</code></td>
-<td>Country whose consumption drives the pressure</td>
+<td><code>target_polity_code</code></td>
+<td>Polity whose consumption drives the pressure</td>
 </tr>
 <tr class="even">
 <td><code>target_item</code></td>
@@ -631,19 +631,19 @@ use?</strong></p>
 <div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">footprint</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span></span>
-<span>    total_land <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">value</span><span class="op">)</span>, .by <span class="op">=</span> <span class="va">target_area</span></span>
+<span>    total_land <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">value</span><span class="op">)</span>, .by <span class="op">=</span> <span class="va">target_polity_code</span></span>
 <span>  <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange</a></span><span class="op">(</span><span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/desc.html" class="external-link">desc</a></span><span class="op">(</span><span class="va">total_land</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
 <p><strong>How much of Spain’s land use is driven by foreign
 consumption?</strong></p>
 <div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">spain_code</span> <span class="op">&lt;-</span> <span class="fl">203L</span></span>
+<code class="sourceCode R"><span><span class="va">spain_code</span> <span class="op">&lt;-</span> <span class="st">"ESP-1800-2025"</span></span>
 <span></span>
 <span><span class="va">footprint</span> <span class="op">|&gt;</span></span>
-<span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">origin_area</span> <span class="op">==</span> <span class="va">spain_code</span><span class="op">)</span> <span class="op">|&gt;</span></span>
+<span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">origin_polity_code</span> <span class="op">==</span> <span class="va">spain_code</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span></span>
 <span>    destination <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/ifelse.html" class="external-link">ifelse</a></span><span class="op">(</span></span>
-<span>      <span class="va">target_area</span> <span class="op">==</span> <span class="va">spain_code</span>, <span class="st">"domestic"</span>, <span class="st">"exported"</span></span>
+<span>      <span class="va">target_polity_code</span> <span class="op">==</span> <span class="va">spain_code</span>, <span class="st">"domestic"</span>, <span class="st">"exported"</span></span>
 <span>    <span class="op">)</span></span>
 <span>  <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span></span>
@@ -654,7 +654,7 @@ consumption?</strong></p>
 <code class="sourceCode R"><span><span class="va">footprint</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span></span>
 <span>    total <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">value</span><span class="op">)</span>,</span>
-<span>    .by <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="va">origin_area</span>, <span class="va">target_area</span><span class="op">)</span></span>
+<span>    .by <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="va">origin_polity_code</span>, <span class="va">target_polity_code</span><span class="op">)</span></span>
 <span>  <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange</a></span><span class="op">(</span><span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/desc.html" class="external-link">desc</a></span><span class="op">(</span><span class="va">total</span><span class="op">)</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="fl">20</span><span class="op">)</span></span></code></pre></div>
@@ -694,7 +694,7 @@ loop over them:</p>
 <span><span class="va">land</span> <span class="op">&lt;-</span> <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/bind_rows.html" class="external-link">bind_rows</a></span><span class="op">(</span></span>
 <span>  <span class="fu"><a href="../reference/build_cropgrids_land_extension.html">build_cropgrids_land_extension</a></span><span class="op">(</span>source <span class="op">=</span> <span class="st">"cropgrids_fallow"</span><span class="op">)</span>,</span>
 <span>  <span class="fu"><a href="../reference/build_grassland_land_extension.html">build_grassland_land_extension</a></span><span class="op">(</span><span class="op">)</span> <span class="op">|&gt;</span></span>
-<span>    <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">year</span>, <span class="va">area_code</span>, <span class="va">item_cbs_code</span>, <span class="va">impact_u</span><span class="op">)</span></span>
+<span>    <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">year</span>, <span class="va">polity_code</span>, <span class="va">item_cbs_code</span>, <span class="va">impact_u</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">all_footprints</span> <span class="op">&lt;-</span> <span class="fu">purrr</span><span class="fu">::</span><span class="fu"><a href="https://purrr.tidyverse.org/reference/map_dfr.html" class="external-link">pmap_dfr</a></span><span class="op">(</span></span>
@@ -707,8 +707,8 @@ loop over them:</p>
 <span>      <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">left_join</a></span><span class="op">(</span></span>
 <span>        <span class="va">land</span> <span class="op">|&gt;</span></span>
 <span>          <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">year</span> <span class="op">==</span> <span class="va">yr</span><span class="op">)</span> <span class="op">|&gt;</span></span>
-<span>          <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">area_code</span>, <span class="va">item_cbs_code</span>, <span class="va">impact_u</span><span class="op">)</span>,</span>
-<span>        by <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"area_code"</span>, <span class="st">"item_cbs_code"</span><span class="op">)</span></span>
+<span>          <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">polity_code</span>, <span class="va">item_cbs_code</span>, <span class="va">impact_u</span><span class="op">)</span>,</span>
+<span>        by <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"polity_code"</span>, <span class="st">"item_cbs_code"</span><span class="op">)</span></span>
 <span>      <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>      <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>impact_u <span class="op">=</span> <span class="fu">tidyr</span><span class="fu">::</span><span class="fu"><a href="https://tidyr.tidyverse.org/reference/replace_na.html" class="external-link">replace_na</a></span><span class="op">(</span><span class="va">impact_u</span>, <span class="fl">0</span><span class="op">)</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>      <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/pull.html" class="external-link">pull</a></span><span class="op">(</span><span class="va">impact_u</span><span class="op">)</span></span>
@@ -740,8 +740,8 @@ loop over them:</p>
 <span>      <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">left_join</a></span><span class="op">(</span></span>
 <span>        <span class="va">land</span> <span class="op">|&gt;</span></span>
 <span>          <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">year</span> <span class="op">==</span> <span class="va">yr</span><span class="op">)</span> <span class="op">|&gt;</span></span>
-<span>          <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">area_code</span>, <span class="va">item_cbs_code</span>, <span class="va">impact_u</span><span class="op">)</span>,</span>
-<span>        by <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"area_code"</span>, <span class="st">"item_cbs_code"</span><span class="op">)</span></span>
+<span>          <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">polity_code</span>, <span class="va">item_cbs_code</span>, <span class="va">impact_u</span><span class="op">)</span>,</span>
+<span>        by <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"polity_code"</span>, <span class="st">"item_cbs_code"</span><span class="op">)</span></span>
 <span>      <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>      <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>impact_u <span class="op">=</span> <span class="fu">tidyr</span><span class="fu">::</span><span class="fu"><a href="https://tidyr.tidyverse.org/reference/replace_na.html" class="external-link">replace_na</a></span><span class="op">(</span><span class="va">impact_u</span>, <span class="fl">0</span><span class="op">)</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>      <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/pull.html" class="external-link">pull</a></span><span class="op">(</span><span class="va">impact_u</span><span class="op">)</span></span>

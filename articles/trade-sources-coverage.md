@@ -36,7 +36,7 @@ ggplot2::ggplot(
   expanded_trade_sources,
   ggplot2::aes(y = Trade, x = Year, fill = "lightblue")
 ) +
-  ggplot2::geom_tile(alpha = .8) +
+  ggplot2::geom_tile(alpha = 0.8) +
   ggplot2::theme_dark() +
   ggplot2::labs(title = "Source Availability by Country") +
   ggplot2::scale_fill_identity() +
@@ -52,11 +52,11 @@ Plot showing by years, colored by `expanded_trade_sources`:
 
 ggplot2::ggplot(
   expanded_trade_sources,
-  ggplot2::aes(y = Trade, x = Year, fill = Name, alpha = .8)
+  ggplot2::aes(y = Trade, x = Year, fill = Name)
 ) +
-  ggplot2::geom_tile() +
+  ggplot2::geom_tile(alpha = 0.8) +
   # theme_minimal() +
-  ggplot2::theme(legend.position = "None") +
+  ggplot2::theme(legend.position = "none") +
   ggplot2::labs(title = "Source Availability by Country") +
   ggplot2::facet_grid(ImpExp ~ Reporter, scales = "free", space = "free_x")
 ```
@@ -70,12 +70,12 @@ quality:
 ``` r
 
 ggplot2::ggplot(
-  expanded_trade_sources, ggplot2::aes(y = Trade, x = Year, alpha = .8)
+  expanded_trade_sources,
+  ggplot2::aes(y = Trade, x = Year)
 ) +
-  ggplot2::geom_tile(ggplot2::aes(fill = factor(Quality))) +
+  ggplot2::geom_tile(ggplot2::aes(fill = factor(Quality)), alpha = 0.8) +
   ggplot2::theme_dark() +
   ggplot2::labs(title = "Source Availability by Country", fill = "Quality") +
-  ggplot2::guides(alpha = "none") +
   ggplot2::scale_fill_manual(
     values = c("Bad" = "red", "Good" = "green", "Unknown" = "blue")
   ) +
@@ -91,13 +91,12 @@ scanned/not scanned:
 ``` r
 
 ggplot2::ggplot(expanded_trade_sources, ggplot2::aes(y = Trade, x = Year)) +
-  ggplot2::geom_tile(ggplot2::aes(fill = factor(Scanned), alpha = .8)) +
+  ggplot2::geom_tile(ggplot2::aes(fill = factor(Scanned)), alpha = 0.8) +
   ggplot2::theme_dark() +
   ggplot2::labs(title = "Scanned sources_trade by Country", fill = "Scanned") +
   ggplot2::scale_fill_manual(
     labels = c("0" = "No", "1" = "Yes"), values = c("0" = "red", "1" = "green")
   ) +
-  ggplot2::guides(alpha = "none") +
   ggplot2::facet_grid(ImpExp ~ Reporter, scales = "free", space = "free_x")
 ```
 
@@ -112,12 +111,11 @@ whether or not in SACO:
 
 ggplot2::ggplot(
   expanded_trade_sources,
-  ggplot2::aes(y = Trade, x = Year, alpha = .8)
+  ggplot2::aes(y = Trade, x = Year)
 ) +
-  ggplot2::geom_tile(ggplot2::aes(fill = factor(In_Saco))) +
+  ggplot2::geom_tile(ggplot2::aes(fill = factor(In_Saco)), alpha = 0.8) +
   ggplot2::theme_dark() +
   ggplot2::labs(title = "Source Availability by Country", fill = "In Saco") +
-  ggplot2::guides(alpha = "none") +
   ggplot2::scale_fill_manual(
     labels = c("0" = "No", "1" = "Yes"), values = c("0" = "red", "1" = "green")
   ) +
