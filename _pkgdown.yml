@@ -482,6 +482,8 @@ reference:
   - get_livestock_cbs
   - read_fishstat_production
   - map_fishstat_to_cbs
+  - read_diga_crop_export
+  - read_diga_exports_dir
 - subtitle: Trade
   desc: >
     Bilateral trade datasets.
