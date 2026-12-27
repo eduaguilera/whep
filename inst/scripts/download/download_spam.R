@@ -33,6 +33,9 @@
 # Reference:
 #   Yu, Q. et al. (2020) doi:10.5194/essd-12-3545-2020 (SPAM2010 methods)
 #   Data: SPAM2010 v2.0, doi:10.7910/DVN/PRFF8V (CC-BY 4.0)
+#
+# Licence: CC BY 4.0 (SPAM2010 v2.0, IFPRI / Harvard Dataverse;
+#   https://doi.org/10.7910/DVN/PRFF8V).
 
 download_spam <- function(dest_dir) {
   if (

@@ -5,6 +5,11 @@
 #
 # Reference:
 #   Lehner, B. et al. (2011) doi:10.1890/100125
+#
+# Licence: GRanD v1.1 (GWSP Technical Documentation v1.1) is free for
+#   non-commercial use only; redistribution requires written permission.
+#   Superseded by GDW v1 under CC BY (https://www.globaldamwatch.org/grand/,
+#   https://www.globaldamwatch.org/database/).
 
 download_global_dams <- function(dest_dir) {
   if (

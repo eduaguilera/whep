@@ -13,6 +13,16 @@
 #   Harris et al. (2020) doi:10.1038/s41597-020-0453-3   (CRU TS)
 #   Lange (2019) doi:10.5880/pik.2019.023                (GSWP3-W5E5)
 #   NOAA GML global annual mean CO2                      (co2_annmean_gl)
+#
+# Licence:
+#   CRU TS 4.09: Open Government Licence v3.0 (OGL-UK-3.0),
+#     https://crudata.uea.ac.uk/cru/data/hrg/cru_ts_4.09/
+#   NOAA GML CO2: CC0 1.0 / U.S. Government Public Domain,
+#     https://gml.noaa.gov/ccgg/trends/
+#   GSWP3-W5E5 (wind/radiation pins): CC BY 4.0,
+#     https://doi.org/10.5880/pik.2019.023
+#   ERA5 (wind/radiation pins): CC BY 4.0 (Copernicus CDS),
+#     https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels
 # -----------------------------------------------------------------------
 
 # CRU TS release to fetch. `build` is the release's own build tag, which is

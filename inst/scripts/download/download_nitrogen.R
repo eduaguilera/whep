@@ -7,6 +7,11 @@
 # References:
 #   Tian et al. (2022) doi:10.5194/essd-14-4551-2022
 #   Coello et al. (2025) doi:10.1038/s41597-024-04215-x
+#
+# Licence:
+#   HaNi (PANGAEA 942069): CC BY 4.0
+#     (https://doi.pangaea.de/10.1594/PANGAEA.942069).
+#   Coello (2025): delegated to download_coello.R (see its licence header).
 
 download_nitrogen <- function(dest_dir) {
   if (

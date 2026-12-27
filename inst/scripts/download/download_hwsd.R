@@ -6,6 +6,10 @@
 #
 # Reference:
 #   FAO/IIASA/ISRIC/ISSCAS/JRC (2012) "Harmonized World Soil Database"
+#   FAO & IIASA (2023) HWSD v2.0, doi:10.4060/cc3823en
+#
+# Licence: CC BY-NC-SA 3.0 IGO (HWSD v2.0, FAO & IIASA 2023;
+#   https://openknowledge.fao.org/handle/20.500.14283/cc3823en).
 
 download_hwsd <- function(dest_dir) {
   if (

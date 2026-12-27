@@ -7,6 +7,9 @@
 #                                      build_polycell_support()
 #
 # Source: https://www.naturalearthdata.com (public domain)
+#
+# Licence: Public Domain
+#   (https://www.naturalearthdata.com/about/terms-of-use/).
 
 # One layer, fetched only when its shapefile is absent. `category` is Natural
 # Earth's own split of the 10m collection into "cultural" and "physical", which

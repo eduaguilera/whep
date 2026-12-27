@@ -11,6 +11,9 @@
 # This checksum fingerprints the verified official download bytes; it is not a
 # publisher-supplied checksum.
 # SHA256: 90aee535410b3e6c7e9456073564d08c6ca5e2e204632d922e571de29c5e3045.
+# Licence: CC BY 4.0, complemented by the FAO Statistical Database Terms of Use
+#   (Annex 1 includes FishStat;
+#   https://www.fao.org/contact-us/terms/db-terms-of-use/en/).
 download_fishstat_production <- function(dest_dir, overwrite = FALSE) {
   if (
     !is.character(dest_dir) ||
