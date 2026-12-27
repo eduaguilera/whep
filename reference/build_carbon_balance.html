@@ -207,7 +207,10 @@ of crop groups, also only when <code>c_inputs</code> is not supplied:
 pass the one <code><a href="build_nitrogen_balance.html">build_nitrogen_balance</a></code> used so both chains
 apply one ratio) and <code>regime_production</code> (the
 <code><a href="get_primary_production.html">get_primary_production</a></code> table the national yields and the
-yield bounds come from). Each is built when absent.</p></dd>
+yield bounds come from). Each is built when absent. See <em>Reusing inputs
+across turnover models</em> below for passing pre-loaded <code>data$land_use</code>,
+<code>data$climate</code> and <code>data$c_inputs</code> across multiple <code>model</code>
+calls and the memory trade-off on long spans.</p></dd>
 
 
 <dt id="arg-years">years<a class="anchor" aria-label="anchor" href="#arg-years"></a></dt>
@@ -413,6 +416,88 @@ across block boundaries; and each warning and message the class table and
 the output tail raise is gathered over the blocks and raised once for the
 whole span, as a single pass raises it. Messages the land-use and climate
 readers raise about their own read are raised by each block's read.</p>
+    </div>
+    <div class="section level2">
+    <h2 id="reusing-inputs-across-turnover-models">Reusing inputs across turnover models<a class="anchor" aria-label="anchor" href="#reusing-inputs-across-turnover-models"></a></h2>
+
+
+<p>Every turnover model selectable via <code>model</code> (<code>"hsoc"</code>, <code>"rothc"</code>, <code>"icbm"</code>,
+<code>"amg"</code>, <code>"century"</code>, <code>"lpjml"</code>) consumes the same model-independent inputs:
+<code>data$land_use</code>, raw monthly <code>data$climate</code> (from which each model's native
+climate modifier is derived internally per land-use class), <code>data$c_inputs</code>,
+and any optional layers (<code>data$natural_cover</code>, <code>data$cropland_cover</code>,
+<code>data$equilibrium_climate</code>, <code>data$initial_soc</code>). When running several models
+back-to-back over a <strong>windowed span</strong> whose monthly climate table fits in
+memory, read those inputs once and pass them through <code>data</code> so neither LUH2
+(<code>states.nc</code>) nor the CRU/LPJmL climate drivers are re-read per model
+(whep#353):</p>
+<p></p><div class="sourceCode r"><pre><code><span><span class="va">years</span> <span class="op">&lt;-</span> <span class="fl">2005</span><span class="op">:</span><span class="fl">2010</span></span>
+<span><span class="va">land_use</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/read_luh2_landuse.html">read_luh2_landuse</a></span><span class="op">(</span>resolution <span class="op">=</span> <span class="st">"grid"</span>, years <span class="op">=</span> <span class="va">years</span><span class="op">)</span></span>
+<span><span class="va">cell_polity</span> <span class="op">&lt;-</span> <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/distinct.html" class="external-link">distinct</a></span><span class="op">(</span><span class="va">land_use</span>, <span class="va">lon</span>, <span class="va">lat</span>, <span class="va">polity_code</span><span class="op">)</span></span>
+<span><span class="va">clay</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/whep_read_file.html">whep_read_file</a></span><span class="op">(</span><span class="st">"hwsd-clay-grid"</span><span class="op">)</span></span>
+<span><span class="va">climate</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/get_soc_climate_drivers.html">get_soc_climate_drivers</a></span><span class="op">(</span></span>
+<span>  years <span class="op">=</span> <span class="va">years</span>,</span>
+<span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>cell_polity <span class="op">=</span> <span class="va">cell_polity</span>, clay <span class="op">=</span> <span class="va">clay</span><span class="op">)</span></span>
+<span><span class="op">)</span></span>
+<span><span class="va">c_inputs</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/build_carbon_inputs.html">build_carbon_inputs</a></span><span class="op">(</span></span>
+<span>  resolution <span class="op">=</span> <span class="st">"grid"</span>,</span>
+<span>  years <span class="op">=</span> <span class="va">years</span>,</span>
+<span>  method_grazing <span class="op">=</span> <span class="st">"lpjml"</span></span>
+<span><span class="op">)</span></span>
+<span><span class="va">shared</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span>
+<span>  land_use <span class="op">=</span> <span class="va">land_use</span>,</span>
+<span>  climate <span class="op">=</span> <span class="va">climate</span>,</span>
+<span>  c_inputs <span class="op">=</span> <span class="va">c_inputs</span></span>
+<span><span class="op">)</span></span>
+<span><span class="va">models</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"hsoc"</span>, <span class="st">"rothc"</span>, <span class="st">"icbm"</span>, <span class="st">"amg"</span>, <span class="st">"century"</span><span class="op">)</span></span>
+<span><span class="va">balances</span> <span class="op">&lt;-</span> <span class="fu">purrr</span><span class="fu">::</span><span class="fu"><a href="https://purrr.tidyverse.org/reference/map.html" class="external-link">map</a></span><span class="op">(</span></span>
+<span>  <span class="fu">purrr</span><span class="fu">::</span><span class="fu"><a href="https://rlang.r-lib.org/reference/set_names.html" class="external-link">set_names</a></span><span class="op">(</span><span class="va">models</span><span class="op">)</span>,</span>
+<span>  \<span class="op">(</span><span class="va">m</span><span class="op">)</span> <span class="op">{</span></span>
+<span>    <span class="fu"><a href="../reference/build_carbon_balance.html">build_carbon_balance</a></span><span class="op">(</span></span>
+<span>      model <span class="op">=</span> <span class="va">m</span>,</span>
+<span>      data <span class="op">=</span> <span class="va">shared</span>,</span>
+<span>      method_grazing <span class="op">=</span> <span class="st">"lpjml"</span></span>
+<span>    <span class="op">)</span></span>
+<span>  <span class="op">}</span></span>
+<span><span class="op">)</span></span></code></pre><p></p></div>
+<p>Key details of this injection path:</p><ul><li><p><strong>Shared spatial support</strong>: deriving <code>cell_polity</code> directly from
+<code>land_use</code> guarantees that <code>data$land_use</code> and <code>data$climate</code> share the
+exact same cell-polity footprint.</p></li>
+<li><p><strong>Clay reuse</strong>: <code><a href="get_soc_climate_drivers.html">get_soc_climate_drivers()</a></code> already embeds <code>clay_pct</code> in
+its output, and <code>build_carbon_balance()</code> extracts per-cell clay from
+<code>data$climate</code> automatically; a separate <code>data$clay</code> entry is only needed
+when supplying a precomputed <code>climate_modifier</code> table without <code>clay_pct</code>.</p></li>
+<li><p><strong>Grazing and method stamps</strong>: the snippet above uses
+<code>method_grazing = "lpjml"</code> so it is self-contained without livestock
+pipeline outputs. Under the default <code>method_grazing = "whep"</code>, supply
+<code>data = list(livestock_intake = ..., excreta = ...)</code> to
+<code><a href="build_carbon_inputs.html">build_carbon_inputs()</a></code> once and omit <code>method_grazing = "lpjml"</code> on both
+calls. Passing matching <code>crop_groups</code>, <code>density_basis</code>, <code>method_grazing</code>
+and <code>method_input_cn</code> arguments to <code>build_carbon_balance()</code> keeps the
+output <code>method_*</code> columns aligned with how <code>c_inputs</code> was built.</p></li>
+<li><p><strong>Including <code>"lpjml"</code></strong>: the pinned <code>lpjml-soc-hydrology</code> artifact carries
+<code>swc_topsoil</code>, <code>prec_mm</code> and <code>irrig_mm</code> but no soil temperature, so
+<code>model = "lpjml"</code> aborts without <code>temp_soil_c</code>. Pass <code>run_dir</code> explicitly
+to <code><a href="get_soc_climate_drivers.html">get_soc_climate_drivers()</a></code> when <code>"lpjml"</code> is part of the comparison.</p></li>
+<li><p><strong>Blocking still applies</strong>: <code>build_carbon_balance()</code> partitions pre-loaded
+<code>data$c_inputs</code>, <code>data$land_use</code> and <code>data$climate</code> by <code>block_years</code>
+internally, keeping modifier evaluation and the output tail bounded by one
+block even when inputs are injected.</p></li>
+</ul><p><strong>Long spans (post-whep#624 per-year architecture).</strong> Do <strong>not</strong> pre-load
+<code>data$climate</code> over a full-century span with <code><a href="get_soc_climate_drivers.html">get_soc_climate_drivers()</a></code>.
+On a 1901-2022 span (~8.6e7 monthly rows), the exported driver table carries
+four reporting-polity columns costing ~27 GB on top of the ~11.9 GB driver
+values (whep#624), and holding every year in memory at once defeats both the
+per-year driver assembly and the <code>block_years</code> memory bound (whep#1287). For
+multi-model runs over long spans, pre-build and share <code>data$c_inputs</code> once
+across models (about 0.08 GB per year and read span-wide anyway) alongside
+any optional layers (<code>data$initial_soc</code>, <code>data$equilibrium_climate</code>,
+<code>data$natural_cover</code>, <code>data$cropland_cover</code>), leave <code>data$land_use</code> and
+<code>data$climate</code> unset while passing <code>years</code> so <code>build_carbon_balance()</code>
+streams both per <code>block_years</code> block on one matched march support through
+its internal per-year, un-decorated driver reader (backed by the cached
+<code>lpjml-soc-hydrology</code> pin and cached LUH2 <code>states.nc</code>), and pass a per-model
+<code>output_dir</code> when running at <code>"grid"</code> resolution.</p>
     </div>
     <div class="section level2">
     <h2 id="the-land-use-change-ledger-closes-on-mass-not-on-density">The land-use-change ledger closes on mass, not on density<a class="anchor" aria-label="anchor" href="#the-land-use-change-ledger-closes-on-mass-not-on-density"></a></h2>

@@ -163,7 +163,10 @@ historical reconstruction.
   used so both chains apply one ratio) and `regime_production` (the
   [`get_primary_production`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
   table the national yields and the yield bounds come from). Each is
-  built when absent.
+  built when absent. See *Reusing inputs across turnover models* below
+  for passing pre-loaded `data$land_use`, `data$climate` and
+  `data$c_inputs` across multiple `model` calls and the memory trade-off
+  on long spans.
 
 - years:
 
@@ -384,6 +387,103 @@ table and the output tail raise is gathered over the blocks and raised
 once for the whole span, as a single pass raises it. Messages the
 land-use and climate readers raise about their own read are raised by
 each block's read.
+
+## Reusing inputs across turnover models
+
+Every turnover model selectable via `model` (`"hsoc"`, `"rothc"`,
+`"icbm"`, `"amg"`, `"century"`, `"lpjml"`) consumes the same
+model-independent inputs: `data$land_use`, raw monthly `data$climate`
+(from which each model's native climate modifier is derived internally
+per land-use class), `data$c_inputs`, and any optional layers
+(`data$natural_cover`, `data$cropland_cover`,
+`data$equilibrium_climate`, `data$initial_soc`). When running several
+models back-to-back over a **windowed span** whose monthly climate table
+fits in memory, read those inputs once and pass them through `data` so
+neither LUH2 (`states.nc`) nor the CRU/LPJmL climate drivers are re-read
+per model (whep#353):
+
+    years <- 2005:2010
+    land_use <- read_luh2_landuse(resolution = "grid", years = years)
+    cell_polity <- dplyr::distinct(land_use, lon, lat, polity_code)
+    clay <- whep_read_file("hwsd-clay-grid")
+    climate <- get_soc_climate_drivers(
+      years = years,
+      data = list(cell_polity = cell_polity, clay = clay)
+    )
+    c_inputs <- build_carbon_inputs(
+      resolution = "grid",
+      years = years,
+      method_grazing = "lpjml"
+    )
+    shared <- list(
+      land_use = land_use,
+      climate = climate,
+      c_inputs = c_inputs
+    )
+    models <- c("hsoc", "rothc", "icbm", "amg", "century")
+    balances <- purrr::map(
+      purrr::set_names(models),
+      \(m) {
+        build_carbon_balance(
+          model = m,
+          data = shared,
+          method_grazing = "lpjml"
+        )
+      }
+    )
+
+Key details of this injection path:
+
+- **Shared spatial support**: deriving `cell_polity` directly from
+  `land_use` guarantees that `data$land_use` and `data$climate` share
+  the exact same cell-polity footprint.
+
+- **Clay reuse**:
+  [`get_soc_climate_drivers()`](https://eduaguilera.github.io/whep/reference/get_soc_climate_drivers.md)
+  already embeds `clay_pct` in its output, and `build_carbon_balance()`
+  extracts per-cell clay from `data$climate` automatically; a separate
+  `data$clay` entry is only needed when supplying a precomputed
+  `climate_modifier` table without `clay_pct`.
+
+- **Grazing and method stamps**: the snippet above uses
+  `method_grazing = "lpjml"` so it is self-contained without livestock
+  pipeline outputs. Under the default `method_grazing = "whep"`, supply
+  `data = list(livestock_intake = ..., excreta = ...)` to
+  [`build_carbon_inputs()`](https://eduaguilera.github.io/whep/reference/build_carbon_inputs.md)
+  once and omit `method_grazing = "lpjml"` on both calls. Passing
+  matching `crop_groups`, `density_basis`, `method_grazing` and
+  `method_input_cn` arguments to `build_carbon_balance()` keeps the
+  output `method_*` columns aligned with how `c_inputs` was built.
+
+- **Including `"lpjml"`**: the pinned `lpjml-soc-hydrology` artifact
+  carries `swc_topsoil`, `prec_mm` and `irrig_mm` but no soil
+  temperature, so `model = "lpjml"` aborts without `temp_soil_c`. Pass
+  `run_dir` explicitly to
+  [`get_soc_climate_drivers()`](https://eduaguilera.github.io/whep/reference/get_soc_climate_drivers.md)
+  when `"lpjml"` is part of the comparison.
+
+- **Blocking still applies**: `build_carbon_balance()` partitions
+  pre-loaded `data$c_inputs`, `data$land_use` and `data$climate` by
+  `block_years` internally, keeping modifier evaluation and the output
+  tail bounded by one block even when inputs are injected.
+
+**Long spans (post-whep#624 per-year architecture).** Do **not**
+pre-load `data$climate` over a full-century span with
+[`get_soc_climate_drivers()`](https://eduaguilera.github.io/whep/reference/get_soc_climate_drivers.md).
+On a 1901-2022 span (~8.6e7 monthly rows), the exported driver table
+carries four reporting-polity columns costing ~27 GB on top of the ~11.9
+GB driver values (whep#624), and holding every year in memory at once
+defeats both the per-year driver assembly and the `block_years` memory
+bound (whep#1287). For multi-model runs over long spans, pre-build and
+share `data$c_inputs` once across models (about 0.08 GB per year and
+read span-wide anyway) alongside any optional layers
+(`data$initial_soc`, `data$equilibrium_climate`, `data$natural_cover`,
+`data$cropland_cover`), leave `data$land_use` and `data$climate` unset
+while passing `years` so `build_carbon_balance()` streams both per
+`block_years` block on one matched march support through its internal
+per-year, un-decorated driver reader (backed by the cached
+`lpjml-soc-hydrology` pin and cached LUH2 `states.nc`), and pass a
+per-model `output_dir` when running at `"grid"` resolution.
 
 ## The land-use-change ledger closes on mass, not on density
 
