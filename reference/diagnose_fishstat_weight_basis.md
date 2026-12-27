@@ -10,10 +10,10 @@ keys.
 In FAO FishStat (`FI_Trade_2025.1.0`, `FSJ_UNIT.csv`), `Q_tpw` is
 reported in tonnes of net product weight whereas `Q_tlw` and FAOSTAT
 Fisheries Food Balance Sheets report tonnes of live-weight equivalent
-(see the FAO SWS Fisheries SUA/FBS standardization documentation at
-<https://sws-methodology.github.io/faoswsFisheriesSUAFBSdocumentation/>).
-Because both quantities carry mass units (`"tonnes"` or `"1000 t"`), a
-mass-only unit filter cannot detect a weight-basis mismatch.
+(see the FAO SWS Fisheries SUA/FBS standardization methodology;
+Taglioni, 2020). Because both quantities carry mass units (`"tonnes"` or
+`"1000 t"`), a mass-only unit filter cannot detect a weight-basis
+mismatch.
 
 All live-to-product ratios and implied live-weight understatements are
 computed empirically from the supplied tables. No conversion factor or
@@ -119,6 +119,14 @@ from `product_trade` and `live_trade` via
 - `summary`: One-row headline summary of overlap counts, empirical ratio
   distribution, global understatement, exposed trade-fill exposure,
   withheld candidate counts, and basis-check flags.
+
+## References
+
+Taglioni, C. (2020). *Migration of Fishery SUA and FBS compilation into
+the SWS* (section "Standardization to FBS"). Food and Agriculture
+Organization of the United Nations (FAO), ESSD Methodological Innovation
+Team (formerly hosted on FAO `SWS-Methodology` GitHub Pages; now
+retired).
 
 ## Examples
 
