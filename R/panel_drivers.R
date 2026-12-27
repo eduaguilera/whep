@@ -1408,18 +1408,31 @@ benchmark_driver_candidates <- function(
   min_need <- max(opt$min_obs, mask_len + 6L)
   train_v <- as.numeric(sorted[[val_nm]])
 
-  pos_map <- series_info$pos_by_series
-  for (sid in names(pos_map)) {
-    pos_idx <- pos_map[[sid]]
-    if (length(pos_idx) >= min_need) {
-      m_rows <- .bm_select_mask_rows(
-        pos_idx = pos_idx,
-        val_vec = series_info$val_vec,
-        scenario = scenario,
-        mask_len = mask_len
-      )
-      train_v[m_rows] <- NA_real_
+  elig_k <- which(series_info$n_pos >= min_need)
+  if (length(elig_k) == 0L) {
+    return(train_v)
+  }
+
+  is_contig <- isTRUE(series_info$contiguous)
+  if (is_contig) {
+    pos_rows <- series_info$pos_rows
+    pos_starts <- series_info$pos_starts
+    pos_ends <- series_info$pos_ends
+  }
+
+  for (k in elig_k) {
+    pos_idx <- if (is_contig) {
+      pos_rows[seq.int(pos_starts[[k]], pos_ends[[k]])]
+    } else {
+      series_info$pos_by_series[[k]]
     }
+    m_rows <- .bm_select_mask_rows(
+      pos_idx = pos_idx,
+      val_vec = series_info$val_vec,
+      scenario = scenario,
+      mask_len = mask_len
+    )
+    train_v[m_rows] <- NA_real_
   }
   train_v
 }
