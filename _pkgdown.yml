@@ -484,6 +484,8 @@ reference:
   - map_fishstat_to_cbs
   - read_diga_crop_export
   - read_diga_exports_dir
+  - read_diga_crop_bridge
+  - map_diga_crops_to_items
 - subtitle: Trade
   desc: >
     Bilateral trade datasets.
