@@ -124,6 +124,15 @@ measure_pin <- function(spec) {
   }
 
   limit <- BOUNDS[[spec$variable]]
+  if (!is.numeric(limit) || length(limit) != 2L || any(!is.finite(limit))) {
+    return(list(
+      alias = spec$alias,
+      fatal = sprintf(
+        "variable %s has no configured bounds in BOUNDS",
+        spec$variable
+      )
+    ))
+  }
   dims <- vapply(nc$var[[spec$variable]]$dim, function(d) d$len, integer(1))
   names(dims) <- vapply(
     nc$var[[spec$variable]]$dim,
@@ -341,10 +350,29 @@ check_one <- function(observed, expected) {
 }
 
 dims_problem <- function(observed, expected) {
-  if (identical(observed$dims, expected$dims)) {
+  obs_d <- observed$dims
+  exp_d <- expected$dims
+  obs_ok <- is.character(obs_d) &&
+    length(obs_d) == 1L &&
+    !is.na(obs_d) &&
+    nzchar(obs_d)
+  exp_ok <- is.character(exp_d) &&
+    length(exp_d) == 1L &&
+    !is.na(exp_d) &&
+    nzchar(exp_d)
+  if (!obs_ok || !exp_ok) {
+    obs_txt <- if (obs_ok) obs_d else "missing"
+    exp_txt <- if (exp_ok) exp_d else "missing"
+    return(sprintf(
+      "grid invalid/missing (observed %s vs recorded %s)",
+      obs_txt,
+      exp_txt
+    ))
+  }
+  if (identical(obs_d, exp_d)) {
     return(character())
   }
-  sprintf("grid %s vs recorded %s", observed$dims, expected$dims)
+  sprintf("grid %s vs recorded %s", obs_d, exp_d)
 }
 
 # Bidirectional by design: see the header. A drop is as much a signal as a rise,
