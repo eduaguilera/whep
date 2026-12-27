@@ -87,8 +87,9 @@ prove source coverage or scientific correctness.
   `69afcd65bde6c860603808bf2c550541403049d0ea934e8b0161dd81b6ec72fb`.
 - [FAO Yearbook 2021 (2024)](https://doi.org/10.4060/cc9523en): A.8, printed
   page 204, and the accompanying scope text.
-- [FAO SWS methodology](https://sws-methodology.github.io/faoswsFisheriesSUAFBSdocumentation/):
-  classification and standardization are separate stages.
+- FAO SWS methodology (Taglioni, C., 2020, *Migration of Fishery SUA and FBS
+  compilation into the SWS*, FAO ESSD; SWS-Methodology GitHub Pages site
+  retired, HTTP 404): classification and standardization are separate stages.
 - [Historical official implementation](https://github.com/SWS-Methodology/faoswsFisheryStandardization/tree/8b4e9c7ee78c039926f216724fd28fce0b1ffc7e):
   `Input_documents/map_isscfc.csv` and related country/period and extraction
   inputs. Historical implementation is not automatic authority for current

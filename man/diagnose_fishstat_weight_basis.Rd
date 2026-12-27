@@ -91,10 +91,9 @@ such as \code{Q_tlw} or FAOSTAT Food Balance Sheet fish trade) on matched
 In FAO FishStat (\code{FI_Trade_2025.1.0}, \code{FSJ_UNIT.csv}), \code{Q_tpw} is reported in
 tonnes of net product weight whereas \code{Q_tlw} and FAOSTAT Fisheries Food
 Balance Sheets report tonnes of live-weight equivalent (see the FAO SWS
-Fisheries SUA/FBS standardization documentation at
-\url{https://sws-methodology.github.io/faoswsFisheriesSUAFBSdocumentation/}).
-Because both quantities carry mass units (\code{"tonnes"} or \code{"1000 t"}), a
-mass-only unit filter cannot detect a weight-basis mismatch.
+Fisheries SUA/FBS standardization methodology; Taglioni, 2020). Because both
+quantities carry mass units (\code{"tonnes"} or \code{"1000 t"}), a mass-only unit
+filter cannot detect a weight-basis mismatch.
 
 All live-to-product ratios and implied live-weight understatements are
 computed empirically from the supplied tables. No conversion factor or
@@ -119,4 +118,10 @@ live_tbl <- tibble::tribble(
 diag <- diagnose_fishstat_weight_basis(prod_tbl, live_tbl)
 diag$basis_check[, c("basis_status", "basis_mismatch", "both_mass_units")]
 diag$summary[, c("pooled_ratio_both", "pooled_ratio_all", "exposed_fill_t")]
+}
+\references{
+Taglioni, C. (2020). \emph{Migration of Fishery SUA and FBS compilation into the
+SWS} (section "Standardization to FBS"). Food and Agriculture Organization of
+the United Nations (FAO), ESSD Methodological Innovation Team (formerly
+hosted on FAO \code{SWS-Methodology} GitHub Pages; now retired).
 }

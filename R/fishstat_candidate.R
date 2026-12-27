@@ -3,8 +3,9 @@
 # https://www.fao.org/fishery/static/Data/FI_Trade_2025.1.0.zip
 # Species classification is not standardization to live-weight accounts.
 # The historical FAO workflow treats commodity form, extraction trees and
-# country/period links separately; no universal conversion is assumed here:
-# https://sws-methodology.github.io/faoswsFisheriesSUAFBSdocumentation/
+# country/period links separately; no universal conversion is assumed here
+# (Taglioni, C., 2020, "Migration of Fishery SUA and FBS compilation into the
+# SWS", FAO ESSD; SWS-Methodology GitHub Pages site retired, HTTP 404).
 
 # No current standardized-candidate schema has been established. Reject even
 # partial metadata rather than letting a missing marker make raw tonnes look
