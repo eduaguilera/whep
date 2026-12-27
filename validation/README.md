@@ -4,10 +4,12 @@
 > `validation/cache/` is committed; it is (re)generated on first run. WHEP's own
 > values come from public pins (`whep_read_file()`), and most ground truth is
 > **downloaded on demand** (GAEZ from the FAO bucket via `gaez_potential.R`, USDA
-> PSD, MapSPAM) or **pinned/committed** (Poore & Nemecek occupation,
-> `gt_occupation.json`). Two sources need **manual setup**: the multi-GB USDA
-> NASS bulk for USA production (point `cache/local_paths.json` at it — see below)
-> and GGCMI for cycle length (Zenodo). So a first run will download files and
+> PSD, MapSPAM) or **committed as `gt_*.json` baselines** (see table below).
+> Three sources live under gitignored `validation/cache/` and need **manual
+> setup**: Poore & Nemecek LCA occupation (`cache/ground_truth/occupation.json`),
+> the multi-GB USDA NASS bulk for USA production (point `cache/local_paths.json`
+> at it — see below), and GGCMI for cycle length (Zenodo). So a first run will
+> download files and
 > read pins; it is not offline. See **`SOURCES.md`** for the full manifest of
 > every source, where it lives, and its access terms.
 >
@@ -44,7 +46,7 @@ a hardcoded grid.
 | `validate_all.R` | One-shot sweep: runs every variable's check and prints a combined scorecard. |
 | `citation_dois.R` | Asserts every DOI cited anywhere in the repo is **registered**. `R CMD check --as-cran` only sees `man/*.Rd`, and 34 of the repo's 71 DOIs appear only outside it (#900). Needs network. |
 | `gaez_potential.R` | Builds the per-country GAEZ potential cropping-intensity ceiling. **Downloads** GAEZ v4 multiple-cropping zones (rainfed `mcr` + irrigated `mci`) from the open FAO bucket → `cache/files/GAEZ/`. No local copy needed (`WHEP_GAEZ_DIR` overrides). |
-| `gt_occupation.json` | Pinned LCA occupation ground truth (Poore & Nemecek 2018), m²·yr/kg per crop. Committed. |
+| `cache/ground_truth/occupation.json` | LCA occupation ground truth (Poore & Nemecek 2018), m²·yr/kg per crop. **Gitignored** (manual setup; absent on a fresh clone, skipped with a warning by `validate_all.R`). |
 | `cache/sources.json` | Registry of subnational datasets discovered so far (per country: source, URL, what it covers, basis). **Committed** — shared knowledge of where the data lives. |
 | `cache/files/<iso3>/` | The raw downloaded datasets (PDFs, xls, csv, API JSON). **Gitignored** (can be large); re-downloaded from the registry URL if missing. |
 | `cache/findings/<iso3>.json` | Each discover agent writes its extracted, converted national totals here. The compare step reads these files directly — **bulk data never travels through a prompt**. Doubles as a findings cache. Gitignored. |
@@ -872,7 +874,7 @@ each tagged with an **archetype** that decides how it's checked:
 |---|---|---|---|---|
 | production | external | country·crop·year | production tibble | USDA NASS (local) / EUROSTAT / national / FAOSTAT |
 | area | external | country·crop·year | production (unit ha) | same |
-| occupation | external | country·crop·year | `build_hayr_land_extension` ÷ production (ha·yr/t, **active** basis) | Poore & Nemecek 2018 (pinned, `gt_occupation.json`) |
+| occupation | external | country·crop·year | `build_hayr_land_extension` ÷ production (ha·yr/t, **active** basis) | Poore & Nemecek 2018 (manual, `cache/ground_truth/occupation.json`; gitignored) |
 | land_per_tonne | external | country·crop·year | CROPGRIDS physical ÷ production (ha·yr/t, **full-year** basis) | same — like-for-like with LCA m²·yr/kg |
 | cropping_intensity | **bound** | country·crop | CROPGRIDS physical ÷ harvested | GAEZ v4 potential ceiling (auto-download, `gaez_potential.R`) |
 | cycle_length | parameter | crop | `mirca_season.csv` (months) | FAO calendars / GGCMI (not pinned yet) |
@@ -898,10 +900,10 @@ across every variable). Per-variable: `validation/stability.R`,
   `year_scoping.R`, `memory_floor.R`).
 
 All extractors run from packaged data + public pins (no LPJmL). The deterministic
-comparators are proven; ground truth is now mostly automated — GAEZ (the
-cropping-intensity ceiling) downloads from the FAO bucket, occupation is pinned
-(Poore & Nemecek). The pieces still sourced manually are GGCMI (cycle length,
-Zenodo) and the USDA NASS bulk (USA production, local path).
+comparators are proven; GAEZ (the cropping-intensity ceiling) downloads from the
+FAO bucket, while occupation (`cache/ground_truth/occupation.json`, Poore &
+Nemecek 2018), GGCMI (cycle length, Zenodo), and the USDA NASS bulk (USA
+production, local path) are gitignored and require manual setup.
 
 ## Inter-agent communication
 
