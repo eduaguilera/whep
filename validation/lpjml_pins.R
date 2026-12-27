@@ -200,17 +200,17 @@ bound_violations <- function(data, bounds) {
 
 # ---- Baseline --------------------------------------------------------------
 
-read_baseline <- function() {
-  if (!file.exists(BASELINE_PATH)) {
+read_baseline <- function(path = BASELINE_PATH) {
+  if (!file.exists(path)) {
     cli::cli_abort(c(
-      "No baseline at {.path {BASELINE_PATH}}.",
+      "No baseline at {.path {path}}.",
       i = "Record one with {.code Rscript validation/lpjml_pins.R --record}."
     ))
   }
-  jsonlite::fromJSON(BASELINE_PATH, simplifyVector = FALSE)
+  jsonlite::fromJSON(path, simplifyVector = FALSE)
 }
 
-write_baseline <- function(observed) {
+write_baseline <- function(observed, path = BASELINE_PATH) {
   payload <- list(
     note = paste(
       "Recorded magnitudes for the LPJmL-derived pins. A mismatch is not",
@@ -218,7 +218,10 @@ write_baseline <- function(observed) {
       "repointed at a different LPJmL run. Re-record deliberately and say in",
       "the commit message why the numbers moved."
     ),
-    compare_years = range(COMPARE_YEARS),
+    # Record every year in the window explicitly rather than range(COMPARE_YEARS):
+    # writing [2000, 2010] looks like a 2-year set rather than 2000:2010 and led
+    # a hand edit to average only the two endpoints.
+    compare_years = I(as.integer(COMPARE_YEARS)),
     pins = lapply(observed, function(o) {
       list(
         n_rows = o$n_rows,
@@ -233,13 +236,13 @@ write_baseline <- function(observed) {
   # cap detectable change at ~1e-4 regardless of the tolerance above.
   jsonlite::write_json(
     payload,
-    BASELINE_PATH,
+    path,
     auto_unbox = TRUE,
     pretty = TRUE,
     digits = 12
   )
   cli::cli_alert_success(
-    "Recorded {length(observed)} pins to {.path {BASELINE_PATH}}."
+    "Recorded {length(observed)} pins to {.path {path}}."
   )
 }
 
@@ -247,7 +250,10 @@ write_baseline <- function(observed) {
 
 report <- function(observed, baseline) {
   cli::cli_h1("LPJmL-derived pin checks")
-  rows <- lapply(observed, function(o) check_one(o, baseline$pins[[o$alias]]))
+  years_prob <- compare_years_problem(baseline)
+  rows <- lapply(observed, function(o) {
+    check_one(o, baseline$pins[[o$alias]], years_problem = years_prob)
+  })
   table <- dplyr::bind_rows(rows)
   print(as.data.frame(table), row.names = FALSE)
   emit_metric(table)
@@ -291,7 +297,7 @@ emit_metric <- function(table) {
   ))
 }
 
-check_one <- function(observed, expected) {
+check_one <- function(observed, expected, years_problem = character()) {
   base <- tibble::tibble(pin = observed$alias, n_rows = observed$n_rows)
 
   if (!is.null(observed$fatal)) {
@@ -306,6 +312,7 @@ check_one <- function(observed, expected) {
   }
 
   problems <- c(
+    years_problem,
     row_problem(observed, expected),
     span_problem(observed, expected),
     invariant_problem(observed),
@@ -319,6 +326,55 @@ check_one <- function(observed, expected) {
     } else {
       paste(problems, collapse = "; ")
     }
+  )
+}
+
+compare_years_problem <- function(baseline, compare_years = COMPARE_YEARS) {
+  vals <- baseline$compare_years
+  if (is.list(vals)) {
+    ok_elem <- vapply(
+      vals,
+      function(x) {
+        is.numeric(x) &&
+          length(x) == 1L &&
+          is.finite(x) &&
+          x == floor(x)
+      },
+      logical(1)
+    )
+    if (length(vals) == 0L || !all(ok_elem)) {
+      return("baseline compare_years missing or non-integer")
+    }
+    recorded <- as.integer(unlist(vals, use.names = FALSE))
+  } else if (
+    is.numeric(vals) &&
+      length(vals) > 0L &&
+      all(is.finite(vals)) &&
+      all(vals == floor(vals))
+  ) {
+    recorded <- as.integer(vals)
+  } else {
+    return("baseline compare_years missing or non-integer")
+  }
+
+  expected <- as.integer(compare_years)
+  if (identical(recorded, expected)) {
+    return(character())
+  }
+  exp_txt <- if (
+    length(expected) > 0L &&
+      identical(expected, seq.int(min(expected), max(expected)))
+  ) {
+    sprintf("%d:%d", min(expected), max(expected))
+  } else {
+    paste(expected, collapse = ",")
+  }
+  sprintf(
+    "baseline compare_years (%d years: %s) != COMPARE_YEARS (%d years: %s)",
+    length(recorded),
+    paste(recorded, collapse = ","),
+    length(expected),
+    exp_txt
   )
 }
 

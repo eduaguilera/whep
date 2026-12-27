@@ -1,6 +1,6 @@
 {
   "note": "Recorded magnitudes for the LPJmL-derived pins. A mismatch is not automatically a fault: it is the intended alarm when the pins are repointed at a different LPJmL run. Re-record deliberately and say in the commit message why the numbers moved.",
-  "compare_years": [2000, 2010],
+  "compare_years": [2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010],
   "pins": {
     "lpjml-grass-availability": {
       "n_rows": 11381483,
@@ -20,8 +20,8 @@
       "n_rows": 27753566,
       "first_year": 1750,
       "last_year": 2023,
-      "mean": 6.64090015807,
-      "median": 5.15889831543
+      "mean": 6.609501901707,
+      "median": 5.11118093262
     },
     "lpjml-soc-hydrology": {
       "n_rows": 193317960,
