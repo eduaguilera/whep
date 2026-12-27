@@ -227,6 +227,9 @@
   if (!rlang::has_name(support, "polity_code")) {
     return(support)
   }
+  if (!rlang::has_name(support, "area_code")) {
+    support$area_code <- NA_integer_
+  }
   unkeyed <- is.na(support$area_code)
   if (!any(unkeyed)) {
     return(support)

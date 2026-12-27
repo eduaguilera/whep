@@ -136,8 +136,138 @@ stopifnot(
 .run_val_script <- function(args) {
   suppressWarnings(tryCatch(
     system2("Rscript", args, stdout = TRUE, stderr = FALSE),
-    error = function(e) character(0)
+    error = function(e) {
+      out <- character(0)
+      attr(out, "status") <- 1L
+      out
+    }
   ))
+}
+
+# Scorecard arithmetic for `temp_grassland_6633.R`: `n_failed` counts failed
+# modelled concepts (default 3: `cbs_3002`, `green_fodder`, `green_on_3002`),
+# NOT individual country-year pairs (`n_official_3002`). Keep `n_checked`, `ok`
+# and `flag` in the same concept unit and carry the official pair count in the
+# free-text note.
+.score_temp_grassland <- function(tg_metric, n_concepts = 3L) {
+  if (length(tg_metric) != 1L) {
+    return(list(
+      n = NA_real_,
+      ok = NA_real_,
+      flag = NA_real_,
+      note = "no METRIC line reported"
+    ))
+  }
+  tg_num <- function(key) .parse_metric_num(tg_metric, key)
+  parsed_concepts <- tg_num("n_concepts")
+  n_checked <- if (is.finite(parsed_concepts)) {
+    parsed_concepts
+  } else {
+    as.numeric(n_concepts)
+  }
+  n_failed <- tg_num("n_failed")
+  ok <- if (is.finite(n_checked) && is.finite(n_failed)) {
+    pmax(0, n_checked - n_failed)
+  } else {
+    NA_real_
+  }
+  list(
+    n = n_checked,
+    ok = ok,
+    flag = n_failed,
+    note = sprintf(
+      paste0(
+        "%.0f official CBS 3002 pairs; CBS 3002 / FAO 6633 = %.2f, ",
+        "whole green-fodder group = %.2f"
+      ),
+      tg_num("n_official_3002"),
+      tg_num("sum_ratio_3002"),
+      tg_num("sum_ratio_green_on_3002")
+    )
+  )
+}
+
+# Scorecard reporting for `spatialize_grid_vintage.R`. Distinguish the four
+# actual outcomes so a crash / non-zero exit when the cache exists is flagged
+# explicitly as an error rather than misreported as "not run: no cached
+# year-aware grid".
+.score_grid_vintage <- function(cache_exists, gv_out = character(0)) {
+  if (!isTRUE(cache_exists)) {
+    return(list(
+      n = NA_real_,
+      ok = NA_real_,
+      flag = NA_real_,
+      note = paste0(
+        "not run: no cached year-aware grid ",
+        "(run `Rscript validation/spatialize_grid_vintage.R` once)"
+      )
+    ))
+  }
+  status <- attr(gv_out, "status")
+  gv_metric <- grep("^METRIC", gv_out, value = TRUE)
+  failed_exit <- !is.null(status) && !identical(as.integer(status), 0L)
+  if (failed_exit) {
+    suffix <- if (length(gv_metric) == 0L) " (no METRIC line)" else ""
+    return(list(
+      n = NA_real_,
+      ok = 0,
+      flag = 1,
+      note = sprintf(
+        "error: spatialize_grid_vintage.R exited with status %d%s",
+        as.integer(status),
+        suffix
+      )
+    ))
+  }
+  if (length(gv_metric) != 1L) {
+    msg <- if (length(gv_metric) == 0L) {
+      "error: spatialize_grid_vintage.R produced no METRIC line"
+    } else {
+      sprintf(
+        "error: spatialize_grid_vintage.R produced %d METRIC lines",
+        length(gv_metric)
+      )
+    }
+    return(list(n = NA_real_, ok = 0, flag = 1, note = msg))
+  }
+  if (
+    grepl(
+      "(?:^|[[:space:]])status=skipped(?:$|[[:space:]])",
+      gv_metric,
+      perl = TRUE
+    )
+  ) {
+    m_reason <- regexec(
+      "(?:^|[[:space:]])reason=([^[:space:]]+)",
+      gv_metric,
+      perl = TRUE
+    )
+    hit <- regmatches(gv_metric, m_reason)[[1L]]
+    reason <- if (length(hit) >= 2L) hit[[2L]] else "unknown"
+    return(list(
+      n = NA_real_,
+      ok = NA_real_,
+      flag = NA_real_,
+      note = sprintf("skipped: spatialize_grid_vintage.R (%s)", reason)
+    ))
+  }
+  gv_num <- function(key) .parse_metric_num(gv_metric, key)
+  list(
+    n = gv_num("n_years"),
+    ok = NA_real_,
+    flag = NA_real_,
+    note = sprintf(
+      paste0(
+        "measurement, not a gate: %.0f cell(s) of the 2015 snapshot absent ",
+        "from the year-aware grid in 1851; worst cropland loss %.2f%% at ",
+        "%.0f; %.0f engine year(s)"
+      ),
+      gv_num("n_cells_absent_1851"),
+      gv_num("cropland_loss_pct_max"),
+      gv_num("at_year"),
+      gv_num("n_engine_years")
+    )
+  )
 }
 
 main <- function() {
@@ -372,30 +502,15 @@ main <- function() {
   } else {
     tg_out <- .run_val_script("validation/temp_grassland_6633.R")
     tg_metric <- grep("^METRIC", tg_out, value = TRUE)
-    if (length(tg_metric) != 1L) {
-      add(
-        "temp_grassland_6633",
-        "external",
-        NA,
-        NA,
-        NA,
-        "no METRIC line reported"
-      )
-    } else {
-      tg_num <- function(key) .parse_metric_num(tg_metric, key)
-      add(
-        "temp_grassland_6633",
-        "external",
-        tg_num("n_official_3002"),
-        tg_num("n_official_3002") - tg_num("n_failed"),
-        tg_num("n_failed"),
-        sprintf(
-          "CBS 3002 / FAO 6633 = %.2f, whole green-fodder group = %.2f",
-          tg_num("sum_ratio_3002"),
-          tg_num("sum_ratio_green_on_3002")
-        )
-      )
-    }
+    tg_s <- .score_temp_grassland(tg_metric)
+    add(
+      "temp_grassland_6633",
+      "external",
+      tg_s$n,
+      tg_s$ok,
+      tg_s$flag,
+      tg_s$note
+    )
   }
 
   # 2. production (external, vs pinned subnational findings) -----------------
@@ -802,41 +917,21 @@ main <- function() {
   # the row reports "not run" until the script has been run once and left its
   # cache.
   gv_cache_rds <- "validation/cache/grid_vintage_year_aware.rds"
-  gv_out <- if (file.exists(gv_cache_rds)) {
+  gv_has_cache <- file.exists(gv_cache_rds)
+  gv_out <- if (gv_has_cache) {
     .run_val_script("validation/spatialize_grid_vintage.R")
   } else {
     character(0)
   }
-  gv_metric <- grep("^METRIC", gv_out, value = TRUE)
-  if (length(gv_metric) != 1L || grepl("status=skipped", gv_metric)) {
-    add(
-      "grid_vintage",
-      "internal",
-      NA,
-      NA,
-      NA,
-      "not run: no cached year-aware grid (run
-       `Rscript validation/spatialize_grid_vintage.R` once)"
-    )
-  } else {
-    gv_num <- function(key) .parse_metric_num(gv_metric, key)
-    add(
-      "grid_vintage",
-      "internal",
-      gv_num("n_years"),
-      NA,
-      NA,
-      sprintf(
-        "measurement, not a gate: %.0f cell(s) of the 2015 snapshot absent from
-         the year-aware grid in 1851; worst cropland loss %.2f%% at %.0f; %.0f
-         engine year(s)",
-        gv_num("n_cells_absent_1851"),
-        gv_num("cropland_loss_pct_max"),
-        gv_num("at_year"),
-        gv_num("n_engine_years")
-      )
-    )
-  }
+  gv_s <- .score_grid_vintage(gv_has_cache, gv_out)
+  add(
+    "grid_vintage",
+    "internal",
+    gv_s$n,
+    gv_s$ok,
+    gv_s$flag,
+    gv_s$note
+  )
 
   # S4. Japan depth-1 pilot (internal, one constrained spatialization) -------
   # whep#1000: the first level-1 `run_spatialize` call, on real administrative

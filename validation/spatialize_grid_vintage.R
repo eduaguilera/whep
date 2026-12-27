@@ -418,6 +418,18 @@ gv_cache <- "validation/cache"
   length(engine_years) > 0L && !is.null(country_areas) && !is.null(cropland)
 }
 
+# Resolve the 2015 snapshot on the same reporting `area_code` key that
+# `.polycell_grid_year_aware()` produces: `read_polycell_support()` now ships
+# `polity_code`-only rows, so omitting `geographic_key` lets
+# `.carbon_cell_support()` stay on `polity_code` and crash `.gv_weighted_claim()`.
+.gv_snapshot_grid <- function(support) {
+  whep:::.carbon_cell_support(
+    support,
+    geographic_key = "reporting_area"
+  ) |>
+    tibble::as_tibble()
+}
+
 # --- Inputs ------------------------------------------------------------------
 
 gv_main <- function() {
@@ -428,8 +440,7 @@ gv_main <- function() {
     quit(save = "no", status = 0L)
   }
 
-  snapshot <- whep:::.carbon_cell_support(support) |>
-    tibble::as_tibble()
+  snapshot <- .gv_snapshot_grid(support)
 
   gv_grid_cache <- file.path(gv_cache, "grid_vintage_year_aware.rds")
   aware <- if (
