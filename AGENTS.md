@@ -737,6 +737,35 @@ The CSV-edit / rebuild procedure for `inst/extdata/harmonization/` moved
 to `agent-reference/data-pipeline.md`. Read it before or after editing a
 harmonization CSV.
 
+## Unified research sources wiki
+
+Before searching the web for a historical dataset or adding a new book
+to `dig-a`, check the unified WHEP sources catalog:
+
+- **Git repo (private)**: `lbm364dl/whep-wiki` (local checkout:
+  `~/whep-wiki`).
+- **Unified SACO hub**: `saco:agents/dig-a-online/` (`sources.jsonl`,
+  `sources.csv`, `summary.json`, `index.md`, `manifest_wiki.json` sit
+  beside `dig-a`’s `manifest.json`, `blobs/`, `books/`, `runs/`,
+  `exports.tar.gz`).
+- **Shared raw scan blobs (`dig-a` compatible)**:
+  `saco:agents/dig-a-online/blobs/<sha256>.<ext>`.
+
+Quick commands (run from `~/whep-wiki`):
+
+``` bash
+# Search the catalog
+python3 -m scripts.query --text "..." --polity ESP --year 1932
+
+# Propose a new source (and optionally upload raw PDF to shared blobs)
+python3 -m scripts.propose --title "..." --kind candidate --url "..."
+
+# Refresh after dig-a pushes new work
+python3 -m scripts.harvest_all --if-diga-changed --log \
+  && python3 -m scripts.validate \
+  && python3 -m scripts.sync_saco
+```
+
 ## This is the only agent instruction file
 
 The repo used to carry per-tool copies of these rules

@@ -312,6 +312,27 @@
 <p>The CSV-edit / rebuild procedure for <code>inst/extdata/harmonization/</code> moved to <code>agent-reference/data-pipeline.md</code>. Read it before or after editing a harmonization CSV.</p>
 </div>
 <div class="section level2">
+<h2 id="unified-research-sources-wiki">Unified research sources wiki<a class="anchor" aria-label="anchor" href="#unified-research-sources-wiki"></a></h2>
+<p>Before searching the web for a historical dataset or adding a new book to <code>dig-a</code>, check the unified WHEP sources catalog:</p>
+<ul><li>
+<strong>Git repo (private)</strong>: <code>lbm364dl/whep-wiki</code> (local checkout: <code>~/whep-wiki</code>).</li>
+<li>
+<strong>Unified SACO hub</strong>: <code>saco:agents/dig-a-online/</code> (<code>sources.jsonl</code>, <code>sources.csv</code>, <code>summary.json</code>, <code>index.md</code>, <code>manifest_wiki.json</code> sit beside <code>dig-a</code>’s <code>manifest.json</code>, <code>blobs/</code>, <code>books/</code>, <code>runs/</code>, <code>exports.tar.gz</code>).</li>
+<li>
+<strong>Shared raw scan blobs (<code>dig-a</code> compatible)</strong>: <code>saco:agents/dig-a-online/blobs/&lt;sha256&gt;.&lt;ext&gt;</code>.</li>
+</ul><p>Quick commands (run from <code>~/whep-wiki</code>):</p>
+<div class="sourceCode" id="cb8"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" tabindex="-1"></a><span class="co"># Search the catalog</span></span>
+<span id="cb8-2"><a href="#cb8-2" tabindex="-1"></a><span class="ex">python3</span> <span class="at">-m</span> scripts.query <span class="at">--text</span> <span class="st">"..."</span> <span class="at">--polity</span> ESP <span class="at">--year</span> 1932</span>
+<span id="cb8-3"><a href="#cb8-3" tabindex="-1"></a></span>
+<span id="cb8-4"><a href="#cb8-4" tabindex="-1"></a><span class="co"># Propose a new source (and optionally upload raw PDF to shared blobs)</span></span>
+<span id="cb8-5"><a href="#cb8-5" tabindex="-1"></a><span class="ex">python3</span> <span class="at">-m</span> scripts.propose <span class="at">--title</span> <span class="st">"..."</span> <span class="at">--kind</span> candidate <span class="at">--url</span> <span class="st">"..."</span></span>
+<span id="cb8-6"><a href="#cb8-6" tabindex="-1"></a></span>
+<span id="cb8-7"><a href="#cb8-7" tabindex="-1"></a><span class="co"># Refresh after dig-a pushes new work</span></span>
+<span id="cb8-8"><a href="#cb8-8" tabindex="-1"></a><span class="ex">python3</span> <span class="at">-m</span> scripts.harvest_all <span class="at">--if-diga-changed</span> <span class="at">--log</span> <span class="dt">\</span></span>
+<span id="cb8-9"><a href="#cb8-9" tabindex="-1"></a>  <span class="kw">&amp;&amp;</span> <span class="ex">python3</span> <span class="at">-m</span> scripts.validate <span class="dt">\</span></span>
+<span id="cb8-10"><a href="#cb8-10" tabindex="-1"></a>  <span class="kw">&amp;&amp;</span> <span class="ex">python3</span> <span class="at">-m</span> scripts.sync_saco</span></code></pre></div>
+</div>
+<div class="section level2">
 <h2 id="this-is-the-only-agent-instruction-file">This is the only agent instruction file<a class="anchor" aria-label="anchor" href="#this-is-the-only-agent-instruction-file"></a></h2>
 <p>The repo used to carry per-tool copies of these rules (<code>.github/copilot-instructions.md</code>, <code>.agent/rules/whep.md</code>). They drifted — one still forbade <code>data.table</code>, which the package now Imports — so they were deleted in favour of a single <code>CLAUDE.md</code> with a byte-identical <code>AGENTS.md</code> copy, kept in step by a CI check. That copy existed only because not every agent read <code>AGENTS.md</code>; now that they do, the copy is gone and <code>AGENTS.md</code> is the one file.</p>
 <p><code>AGENTS.md</code> is the source of truth. Claude Code (&gt;= 2.1.277), Codex and Copilot all read <code>AGENTS.md</code> directly — no per-tool copy is needed for any of them, and none should exist. Tools that look for another name by default can usually be configured to read <code>AGENTS.md</code> (for example Gemini CLI’s <code>contextFileName</code> setting).</p>
