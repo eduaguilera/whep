@@ -5,9 +5,10 @@
 # https://www.fao.org/fishery/static/Data/FI_Trade_2025.1.0.zip .
 # A cod liver oil retains ISSCAAP32, so a species-only join is insufficient.
 # Meals keep their species target AND a separate form: FAOSTAT standardizes
-# meals into species aggregates, whereas FIAS uses a different treatment.
+# meals into species aggregates, whereas FIAS uses a different treatment
+# (Taglioni, C., 2020, "Migration of Fishery SUA and FBS compilation into the
+# SWS", FAO ESSD; SWS-Methodology GitHub Pages site retired, HTTP 404).
 # This is classification of net product weight, never a live-weight conversion.
-# https://sws-methodology.github.io/faoswsFisheriesSUAFBSdocumentation/
 # Mammals, nonfood materials, offal meals and ambiguous oils remain visible
 # but held. A.8 includes coral/sponges whereas the food-scope prose excludes
 # miscellaneous products; neither is treated as fish oil or silently dropped.
