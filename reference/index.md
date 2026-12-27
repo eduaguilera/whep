@@ -762,6 +762,10 @@ Production, supply/use, and processing datasets.
   weight
 - [`map_fishstat_to_cbs()`](https://eduaguilera.github.io/whep/reference/map_fishstat_to_cbs.md)
   : Map FAO FishStat Global Production rows to WHEP CBS fish items
+- [`read_diga_crop_export()`](https://eduaguilera.github.io/whep/reference/read_diga_crop_export.md)
+  : Read and harmonize a single dig-a crop export CSV
+- [`read_diga_exports_dir()`](https://eduaguilera.github.io/whep/reference/read_diga_exports_dir.md)
+  : Read and harmonize a directory of dig-a crop export CSVs
 
 ### Trade
 
