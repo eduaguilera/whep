@@ -18,6 +18,9 @@
 #   Beusen et al. (2015) Geosci. Model Dev. 8:4045-4067,
 #   doi:10.5194/gmd-8-4045-2015; supplement
 #   doi:10.5194/gmd-8-4045-2015-supplement (CC BY 3.0, 59.7 MB).
+#
+# Licence: CC BY 3.0 (https://gmd.copernicus.org/articles/8/4045/2015/;
+#   https://creativecommons.org/licenses/by/3.0/).
 
 download_image_gnm <- function(dest_dir) {
   if (

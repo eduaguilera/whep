@@ -25,8 +25,10 @@
 # first, so a republished dataset stops this script instead of silently
 # handing WHEP a different vintage under the same name.
 #
-# Licence CC0 1.0 Universal, per every dataset record: no redistribution
-# condition. The paper is still the citation.
+# Licence: CC0 1.0 Universal, per every dataset record (no redistribution
+#   condition; https://creativecommons.org/publicdomain/zero/1.0/legalcode,
+#   https://dataverse.harvard.edu/dataverse/glw_3). The paper is still the
+#   citation.
 #
 # The rasters land in <dest_dir>/GLW3/, which is what WHEP_GLW3_DIR points
 # at. Verified against the live Dataverse API on 2026-09-03.

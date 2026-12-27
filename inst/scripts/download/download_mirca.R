@@ -7,6 +7,9 @@
 #
 # Reference:
 #   Portmann, F. T. et al. (2010) doi:10.1029/2008GB003435
+#
+# Licence: CC BY 4.0 (https://zenodo.org/records/7422506;
+#   doi:10.5281/zenodo.7422506).
 
 download_mirca <- function(dest_dir) {
   if (

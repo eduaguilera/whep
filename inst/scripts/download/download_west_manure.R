@@ -6,6 +6,11 @@
 #
 # Reference:
 #   West, P. C. et al. (2014) doi:10.1126/science.1246067
+#
+# Licence: unverified for the standalone manure NetCDFs fetched via WHEP pin
+#   `manure-west-et-al-2014`. Companion EarthStat nutrient-balance dataset
+#   (http://www.earthstat.org/total-nutrient-balance-140-crops/) restricts
+#   re-release and commercial use without explicit permission.
 
 download_west_manure <- function(dest_dir) {
   if (

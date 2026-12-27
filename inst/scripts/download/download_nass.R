@@ -18,6 +18,9 @@
 # They are left gzipped: the reader streams them without extracting.
 #
 # Verified against the live listing on 2026-09-02.
+#
+# Licence: CC0 1.0 Universal (U.S. Government public domain;
+#   https://catalog.data.gov/dataset/quick-stats-agricultural-database).
 
 download_nass <- function(dest_dir) {
   if (

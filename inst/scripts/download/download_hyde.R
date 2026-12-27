@@ -20,7 +20,8 @@
 #
 # Source: DANS Data Station Archaeology, doi:10.17026/DANS-25G-GEZ3
 #   (Dataverse; file ids resolved from the dataset's own metadata).
-# Licence: CC BY 3.0.
+# Licence: CC BY 3.0 per readme_release_HYDE3.2.1.txt; CC0 1.0 in DANS
+#   Dataverse metadata (https://doi.org/10.17026/DANS-25G-GEZ3).
 #
 # References:
 #   Klein Goldewijk, K., Beusen, A., Doelman, J. & Stehfest, E. (2017).

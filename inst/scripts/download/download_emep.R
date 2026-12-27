@@ -14,6 +14,10 @@
 # Reference:
 #   Simpson et al. (2012) doi:10.5194/acp-12-7825-2012
 #   Data: https://www.emep.int/mscw/mscw_moddata.html
+#
+# Licence: Norwegian Licence for Open Government Data (NLOD 2.0) and
+#   CC BY 4.0 (https://www.emep.int/mscw/mscw_moddata.html;
+#   https://www.met.no/en/free-meteorological-data/Licensing-and-crediting).
 
 download_emep <- function(dest_dir, years = 1990:2020) {
   if (

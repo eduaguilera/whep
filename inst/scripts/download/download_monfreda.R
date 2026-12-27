@@ -6,6 +6,9 @@
 #
 # Reference:
 #   Monfreda, C. et al. (2008) doi:10.1029/2007GB002947
+#
+# Licence: CC BY 4.0
+#   (http://www.earthstat.org/harvested-area-yield-175-crops/).
 
 download_monfreda <- function(dest_dir) {
   if (

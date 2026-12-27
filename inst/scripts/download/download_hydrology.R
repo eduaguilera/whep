@@ -6,6 +6,11 @@
 # References:
 #   Lehner et al. (2025) GLWD v2, doi:10.6084/m9.figshare.28519994.v1
 #   Wu et al. (2012) DRT, http://files.ntsg.umt.edu/data/DRT/
+#
+# Licence:
+#   GLWD v2.0: CC BY 4.0 (https://doi.org/10.6084/m9.figshare.28519994.v1).
+#   DRT: unverified (no licence stated on files.ntsg.umt.edu/data/DRT/ or
+#     in its Readme.pdf).
 
 download_hydrology <- function(dest_dir) {
   if (

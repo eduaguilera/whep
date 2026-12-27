@@ -18,6 +18,12 @@
 #   Hurtt, G. C. et al. (2020) doi:10.5194/gmd-13-5425-2020   (LUH2 v2h)
 #   Chini, L. et al. (2021)   doi:10.5194/essd-13-4175-2021   (GCB variants)
 #   Data:                     doi:10.5281/zenodo.15556812     (LUH2-GCB2022)
+#
+# Licence:
+#   LUH2-GCB2022 (states.nc, management.nc): CC BY 4.0
+#     (https://zenodo.org/records/15556812).
+#   LUH2 v2h staticData_quarterdeg.nc: unverified (no licence stated on
+#     https://luh.umd.edu/data.shtml).
 
 # Zenodo assets, with the byte size and MD5 published on the record. The local
 # name is what the WHEP readers and prepare_spatialize_all.R expect to find.

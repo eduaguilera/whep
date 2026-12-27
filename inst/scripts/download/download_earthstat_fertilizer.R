@@ -6,6 +6,10 @@
 #
 # Reference:
 #   Mueller, N. D. et al. (2012) doi:10.1038/nature11420
+#
+# Licence: CC BY 4.0, with an EarthStat notice restricting re-release or
+#   incorporation into commercial products without explicit permission
+#   (http://www.earthstat.org/nutrient-application-major-crops/).
 
 download_earthstat_fertilizer <- function(dest_dir) {
   if (

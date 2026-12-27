@@ -5,6 +5,10 @@
 #
 # Reference:
 #   Fick & Hijmans (2017) WorldClim 2, Int. J. Climatology 37(12).
+#
+# Licence: Free for academic and other non-commercial use only; redistribution
+#   or commercial use is not allowed without prior permission
+#   (https://www.worldclim.org/about.html).
 
 download_elevation <- function(dest_dir) {
   if (

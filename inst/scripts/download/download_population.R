@@ -13,6 +13,10 @@
 #
 # References:
 #   ISIMIP3a socioeconomic input data, https://data.isimip.org
+#
+# Licence: CC0 1.0 Universal Public Domain Dedication
+#   (https://data.isimip.org/datasets/1fd5f113-6ab1-4d1d-81bf-e0e2589400b1/;
+#   https://creativecommons.org/publicdomain/zero/1.0/).
 # -----------------------------------------------------------------------
 
 ISIMIP_POPULATION_FILE <-

@@ -6,6 +6,11 @@
 #
 # Reference:
 #   Coello et al. (2025) doi:10.1038/s41597-024-04215-x
+#
+# Licence: GPL-3.0 for the GitHub repository holding Prediction_corrected.csv
+#   (https://github.com/STAN-UAntwerp/fertilizers_use_by_crop/blob/main/LICENSE)
+#   Companion Scientific Data article is CC BY-NC-ND 4.0; Figshare raster maps
+#   (doi:10.6084/m9.figshare.25435432) are CC0 1.0.
 
 download_coello <- function(dest_dir) {
   if (
