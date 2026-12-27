@@ -1867,3 +1867,166 @@ testthat::test_that("benchmark_driver_candidates covers .by = NULL, baseline = N
   testthat::expect_false(any(is.infinite(d_zero$rel_mae_change_pct)))
   testthat::expect_false(any(is.nan(d_zero$rel_mae_change_pct)))
 })
+
+testthat::test_that(".drv_mask_train_col masks identically on contiguous and non-contiguous series_info", {
+  p_elig <- drv_make_synthetic_panel(
+    yrs = 1951L:1980L,
+    polities = c("ESP-1800-2025", "FRA-1800-2025")
+  )
+  # Include zero and NA observations inside an eligible series, plus an
+  # ineligible short series that must remain unmasked.
+  p_elig$value[p_elig$polity_code == "ESP-1800-2025" & p_elig$year == 1953L] <-
+    0
+  p_elig$value[p_elig$polity_code == "FRA-1800-2025" & p_elig$year == 1965L] <-
+    NA_real_
+  p_short <- drv_make_synthetic_panel(
+    yrs = 1973L:1980L,
+    polities = "PRT-1800-2025"
+  )
+  sorted <- dplyr::bind_rows(p_elig, p_short) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+
+  # Interleave polities by year (preserving chronological order within series)
+  # so .bm_prepare_series_info() takes the contiguous = FALSE path.
+  interleaved <- sorted |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  ord_to_sorted <- order(interleaved$polity_code, interleaved$year)
+
+  opt <- list(
+    short_len = 4L,
+    long_len = 8L,
+    backcast_len = 6L,
+    mnar_len = 5L,
+    min_obs = 12L,
+    model_options = list()
+  )
+  si_contig <- whep:::.bm_prepare_series_info(
+    sorted,
+    "value",
+    "polity_code",
+    opt
+  )
+  si_noncontig <- whep:::.bm_prepare_series_info(
+    interleaved,
+    "value",
+    "polity_code",
+    opt
+  )
+
+  testthat::expect_true(isTRUE(si_contig$contiguous))
+  testthat::expect_null(si_contig$pos_by_series)
+  testthat::expect_false(isTRUE(si_noncontig$contiguous))
+  testthat::expect_false(is.null(si_noncontig$pos_by_series))
+
+  for (sc in c("backcast", "short_interior", "long_interior", "mnar_trough")) {
+    mask_len <- whep:::.bm_scenario_len(sc, opt)
+    masked_c <- whep:::.drv_mask_train_col(sorted, si_contig, sc, "value", opt)
+    masked_nc <- whep:::.drv_mask_train_col(
+      interleaved,
+      si_noncontig,
+      sc,
+      "value",
+      opt
+    )
+
+    testthat::expect_identical(masked_c, masked_nc[ord_to_sorted])
+
+    # Each eligible series masks exactly mask_len positive rows; short series
+    # masks zero rows.
+    for (pol in c("ESP-1800-2025", "FRA-1800-2025")) {
+      idx <- which(sorted$polity_code == pol)
+      was_pos <- is.finite(sorted$value[idx]) & sorted$value[idx] > 0
+      now_na <- is.na(masked_c[idx])
+      testthat::expect_identical(sum(was_pos & now_na), mask_len)
+      testthat::expect_identical(
+        masked_c[idx][!now_na],
+        sorted$value[idx][!now_na]
+      )
+    }
+    short_idx <- which(sorted$polity_code == "PRT-1800-2025")
+    testthat::expect_identical(masked_c[short_idx], sorted$value[short_idx])
+  }
+
+  # All-ineligible contiguous panel returns values untouched
+  opt_hi <- utils::modifyList(opt, list(min_obs = 100L))
+  testthat::expect_identical(
+    whep:::.drv_mask_train_col(sorted, si_contig, "backcast", "value", opt_hi),
+    as.numeric(sorted$value)
+  )
+})
+
+testthat::test_that("benchmark_driver_candidates does not leak held-out targets into target-aware drivers", {
+  p_base <- drv_make_synthetic_panel(
+    yrs = 1941L:1980L,
+    polities = c("ESP-1800-2025", "FRA-1800-2025")
+  )
+  # Keep historical anchor fixed at 1941 only; leave other masked years
+  # unanchored so any unmasked target leak immediately perturbs anchor_backcast.
+  p_base$anchor_value <- ifelse(p_base$year == 1941L, p_base$value, NA_real_)
+
+  # Test each scenario independently, perturbing ONLY that scenario's held-out
+  # target rows by 50x while keeping all training rows, anchor_value, and
+  # covariates identical.
+  cases <- list(
+    list(scenario = "backcast", shock_yrs = 1941L:1950L),
+    list(scenario = "short_interior", shock_yrs = 1959L:1962L)
+  )
+
+  for (cs in cases) {
+    p_shock <- p_base
+    hit <- p_shock$year %in% cs$shock_yrs
+    p_shock$value[hit] <- p_shock$value[hit] * 50
+
+    bm_opts <- list(
+      scenarios = cs$scenario,
+      backcast_len = 10L,
+      short_len = 4L,
+      seed = 42L
+    )
+    bm_base <- whep::benchmark_driver_candidates(
+      data = p_base,
+      value_col = value,
+      drivers = NULL,
+      time_col = year,
+      .by = "polity_code",
+      candidates = c("anchor_backcast", "hist_trend_model_var"),
+      options = bm_opts
+    )
+    bm_shock <- whep::benchmark_driver_candidates(
+      data = p_shock,
+      value_col = value,
+      drivers = NULL,
+      time_col = year,
+      .by = "polity_code",
+      candidates = c("anchor_backcast", "hist_trend_model_var"),
+      options = bm_opts
+    )
+
+    ce_base <- bm_base$cell_errors |>
+      dplyr::arrange(
+        .data$scenario,
+        .data$candidate,
+        .data$polity_code,
+        .data$year
+      )
+    ce_shock <- bm_shock$cell_errors |>
+      dplyr::arrange(
+        .data$scenario,
+        .data$candidate,
+        .data$polity_code,
+        .data$year
+      )
+
+    # Sanity check: the held-out target truths genuinely changed by 50x
+    testthat::expect_equal(
+      ce_shock$truth,
+      ce_base$truth * 50,
+      tolerance = 1e-12
+    )
+
+    # Leakage-freedom invariant: estimates and sd_log depend strictly on
+    # unmasked training rows and covariates, never on held-out target truths.
+    testthat::expect_identical(ce_shock$estimate, ce_base$estimate)
+    testthat::expect_identical(ce_shock$sd_log, ce_base$sd_log)
+  }
+})
