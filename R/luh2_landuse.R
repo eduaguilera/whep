@@ -418,7 +418,7 @@ read_luh2_landuse <- function(
     j = "area_ha",
     value = out[["class_share"]] * out[["land_area_ha"]]
   )
-  .luh2_warn_composition_gap(out)
+  .luh2_warn_composition_gap(tot, cg_sub)
   out
 }
 
@@ -455,30 +455,130 @@ read_luh2_landuse <- function(
   out
 }
 
-# Polycell land the LUH2 states describe no composition for. Reported, never
-# renormalised away: it is land the carbon balance cannot model, not land that
-# does not exist.
-.luh2_warn_composition_gap <- function(out) {
-  bad <- which(out[["luh2_land_ha"]] <= 0 & out[["land_area_ha"]] > 0)
-  if (length(bad) == 0L) {
+# Polycell land the LUH2 states describe no composition for. Reported per year,
+# never renormalised away: it is land the carbon balance cannot model, not land
+# that does not exist. Counts both cells present in LUH2 with zero LUH2 land and
+# support cells absent from LUH2 (which the inner join drops).
+.luh2_warn_composition_gap <- function(tot, cg_sub) {
+  by_yr <- .luh2_composition_gap_by_year(tot, cg_sub)
+  if (is.null(by_yr)) {
     return(invisible(NULL))
   }
-  gap <- unique(data.table::data.table(
-    lon = out[["lon"]][bad],
-    lat = out[["lat"]][bad],
-    polity_code = out[["polity_code"]][bad],
-    year = out[["year"]][bad],
-    land_area_ha = out[["land_area_ha"]][bad]
-  ))
-  if (nrow(gap) == 0L) {
+  keep <- (by_yr[["n_zero"]] + by_yr[["n_absent"]]) > 0L
+  if (!any(keep)) {
     return(invisible(NULL))
   }
-  cli::cli_warn(c(
-    "!" = "{nrow(gap)} polycell-year{?s} ({round(sum(gap$land_area_ha) / 1e6, 2)}
-           Mha) hold land the LUH2 states give no land-use composition for.",
-    i = "Their class areas are zero; the land is not redistributed to the
-         classes LUH2 does describe."
+  by_yr <- by_yr[keep, , drop = FALSE]
+  n_gap_rows <- sum(by_yr[["n_zero"]] + by_yr[["n_absent"]])
+  n_gap_years <- nrow(by_yr)
+  gap_yr <- by_yr[["year"]][[1L]]
+  mean_mha <- round(mean(by_yr[["land_area_ha"]]) / 1e6, 2)
+  n_zero <- sum(by_yr[["n_zero"]])
+  n_absent <- sum(by_yr[["n_absent"]])
+
+  headline <- if (n_gap_years == 1L) {
+    "{n_gap_rows} polycell-year{?s} ({mean_mha} Mha in {gap_yr})
+     hold land the LUH2 states give no land-use composition for."
+  } else {
+    "{n_gap_rows} polycell-year{?s} across {n_gap_years} years
+     ({mean_mha} Mha/yr mean) hold land the LUH2 states give no land-use
+     composition for."
+  }
+  detail <- if (n_zero > 0L && n_absent > 0L) {
+    "{n_zero} with zero LUH2 land (class areas are zero) and {n_absent} absent
+     from LUH2 states (omitted from output); the land is not redistributed to
+     the classes LUH2 does describe."
+  } else if (n_absent > 0L) {
+    "Absent from LUH2 states (omitted from output); the land is not
+     redistributed to the classes LUH2 does describe."
+  } else {
+    "Their class areas are zero; the land is not redistributed to the
+     classes LUH2 does describe."
+  }
+  cli::cli_warn(
+    c("!" = headline, i = detail),
+    class = "whep_luh2_composition_gap"
+  )
+}
+
+# Per-year breakdown of positive-land support polycells lacking LUH2 land-use
+# composition, partitioning cells with zero LUH2 land from cells absent from
+# LUH2 in that year without constructing the full support x years Cartesian grid.
+.luh2_composition_gap_by_year <- function(tot, cg_sub) {
+  years <- sort(unique(tot[["year"]]))
+  n_years <- length(years)
+  if (n_years == 0L) {
+    return(NULL)
+  }
+  pos_cg <- cg_sub[cg_sub[["land_area_ha"]] > 0]
+  if (nrow(pos_cg) == 0L) {
+    return(NULL)
+  }
+  cg_cells <- pos_cg[,
+    list(n_poly = .N, land_area_ha = sum(land_area_ha)),
+    by = c("lon", "lat")
+  ]
+  zero_tot <- tot[!(tot[["luh2_land_ha"]] > 0), list(lon, lat, year)]
+  zero_dt <- if (nrow(zero_tot) > 0L) {
+    cg_cells[zero_tot, on = c("lon", "lat"), nomatch = NULL]
+  } else {
+    NULL
+  }
+  present_n <- tot[, list(n_yr = .N), by = c("lon", "lat")]
+  always_abs <- cg_cells[!present_n, on = c("lon", "lat")]
+  part_dt <- .luh2_partial_absent_gap(cg_cells, present_n, tot, years)
+
+  by_yr <- tibble::new_tibble(
+    list(
+      year = years,
+      n_zero = integer(n_years),
+      n_absent = rep.int(as.integer(sum(always_abs[["n_poly"]])), n_years),
+      land_area_ha = rep.int(
+        as.double(sum(always_abs[["land_area_ha"]])),
+        n_years
+      )
+    ),
+    nrow = n_years
+  )
+  by_yr <- .luh2_accumulate_gap_year(by_yr, zero_dt, "n_zero")
+  .luh2_accumulate_gap_year(by_yr, part_dt, "n_absent")
+}
+
+.luh2_partial_absent_gap <- function(cg_cells, present_n, tot, years) {
+  partial_keys <- present_n[present_n[["n_yr"]] < length(years), list(lon, lat)]
+  if (nrow(partial_keys) == 0L) {
+    return(NULL)
+  }
+  part_cells <- cg_cells[partial_keys, on = c("lon", "lat"), nomatch = NULL]
+  if (nrow(part_cells) == 0L) {
+    return(NULL)
+  }
+  grid_idx <- data.table::CJ(idx = seq_len(nrow(part_cells)), year = years)
+  idx_v <- grid_idx[["idx"]]
+  expanded <- data.table::setDT(list(
+    lon = part_cells[["lon"]][idx_v],
+    lat = part_cells[["lat"]][idx_v],
+    year = grid_idx[["year"]],
+    n_poly = part_cells[["n_poly"]][idx_v],
+    land_area_ha = part_cells[["land_area_ha"]][idx_v]
   ))
+  expanded[!tot[, list(lon, lat, year)], on = c("lon", "lat", "year")]
+}
+
+.luh2_accumulate_gap_year <- function(by_yr, dt, count_col) {
+  if (is.null(dt) || nrow(dt) == 0L) {
+    return(by_yr)
+  }
+  idx <- match(dt[["year"]], by_yr[["year"]])
+  agg <- rowsum(
+    cbind(as.double(dt[["n_poly"]]), dt[["land_area_ha"]]),
+    idx,
+    reorder = FALSE
+  )
+  pos <- as.integer(rownames(agg))
+  by_yr[[count_col]][pos] <- by_yr[[count_col]][pos] + as.integer(agg[, 1L])
+  by_yr[["land_area_ha"]][pos] <- by_yr[["land_area_ha"]][pos] + agg[, 2L]
+  by_yr
 }
 
 # -- States source dispatch ---------------------------------------------------
