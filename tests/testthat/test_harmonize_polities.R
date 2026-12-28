@@ -1096,3 +1096,25 @@ testthat::test_that("validation guards reject malformed arguments in harmonize_p
     whep::validate_polity_keys(c(NA_character_, NA_character_), allow_na = TRUE)
   )
 })
+
+testthat::test_that("harmonize_polity_keys rejects NaN and 32-bit overflow years", {
+  for (bad_yr in c(NaN, 3e9, -3e9)) {
+    testthat::expect_no_warning(testthat::expect_error(
+      whep::harmonize_polity_keys(
+        tibble::tibble(country = "Spain", year = bad_yr),
+        label_col = "country"
+      ),
+      "finite whole-number years"
+    ))
+  }
+  for (bad_ref in c(3e9, -3e9)) {
+    testthat::expect_no_warning(testthat::expect_error(
+      whep::harmonize_polity_keys(
+        tibble::tibble(country = "Spain"),
+        label_col = "country",
+        reference_year = bad_ref
+      ),
+      "single finite integer"
+    ))
+  }
+})

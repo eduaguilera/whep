@@ -275,7 +275,9 @@ diagnose_fishstat_weight_basis <- function(
   }
   num_val <- as.numeric(raw_val)
   non_na_val <- num_val[!is.na(num_val)]
-  if (any(!is.finite(non_na_val)) || any(non_na_val < 0)) {
+  if (
+    any(is.nan(num_val)) || any(!is.finite(non_na_val)) || any(non_na_val < 0)
+  ) {
     cli::cli_abort(
       paste(
         "{.arg {arg_name}} contains non-finite or negative trade quantities",
@@ -295,7 +297,8 @@ diagnose_fishstat_weight_basis <- function(
   num_yr <- as.numeric(raw_yr)
   non_na_yr <- num_yr[!is.na(num_yr)]
   if (
-    any(!is.finite(non_na_yr)) ||
+    any(is.nan(num_yr)) ||
+      any(!is.finite(non_na_yr)) ||
       any(abs(non_na_yr) > .Machine$integer.max) ||
       any(non_na_yr != floor(non_na_yr))
   ) {

@@ -1433,3 +1433,25 @@ testthat::test_that("diagnose_pre1961_fish_production validates args, walks mult
   testthat::expect_equal(diag_0$summary$unresolved_pre_share, 0)
   testthat::expect_true(diag_0$summary$mass_conserved)
 })
+
+testthat::test_that("diagnose_pre1961_fish_production rejects 32-bit overflow pre_years", {
+  fs <- tibble::tibble(
+    year = 1955L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2761L,
+    value = 100
+  )
+  anc <- tibble::tibble(
+    year = 1961L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2761L,
+    element = "production",
+    value = 100
+  )
+  for (bad_yr in c(3e9, -3e9)) {
+    testthat::expect_no_warning(testthat::expect_error(
+      whep::diagnose_pre1961_fish_production(fs, anc, pre_years = bad_yr),
+      class = "whep_fishstat_prod_invalid_years"
+    ))
+  }
+})

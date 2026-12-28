@@ -3214,3 +3214,31 @@ testthat::test_that("non-numeric obs_sd_log in data aborts without warnings (#21
     "must be numeric"
   ))
 })
+
+testthat::test_that("consolidate_sources rejects NaN in obs_sd_log like Inf", {
+  obs <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000L,
+    item_prod_code = 15L,
+    element = "production",
+    source = c("s1", "s2"),
+    value = c(100, 120)
+  )
+  mk_rel <- function(s) {
+    tibble::tibble(source = c("s1", "s2"), obs_sd_log = c(s, 0.2))
+  }
+  for (bad_sd in c(Inf, NaN)) {
+    testthat::expect_error(
+      whep::consolidate_sources(
+        obs,
+        value,
+        source,
+        .by = c("polity_code", "item_prod_code", "element"),
+        mode = "precision",
+        reliability = mk_rel(bad_sd),
+        verbose = FALSE
+      ),
+      "finite and positive"
+    )
+  }
+})

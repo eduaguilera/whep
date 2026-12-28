@@ -224,7 +224,13 @@ build_total_population_grid <- function(
            year(s) you need explicitly."
     ))
   }
-  if (!is.numeric(years) || anyNA(years) || any(years != trunc(years))) {
+  if (
+    !is.numeric(years) ||
+      anyNA(years) ||
+      any(!is.finite(years)) ||
+      any(abs(years) > .Machine$integer.max) ||
+      any(years != trunc(years))
+  ) {
     cli::cli_abort("{.arg years} must be whole calendar years.")
   }
   sort(unique(as.integer(years)))

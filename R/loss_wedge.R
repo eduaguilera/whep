@@ -418,7 +418,7 @@ build_loss_wedge <- function(
 
 .lw_check_protein <- function(supply) {
   prot <- as.numeric(.subset2(supply, "protein_t"))
-  bad <- !is.na(prot) & (!is.finite(prot) | prot < 0)
+  bad <- is.nan(prot) | (!is.na(prot) & (!is.finite(prot) | prot < 0))
   if (any(bad)) {
     cli::cli_abort(
       c(

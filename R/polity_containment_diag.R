@@ -160,7 +160,12 @@ diagnose_containment_overlap <- function(
       class = "whep_containment_diag_years"
     )
   }
-  if (anyNA(years) || any(!is.finite(years)) || any(years != round(years))) {
+  if (
+    anyNA(years) ||
+      any(!is.finite(years)) ||
+      any(abs(years) > .Machine$integer.max) ||
+      any(years != round(years))
+  ) {
     cli::cli_abort(
       "{.arg years} must contain only finite, non-missing whole years.",
       class = "whep_containment_diag_years"
@@ -256,8 +261,11 @@ diagnose_containment_overlap <- function(
       class = "whep_containment_diag_years"
     )
   }
-  bad_yr <- !is.na(yr_vals) &
-    (!is.finite(yr_vals) | yr_vals != round(yr_vals))
+  bad_yr <- is.nan(yr_vals) |
+    (!is.na(yr_vals) &
+      (!is.finite(yr_vals) |
+        abs(yr_vals) > .Machine$integer.max |
+        yr_vals != round(yr_vals)))
   if (any(bad_yr)) {
     cli::cli_abort(
       "Column {.field year} in {.arg reporting_polities} must contain whole
@@ -320,7 +328,10 @@ diagnose_containment_overlap <- function(
   }
   parsed <- suppressWarnings(as.numeric(nms))
   if (
-    anyNA(parsed) || any(!is.finite(parsed)) || any(parsed != round(parsed))
+    anyNA(parsed) ||
+      any(!is.finite(parsed)) ||
+      any(abs(parsed) > .Machine$integer.max) ||
+      any(parsed != round(parsed))
   ) {
     cli::cli_abort(
       "Names of list {.arg reporting_polities} must parse to whole years.",

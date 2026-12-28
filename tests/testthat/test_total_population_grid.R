@@ -1940,3 +1940,22 @@ testthat::test_that("empty or all-NA HYDE snapshots abort cleanly without base m
   testthat::expect_s3_class(err_plan, "whep_total_population_uncovered")
   testthat::expect_false(grepl("Inf", conditionMessage(err_plan), fixed = TRUE))
 })
+
+testthat::test_that("build_total_population_grid rejects Inf and 32-bit overflow years", {
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ESP-1800-2025",
+    polity_frac = 1
+  )
+  hyde <- tibble::tibble(lon = 0.25, lat = 0.25, year = 2000L, popc = 100)
+  for (bad_yr in c(Inf, -Inf, 3e9, -3e9)) {
+    testthat::expect_no_warning(testthat::expect_error(
+      whep::build_total_population_grid(
+        years = bad_yr,
+        data = list(cell_polity = cp, hyde = hyde)
+      ),
+      "whole calendar years"
+    ))
+  }
+})

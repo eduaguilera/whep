@@ -1502,3 +1502,25 @@ testthat::test_that("diagnose_grid_polity_shift rejects multi-year centroid_grid
     class = "whep_grid_diag_multi_year"
   )
 })
+
+testthat::test_that("diagnose_grid_polity_shift rejects 32-bit overflow area_code without warnings", {
+  area_c <- tibble::tibble(lon = 0.25, lat = 0.25, area_ha = 100)
+  for (bad_ac in c(3e9, -3e9)) {
+    cent <- tibble::tibble(lon = 0.25, lat = 0.25, area_code = bad_ac)
+    frac <- tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      area_code = bad_ac,
+      polity_frac = 1
+    )
+    testthat::expect_no_warning(testthat::expect_error(
+      whep::diagnose_grid_polity_shift(
+        area_c,
+        cent,
+        frac,
+        area_col = "area_ha"
+      ),
+      class = "whep_grid_diag_schema"
+    ))
+  }
+})

@@ -1902,3 +1902,56 @@ testthat::test_that("BUG-PD-1b: multi-column .by distinguishes NA_character_ fro
   testthat::expect_equal(lit_2, c(20, 40, 60), tolerance = 1e-12)
   testthat::expect_equal(na_2, c(50, 100, 150), tolerance = 1e-12)
 })
+
+testthat::test_that("chow_lin dense fast path hashes cache key past R's 10000-byte symbol limit", {
+  yrs <- 1601L:2000L
+  starts <- seq(1601L, by = 6L, length.out = 64L)
+  ind <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = yrs,
+    value = 100 + seq_along(yrs) * 0.5
+  )
+  bm <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    start_year = starts,
+    end_year = starts + 5L,
+    benchmark = 100 + (starts + 2.5 - 1600) * 0.5
+  )
+  res <- whep::disaggregate_benchmark_series(
+    ind,
+    indicator_col = value,
+    time_col = year,
+    .by = "polity_code",
+    method = "chow_lin",
+    benchmarks = bm,
+    conversion = "average"
+  )
+  testthat::expect_identical(nrow(res), length(yrs))
+  testthat::expect_equal(res$value_disagg, ind$value, tolerance = 1e-8)
+})
+
+testthat::test_that("disaggregate_benchmark_series rejects 32-bit integer overflow in benchmark years", {
+  ind <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000L:2004L,
+    value = c(10, 12, 14, 16, 18)
+  )
+  for (bad_yr in c(3e9, -3e9)) {
+    bm <- tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      start_year = bad_yr,
+      end_year = bad_yr,
+      benchmark = 10
+    )
+    testthat::expect_no_warning(testthat::expect_error(
+      whep::disaggregate_benchmark_series(
+        ind,
+        indicator_col = value,
+        time_col = year,
+        .by = "polity_code",
+        benchmarks = bm
+      ),
+      class = "whep_disagg_invalid_benchmark"
+    ))
+  }
+})

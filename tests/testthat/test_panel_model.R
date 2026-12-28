@@ -1593,3 +1593,142 @@ testthat::test_that("sd_scale with method column does not leak across absent met
   )
   testthat::expect_equal(il_cal$sd_log[c(4L, 5L)], c(0.35, 0.35), tolerance = 0)
 })
+
+testthat::test_that("single-column .by and peer_by handle NA and empty strings without merging or crashing", {
+  # (a) NA series must not merge into preceding series "D" on ..seg_key path
+  df_na <- tibble::tribble(
+    ~polity_code,  ~peer, ~year, ~value,
+    "D",           "G1",  2001L, 50,
+    "D",           "G1",  2002L, 50,
+    "D",           "G1",  2003L, 50,
+    "D",           "G1",  2004L, 50,
+    "D",           "G1",  2005L, 50,
+    NA_character_, "G2",  2010L, NA_real_,
+    NA_character_, "G2",  2011L, NA_real_,
+    NA_character_, "G2",  2012L, 1000,
+    NA_character_, "G2",  2013L, 1000,
+    NA_character_, "G2",  2014L, 1000
+  )
+  out_na <- whep::impute_whep_panel(
+    df_na,
+    value,
+    year,
+    .by = "polity_code",
+    method = "ssm_peer",
+    options = list(peer_by = "peer")
+  )
+  na_rows <- out_na[is.na(out_na$polity_code) & out_na$year %in% 2010L:2011L, ]
+  testthat::expect_equal(na_rows$value, c(1000, 1000), tolerance = 1e-6)
+  testthat::expect_identical(na_rows$gap_position, c("backward", "backward"))
+
+  # Literal "NA" stays separate from NA_character_
+  df_lit <- dplyr::bind_rows(
+    df_na,
+    tibble::tibble(
+      polity_code = "NA",
+      peer = "G3",
+      year = 2010L:2014L,
+      value = c(200, 200, 200, 200, 200)
+    )
+  )
+  out_lit <- whep::impute_whep_panel(
+    df_lit,
+    value,
+    year,
+    .by = "polity_code",
+    method = "ssm_peer",
+    options = list(peer_by = "peer")
+  )
+  na_rows_lit <- out_lit[
+    is.na(out_lit$polity_code) & out_lit$year %in% 2010L:2011L,
+  ]
+  testthat::expect_equal(na_rows_lit$value, c(1000, 1000), tolerance = 1e-6)
+
+  # (b) Overlapping years between "D" and NA_character_ must not crash findInterval
+  df_ov <- tibble::tibble(
+    polity_code = c(rep("D", 4L), rep(NA_character_, 4L)),
+    peer = c(rep("G1", 4L), rep("G2", 4L)),
+    year = c(2001L:2004L, 2001L:2004L),
+    value = c(50, 50, 50, 50, NA_real_, 1000, 1000, 1000)
+  )
+  out_ov <- whep::impute_whep_panel(
+    df_ov,
+    value,
+    year,
+    .by = "polity_code",
+    method = "ssm_peer",
+    options = list(peer_by = "peer")
+  )
+  ov_na <- out_ov[is.na(out_ov$polity_code) & out_ov$year == 2001L, ]
+  testthat::expect_equal(ov_na$value, 1000, tolerance = 1e-6)
+  testthat::expect_identical(ov_na$gap_position, "backward")
+
+  # (c) Empty string "" in .by and peer_by must not crash list2env()
+  df_emp <- tibble::tibble(
+    polity_code = c(rep("", 5L), rep("A", 5L), rep("B", 5L)),
+    peer = c(rep("", 5L), rep("", 5L), rep("", 5L)),
+    year = rep(2001L:2005L, 3L),
+    value = c(10, NA_real_, 12, 13, 14, 20, 22, 24, 26, 28, 30, 33, 36, 39, 42)
+  )
+  out_emp <- whep::impute_whep_panel(
+    df_emp,
+    value,
+    year,
+    .by = "polity_code",
+    method = "ssm_peer",
+    options = list(peer_by = "peer", peer_min_donors = 2L)
+  )
+  emp_fill <- out_emp[out_emp$polity_code == "" & out_emp$year == 2002L, ]
+  testthat::expect_true(is.finite(emp_fill$value))
+  testthat::expect_identical(emp_fill$status, "imputed")
+
+  # Direct coverage of .pm_env_key() (empty vec, "", NA, "NA", >9000 bytes)
+  testthat::expect_identical(whep:::.pm_env_key(character(0)), character(0))
+  long_key <- strrep("x", 9500L)
+  ek <- whep:::.pm_env_key(c("", "NA", NA_character_, long_key))
+  testthat::expect_false(anyNA(ek))
+  testthat::expect_true(all(nzchar(ek)))
+  testthat::expect_identical(length(unique(ek)), 4L)
+  testthat::expect_true(all(nchar(ek, type = "bytes") < 10000L))
+  testthat::expect_identical(
+    whep:::.pm_vec_same(
+      c("A", NA_character_, NA_character_),
+      c("A", "A", NA_character_)
+    ),
+    c(TRUE, FALSE, TRUE)
+  )
+})
+
+testthat::test_that("impute_whep_panel rejects NaN in proxy_sd_col like Inf", {
+  mk <- function(s) {
+    tibble::tibble(
+      polity_code = "A",
+      year = 2000L:2005L,
+      value = c(10, NA_real_, 14, 16, 18, 20),
+      proxy = c(10, 12, 14, 16, 18, 20),
+      psd = c(s, 0.1, 0.1, 0.1, 0.1, 0.1)
+    )
+  }
+  testthat::expect_error(
+    whep::impute_whep_panel(
+      mk(Inf),
+      value,
+      year,
+      .by = "polity_code",
+      method = "ssm_proxy",
+      options = list(proxy_col = "proxy", proxy_sd_col = "psd")
+    ),
+    "finite and non-negative"
+  )
+  testthat::expect_error(
+    whep::impute_whep_panel(
+      mk(NaN),
+      value,
+      year,
+      .by = "polity_code",
+      method = "ssm_proxy",
+      options = list(proxy_col = "proxy", proxy_sd_col = "psd")
+    ),
+    "finite and non-negative"
+  )
+})

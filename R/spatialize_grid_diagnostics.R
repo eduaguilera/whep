@@ -550,7 +550,13 @@ diagnose_grid_polity_shift <- function(
     }
     return(x)
   }
-  if (!is.numeric(x) || anyNA(x) || any(!is.finite(x)) || any(x != floor(x))) {
+  if (
+    !is.numeric(x) ||
+      anyNA(x) ||
+      any(!is.finite(x)) ||
+      any(abs(x) > .Machine$integer.max) ||
+      any(x != floor(x))
+  ) {
     cli::cli_abort(
       "{.field area_code} in {.arg {arg}} must be finite non-NA integers.",
       class = "whep_grid_diag_schema"

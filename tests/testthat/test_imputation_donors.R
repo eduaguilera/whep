@@ -2468,3 +2468,25 @@ testthat::test_that("fill_donor_share keeps NA keys isolated from series and lit
   testthat::expect_equal(esp_nd$n_donors, 0L)
   testthat::expect_equal(esp_nd$imputation_status, "unfilled")
 })
+
+testthat::test_that("fill_donor_share rejects NaN in sd_col like Inf", {
+  mk <- function(s) {
+    tibble::tibble(
+      polity_code = rep(c("ESP-1800-2025", "FRA-1800-2025"), each = 4L),
+      year = rep(2000L:2003L, 2L),
+      value = c(10, NA_real_, 14, 16, 20, 22, 24, 26),
+      sd = c(s, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1)
+    )
+  }
+  for (bad_sd in c(Inf, NaN)) {
+    testthat::expect_error(
+      whep::fill_donor_share(
+        mk(bad_sd),
+        value,
+        method = "inverse_variance",
+        options = list(sd_col = "sd")
+      ),
+      "must be positive"
+    )
+  }
+})

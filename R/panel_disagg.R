@@ -580,7 +580,12 @@ disaggregate_benchmark_series <- function(
 }
 
 .disagg_check_int_col <- function(vec, col_nm) {
-  if (!is.numeric(vec) || any(!is.finite(vec)) || any(vec != floor(vec))) {
+  if (
+    !is.numeric(vec) ||
+      any(!is.finite(vec)) ||
+      any(abs(vec) > .Machine$integer.max) ||
+      any(vec != floor(vec))
+  ) {
     cli::cli_abort(
       "Column {.val {col_nm}} in {.arg benchmarks} must be finite integer.",
       class = "whep_disagg_invalid_benchmark"
@@ -1028,18 +1033,7 @@ disaggregate_benchmark_series <- function(
   c_j <- con$c_j
   c_x <- con$c_x
   n_k <- length(con$b)
-  key <- paste(
-    paste(yrs - yrs[[1L]], collapse = ","),
-    n_k,
-    paste(
-      c_i,
-      c_j,
-      formatC(c_x, digits = 17L, format = "g"),
-      sep = ":",
-      collapse = ";"
-    ),
-    sep = "|"
-  )
+  key <- rlang::hash(list(yrs - yrs[[1L]], n_k, c_i, c_j, c_x))
   if (!is.null(cl_cache) && exists(key, envir = cl_cache, inherits = FALSE)) {
     return(get(key, envir = cl_cache, inherits = FALSE))
   }

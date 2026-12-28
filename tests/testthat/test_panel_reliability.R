@@ -1508,3 +1508,53 @@ testthat::test_that("estimate_source_reliability and pool_sources_precision reje
     "named list"
   )
 })
+
+testthat::test_that(".panel_make_key encodes NA and empty strings unambiguously", {
+  df_one <- tibble::tibble(k = c("A", "NA", NA_character_, ""))
+  k_one <- whep:::.panel_make_key(df_one, "k")
+  testthat::expect_false(anyNA(k_one))
+  testthat::expect_true(all(nzchar(k_one)))
+  testthat::expect_identical(length(unique(k_one)), 4L)
+  testthat::expect_identical(k_one[1:2], c("A", "NA"))
+
+  df_two <- tibble::tibble(
+    a = c("X", "X", "X", "X"),
+    b = c("A", "NA", NA_character_, "")
+  )
+  k_two <- whep:::.panel_make_key(df_two, c("a", "b"))
+  testthat::expect_false(anyNA(k_two))
+  testthat::expect_true(all(nzchar(k_two)))
+  testthat::expect_identical(length(unique(k_two)), 4L)
+})
+
+testthat::test_that("pool_sources_precision rejects NaN in sd_col like Inf", {
+  mk <- function(s) {
+    tibble::tibble(
+      polity_code = "A",
+      year = 2000L,
+      source = c("s1", "s2"),
+      value = c(100, 120),
+      sd = c(s, 0.2)
+    )
+  }
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      mk(Inf),
+      value,
+      source,
+      .by = "polity_code",
+      options = list(sd_col = "sd")
+    ),
+    "must be positive"
+  )
+  testthat::expect_error(
+    whep::pool_sources_precision(
+      mk(NaN),
+      value,
+      source,
+      .by = "polity_code",
+      options = list(sd_col = "sd")
+    ),
+    "must be positive"
+  )
+})
