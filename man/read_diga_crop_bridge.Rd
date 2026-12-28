@@ -4,17 +4,29 @@
 \alias{read_diga_crop_bridge}
 \title{Read the dig-a crop-to-WHEP item bridge table}
 \usage{
-read_diga_crop_bridge(path = NULL)
+read_diga_crop_bridge(path = NULL, source_slug = NULL)
 }
 \arguments{
 \item{path}{Optional character scalar giving a custom CSV path. When \code{NULL}
 (default), reads \code{inst/extdata/harmonization/diga_crop_bridge.csv} from
-the installed \code{whep} package.}
+the installed \code{whep} package. Custom CSVs may omit \code{source_slug}, in which
+case all rows are treated as unscoped (\code{NA_character_}).}
+
+\item{source_slug}{Optional character scalar naming a \code{dig-a} publication
+slug (e.g. \code{"iia-1938-39"}, \code{"fao-crops-1949"}). When \code{NULL} (default),
+returns the full concordance table with unique \verb{(diga_crop, source_slug)}
+keys. When supplied, resolves scoped entries for that publication together
+with unscoped defaults (scoped rows taking precedence), returning one
+unique row per \code{diga_crop}.}
 }
 \value{
-A tibble with one unique row per \code{diga_crop} and columns:
+A tibble with columns:
 \itemize{
-\item \code{diga_crop}: character crop slug (unique, non-missing).
+\item \code{diga_crop}: character crop slug (non-missing; unique per
+\verb{(diga_crop, source_slug)}, and strictly unique when \code{source_slug} is
+supplied).
+\item \code{source_slug}: character \code{dig-a} publication scope, or \code{NA_character_}
+for unscoped entries valid across publications.
 \item \code{item_prod_code}: integer WHEP primary production item code from
 \link{items_prod_full}, or \code{NA_integer_} when unmapped or composite with no
 single code.
@@ -31,18 +43,27 @@ area-overlap caveats, or reason for unmapped/aggregate status.
 \description{
 Reads the packaged concordance table
 \code{inst/extdata/harmonization/diga_crop_bridge.csv} (or a user-supplied CSV at
-\code{path}) mapping \code{dig-a} historical crop slugs (e.g. from \code{iia-1938-39}) onto
-WHEP \link{items_prod_full} primary production (\code{item_prod_code}) and commodity
-balance sheet (\code{item_cbs_code}) codes.
+\code{path}) mapping \code{dig-a} historical crop slugs (from \code{iia-1938-39} and
+\code{fao-crops-1949}) onto WHEP \link{items_prod_full} primary production
+(\code{item_prod_code}) and commodity balance sheet (\code{item_cbs_code}) codes.
+
+Entries with \code{source_slug = NA_character_} apply across all \code{dig-a}
+publications, whereas entries carrying a non-missing \code{source_slug} (such as
+\code{"fao-crops-1949"} for Table 12 inline codes \code{"m"}, \code{"s"}, and \code{"t"}) are
+scoped to that publication so ambiguous short codes never leak across books.
 
 The table is a pure mechanical lookup bridge: it never applies unit or basis
-conversions (such as paddy-to-milled rice, in-shell-to-shelled groundnut, or
-wine-to-grape equivalents). Basis distinctions and partial/composite scopes
-are documented explicitly in \code{mapping_type} and \code{basis_note}.
+conversions (such as paddy-to-milled rice, in-shell-to-shelled groundnut,
+dried-to-fresh fruit, or wine-to-grape equivalents). Basis distinctions and
+partial/composite scopes are documented explicitly in \code{mapping_type} and
+\code{basis_note}.
 }
 \examples{
 bridge <- read_diga_crop_bridge()
 bridge
+
+fao_bridge <- read_diga_crop_bridge(source_slug = "fao-crops-1949")
+fao_bridge
 }
 \seealso{
 \code{\link[=map_diga_crops_to_items]{map_diga_crops_to_items()}}, \code{\link[=read_diga_crop_export]{read_diga_crop_export()}},

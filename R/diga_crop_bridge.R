@@ -1,31 +1,49 @@
 # Bridge table reader and mapper from dig-a historical crop slugs onto WHEP
 # primary production and CBS item codes.
 #
-# Pure mechanical lookup bridge: maps each dig-a crop slug to its documented
-# `item_prod_code` and `item_cbs_code` from `whep::items_prod_full` while
-# recording `mapping_type` ("exact", "aggregate", "unmapped") and an explicit
-# `basis_note` without applying any hidden conversion factors.
+# Pure mechanical lookup bridge: maps each dig-a crop slug (optionally scoped
+# by publication `source_slug`) to its documented `item_prod_code` and
+# `item_cbs_code` from `whep::items_prod_full` while recording `mapping_type`
+# ("exact", "aggregate", "unmapped") and an explicit `basis_note` without
+# applying any hidden conversion factors.
 
 #' Read the dig-a crop-to-WHEP item bridge table
 #'
 #' @description
 #' Reads the packaged concordance table
 #' `inst/extdata/harmonization/diga_crop_bridge.csv` (or a user-supplied CSV at
-#' `path`) mapping `dig-a` historical crop slugs (e.g. from `iia-1938-39`) onto
-#' WHEP [items_prod_full] primary production (`item_prod_code`) and commodity
-#' balance sheet (`item_cbs_code`) codes.
+#' `path`) mapping `dig-a` historical crop slugs (from `iia-1938-39` and
+#' `fao-crops-1949`) onto WHEP [items_prod_full] primary production
+#' (`item_prod_code`) and commodity balance sheet (`item_cbs_code`) codes.
+#'
+#' Entries with `source_slug = NA_character_` apply across all `dig-a`
+#' publications, whereas entries carrying a non-missing `source_slug` (such as
+#' `"fao-crops-1949"` for Table 12 inline codes `"m"`, `"s"`, and `"t"`) are
+#' scoped to that publication so ambiguous short codes never leak across books.
 #'
 #' The table is a pure mechanical lookup bridge: it never applies unit or basis
-#' conversions (such as paddy-to-milled rice, in-shell-to-shelled groundnut, or
-#' wine-to-grape equivalents). Basis distinctions and partial/composite scopes
-#' are documented explicitly in `mapping_type` and `basis_note`.
+#' conversions (such as paddy-to-milled rice, in-shell-to-shelled groundnut,
+#' dried-to-fresh fruit, or wine-to-grape equivalents). Basis distinctions and
+#' partial/composite scopes are documented explicitly in `mapping_type` and
+#' `basis_note`.
 #'
 #' @param path Optional character scalar giving a custom CSV path. When `NULL`
 #'   (default), reads `inst/extdata/harmonization/diga_crop_bridge.csv` from
-#'   the installed `whep` package.
+#'   the installed `whep` package. Custom CSVs may omit `source_slug`, in which
+#'   case all rows are treated as unscoped (`NA_character_`).
+#' @param source_slug Optional character scalar naming a `dig-a` publication
+#'   slug (e.g. `"iia-1938-39"`, `"fao-crops-1949"`). When `NULL` (default),
+#'   returns the full concordance table with unique `(diga_crop, source_slug)`
+#'   keys. When supplied, resolves scoped entries for that publication together
+#'   with unscoped defaults (scoped rows taking precedence), returning one
+#'   unique row per `diga_crop`.
 #'
-#' @return A tibble with one unique row per `diga_crop` and columns:
-#'   - `diga_crop`: character crop slug (unique, non-missing).
+#' @return A tibble with columns:
+#'   - `diga_crop`: character crop slug (non-missing; unique per
+#'     `(diga_crop, source_slug)`, and strictly unique when `source_slug` is
+#'     supplied).
+#'   - `source_slug`: character `dig-a` publication scope, or `NA_character_`
+#'     for unscoped entries valid across publications.
 #'   - `item_prod_code`: integer WHEP primary production item code from
 #'     [items_prod_full], or `NA_integer_` when unmapped or composite with no
 #'     single code.
@@ -45,7 +63,11 @@
 #' @examples
 #' bridge <- read_diga_crop_bridge()
 #' bridge
-read_diga_crop_bridge <- function(path = NULL) {
+#'
+#' fao_bridge <- read_diga_crop_bridge(source_slug = "fao-crops-1949")
+#' fao_bridge
+read_diga_crop_bridge <- function(path = NULL, source_slug = NULL) {
+  .dcb_validate_source_slug(source_slug)
   resolved <- if (is.null(path)) {
     .dcb_default_path()
   } else {
@@ -61,7 +83,11 @@ read_diga_crop_bridge <- function(path = NULL) {
     progress = FALSE
   )
 
-  .dcb_validate_bridge(raw, require_name = TRUE)
+  br <- .dcb_validate_bridge(raw, require_name = TRUE)
+  if (is.null(source_slug)) {
+    return(br)
+  }
+  .dcb_filter_bridge_source(br, source_slug)
 }
 
 #' Map dig-a crop slugs onto WHEP item codes
@@ -72,10 +98,17 @@ read_diga_crop_bridge <- function(path = NULL) {
 #' [read_diga_crop_export()], [read_diga_exports_dir()], or a compatible raw
 #' `dig-a` crop table.
 #'
+#' Publication-scoped bridge entries (such as `"m"`, `"s"`, and `"t"` for
+#' `"fao-crops-1949"` Table 12) are matched first against `source_slug` (either
+#' passed explicitly or read per row from `data$source_slug`), falling back to
+#' unscoped bridge rows (`source_slug = NA_character_`) only when no scoped
+#' entry matches. A scoped override takes precedence even when it maps a crop
+#' to `"unmapped"`.
+#'
 #' All input rows are preserved: crops absent from `bridge`, missing crop
-#' values, and explicitly unmapped slugs (such as `"mulberry"`, which reports
-#' sericulture leaf production in IIA 1938-39 Table 111) retain `NA_integer_`
-#' codes and `mapping_type == "unmapped"` rather than being dropped. No unit or
+#' values, and explicitly unmapped slugs (such as `"mulberry"`, `"raisins"`,
+#' and `"figs: production"`) retain `NA_integer_` codes and
+#' `mapping_type == "unmapped"` rather than being dropped. No unit or
 #' mass-basis conversions are applied. Attach human-readable item names
 #' downstream with [add_item_prod_name()] or [add_item_cbs_name()].
 #'
@@ -85,13 +118,17 @@ read_diga_crop_bridge <- function(path = NULL) {
 #' @param bridge Optional data frame overriding the default bridge table from
 #'   [read_diga_crop_bridge()]. Must contain columns `diga_crop`,
 #'   `item_prod_code`, `item_cbs_code`, `mapping_type`, and `basis_note`
-#'   (and pass the same key-uniqueness and [items_prod_full] foreign-key
-#'   checks).
+#'   (optionally `source_slug`), and pass the same key-uniqueness and
+#'   [items_prod_full] foreign-key checks.
 #' @param crop_col Optional character scalar naming the crop-slug column in
 #'   `data`. When `NULL` (default), resolves unambiguously to `"item"` (the
 #'   schema returned by [read_diga_crop_export()] and
 #'   [read_diga_exports_dir()]) or `"crop"` (raw `dig-a` long CSVs), aborting
 #'   if neither or both columns are present.
+#' @param source_slug Optional character scalar forcing a publication scope
+#'   (e.g. `"fao-crops-1949"`) for every row of `data`. When `NULL` (default),
+#'   uses `data$source_slug` per row when present, or unscoped matching only
+#'   when `data` has no `source_slug` column.
 #'
 #' @return A tibble with the same number of rows as `data` and four appended
 #'   columns: `item_prod_code` (`integer`), `item_cbs_code` (`integer`),
@@ -110,10 +147,16 @@ read_diga_crop_bridge <- function(path = NULL) {
 #'   value = c(93, 208)
 #' )
 #' map_diga_crops_to_items(obs)
-map_diga_crops_to_items <- function(data, bridge = NULL, crop_col = NULL) {
+map_diga_crops_to_items <- function(
+  data,
+  bridge = NULL,
+  crop_col = NULL,
+  source_slug = NULL
+) {
   .dcb_validate_data(data)
   col <- .dcb_resolve_crop_col(data, crop_col)
   .dcb_assert_no_out_cols(data)
+  .dcb_validate_source_slug(source_slug)
 
   br <- if (is.null(bridge)) {
     read_diga_crop_bridge()
@@ -121,26 +164,94 @@ map_diga_crops_to_items <- function(data, bridge = NULL, crop_col = NULL) {
     .dcb_validate_bridge(bridge, require_name = FALSE)
   }
 
-  br_join <- br |>
-    dplyr::transmute(
+  br_norm <- br |>
+    dplyr::mutate(
       .dcb_key = .dcb_norm_crop_key(.data$diga_crop),
-      item_prod_code = .data$item_prod_code,
-      item_cbs_code = .data$item_cbs_code,
-      mapping_type = .data$mapping_type,
-      basis_note = .data$basis_note
+      .dcb_src = .dcb_norm_crop_key(.data$source_slug)
     )
 
+  br_scoped <- br_norm |>
+    dplyr::filter(!is.na(.data$.dcb_src)) |>
+    dplyr::transmute(
+      .dcb_key = .data$.dcb_key,
+      .dcb_src = .data$.dcb_src,
+      .dcb_hit_sc = TRUE,
+      .dcb_prod_sc = .data$item_prod_code,
+      .dcb_cbs_sc = .data$item_cbs_code,
+      .dcb_type_sc = .data$mapping_type,
+      .dcb_note_sc = .data$basis_note
+    )
+
+  br_global <- br_norm |>
+    dplyr::filter(is.na(.data$.dcb_src)) |>
+    dplyr::transmute(
+      .dcb_key = .data$.dcb_key,
+      .dcb_prod_gl = .data$item_prod_code,
+      .dcb_cbs_gl = .data$item_cbs_code,
+      .dcb_type_gl = .data$mapping_type,
+      .dcb_note_gl = .data$basis_note
+    )
+
+  src_vec <- .dcb_resolve_data_source(data, source_slug)
+
   tibble::as_tibble(data) |>
-    dplyr::mutate(.dcb_key = .dcb_norm_crop_key(.data[[col]])) |>
+    dplyr::mutate(
+      .dcb_key = .dcb_norm_crop_key(.data[[col]]),
+      .dcb_src = src_vec
+    ) |>
     dplyr::left_join(
-      br_join,
+      br_scoped,
+      by = c(".dcb_key", ".dcb_src"),
+      relationship = "many-to-one",
+      na_matches = "never"
+    ) |>
+    dplyr::left_join(
+      br_global,
       by = ".dcb_key",
       relationship = "many-to-one",
       na_matches = "never"
     ) |>
-    dplyr::select(-".dcb_key") |>
     dplyr::mutate(
-      mapping_type = dplyr::coalesce(.data$mapping_type, "unmapped")
+      .dcb_use_sc = !is.na(.data$.dcb_hit_sc),
+      item_prod_code = dplyr::if_else(
+        .data$.dcb_use_sc,
+        .data$.dcb_prod_sc,
+        .data$.dcb_prod_gl
+      ),
+      item_cbs_code = dplyr::if_else(
+        .data$.dcb_use_sc,
+        .data$.dcb_cbs_sc,
+        .data$.dcb_cbs_gl
+      ),
+      mapping_type = dplyr::coalesce(
+        dplyr::if_else(
+          .data$.dcb_use_sc,
+          .data$.dcb_type_sc,
+          .data$.dcb_type_gl
+        ),
+        "unmapped"
+      ),
+      basis_note = dplyr::if_else(
+        .data$.dcb_use_sc,
+        .data$.dcb_note_sc,
+        .data$.dcb_note_gl
+      )
+    ) |>
+    dplyr::select(
+      -c(
+        ".dcb_key",
+        ".dcb_src",
+        ".dcb_hit_sc",
+        ".dcb_use_sc",
+        ".dcb_prod_sc",
+        ".dcb_cbs_sc",
+        ".dcb_type_sc",
+        ".dcb_note_sc",
+        ".dcb_prod_gl",
+        ".dcb_cbs_gl",
+        ".dcb_type_gl",
+        ".dcb_note_gl"
+      )
     )
 }
 
@@ -185,6 +296,50 @@ map_diga_crops_to_items <- function(data, bridge = NULL, crop_col = NULL) {
     )
   }
   path
+}
+
+.dcb_validate_source_slug <- function(source_slug) {
+  if (is.null(source_slug)) {
+    return(invisible(NULL))
+  }
+  if (
+    !is.character(source_slug) ||
+      length(source_slug) != 1L ||
+      is.na(source_slug) ||
+      !nzchar(trimws(source_slug))
+  ) {
+    cli::cli_abort(
+      paste(
+        "{.arg source_slug} must be a non-empty character scalar or",
+        "{.val NULL}."
+      ),
+      class = "whep_diga_bridge_invalid_arg"
+    )
+  }
+  invisible(source_slug)
+}
+
+.dcb_filter_bridge_source <- function(br, source_slug) {
+  target <- .dcb_norm_crop_key(source_slug)
+  src_norm <- .dcb_norm_crop_key(br[["source_slug"]])
+  crop_norm <- .dcb_norm_crop_key(br[["diga_crop"]])
+
+  is_scoped <- !is.na(src_norm) & src_norm == target
+  scoped_crops <- crop_norm[is_scoped]
+  is_fallback <- is.na(src_norm) & !(crop_norm %in% scoped_crops)
+
+  br[is_scoped | is_fallback, , drop = FALSE]
+}
+
+.dcb_resolve_data_source <- function(data, source_slug) {
+  n <- nrow(data)
+  if (!is.null(source_slug)) {
+    return(rep(.dcb_norm_crop_key(source_slug), n))
+  }
+  if (rlang::has_name(data, "source_slug")) {
+    return(.dcb_norm_crop_key(data[["source_slug"]]))
+  }
+  rep(NA_character_, n)
 }
 
 .dcb_validate_data <- function(data) {
@@ -357,7 +512,19 @@ map_diga_crops_to_items <- function(data, bridge = NULL, crop_col = NULL) {
       class = "whep_diga_bridge_invalid_key"
     )
   }
-  norm_key <- .dcb_norm_crop_key(raw_crop)
+
+  src_col <- if (rlang::has_name(bridge, "source_slug")) {
+    s <- stringr::str_squish(as.character(bridge[["source_slug"]]))
+    dplyr::if_else(!is.na(s) & nzchar(s), s, NA_character_)
+  } else {
+    rep(NA_character_, nrow(bridge))
+  }
+
+  norm_key <- paste0(
+    .dcb_norm_crop_key(raw_crop),
+    "\r",
+    dplyr::coalesce(.dcb_norm_crop_key(src_col), "")
+  )
   if (anyDuplicated(norm_key) > 0L) {
     dups <- unique(raw_crop[duplicated(norm_key)])
     cli::cli_abort(
@@ -436,6 +603,7 @@ map_diga_crops_to_items <- function(data, bridge = NULL, crop_col = NULL) {
 
   tibble::tibble(
     diga_crop = raw_crop,
+    source_slug = src_col,
     item_prod_code = prod_code,
     item_cbs_code = cbs_code,
     item_prod_name = prod_name,
