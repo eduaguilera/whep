@@ -486,6 +486,7 @@ reference:
   - read_diga_exports_dir
   - read_diga_crop_bridge
   - map_diga_crops_to_items
+  - resolve_diga_polities
 - subtitle: Trade
   desc: >
     Bilateral trade datasets.
