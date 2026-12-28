@@ -2211,3 +2211,58 @@ test_that(".potential_npp_lpjml passes grazable = 1 explicitly to grass_access_s
     tolerance = 1e-12
   )
 })
+
+test_that("unmapped_root_n = 'uncorrected' keeps factor = 1 when n_input_kg_ha is NA (#2291)", {
+  bio <- whep::whep_coef_table("bio_coefs")
+  rs_711 <- bio$root_shoot_ratio[bio$item_prod_code == "711"]
+
+  x_na <- tibble::tibble(
+    item_prod_code = c("711", "711"),
+    product_dm_t = c(50, 50),
+    residue_dm_t = c(60, 60),
+    area_ha = c(10, 10),
+    n_input_kg_ha = c(NA_real_, 100)
+  )
+  bare <- whep::calculate_crop_roots(dplyr::select(x_na, -"n_input_kg_ha"))
+  uncorr <- whep::calculate_crop_roots(x_na, unmapped_root_n = "uncorrected")
+
+  testthat::expect_equal(uncorr$root_dm_t, bare$root_dm_t, tolerance = 1e-12)
+  testthat::expect_equal(uncorr$root_dm_t, rep(110 * rs_711, 2L))
+  testthat::expect_identical(
+    uncorr$method_root_n_group,
+    c("unmapped_uncorrected", "unmapped_uncorrected")
+  )
+
+  # Helper directly returns factor = 1 whenever s_val == 0 despite NA N input.
+  n_res <- whep:::.cnwp_root_n_factor(
+    x_na,
+    crop_group = c(NA_character_, NA_character_),
+    unmapped_root_n = "uncorrected"
+  )
+  testthat::expect_identical(n_res$factor, c(1, 1))
+
+  # Mixed mapped (finite N) + unmapped (NA N): mapped keeps IPCC N response,
+  # unmapped stays uncorrected rather than collapsing to 0.
+  mixed <- tibble::tibble(
+    item_prod_code = c("15", "711"),
+    product_dm_t = c(50, 50),
+    residue_dm_t = c(60, 60),
+    area_ha = c(10, 10),
+    n_input_kg_ha = c(0, NA_real_)
+  )
+  m_unc <- whep::calculate_crop_roots(mixed, unmapped_root_n = "uncorrected")
+  m_fin <- whep::calculate_crop_roots(
+    dplyr::mutate(mixed, n_input_kg_ha = c(0, 100)),
+    unmapped_root_n = "uncorrected"
+  )
+  testthat::expect_equal(m_unc$root_dm_t, m_fin$root_dm_t, tolerance = 1e-12)
+  testthat::expect_gt(m_unc$root_dm_t[[2L]], 0)
+
+  # Zero-row tibble with n_input_kg_ha still returns empty double vector.
+  out0 <- whep::calculate_crop_roots(
+    x_na[0L, ],
+    unmapped_root_n = "uncorrected"
+  )
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_identical(out0$root_dm_t, double())
+})

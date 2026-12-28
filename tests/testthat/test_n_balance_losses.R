@@ -5063,3 +5063,110 @@ testthat::test_that("calculate_nh3(method = \"ipcc\") preserves NA on Recycling/
     )
   }
 })
+
+testthat::test_that("calculate_nh3(method = 'manner') fast paths match canonical validation on incorporation_delay_h and soil_ph", {
+  org_base <- tibble::tibble(
+    n_input_t = 10,
+    manner_fertiliser = "cattle_slurry",
+    species = "Cattle",
+    rainfall_mm = 30,
+    irrigated = FALSE,
+    windspeed_ms = 2,
+    technique = "Broadcast",
+    system = "Arable",
+    temp_c = 15,
+    incorporation_delay_h = 24
+  )
+
+  # Invalid organic incorporation_delay_h values must abort as in
+  # calculate_manner_nh3().
+  for (bad_d in list(-5, -0.1, NaN, -Inf, "2", TRUE)) {
+    bad_row <- org_base
+    bad_row$incorporation_delay_h <- bad_d
+    testthat::expect_error(
+      whep::calculate_nh3(bad_row, method = "manner"),
+      regexp = "incorporation_delay_h"
+    )
+    if (is.numeric(bad_d)) {
+      mixed <- dplyr::bind_rows(org_base, bad_row)
+      testthat::expect_error(
+        whep::calculate_nh3(mixed, method = "manner"),
+        regexp = "incorporation_delay_h"
+      )
+    }
+  }
+
+  # Valid organic delays (including NA, logical NA, +Inf, 0, finite) still match
+  # canonical calculate_manner_nh3() exactly.
+  valid_delays <- c(NA_real_, Inf, 0, 2, 24, 48, 100)
+  org_valid <- org_base[rep(1L, length(valid_delays)), , drop = FALSE]
+  org_valid$incorporation_delay_h <- valid_delays
+  got_org <- whep::calculate_nh3(org_valid, method = "manner")$nh3_n_t
+  ref_org <- vapply(
+    seq_len(nrow(org_valid)),
+    function(i) {
+      row <- as.list(org_valid[i, , drop = FALSE])
+      whep::calculate_manner_nh3(
+        n_applied_t = row$n_input_t,
+        fertiliser = row$manner_fertiliser,
+        drivers = row[setdiff(names(row), c("n_input_t", "manner_fertiliser"))]
+      )$nh3_n_t
+    },
+    numeric(1L)
+  )
+  testthat::expect_equal(got_org, ref_org, tolerance = 1e-12)
+
+  # Logical NA column for incorporation_delay_h is also valid (no incorporation).
+  org_lgl_na <- org_base
+  org_lgl_na$incorporation_delay_h <- NA
+  testthat::expect_equal(
+    whep::calculate_nh3(org_lgl_na, method = "manner")$nh3_n_t,
+    ref_org[[1L]],
+    tolerance = 1e-12
+  )
+
+  # Invalid synthetic soil_ph values must abort as in calculate_manner_nh3().
+  synth_base <- tibble::tibble(
+    n_input_t = 10,
+    manner_fertiliser = "Urea",
+    soil_ph = 6.5,
+    rate_kg_ha = 100,
+    rainfall_mm = 30,
+    irrigated = FALSE,
+    temp_c = 15,
+    temp_c_annual_mean = 12
+  )
+  for (bad_ph in list(Inf, -Inf, NaN, NA_real_, "7")) {
+    bad_row <- synth_base
+    bad_row$soil_ph <- bad_ph
+    testthat::expect_error(
+      whep::calculate_nh3(bad_row, method = "manner"),
+      regexp = "soil_ph"
+    )
+    if (is.numeric(bad_ph)) {
+      mixed <- dplyr::bind_rows(synth_base, bad_row)
+      testthat::expect_error(
+        whep::calculate_nh3(mixed, method = "manner"),
+        regexp = "soil_ph"
+      )
+    }
+  }
+
+  # Valid finite soil_ph matches canonical calculate_manner_nh3().
+  synth_valid <- synth_base[rep(1L, 3L), , drop = FALSE]
+  synth_valid$soil_ph <- c(6.5, 7.0, 8.2)
+  got_synth <- whep::calculate_nh3(synth_valid, method = "manner")$nh3_n_t
+  ref_synth <- vapply(
+    seq_len(nrow(synth_valid)),
+    function(i) {
+      row <- as.list(synth_valid[i, , drop = FALSE])
+      whep::calculate_manner_nh3(
+        n_applied_t = row$n_input_t,
+        fertiliser = row$manner_fertiliser,
+        drivers = row[setdiff(names(row), c("n_input_t", "manner_fertiliser"))]
+      )$nh3_n_t
+    },
+    numeric(1L)
+  )
+  testthat::expect_equal(got_synth, ref_synth, tolerance = 1e-12)
+})

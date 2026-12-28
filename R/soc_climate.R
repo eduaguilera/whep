@@ -330,7 +330,7 @@ soc_rate_modifier_lpjml <- function(temp_soil_c, theta) {
     )
   }
   present <- max_tsmd[!is.na(max_tsmd)]
-  if (any(!is.finite(present) | present >= 0)) {
+  if (any(is.nan(max_tsmd)) || any(!is.finite(present) | present >= 0)) {
     cli::cli_abort(
       "{.arg max_tsmd} must be finite and strictly negative.",
       class = "whep_soc_climate_input"

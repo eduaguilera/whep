@@ -988,3 +988,39 @@ test_that("dressing diag handles unknown codes, Inf values, and duplicate heads 
   res_dh <- whep::diagnose_dressing_percentages(dup_heads)
   expect_equal(res_dh$cliff_rows$heads, 4000)
 })
+
+test_that(".dp_extract_meat_yields excludes Eggs just like .extract_production_yields (#1937)", {
+  egg_only <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2010L, "DEU-1990-2025", 1052L,          NA_integer_,     1052L,           "heads",  1000,
+    2010L, "DEU-1990-2025", 2744L,          1052L,           1062L,           "t_head", 0.015
+  )
+  expect_null(
+    whep:::.dp_extract_meat_yields(egg_only, mode = "production")
+  )
+
+  # Mixed table: Cattle (961) and Ducks (1068) meat yields survive; both Milk
+  # (960/882) and Eggs (1052/1062) are excluded.
+  mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2010L, "DEU-1990-2025", 961L,           NA_integer_,     961L,            "heads",  500,
+    2010L, "DEU-1990-2025", 2731L,          961L,            867L,            "t_head", 0.30,
+    2010L, "DEU-1990-2025", 1068L,          NA_integer_,     1068L,           "heads",  200,
+    2010L, "DEU-1990-2025", 2734L,          1068L,           1069L,           "t_head", 0.002,
+    2010L, "DEU-1990-2025", 960L,           NA_integer_,     960L,            "heads",  400,
+    2010L, "DEU-1990-2025", 2848L,          960L,            882L,            "t_head", 6.5,
+    2010L, "DEU-1990-2025", 1052L,          NA_integer_,     1052L,           "heads",  1000,
+    2010L, "DEU-1990-2025", 2744L,          1052L,           1062L,           "t_head", 0.015
+  )
+  ext <- whep:::.dp_extract_meat_yields(mixed, mode = "production")
+  expect_identical(sort(ext$item_cbs_code), c(961L, 1068L))
+  expect_false(1052L %in% ext$item_cbs_code)
+  expect_false(960L %in% ext$item_cbs_code)
+
+  res <- whep::diagnose_dressing_percentages(mixed)
+  expect_false(1052L %in% res$cliff_rows$item_cbs_code)
+  expect_identical(
+    sort(unique(res$weight_gain_shift$species)),
+    c("Cattle, non-dairy", "Ducks")
+  )
+})

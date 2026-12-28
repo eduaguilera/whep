@@ -650,3 +650,38 @@ test_that(".icbm_moisture_factor() rejects non-positive or non-finite t_wilt (wh
     is.finite(re_mineral) & re_mineral >= 0 & re_mineral <= 1
   ))
 })
+
+test_that(".check_max_tsmd() and soc_rate_modifier_rothc() reject NaN and non-finite clay_pct", {
+  for (bad_tsmd in list(NaN, c(-30, NaN), Inf, -Inf, 0, 15, "bad")) {
+    testthat::expect_error(
+      whep:::.check_max_tsmd(bad_tsmd),
+      class = "whep_soc_climate_input"
+    )
+  }
+
+  # Plain NA_real_ remains tolerated (missing clay cells).
+  testthat::expect_no_error(whep:::.check_max_tsmd(c(-30, NA_real_)))
+
+  for (bad_clay in list(Inf, -Inf, NaN, 200, c(20, NaN))) {
+    testthat::expect_error(
+      whep::soc_rate_modifier_rothc(
+        temp_c = rep(15, length(bad_clay)),
+        water_minus_pet_mm = rep(-10, length(bad_clay)),
+        clay_pct = bad_clay,
+        soil_cover = 1
+      ),
+      class = "whep_soc_climate_input"
+    )
+  }
+
+  # Valid [0, 100] clay_pct boundaries produce finite positive modifiers.
+  for (ok_clay in c(0, 20, 65, 100)) {
+    m <- whep::soc_rate_modifier_rothc(
+      temp_c = rep(15, 12L),
+      water_minus_pet_mm = rep(-10, 12L),
+      clay_pct = ok_clay,
+      soil_cover = 1
+    )
+    testthat::expect_true(is.finite(m) && m > 0)
+  }
+})

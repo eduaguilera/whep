@@ -3264,13 +3264,20 @@ calculate_indirect_n2o_nh3 <- function(
 }
 
 .nblp_manner_synth_nh3 <- function(x, idx) {
+  if (length(idx) == 0L) {
+    return(double())
+  }
   soil_ph <- x$soil_ph[idx]
   rate <- x$rate_kg_ha[idx]
   rain <- x$rainfall_mm[idx]
   irr <- x$irrigated[idx]
   tc <- x$temp_c[idx]
   tca <- x$temp_c_annual_mean[idx]
-  if (anyNA(soil_ph) || anyNA(rate) || anyNA(rain)) {
+  if (!is.numeric(soil_ph) || any(!is.finite(soil_ph))) {
+    bad_i <- if (!is.numeric(soil_ph)) 1L else which(!is.finite(soil_ph))[[1L]]
+    .manner_ph_class(soil_ph[[bad_i]])
+  }
+  if (anyNA(rate) || anyNA(rain)) {
     return(purrr::pmap_dbl(x[idx, , drop = FALSE], .nh3_manner_row_nh3))
   }
   fert <- x$manner_fertiliser[idx]
@@ -3387,7 +3394,29 @@ calculate_indirect_n2o_nh3 <- function(
   paste0(rain_level, wetness)
 }
 
+.nblp_manner_validate_delay <- function(delay_h) {
+  if (length(delay_h) == 0L) {
+    return(invisible(NULL))
+  }
+  if (!is.numeric(delay_h) && !is.logical(delay_h)) {
+    .manner_inc_from_entry(list(no_inc = NA_real_), delay_h[[1L]])
+  }
+  bad <- if (is.logical(delay_h)) {
+    !is.na(delay_h)
+  } else {
+    is.nan(delay_h) | (!is.na(delay_h) & delay_h < 0)
+  }
+  if (any(bad)) {
+    .manner_inc_from_entry(
+      list(no_inc = NA_real_),
+      delay_h[[which(bad)[[1L]]]]
+    )
+  }
+  invisible(NULL)
+}
+
 .nblp_manner_incorp <- function(manure_key, delay_h) {
+  .nblp_manner_validate_delay(delay_h)
   n <- length(manure_key)
   out <- rep(NA_real_, n)
   tbl <- whep::manner_incorporation_factor
