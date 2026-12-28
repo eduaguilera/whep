@@ -1962,3 +1962,62 @@ testthat::test_that("select_headline stacking handles empty-string and NA gap_po
     tolerance = 1e-12
   )
 })
+
+testthat::test_that("select_headline stacking propagates NA when any candidate lacks valid sd", {
+  # Partial missing SD with close candidate estimates: previously wvar_l stayed
+  # 0 and emitted sqrt(bvar_l) ~ 0.005 even though c1 had sd = 0.50 and c2 had
+  # unknown sd = NA (#1773).
+  cands_na_sd <- tibble::tribble(
+    ~polity_code,    ~year, ~candidate, ~value, ~cell_status, ~gap_position, ~distance, ~gap_length, ~value_sd_log,
+    "ESP-1800-2025", 2020L, "c1",       100,    "missing",    "interior",    1L,        2L,          0.50,
+    "ESP-1800-2025", 2020L, "c2",       101,    "missing",    "interior",    1L,        2L,          NA_real_,
+    "ESP-1800-2025", 2021L, "c1",       100,    "missing",    "interior",    1L,        2L,          NA_real_,
+    "ESP-1800-2025", 2021L, "c2",       120,    "missing",    "interior",    1L,        2L,          NA_real_,
+    "ESP-1800-2025", 2022L, "c1",       100,    "missing",    "interior",    1L,        2L,          -0.10,
+    "ESP-1800-2025", 2022L, "c2",       120,    "missing",    "interior",    1L,        2L,          0.20,
+    "ESP-1800-2025", 2023L, "c1",       100,    "missing",    "interior",    1L,        2L,          0.10,
+    "ESP-1800-2025", 2023L, "c2",       120,    "missing",    "interior",    1L,        2L,          0.20
+  )
+  sc_eq <- tibble::tribble(
+    ~candidate, ~weight,
+    "c1",       0.5,
+    "c2",       0.5
+  )
+  hl <- whep::select_headline(
+    cands_na_sd,
+    value,
+    strategy = "stacking",
+    include_uncertainty = TRUE,
+    options = list(scores = sc_eq, stacking_scale = "log")
+  )
+
+  # Point estimates remain intact for all years
+  testthat::expect_true(all(is.finite(hl$value)))
+  testthat::expect_equal(
+    hl$value[hl$year == 2020L],
+    exp(0.5 * log(100) + 0.5 * log(101)),
+    tolerance = 1e-12
+  )
+
+  # Partial NA, all NA, and negative SD must propagate NA instead of wvar_l = 0
+  for (yr in c(2020L, 2021L, 2022L)) {
+    row <- hl[hl$year == yr, ]
+    testthat::expect_true(is.na(row$value_sd_log))
+    testthat::expect_true(is.na(row$value_lower))
+    testthat::expect_true(is.na(row$value_upper))
+  }
+
+  # Control: all finite non-negative SDs still produce exact total SD and CIs
+  r_ok <- hl[hl$year == 2023L, ]
+  mu_ok <- 0.5 * log(100) + 0.5 * log(120)
+  exp_sd <- sqrt(
+    0.5 *
+      0.10^2 +
+      0.5 * 0.20^2 +
+      0.5 * (log(100) - mu_ok)^2 +
+      0.5 * (log(120) - mu_ok)^2
+  )
+  testthat::expect_equal(r_ok$value_sd_log, exp_sd, tolerance = 1e-12)
+  testthat::expect_true(is.finite(r_ok$value_lower))
+  testthat::expect_true(is.finite(r_ok$value_upper))
+})

@@ -4169,3 +4169,211 @@ test_that("direct activity syntax stays invariant when active sectors expand", {
   lmdi_assert_invariants(res)
   expect_equal(res$additive, c(0, 0, 0, 0), tolerance = 1e-12)
 })
+
+test_that("calculate_lmdi does not materialize unused factor levels as ghost zeros", {
+  # Unused factor level in .by column (#2184)
+  df_by <- tibble::tibble(
+    country = factor(c("ESP", "ESP"), levels = c("ESP", "FRA")),
+    year = c(2010, 2011),
+    activity = c(100, 120),
+    intensity = c(0.1, 0.1),
+    emissions = c(10, 12)
+  )
+  df_by_rest <- whep:::.mark_restricted_derived(df_by)
+  bal <- whep:::.lmdi_balance_panel(
+    df_by_rest,
+    year,
+    "country",
+    c("activity", "intensity", "emissions"),
+    FALSE
+  )
+  expect_identical(nrow(bal), 2L)
+  expect_identical(levels(bal$country), "ESP")
+  expect_identical(whep::whep_data_access(bal), "restricted")
+
+  expect_no_warning(
+    res_by <- calculate_lmdi(
+      df_by,
+      "emissions:activity*intensity",
+      .by = "country",
+      output_format = "total",
+      verbose = FALSE
+    )
+  )
+  expect_identical(unique(as.character(res_by$country)), "ESP")
+  lmdi_assert_invariants(res_by)
+
+  # Unused factor level in bracket selector on zero-free data must not trigger
+  # ghost rows or spurious small_value ratio warnings
+  df_sel <- tibble::tibble(
+    year = c(2010, 2010, 2011, 2011),
+    sector = factor(c("a", "b", "a", "b"), levels = c("a", "b", "ghost")),
+    activity = c(60, 40, 72, 48),
+    emissions = c(6, 8, 7.2, 9.6)
+  )
+  id_1lvl <- paste0(
+    "emissions:activity*(activity[sector]/activity)*",
+    "(emissions[sector]/activity[sector])"
+  )
+  for (zm in c("limit", "small_value")) {
+    expect_no_warning(
+      res_sel <- calculate_lmdi(
+        df_sel,
+        id_1lvl,
+        zero_method = zm,
+        output_format = "total",
+        verbose = FALSE
+      )
+    )
+    lmdi_assert_invariants(res_sel)
+  }
+})
+
+test_that("limit LMDI warns and returns NA on cancelling sub-category sums (#2297)", {
+  # Vectorized path (non-NA keys): sector "a" sums 5 + (-5) = 0 in 2010
+  df_cancel <- tibble::tribble(
+    ~year, ~sector, ~activity, ~emissions,
+    2010,  "a",     50,         5,
+    2010,  "a",     50,        -5,
+    2010,  "b",     100,       10,
+    2011,  "a",     100,       20,
+    2011,  "b",     100,       10
+  )
+  id_1lvl <- paste0(
+    "emissions:activity*(activity[sector]/activity)*",
+    "(emissions[sector]/activity[sector])"
+  )
+  expect_warning(
+    res_vec <- calculate_lmdi(
+      df_cancel,
+      id_1lvl,
+      zero_method = "limit",
+      output_format = "total",
+      verbose = FALSE
+    ),
+    "no finite value"
+  )
+  fac_vec <- dplyr::filter(res_vec, component_type == "factor")
+  expect_true(all(is.na(fac_vec$additive)))
+
+  # Scalar NA-key fallback path (.lmdi_group_limit) agrees identically
+  df_cancel_na <- df_cancel |>
+    dplyr::mutate(sector = ifelse(sector == "b", NA_character_, sector))
+  expect_warning(
+    res_na <- calculate_lmdi(
+      df_cancel_na,
+      id_1lvl,
+      zero_method = "limit",
+      output_format = "total",
+      verbose = FALSE
+    ),
+    "no finite value"
+  )
+  fac_na <- dplyr::filter(res_na, component_type == "factor")
+  expect_true(all(is.na(fac_na$additive)))
+})
+
+test_that("limit LMDI warns and returns NA on broken-identity zero transitions (#2297)", {
+  # y = 0 -> 100 while a = 10 -> 0, b = 10 -> 10 (target and factor move opposite)
+  df_brk1 <- tibble::tribble(
+    ~year, ~a, ~b, ~emissions,
+    2010,  10, 10, 0,
+    2011,  0,  10, 100
+  )
+  expect_warning(
+    res1 <- calculate_lmdi(
+      df_brk1,
+      "emissions:a*b",
+      zero_method = "limit",
+      verbose = FALSE
+    ),
+    "no finite value"
+  )
+  expect_true(all(is.na(
+    res1$additive[res1$component_type == "factor"]
+  )))
+
+  # Reverse: y = 100 -> 0 while a = 0 -> 10, b = 10 -> 10
+  df_brk2 <- tibble::tribble(
+    ~year, ~a, ~b, ~emissions,
+    2010,  0,  10, 100,
+    2011,  10, 10, 0
+  )
+  expect_warning(
+    res2 <- calculate_lmdi(
+      df_brk2,
+      "emissions:a*b",
+      zero_method = "limit",
+      verbose = FALSE
+    ),
+    "no finite value"
+  )
+  expect_true(all(is.na(
+    res2$additive[res2$component_type == "factor"]
+  )))
+
+  # Scalar and matrix helpers agree on broken-order zero transitions
+  brk_cases <- list(
+    list(
+      y0 = list(coef = 1, power = 1),
+      yf = list(coef = 100, power = 0),
+      f0 = list(coef = c(10, 10), power = c(0, 0)),
+      ff = list(coef = c(1, 10), power = c(1, 0))
+    ),
+    list(
+      y0 = list(coef = 1, power = 1),
+      yf = list(coef = 100, power = 0),
+      f0 = list(coef = c(1, 10), power = c(1, 0)),
+      ff = list(coef = c(1, 1), power = c(1, 1))
+    )
+  )
+  sc_brk <- do.call(
+    rbind,
+    lapply(brk_cases, function(cs) {
+      whep:::.lmdi_limit_terms(cs$y0, cs$yf, cs$f0, cs$ff)
+    })
+  )
+  mat_brk <- whep:::.lmdi_limit_terms_mat(
+    y0_c = vapply(brk_cases, \(cs) cs$y0$coef, numeric(1)),
+    y0_p = vapply(brk_cases, \(cs) cs$y0$power, numeric(1)),
+    yf_c = vapply(brk_cases, \(cs) cs$yf$coef, numeric(1)),
+    yf_p = vapply(brk_cases, \(cs) cs$yf$power, numeric(1)),
+    f0_c = do.call(rbind, lapply(brk_cases, \(cs) cs$f0$coef)),
+    f0_p = do.call(rbind, lapply(brk_cases, \(cs) cs$f0$power)),
+    ff_c = do.call(rbind, lapply(brk_cases, \(cs) cs$ff$coef)),
+    ff_p = do.call(rbind, lapply(brk_cases, \(cs) cs$ff$power))
+  )
+  expect_true(all(is.na(sc_brk)))
+  expect_identical(mat_brk, sc_brk)
+})
+
+test_that("small_value LMDI does not overwrite target-only zero when factors are positive (#2297)", {
+  df_brk <- tibble::tribble(
+    ~year, ~activity, ~intensity, ~emissions,
+    2010,  1000,      0.1,        100,
+    2011,  1100,      0.1,        0
+  )
+  treated <- whep:::.lmdi_treat_zeros(
+    df_brk,
+    c("emissions", "activity", "intensity"),
+    "emissions",
+    c("activity", "intensity"),
+    verbose = FALSE
+  )
+  # Target-only zero stays epsilon (1e-12), not rewritten to 110
+  expect_equal(treated$emissions[[2L]], 1e-12)
+
+  warns <- testthat::capture_warnings(
+    res <- calculate_lmdi(
+      df_brk,
+      "emissions:activity*intensity",
+      zero_method = "small_value",
+      output_format = "total",
+      verbose = FALSE
+    )
+  )
+  expect_true(any(grepl("Additive contributions differ", warns)))
+  tgt <- dplyr::filter(res, component_type == "target")
+  expect_equal(tgt$target_final, 1e-12, tolerance = 1e-15)
+  expect_equal(tgt$additive, 1e-12 - 100, tolerance = 1e-9)
+})

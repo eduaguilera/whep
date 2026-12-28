@@ -889,3 +889,54 @@ test_that(".compute_raw_excel_flows_n and compute_trade_flows_raw handle 0-row a
   expect_equal(fao_imp$value_n[fao_imp$flow == "Export"], 0)
   expect_equal(fao_imp$value_n[fao_imp$flow == "Import"], 80 * wheat_f)
 })
+
+test_that(".prepare_raw_excel_trade_n warns when cbs_trade_codes drops unmatched items (#2264)", {
+  items_tbl <- tibble::tribble(
+    ~item,                ~Name_biomass, ~group,
+    "Wheat and products", "Wheat",       "Primary crops"
+  )
+  raw_matched <- tibble::tribble(
+    ~Element, ~Item,   ~Year, ~value_fm,
+    "Export", "Wheat", 1900L, 100
+  )
+  raw_mixed <- dplyr::bind_rows(
+    raw_matched,
+    tibble::tribble(
+      ~Element, ~Item,           ~Year, ~value_fm,
+      "Import", "Cacao, beans",  1900L, 50,
+      "Import", "Cacao, beans",  1901L, 60,
+      "Export", "Canned meat",   1900L, 10
+    )
+  )
+
+  # Clean matched input emits no warning
+  local_mocked_bindings(.read_raw_trade_data = function() raw_matched)
+  expect_no_warning(
+    res_clean <- whep:::.prepare_raw_excel_trade_n(
+      items_tbl,
+      whep::biomass_coefs,
+      character()
+    )
+  )
+
+  # Unmatched items emit structured warning naming dropped rows & items,
+  # while keeping the exact same joined result
+  local_mocked_bindings(.read_raw_trade_data = function() raw_mixed)
+  expect_warning(
+    res_mixed <- whep:::.prepare_raw_excel_trade_n(
+      items_tbl,
+      whep::biomass_coefs,
+      character()
+    ),
+    class = "whep_unmatched_trade_items"
+  )
+  expect_warning(
+    whep:::.prepare_raw_excel_trade_n(
+      items_tbl,
+      whep::biomass_coefs,
+      character()
+    ),
+    "3 raw trade rows.*2 items.*Cacao, beans.*Canned meat"
+  )
+  expect_identical(res_mixed, res_clean)
+})

@@ -5406,9 +5406,12 @@ prepare_soil_inputs <- function(
       inner_join(dom_tex, by = c("mu_global", "t_usda_tex_class")) |>
       slice_max(share, n = 1, with_ties = FALSE, by = mu_global) |>
       select(mu_global, t_ph_h2o)
+    # Leave map units with missing pH as NA instead of inventing 7.0
+    # (whep#1034, matching R/hwsd_soil.R from whep#1546): missing-pH units
+    # drop out of `rcl_ph` so block means average only measured pixels and
+    # empty blocks are gap-filled from neighbours.
     dom_tex |>
-      left_join(ph_data, by = "mu_global") |>
-      mutate(t_ph_h2o = if_else(is.na(t_ph_h2o), 7.0, t_ph_h2o))
+      left_join(ph_data, by = "mu_global")
   }
 
   .aggregate_hwsd <- function(hwsd_dir, mu_soils, target_res) {
@@ -5427,8 +5430,12 @@ prepare_soil_inputs <- function(
 
     # Reclassify mu_global IDs -> texture code and pH directly on the raster,
     # then aggregate spatially. Both ops run in terra's C++ layer.
+    ph_soils <- mu_soils[!is.na(mu_soils$t_ph_h2o), , drop = FALSE]
+    if (nrow(ph_soils) == 0L) {
+      cli::cli_abort("No HWSD map units carry a soil pH value.")
+    }
     rcl_tex <- as.matrix(mu_soils[, c("mu_global", "t_usda_tex_class")])
-    rcl_ph <- as.matrix(mu_soils[, c("mu_global", "t_ph_h2o")])
+    rcl_ph <- as.matrix(ph_soils[, c("mu_global", "t_ph_h2o")])
 
     tex_rast <- terra::classify(hwsd_rast, rcl_tex, others = NA)
     ph_rast <- terra::classify(hwsd_rast, rcl_ph, others = NA)

@@ -268,7 +268,7 @@ testthat::test_that("footprint-analysis vignette chunks run end-to-end on polity
   testthat::expect_true("item_cbs_name" %in% names(food_items))
   testthat::expect_gt(nrow(food_items), 0L)
 
-  run_block(find_block("purrr::pmap_dfr("))
+  run_block(find_block("purrr::pmap("))
   testthat::expect_setequal(unique(env$all_footprints$year), c(2010L, 2011L))
 })
 

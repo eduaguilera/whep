@@ -2057,10 +2057,8 @@ select_headline <- function(
     s_ok <- is.finite(s_l) & s_l >= 0
     n_sok <- tabulate(u_l[s_ok], nbins = n_multi)[lu_idx]
     all_snn <- n_sok == nk_u[lu_idx]
-    n_sfin <- tabulate(u_l[is.finite(s_l)], nbins = n_multi)[lu_idx]
-    all_sfin <- n_sfin == nk_u[lu_idx]
 
-    wvar_l <- rep(0, length(lu_idx))
+    wvar_l <- rep(NA_real_, length(lu_idx))
     if (any(all_snn)) {
       s_term <- ifelse(s_ok, w_l * (s_l^2), 0)
       wvar_raw <- as.numeric(rowsum(s_term, u_l, reorder = FALSE))
@@ -2068,7 +2066,7 @@ select_headline <- function(
     }
     tot_v <- wvar_l + bvar_l
     val_u[lu_idx] <- exp(mu_l)
-    sd_u[lu_idx] <- ifelse(all_sfin | bvar_l > 0, sqrt(tot_v), NA_real_)
+    sd_u[lu_idx] <- ifelse(all_snn, sqrt(tot_v), NA_real_)
   }
 
   if (any(!use_log)) {
