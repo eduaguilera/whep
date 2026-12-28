@@ -101,55 +101,92 @@
 .sci_manure_cell_area <- function(weights, yr, harvested_area) {
   w_in <- weights
   ha_in <- harvested_area
-  if (data.table::is.data.table(weights)) {
-    weights <- data.table::copy(weights)
-  }
   yr_int <- as.integer(yr)
-  w_cols <- as.list(weights)
-  attr(w_cols, ".internal.selfref") <- NULL
-  w_cols$year <- rep(yr_int, nrow(weights))
-  w_dt <- data.table::setDT(w_cols)
-  w_dt <- .sci_fast_polity_only(w_dt)
-  if (!is.character(w_dt$item_prod_code)) {
-    data.table::set(
-      w_dt,
-      j = "item_prod_code",
-      value = as.character(w_dt$item_prod_code)
-    )
+  fast_dt <- data.table::is.data.table(weights) &&
+    rlang::has_name(weights, "polity_code") &&
+    !rlang::has_name(weights, "area_code") &&
+    !rlang::has_name(weights, "reporting_polity_code") &&
+    !rlang::has_name(weights, "year") &&
+    is.character(weights$item_prod_code)
+  if (fast_dt) {
+    if (nrow(weights) > 0L) {
+      .validate_polity_key_vec(unique(weights$polity_code), "polity_code")
+    }
+    w_dt <- weights
+  } else {
+    if (data.table::is.data.table(weights)) {
+      weights <- data.table::copy(weights)
+    }
+    w_cols <- as.list(weights)
+    attr(w_cols, ".internal.selfref") <- NULL
+    w_cols$year <- rep(yr_int, nrow(weights))
+    w_dt <- .sci_fast_polity_only(data.table::setDT(w_cols))
+    if (!is.character(w_dt$item_prod_code)) {
+      data.table::set(
+        w_dt,
+        j = "item_prod_code",
+        value = as.character(w_dt$item_prod_code)
+      )
+    }
   }
   faostat <- .sci_manure_faostat_area(harvested_area, yr = yr_int)
   if (!is.null(faostat)) {
-    join_keys <- c("polity_code", "item_prod_code", "year")
-    if (nrow(faostat) == 0L) {
-      w_dt <- w_dt[0L]
+    join_keys <- if (fast_dt) {
+      c("polity_code", "item_prod_code")
     } else {
-      f_dt <- data.table::setDT(as.list(faostat))
-      .sci_check_unique_keys(f_dt, join_keys, "harvested_area")
-      w_dt <- w_dt[
-        f_dt,
-        on = join_keys,
-        nomatch = NULL,
-        allow.cartesian = TRUE
-      ]
-      data.table::set(
-        w_dt,
-        j = "crop_area_ha",
-        value = as.numeric(w_dt$area_weight) *
-          as.numeric(w_dt$faostat_area_ha)
-      )
-      data.table::set(w_dt, j = "faostat_area_ha", value = NULL)
+      c("polity_code", "item_prod_code", "year")
     }
+    if (nrow(faostat) == 0L) {
+      lst <- list(
+        lon = numeric(0L),
+        lat = numeric(0L),
+        polity_code = character(0L),
+        item_prod_code = character(0L),
+        year = integer(0L),
+        crop_area_ha = numeric(0L)
+      )
+      return(whep_carry_access(tibble::new_tibble(lst, nrow = 0L), w_in, ha_in))
+    }
+    f_dt <- data.table::setDT(as.list(faostat))
+    .sci_check_unique_keys(
+      f_dt,
+      c("polity_code", "item_prod_code", "year"),
+      "harvested_area"
+    )
+    res_dt <- w_dt[
+      f_dt,
+      on = join_keys,
+      nomatch = NULL,
+      allow.cartesian = TRUE
+    ]
+    data.table::set(
+      res_dt,
+      j = "crop_area_ha",
+      value = as.numeric(res_dt$area_weight) *
+        as.numeric(res_dt$faostat_area_ha)
+    )
+    lst <- list(
+      lon = res_dt$lon,
+      lat = res_dt$lat,
+      polity_code = res_dt$polity_code,
+      item_prod_code = res_dt$item_prod_code,
+      year = res_dt$year,
+      crop_area_ha = res_dt$crop_area_ha
+    )
+    return(whep_carry_access(
+      tibble::new_tibble(lst, nrow = nrow(res_dt)),
+      w_in,
+      ha_in
+    ))
   }
-  out_cols <- c(
-    "lon",
-    "lat",
-    "polity_code",
-    "item_prod_code",
-    "year",
-    "crop_area_ha"
+  lst <- list(
+    lon = w_dt$lon,
+    lat = w_dt$lat,
+    polity_code = w_dt$polity_code,
+    item_prod_code = w_dt$item_prod_code,
+    year = if (fast_dt) rep(yr_int, nrow(w_dt)) else w_dt$year,
+    crop_area_ha = w_dt$crop_area_ha
   )
-  lst <- as.list(w_dt[, out_cols, with = FALSE])
-  attr(lst, ".internal.selfref") <- NULL
   whep_carry_access(
     tibble::new_tibble(lst, nrow = nrow(w_dt)),
     w_in,
@@ -264,17 +301,17 @@
   }
   keys <- c("lon", "lat", "polity_code", "item_prod_code", "year")
   idx_cols <- c("polity_code", "year", "lon", "lat", "item_prod_code")
-  .sci_check_unique_keys(ca_dt, idx_cols, "cell_area")
+  .sci_index_check_unique(ca_dt, idx_cols, "cell_area")
   ca_area <- as.numeric(ca_dt[["crop_area_ha"]])
   ca_pos <- is.finite(ca_area) & ca_area > 0
   if (!all(ca_pos)) {
     ca_dt <- ca_dt[ca_pos]
+    data.table::setindexv(ca_dt, idx_cols)
   }
   data.table::set(ca_dt, j = ".sci_hit", value = rep(1L, nrow(ca_dt)))
 
   rows <- .sci_cell_manure_rows(applied)
   k_dt <- data.table::setDT(as.list(rows$kept))
-  data.table::setindexv(ca_dt, idx_cols)
 
   m_dt <- ca_dt[k_dt, on = idx_cols, nomatch = NA, allow.cartesian = TRUE]
   hit <- !is.na(m_dt[[".sci_hit"]])
@@ -334,6 +371,26 @@
       ca_in
     )
   )
+}
+
+.sci_index_check_unique <- function(dt, keys, arg_name) {
+  data.table::setindexv(dt, keys)
+  if (nrow(dt) <= 1L) {
+    return(invisible(dt))
+  }
+  idx_nm <- paste0("__", paste(keys, collapse = "__"))
+  ord <- attr(attr(dt, "index"), idx_nm, exact = TRUE)
+  mg <- if (!is.null(ord)) attr(ord, "maxgrpn") else NULL
+  if (!is.null(mg)) {
+    if (mg > 1L) {
+      cli::cli_abort(
+        "Duplicate {.field {keys}} keys found in {.arg {arg_name}}.",
+        class = "whep_sci_duplicate_keys"
+      )
+    }
+    return(invisible(dt))
+  }
+  .sci_check_unique_keys(dt, keys, arg_name)
 }
 
 .sci_check_unique_keys <- function(dt, keys, arg_name) {

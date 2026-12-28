@@ -3646,3 +3646,332 @@ testthat::test_that("0-row inputs preserve full schema and livestock placement k
   r2020 <- out_2yr[out_2yr$year == 2020L, ]
   testthat::expect_equal(r2020$manure_c_mgc_ha_yr * r2020$crop_area_ha, 20)
 })
+
+# -- Performance refactor parity & edge cases (whep#390) ----------------------
+
+testthat::test_that("keyed weights, packed cell keys, and split helpers match reference bit-for-bit (#390)", {
+  pols <- c("ESP-1800-2025", "FRA-1800-2025")
+  cg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    -3.75, 40.25, "ESP-1800-2025", 1,
+    -3.25, 40.25, "ESP-1800-2025", 1,
+    2.25,  48.75, "FRA-1800-2025", 1,
+    2.75,  48.75, "FRA-1800-2025", 1
+  )
+  # Shuffled crop weights (non-sorted order) + non-grid coordinates fallback test
+  w_tbl <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~crop_area_ha, ~area_weight,
+    2.75,  48.75, "FRA-1800-2025", "15",            30,            0.6,
+    -3.25, 40.25, "ESP-1800-2025", "15",            10,            0.25,
+    2.25,  48.75, "FRA-1800-2025", "15",            20,            0.4,
+    -3.75, 40.25, "ESP-1800-2025", "15",            30,            0.75
+  )
+  w_orig <- tibble::as_tibble(w_tbl)
+  idxed <- whep:::.scip_index_weights(list(
+    weights = w_tbl,
+    fallback = NULL,
+    added = NULL
+  ))
+  # Original tibble must never be mutated by setkeyv() aliasing.
+  testthat::expect_identical(w_tbl, w_orig)
+  testthat::expect_identical(
+    data.table::key(idxed$weights_dt),
+    c("polity_code", "item_prod_code")
+  )
+  testthat::expect_setequal(idxed$present_keys$polity_code, pols)
+
+  comp_wide <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~year,
+    ~residue_c_mg, ~root_c_mg, ~weed_c_mg, ~manure_c_mg,
+    ~input_n_mg, ~input_c_with_n_mg, ~residue_n_mg, ~root_n_mg,
+    "ESP-1800-2025", "15", 2020L, 60, 40, 10, 20, 2, 130, 1, 0.5,
+    "FRA-1800-2025", "15", 2020L, 50, 30,  5, 10, 1,  95, 0.8, 0.2,
+    "ESP-1800-2025", "27", 2020L, 30, 10,  5, 10, 1,  55, 0.5, 0.2
+  )
+  ha <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~year, ~faostat_area_ha,
+    "ESP-1800-2025", "15",            2020L, 100,
+    "FRA-1800-2025", "15",            2020L, 80,
+    "ESP-1800-2025", "27",            2020L, 50
+  )
+
+  # .sci_join_weights: keyed data.table matches plain tibble bit-for-bit.
+  j_tbl <- whep:::.sci_join_weights(comp_wide, w_tbl, ha)
+  j_key <- whep:::.sci_join_weights(comp_wide, idxed$weights_dt, ha)
+  testthat::expect_identical(j_key, j_tbl)
+  testthat::expect_null(attr(j_key, ".internal.selfref"))
+
+  # .sci_reallocate: keyed data.table matches plain tibble bit-for-bit.
+  fb <- whep:::.sci_cropland_weights(w_tbl)
+  r_tbl <- whep:::.sci_reallocate(comp_wide, w_tbl, fb, ha)
+  r_key <- whep:::.sci_reallocate(comp_wide, idxed$weights_dt, fb, ha)
+  testthat::expect_identical(r_key, r_tbl)
+  testthat::expect_null(attr(r_key, ".internal.selfref"))
+
+  # .sci_reallocate empty unplaced branch returns typed 0-row tibble.
+  r_empty <- whep:::.sci_reallocate(comp_wide[1:2, ], idxed$weights_dt, fb, ha)
+  testthat::expect_identical(nrow(r_empty), 0L)
+  testthat::expect_identical(names(r_empty), names(r_key))
+
+  # .sci_cropland_weights: packed integer key vs non-grid fallback parity.
+  w_nongrid <- dplyr::mutate(w_tbl, lon = .data$lon + 0.00123)
+  fb_ng <- whep:::.sci_cropland_weights(w_nongrid)
+  testthat::expect_equal(
+    fb_ng$cropland_weight,
+    fb$cropland_weight,
+    tolerance = 0
+  )
+  testthat::expect_null(whep:::.scip_pack_cell_key(
+    w_nongrid$lon,
+    w_nongrid$lat
+  ))
+  testthat::expect_null(whep:::.scip_pack_cell_key(numeric(0L), numeric(0L)))
+  testthat::expect_null(whep:::.scip_pack_cell_key(c(NA_real_, 1), c(1, 1)))
+  testthat::expect_null(whep:::.scip_pack_cell_key(c(200, 1), c(1, 1)))
+
+  # .scip_merge_cell_manure_wide: packed key fast path matches fallback path.
+  base_grid <- data.table::as.data.table(j_key)
+  man_rows <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha, ~c_mass_mg, ~n_mass_mg,
+    -3.75, 40.25, "ESP-1800-2025", "15",            2020L, 75,            12,         0.8,
+    -3.75, 40.25, "ESP-1800-2025", "15",            2020L, 75,             3,         0.2,
+    2.25,  48.75, "FRA-1800-2025", "99",            2020L, 10,             5,         NA_real_
+  )
+  m_fast <- whep:::.scip_merge_cell_manure_wide(
+    data.table::copy(base_grid),
+    man_rows
+  )
+  # Non-grid coord triggers fallback join; numerical columns must match exactly.
+  base_ng <- data.table::copy(base_grid)
+  base_ng[, lon := lon + 0.00123]
+  man_ng <- dplyr::mutate(man_rows, lon = .data$lon + 0.00123)
+  m_fb <- whep:::.scip_merge_cell_manure_wide(base_ng, man_ng)
+  testthat::expect_identical(m_fast$manure_c_mg, m_fb$manure_c_mg)
+  testthat::expect_identical(m_fast$input_n_mg, m_fb$input_n_mg)
+  testthat::expect_identical(m_fast$input_c_with_n_mg, m_fb$input_c_with_n_mg)
+  testthat::expect_identical(nrow(m_fast), nrow(base_grid) + 1L)
+
+  # .scip_split_by_year: contiguous, unsorted, single-year, NA, and 0-row.
+  df_cont <- tibble::tibble(year = c(2000L, 2000L, 2001L, 2001L), v = 1:4)
+  df_cont <- whep:::.mark_restricted_derived(df_cont)
+  sp_cont <- whep:::.scip_split_by_year(df_cont)
+  testthat::expect_identical(names(sp_cont), c("2000", "2001"))
+  testthat::expect_identical(
+    whep::whep_data_access(sp_cont[["2000"]]),
+    "restricted"
+  )
+  df_unsort <- tibble::tibble(year = c(2001L, 2000L, 2001L), v = 1:3)
+  sp_unsort <- whep:::.scip_split_by_year(df_unsort)
+  testthat::expect_identical(sp_unsort[["2001"]]$v, c(1L, 3L))
+  testthat::expect_identical(whep:::.scip_split_by_year(df_cont[0L, ]), list())
+  df_na <- tibble::tibble(year = c(2000L, NA_integer_), v = 1:2)
+  testthat::expect_identical(names(whep:::.scip_split_by_year(df_na)), "2000")
+
+  # .sci_check_carbon_masses: zero-alloc range() rejects NA/NaN/Inf/negative.
+  for (bad_val in list(NA_real_, NaN, Inf, -Inf, -0.01, "1")) {
+    testthat::expect_error(
+      whep:::.sci_check_carbon_masses(tibble::tibble(x = bad_val), "x", "test"),
+      class = "whep_sci_invalid_carbon_mass"
+    )
+  }
+  testthat::expect_silent(
+    whep:::.sci_check_carbon_masses(
+      tibble::tibble(x = numeric(0L)),
+      "x",
+      "test"
+    )
+  )
+  testthat::expect_silent(
+    whep:::.sci_check_carbon_masses(tibble::tibble(x = c(0, 1.5)), "x", "test")
+  )
+
+  # Lazy fallback skips polities with no unplaced crops and handles 0 unplaced.
+  w_lazy_none <- whep:::.scip_year_support_weights(
+    w_tbl,
+    "reallocate",
+    list(),
+    comp_wide[1:2, ]
+  )
+  testthat::expect_identical(nrow(w_lazy_none$fallback), 0L)
+  w_lazy_one <- whep:::.scip_year_support_weights(
+    w_tbl,
+    "reallocate",
+    list(),
+    comp_wide
+  )
+  testthat::expect_identical(
+    unique(w_lazy_one$fallback$polity_code),
+    "ESP-1800-2025"
+  )
+  testthat::expect_identical(w_tbl, w_orig)
+})
+
+# -- Multi-year > 2^31 integer-range coercion regression guard (whep#366) -----
+
+testthat::test_that("multi-year SOC, carbon balance, and livestock flows emit no integer-range coercion warning above 2^31 (#366)", {
+  big <- 5e9
+  pol <- "ESP-1846-1914"
+  yrs <- 1900:1902
+  cg <- tibble::tibble(
+    lon = c(-3.75, -3.25),
+    lat = c(40.25, 40.25),
+    polity_code = pol,
+    cell_area_frac = c(1, 1)
+  )
+  cp <- tibble::tibble(
+    lon = c(-3.75, -3.25),
+    lat = c(40.25, 40.25),
+    item_prod_code = c("15", "15"),
+    crop_area_ha = c(big, big * 1.5)
+  )
+  fp <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    item_prod_code = "641",
+    crop_area_ha = big
+  )
+  gc_df <- tidyr::expand_grid(
+    lon = c(-3.75, -3.25),
+    lat = 40.25,
+    year = yrs
+  ) |>
+    dplyr::mutate(
+      polity_code = pol,
+      item_prod_code = "15",
+      rainfed_ha = big,
+      irrigated_ha = big * 0.5
+    )
+  npp <- tibble::tibble(
+    polity_code = pol,
+    item_prod_code = "15",
+    year = yrs,
+    residue_soil_c_t = big * c(2.0, 2.1, 2.2),
+    root_c_t = big * c(1.0, 1.05, 1.1),
+    weed_npp_c_t = big * c(0.1, 0.1, 0.1),
+    residue_soil_n_t = big * c(0.05, 0.05, 0.05),
+    root_n_t = big * c(0.02, 0.02, 0.02)
+  )
+  ha <- tibble::tibble(
+    polity_code = pol,
+    item_prod_code = "15",
+    year = yrs,
+    faostat_area_ha = big * c(3.0, 3.1, 3.2)
+  )
+  man_nat <- tibble::tibble(
+    year = yrs,
+    territory = pol,
+    sub_territory = NA_character_,
+    land_use = "Cropland",
+    crop = "15",
+    applied_c = big * c(0.5, 0.55, 0.6),
+    applied_n = big * c(0.05, 0.055, 0.06)
+  )
+  man_cell <- dplyr::mutate(man_nat, sub_territory = "-3.75_40.25")
+  gn <- tidyr::expand_grid(
+    lon = c(-3.75, -3.25),
+    lat = 40.25,
+    year = yrs
+  ) |>
+    dplyr::mutate(
+      polity_code = pol,
+      land_use = "grassland",
+      c_input_mgc_ha_yr = 2.5,
+      humified_fraction = 0.25,
+      method_c_input = "lpjml"
+    )
+  lu <- tidyr::expand_grid(
+    lon = c(-3.75, -3.25),
+    lat = 40.25,
+    year = yrs,
+    land_use = c("cropland", "grassland")
+  ) |>
+    dplyr::mutate(polity_code = pol, area_ha = big)
+  cl <- tidyr::expand_grid(
+    lon = c(-3.75, -3.25),
+    lat = 40.25,
+    year = yrs
+  ) |>
+    dplyr::mutate(polity_code = pol, climate_modifier = 1.0, clay_pct = 25)
+  intake <- tibble::tibble(
+    year = yrs,
+    territory = pol,
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_milk",
+    item_cbs_code = 2513L,
+    feed_quality = "high_quality",
+    intake_dm_t = big * c(1.0, 1.1, 1.2)
+  )
+  gr <- list(
+    crops = tibble::tibble(
+      year = yrs,
+      territory = pol,
+      sub_territory = NA_character_,
+      crop = "15",
+      manure_n_receptivity = rep(big, 3L),
+      crop_area_ha = rep(big, 3L)
+    )
+  )
+
+  coercion_warns <- character()
+  res <- withCallingHandlers(
+    {
+      s1 <- whep::build_soil_carbon_inputs(
+        resolution = "grid",
+        method_crop_weights = "static",
+        method_manure_placement = "crop_area",
+        data = list(
+          npp = npp,
+          manure = man_nat,
+          country_grid = cg,
+          crop_patterns = cp,
+          fodder_patterns = fp,
+          harvested_area = ha
+        )
+      )
+      s2 <- whep::build_soil_carbon_inputs(
+        resolution = "grid",
+        method_crop_weights = "spatialized",
+        method_manure_placement = "livestock",
+        data = list(
+          npp = npp,
+          manure = man_cell,
+          country_grid = cg,
+          gridded_crops = gc_df,
+          fodder_patterns = fp,
+          harvested_area = ha
+        )
+      )
+      ci <- whep::build_carbon_inputs(
+        resolution = "grid",
+        data = list(cropland = s2, grass_natural = gn),
+        crop_groups = list(method = "none"),
+        method_grazing = "lpjml"
+      )
+      cb <- whep::build_carbon_balance(
+        data = list(c_inputs = ci, land_use = lu, climate = cl),
+        crop_groups = list(method = "none"),
+        method_grazing = "lpjml"
+      )
+      lnf <- whep::build_livestock_nutrient_flows(
+        intake,
+        resolution = "national",
+        methods = list(allocation = list(cap_method = "fixed_ceiling")),
+        gridded = gr
+      )$applied
+      list(s1 = s1, s2 = s2, ci = ci, cb = cb, lnf = lnf)
+    },
+    warning = function(w) {
+      msg <- conditionMessage(w)
+      if (grepl("coercion|integer range", msg, ignore.case = TRUE)) {
+        coercion_warns <<- c(coercion_warns, msg)
+      }
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_identical(coercion_warns, character())
+  testthat::expect_true(all(is.finite(res$s1$crop_area_ha)))
+  testthat::expect_true(all(res$s1$crop_area_ha > .Machine$integer.max))
+  testthat::expect_true(all(is.finite(res$s2$total_c_input_mgc_ha_yr)))
+  testthat::expect_true(all(is.finite(res$cb$stock_mgc_ha)))
+  testthat::expect_true(all(is.finite(res$lnf$applied_n)))
+})

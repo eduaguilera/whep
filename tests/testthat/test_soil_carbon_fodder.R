@@ -472,3 +472,46 @@ testthat::test_that("fodder weights, merge, and placed run on pure polity_code w
   testthat::expect_identical(nrow(full_pol$added), 0L)
   testthat::expect_named(full_pol$added, c("polity_code", "item_prod_code"))
 })
+
+testthat::test_that(".sci_fodder_merge handles disjoint, partial, and empty fodder cleanly (#390)", {
+  w <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~crop_area_ha, ~area_weight,
+    -3.75, 40.25, "ESP-1800-2025", "15",            30,            1,
+    -3.75, 40.25, "ESP-1800-2025", "636",           10,            1
+  )
+  f_grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~crop_area_ha, ~area_weight,
+    -3.75, 40.25, "ESP-1800-2025", "636",           10,            1,
+    -3.75, 40.25, "ESP-1800-2025", "641",           15,            1
+  )
+  f_grid_r <- whep:::.mark_restricted_derived(f_grid)
+  res_part <- whep:::.sci_fodder_merge(w, NULL, NULL, fodder_grid = f_grid_r)
+  testthat::expect_identical(res_part$added$item_prod_code, "641")
+  testthat::expect_identical(
+    whep::whep_data_access(res_part$weights),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(res_part$added),
+    "restricted"
+  )
+  testthat::expect_null(attr(res_part$weights, ".internal.selfref"))
+
+  res_disj <- whep:::.sci_fodder_merge(
+    w[1L, ],
+    NULL,
+    NULL,
+    fodder_grid = f_grid_r
+  )
+  testthat::expect_identical(res_disj$added$item_prod_code, c("636", "641"))
+  testthat::expect_identical(nrow(res_disj$weights), 3L)
+
+  res_empty <- whep:::.sci_fodder_merge(
+    w,
+    NULL,
+    NULL,
+    fodder_grid = f_grid[0L, ]
+  )
+  testthat::expect_identical(nrow(res_empty$added), 0L)
+  testthat::expect_identical(res_empty$weights, w)
+})
