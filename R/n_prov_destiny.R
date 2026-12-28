@@ -1635,14 +1635,16 @@ build_food_protein_destiny <- function(
 
 #' @title Processing amount that exceeds domestic production -----------------
 #' @description `.calculate_processing_shares()` caps the domestic-production
-#' share of processing at 1, so an item whose true processing volume
+#' share of processing at 1, so an item whose observed processing volume
 #' (`value_to_process`) exceeds what the country grows itself -- Spain's
-#' soybean crush runs almost entirely on imported beans -- silently drops
-#' the excess instead of counting it as a raw-material import. This computes
-#' that dropped amount instead of discarding it, so
-#' `.calculate_processed_amounts()` can add it back as processing volume fed
-#' by imports rather than domestic supply. `.warn_processing_excess()` also
-#' surfaces it (#1014), so a caller who has read the warning can muffle it.
+#' soybean crush runs almost entirely on imported beans -- leaves that excess
+#' outside domestic processing. This computes that excluded amount so
+#' `.warn_processing_excess()` can surface it with warning class
+#' `whep_processing_excess` (#1014) rather than dropping it silently. The
+#' excess is warning-only and is not added back by
+#' `.calculate_processed_amounts()`: `.calculate_trade()` already books the
+#' resulting shortfall in the processed item's own supply as that item's
+#' import without double-counting N.
 #'
 #' @param spain_coefs Output of `.spain_processing_coefs()`.
 #' @param national_production Output of `.national_item_production()`.
