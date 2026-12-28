@@ -461,8 +461,8 @@ build_historical_land_areas <- function(
       share = numeric(0L)
     ))
   }
-  ckey <- paste(codes, collapse = "\r")
-  cached <- get0(ckey, envir = shares_cache)
+  ckey <- rlang::hash(codes)
+  cached <- get0(ckey, envir = shares_cache, inherits = FALSE)
   if (!is.null(cached)) {
     return(cached)
   }

@@ -1481,3 +1481,65 @@ testthat::test_that(".land_series_to_wide zero-fills per-polity absent class so 
   testthat::expect_equal(out$Pasture, c(0, 0.5), tolerance = 1e-12)
   testthat::expect_equal(out$agriland, c(1, 2.5), tolerance = 1e-12)
 })
+
+testthat::test_that(".hist_land_shares_cached hashes keys exceeding R's 10,000-byte symbol limit", {
+  p2000 <- sort(unique(whep::polities$polity_code[
+    whep::polities$start_year <= 2000L & whep::polities$end_year > 2000L
+  ]))
+  # Live year-2000 polity set concatenates past R's 10,000-byte symbol cap.
+  testthat::expect_gt(
+    nchar(paste(p2000, collapse = "\r"), type = "bytes"),
+    10000L
+  )
+
+  pa_live <- tibble::tibble(
+    year = rep(c(2000L, 2001L), each = length(p2000)),
+    polity_code = rep(p2000, times = 2L)
+  )
+  cover_min <- tibble::tibble(
+    polity_code = p2000,
+    lon = c(0.25, rep(0.75, length(p2000) - 1L)),
+    lat = 0.25,
+    frac = 1
+  )
+  ca_min <- tibble::tribble(
+    ~year, ~lon, ~lat, ~land_use,   ~area_ha,
+    2000L, 0.25, 0.25, "cropland",  1e6,
+    2000L, 0.25, 0.25, "grassland", 5e5,
+    2001L, 0.25, 0.25, "cropland",  2e6,
+    2001L, 0.25, 0.25, "grassland", 5e5
+  )
+  cl_min <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 0.25,
+    terrestrial_ha = 1e7
+  )
+
+  out <- testthat::expect_no_warning(whep::build_historical_land_areas(
+    years = 2000L:2001L,
+    data = list(
+      polity_areas = pa_live,
+      cover = cover_min,
+      cell_areas = ca_min,
+      cell_land = cl_min
+    )
+  ))
+  testthat::expect_identical(nrow(out), 2L)
+  testthat::expect_identical(out$polity_code, rep(p2000[[1L]], 2L))
+  testthat::expect_equal(out$Cropland, c(1, 2), tolerance = 1e-12)
+  testthat::expect_equal(out$Pasture, c(0.5, 0.5), tolerance = 1e-12)
+
+  # Direct cache reuse check: identical large code vector hits cache once.
+  cache_env <- new.env(hash = TRUE, parent = emptyenv())
+  cov_dt <- data.table::as.data.table(cover_min)
+  cl_dt <- data.table::as.data.table(cl_min)
+  sh1 <- whep:::.hist_land_shares_cached(p2000, cov_dt, cl_dt, cache_env)
+  sh2 <- whep:::.hist_land_shares_cached(p2000, cov_dt, cl_dt, cache_env)
+  testthat::expect_identical(length(ls(cache_env)), 1L)
+  testthat::expect_identical(sh1, sh2)
+  testthat::expect_equal(
+    sh1$share[sh1$polity_code == p2000[[1L]]],
+    1,
+    tolerance = 1e-12
+  )
+})

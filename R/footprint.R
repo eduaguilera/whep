@@ -1293,10 +1293,10 @@ compute_footprint <- function(
     return(.attach_polity_label_meta(labels))
   }
 
-  n_areas <- dplyr::n_distinct(labels$polity_code)
-  if (n_cols %% n_areas == 0L) {
+  areas <- sort(unique(as.character(labels$polity_code)), na.last = TRUE)
+  n_areas <- length(areas)
+  if (n_areas > 0L && n_cols %% n_areas == 0L) {
     n_fd <- n_cols %/% n_areas
-    areas <- sort(unique(as.character(labels$polity_code)))
     return(
       tibble::tibble(
         polity_code = rep(areas, each = n_fd),

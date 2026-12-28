@@ -974,3 +974,67 @@ testthat::test_that("key_lattice_gaps preserves user columns named .kl_in_w or n
   testthat::expect_equal(as.character(gaps_nk_fac$n_keys), "b")
   testthat::expect_equal(as.character(gaps_nk_fac$qtr), "Q2")
 })
+
+testthat::test_that("key_lattice_gaps and check_keys_complete abort consistently on type-mismatched keys", {
+  df_full <- tibble::tibble(year = 2000L, month = c("1", "2"))
+  df_miss <- tibble::tibble(year = 2000L, month = "1")
+  df_empty <- tibble::tibble(year = integer(), month = character())
+
+  # Stage 1 (full), Stage 3 (missing), and 0-row grouped must all abort
+  # consistently on incompatible key types (<character> vs <integer>).
+  testthat::expect_error(
+    whep::key_lattice_gaps(df_full, list(month = 1:2), .by = "year"),
+    class = "vctrs_error_incompatible_type"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(df_miss, list(month = 1:2), .by = "year"),
+    class = "vctrs_error_incompatible_type"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(df_empty, list(month = 1:2), .by = "year"),
+    class = "vctrs_error_incompatible_type"
+  )
+  testthat::expect_error(
+    whep::check_keys_complete(df_full, list(month = 1:2), .by = "year"),
+    class = "vctrs_error_incompatible_type"
+  )
+  testthat::expect_error(
+    whep::check_keys_complete(df_miss, list(month = 1:2), .by = "year"),
+    class = "vctrs_error_incompatible_type"
+  )
+
+  # Other incompatible pairs (Date vs integer, factor vs integer) also abort
+  # even when full.
+  df_date <- tibble::tibble(
+    year = 2000L,
+    day = as.Date(c("1970-01-02", "1970-01-03"))
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(df_date, list(day = 1:2), .by = "year"),
+    class = "vctrs_error_incompatible_type"
+  )
+  df_fac <- tibble::tibble(year = 2000L, month = factor(c("1", "2")))
+  testthat::expect_error(
+    whep::key_lattice_gaps(df_fac, list(month = 1:2), .by = "year"),
+    class = "vctrs_error_incompatible_type"
+  )
+
+  # Compatible mixed types (double vs integer, factor vs character) still pass
+  # cleanly on complete lattices.
+  testthat::expect_equal(
+    nrow(whep::key_lattice_gaps(
+      tibble::tibble(year = 2000L, month = c(1, 2)),
+      list(month = 1:2),
+      .by = "year"
+    )),
+    0L
+  )
+  testthat::expect_equal(
+    nrow(whep::key_lattice_gaps(
+      tibble::tibble(year = 2000L, label = factor(c("a", "b"))),
+      list(label = c("a", "b")),
+      .by = "year"
+    )),
+    0L
+  )
+})

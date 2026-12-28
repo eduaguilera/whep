@@ -306,16 +306,26 @@ build_protein_score <- function(data = list()) {
   }
 
   # Match inner_join group appearance order when unmatched items precede
-  # matched items for a polity-year.
+  # matched items for a polity-year. Use typed vctrs matching so NA_character_
+  # and literal "NA" polities never collide.
   if (!all(has_aa)) {
     m_rows <- which(has_aa)
-    u_m <- unique(data.table::setDT(list(
-      year = supply$year[m_rows],
-      polity_code = supply$polity_code[m_rows]
-    )))
-    ord_g <- match(
-      paste(u_m$year, u_m$polity_code, sep = "\r"),
-      paste(agg$year[keep_g], agg$polity_code[keep_g], sep = "\r")
+    u_m <- vctrs::vec_unique(tibble::new_tibble(
+      list(
+        year = supply$year[m_rows],
+        polity_code = supply$polity_code[m_rows]
+      ),
+      nrow = length(m_rows)
+    ))
+    ord_g <- vctrs::vec_match(
+      u_m,
+      tibble::new_tibble(
+        list(
+          year = agg$year[keep_g],
+          polity_code = agg$polity_code[keep_g]
+        ),
+        nrow = length(keep_g)
+      )
     )
     keep_g <- keep_g[ord_g]
   }
@@ -323,21 +333,21 @@ build_protein_score <- function(data = list()) {
   n_g <- length(keep_g)
   ref_v <- pattern$mg_per_g_protein[match(u_aa, pattern$amino_acid)]
   d_sum <- agg$d_aa[keep_g]
+  pos_d <- !is.na(d_sum) & d_sum > 0
   best_val <- rep(NA_real_, n_g)
-  best_k <- rep(1L, n_g)
+  best_k <- rep(NA_integer_, n_g)
   has_best <- rep(FALSE, n_g)
   for (k in seq_len(k_aa)) {
-    r_k <- (agg[[aa_cols[[k]]]][keep_g] / d_sum) / ref_v[[k]]
-    if (k == 1L) {
-      best_val <- r_k
-      has_best <- !is.na(r_k)
-    } else {
-      better <- !is.na(r_k) & (!has_best | r_k < best_val)
-      if (any(better)) {
-        best_val[better] <- r_k[better]
-        best_k[better] <- k
-        has_best[better] <- TRUE
-      }
+    r_k <- rep(NA_real_, n_g)
+    if (any(pos_d)) {
+      r_k[pos_d] <- (agg[[aa_cols[[k]]]][keep_g][pos_d] / d_sum[pos_d]) /
+        ref_v[[k]]
+    }
+    better <- !is.na(r_k) & (!has_best | r_k < best_val)
+    if (any(better)) {
+      best_val[better] <- r_k[better]
+      best_k[better] <- k
+      has_best[better] <- TRUE
     }
   }
 
@@ -559,6 +569,9 @@ build_protein_score <- function(data = list()) {
     by = c("year", "polity_code", "amino_acid"),
     .SDcols = c("d_v", "aa_v")
   ]
+  prof_v <- rep(NA_real_, nrow(agg))
+  pos_d <- !is.na(agg$d_v) & agg$d_v > 0
+  prof_v[pos_d] <- agg$aa_v[pos_d] / agg$d_v[pos_d]
   out <- tibble::new_tibble(
     list(
       year = agg$year,
@@ -566,7 +579,7 @@ build_protein_score <- function(data = list()) {
       amino_acid = agg$amino_acid,
       digestible_sum = agg$d_v,
       amino_acid_mg = agg$aa_v,
-      profile_mg_per_g = agg$aa_v / agg$d_v
+      profile_mg_per_g = prof_v
     ),
     nrow = nrow(agg)
   )
@@ -602,6 +615,10 @@ build_protein_score <- function(data = list()) {
       year = .data$year,
       polity_code = .data$polity_code,
       amino_acid_score = .data$ratio,
-      limiting_amino_acid = .data$amino_acid
+      limiting_amino_acid = dplyr::if_else(
+        is.na(.data$ratio),
+        NA_character_,
+        .data$amino_acid
+      )
     )
 }

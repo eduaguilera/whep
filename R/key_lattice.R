@@ -278,6 +278,14 @@ check_keys_complete <- function(
   if (nrow(wanted) == 0L) {
     cli::cli_abort("{.arg expected} resolved to an empty key set.")
   }
+  purrr::walk(names(wanted), function(col) {
+    vctrs::vec_ptype2(
+      vctrs::vec_ptype(.subset2(data, col)),
+      vctrs::vec_ptype(.subset2(wanted, col)),
+      x_arg = paste0("data$", col),
+      y_arg = paste0("expected$", col)
+    )
+  })
 }
 
 # Stage 1: the scalar-count fast path. Sound only when every observed key value
@@ -304,7 +312,7 @@ check_keys_complete <- function(
         u <- unique(obs_v)
         return(!anyNA(data.table::chmatch(u, want_v)))
       }
-      length(setdiff(unique(obs_v), want_v)) == 0L
+      all(vctrs::vec_in(unique(obs_v), want_v))
     },
     logical(1L)
   )

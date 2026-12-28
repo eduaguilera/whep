@@ -4481,6 +4481,7 @@ admin_coverage_prototype <- function() {
   value_cols = c("rainfed_ha", "irrigated_ha"),
   tolerance = 1e-9
 ) {
+  .check_spatialize_tol(tolerance)
   key_cols <- intersect(key_cols, intersect(names(new), names(reference)))
   value_cols <- intersect(value_cols, intersect(names(new), names(reference)))
   digest_new <- .spatialize_content_hash(new, key_cols, value_cols, tolerance)
@@ -4508,16 +4509,36 @@ admin_coverage_prototype <- function() {
   )
 }
 
+.check_spatialize_tol <- function(tolerance) {
+  if (
+    !is.numeric(tolerance) ||
+      length(tolerance) != 1L ||
+      !is.finite(tolerance) ||
+      tolerance < 0
+  ) {
+    cli::cli_abort(
+      "{.arg tolerance} must be a single non-negative finite number."
+    )
+  }
+  invisible(tolerance)
+}
+
 .spatialize_content_hash <- function(data, key_cols, value_cols, tolerance) {
-  digits <- max(0L, as.integer(round(-log10(tolerance))))
+  .check_spatialize_tol(tolerance)
   slim <- data |>
     tibble::as_tibble() |>
     dplyr::select(dplyr::all_of(c(key_cols, value_cols))) |>
-    dplyr::mutate(
-      dplyr::across(dplyr::all_of(value_cols), \(x) round(x, digits))
-    ) |>
     dplyr::arrange(dplyr::pick(dplyr::all_of(key_cols)))
-  list(hash = rlang::hash(as.data.frame(slim)), data = slim)
+  hashed <- if (tolerance > 0) {
+    digits <- max(0L, as.integer(round(-log10(tolerance))))
+    dplyr::mutate(
+      slim,
+      dplyr::across(dplyr::all_of(value_cols), \(x) round(x, digits))
+    )
+  } else {
+    slim
+  }
+  list(hash = rlang::hash(as.data.frame(hashed)), data = slim)
 }
 
 .spatialize_max_diff <- function(new, reference, key_cols, value_cols) {
