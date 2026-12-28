@@ -419,7 +419,8 @@ diagnose_bilateral_unit_dedup <- function(
   dplyr::bind_rows(rows) |>
     dplyr::left_join(
       seed_drops,
-      by = c("year", "item_cbs_code", "seed_unit_by_unit" = "norm_unit")
+      by = c("year", "item_cbs_code", "seed_unit_by_unit" = "norm_unit"),
+      na_matches = "never"
     ) |>
     dplyr::mutate(
       n_seed_rows_dropped = as.integer(

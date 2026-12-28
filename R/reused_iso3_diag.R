@@ -296,12 +296,35 @@ diagnose_reused_iso3_partitions <- function(
 }
 
 .ri3_check_crosswalk <- function(crosswalk) {
-  if (!is.null(crosswalk) && !is.data.frame(crosswalk)) {
+  if (is.null(crosswalk)) {
+    return(invisible(NULL))
+  }
+  if (!is.data.frame(crosswalk)) {
     cli::cli_abort(
       "{.arg crosswalk} must be a data frame or {.code NULL}.",
       class = "whep_reused_iso3_crosswalk"
     )
   }
+  nms <- names(crosswalk)
+  start_col <- if ("map_year_start" %in% nms) {
+    "map_year_start"
+  } else if ("start_year" %in% nms) {
+    "start_year"
+  } else {
+    "map_year_start"
+  }
+  end_col <- if ("map_year_end" %in% nms) {
+    "map_year_end"
+  } else if ("end_year" %in% nms) {
+    "end_year"
+  } else {
+    "map_year_end"
+  }
+  .check_columns(
+    crosswalk,
+    c("polity_code", "polity_name", "iso3_code", start_col, end_col),
+    "crosswalk"
+  )
   invisible(crosswalk)
 }
 
@@ -385,10 +408,13 @@ diagnose_reused_iso3_partitions <- function(
 }
 
 .ri3_successor_edges <- function(pol_tbl) {
-  succ <- stringr::str_split(as.character(pol_tbl$successor), ";\\s*")
+  succ <- stringr::str_split(as.character(pol_tbl$successor), "\\s*;\\s*")
   succ <- purrr::map(
     succ,
-    \(codes) codes[!is.na(codes) & nzchar(codes)]
+    \(codes) {
+      trimmed <- stringr::str_trim(codes)
+      trimmed[!is.na(trimmed) & nzchar(trimmed)]
+    }
   )
   rlang::set_names(succ, as.character(pol_tbl$polity_code))
 }
@@ -487,13 +513,10 @@ diagnose_reused_iso3_partitions <- function(
 .ri3_attach_wpp_pop <- function(out, stop_iso, desc_iso, wpp_tot) {
   wpp_years <- sort(unique(wpp_tot$year))
   by_year <- split(wpp_tot, wpp_tot$year)
-  pop_year <- purrr::map2_int(
-    out$start_year,
-    out$end_year,
-    \(sy, ey) {
-      in_span <- wpp_years[wpp_years >= sy & wpp_years < ey]
-      if (length(in_span) == 0L) NA_integer_ else max(in_span)
-    }
+  part_codes <- purrr::map2(stop_iso, desc_iso, \(s, d) unique(c(s, d)))
+  pop_year <- purrr::pmap_int(
+    list(out$start_year, out$end_year, part_codes),
+    \(sy, ey, codes) .ri3_pick_pop_year(sy, ey, codes, by_year, wpp_years)
   )
   pop_stop <- purrr::map2_dbl(
     stop_iso,
@@ -540,4 +563,35 @@ diagnose_reused_iso3_partitions <- function(
     return(NA_real_)
   }
   sum(yr_tbl$population[idx])
+}
+
+.ri3_pick_pop_year <- function(sy, ey, codes, by_year, wpp_years) {
+  if (
+    is.na(sy) || is.na(ey) || length(codes) == 0L || length(wpp_years) == 0L
+  ) {
+    return(NA_integer_)
+  }
+  in_span <- wpp_years[wpp_years >= sy & wpp_years < ey]
+  if (length(in_span) == 0L) {
+    return(NA_integer_)
+  }
+  has_all <- vapply(
+    in_span,
+    \(yr) all(codes %in% by_year[[as.character(yr)]]$iso3c),
+    logical(1L),
+    USE.NAMES = FALSE
+  )
+  if (any(has_all)) {
+    return(as.integer(max(in_span[has_all])))
+  }
+  has_any <- vapply(
+    in_span,
+    \(yr) any(codes %in% by_year[[as.character(yr)]]$iso3c),
+    logical(1L),
+    USE.NAMES = FALSE
+  )
+  if (any(has_any)) {
+    return(as.integer(max(in_span[has_any])))
+  }
+  NA_integer_
 }

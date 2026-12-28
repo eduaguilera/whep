@@ -872,14 +872,14 @@ diagnose_humified_weighting <- function(
   }
 
   tgc <- cells$humified_c_diff_tgc_yr
-  has_tgc <- any(is.finite(tgc))
-  if (has_tgc) {
+  fin_tgc <- is.finite(tgc)
+  if (any(fin_tgc)) {
     ann_dt <- data.table::data.table(
-      year = cells$year,
-      net_tgc = tgc,
-      abs_tgc = abs(tgc)
+      year = cells$year[fin_tgc],
+      net_tgc = tgc[fin_tgc],
+      abs_tgc = abs(tgc[fin_tgc])
     )[,
-      lapply(.SD, sum, na.rm = TRUE),
+      lapply(.SD, sum),
       by = "year",
       .SDcols = c("net_tgc", "abs_tgc")
     ]
