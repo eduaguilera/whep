@@ -1149,3 +1149,52 @@ test_that(".dressing_species_key guards guinea pigs, horse beans, and all non-an
   na_keys <- whep:::.dressing_species_key(non_animal)
   expect_identical(non_animal[na_keys %in% canon], character(0))
 })
+
+test_that(".extract_production_yields excludes Eggs from meat-yield routing", {
+  egg_only <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2010L, "DEU-1990-2025", 1052L,          NA_integer_,     1052L,           "heads",  1000,
+    2010L, "DEU-1990-2025", 2744L,          1052L,           1062L,           "t_head", 0.015
+  )
+  expect_null(
+    whep:::.extract_production_yields(
+      egg_only,
+      whep::animals_codes,
+      dressing_source = "legacy"
+    )
+  )
+  expect_null(
+    whep:::.extract_production_yields(
+      egg_only,
+      whep::animals_codes,
+      dressing_source = "gleam_fao"
+    )
+  )
+
+  # Mixed production table: cattle meat and duck meat still route as meat,
+  # while layer egg yield is never given Chicken dressing_pct or weight gain.
+  mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2010L, "DEU-1990-2025", 961L,           NA_integer_,     961L,            "heads",  500,
+    2010L, "DEU-1990-2025", 2731L,          961L,            867L,            "t_head", 0.30,
+    2010L, "DEU-1990-2025", 1068L,          NA_integer_,     1068L,           "heads",  200,
+    2010L, "DEU-1990-2025", 2734L,          1068L,           1069L,           "t_head", 0.002,
+    2010L, "DEU-1990-2025", 1052L,          NA_integer_,     1052L,           "heads",  1000,
+    2010L, "DEU-1990-2025", 2744L,          1052L,           1062L,           "t_head", 0.015
+  )
+  for (src in c("legacy", "gleam_fao")) {
+    out <- whep::prepare_livestock_emissions(mixed, dressing_source = src)
+    layer_row <- out[out$item_cbs_code == 1052L, , drop = FALSE]
+    cattle_row <- out[out$item_cbs_code == 961L, , drop = FALSE]
+    duck_row <- out[out$item_cbs_code == 1068L, , drop = FALSE]
+
+    expect_true(is.na(layer_row$dressing_pct))
+    expect_true(is.na(layer_row$weight_gain_kg_day))
+    expect_true(is.na(layer_row$method_dressing_pct))
+    expect_true(is.finite(cattle_row$dressing_pct))
+    expect_true(is.finite(cattle_row$weight_gain_kg_day))
+    if (identical(src, "gleam_fao")) {
+      expect_true(is.finite(duck_row$dressing_pct))
+    }
+  }
+})

@@ -363,7 +363,8 @@ get_carcass_dressing_pct <- function(
 
   id_cols <- intersect(c("year", "polity_code"), names(tagged))
   is_milk <- !is.na(tagged$Liv_prod_cat) & tagged$Liv_prod_cat == "Milk"
-  is_meat <- !is.na(tagged$Liv_prod_cat) & tagged$Liv_prod_cat != "Milk"
+  is_meat <- !is.na(tagged$Liv_prod_cat) &
+    !tagged$Liv_prod_cat %in% c("Milk", "Eggs")
 
   # Milk yields. `t_head` is the reported milk over the animal's whole stock
   # (`fu` in `.compute_yields()`), so it is a per-head yield of the herd row it
@@ -377,7 +378,7 @@ get_carcass_dressing_pct <- function(
   milk_list$method_milk_yield <- rep("whole_herd", n_milk)
   milk_yields <- tibble::new_tibble(milk_list, nrow = n_milk)
 
-  # Meat/egg yields: convert carcass weight per head to daily live-weight gain
+  # Meat yields: convert carcass weight per head to daily live-weight gain
   # for the energy model's ne_growth term using either legacy species constants
   # (default per Policy 18) or sourced GLEAM 3.0 + FAO TCF dressing shares.
   meat_pos <- which(is_meat)

@@ -1180,15 +1180,20 @@ testthat::test_that("calculate_uncertainty_bounds() keeps exact bounds", {
   testthat::expect_identical(spreads[[1L]], 0)
   testthat::expect_true(all(diff(spreads) > 0))
 
-  # 5) Unknown parameter fallback returns exact [0.80, 1.20], even with NA rows.
+  # 5) Unknown parameter aborts cleanly (no hardcoded fallback), while NA rows
+  #    do not break lookup of valid parameters.
   unc_na <- tibble::tribble(
       ~parameter,    ~lower_mult, ~upper_mult,
       NA_character_, 0.5,         1.5,
       "Ym",          0.85,        1.15
     )
-  testthat::expect_identical(
+  testthat::expect_error(
     whep:::.get_uncertainty_bounds(unc_na, "UnknownParam"),
-    list(lower = 0.80, upper = 1.20)
+    class = "whep_uncertainty_param_missing"
+  )
+  testthat::expect_identical(
+    whep:::.get_uncertainty_bounds(unc_na, "Ym"),
+    list(lower = 0.85, upper = 1.15)
   )
 
   # 6) Edge cases: plain data.frame conversion, negative values, and

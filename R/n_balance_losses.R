@@ -947,17 +947,36 @@ calculate_indirect_n2o_nh3 <- function(
   frac_synth <- .n_constant("nh3_frac_synthetic")
   frac_org <- .n_constant("nh3_frac_organic")
   out <- .nbl_as_tibble(x)
-  ft <- out$fert_type
+  ft <- .human_legacy_fert_type(out$fert_type)
+  .nh3_check_fert_type(ft)
   n_in <- out$n_input_t
   out$nh3_n_t <- data.table::fcase(
-    ft == "Synthetic"             ,
-    n_in * frac_synth             ,
-    ft %in% c("Recycling", "SOM") ,
-                                0 ,
+    ft == "Synthetic"                             ,
+    n_in * frac_synth                             ,
+    ft %in% c("Recycling", "SOM")                 ,
+    data.table::fifelse(is.na(n_in), NA_real_, 0) ,
     default = n_in * frac_org
   )
   out$method_nh3 <- rep("ipcc", nrow(out))
   out
+}
+
+.nh3_organic_fert_types <- function() {
+  c("Solid", "Liquid", "Human", .n_excreta_fert_types())
+}
+
+.nh3_check_fert_type <- function(fert_type) {
+  known <- c("Synthetic", "Recycling", "SOM", .nh3_organic_fert_types())
+  bad <- unique(fert_type[is.na(fert_type) | !fert_type %in% known])
+  if (length(bad) > 0L) {
+    cli::cli_abort(
+      c(
+        "No IPCC Tier 1 NH3 factor for {.field fert_type} {.val {bad}}.",
+        i = "Expected one of {.val {known}}."
+      ),
+      class = "whep_nh3_fert_type"
+    )
+  }
 }
 
 # MANNER dispatch: requires manner_fertiliser plus every driver column its

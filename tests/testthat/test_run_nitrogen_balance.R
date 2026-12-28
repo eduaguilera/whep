@@ -5878,3 +5878,35 @@ testthat::test_that("clean tibble returns, grouped exceedance, multi-year RDS na
     )
   )
 })
+
+testthat::test_that(".nbd_positive_fert_areas excludes non-finite overflow sums", {
+  fert_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~synthetic_n_t,
+    2010L, "ESP-1800-2025", 1e308,
+    2010L, "ESP-1800-2025", 1e308,
+    2010L, "FRA-1919-2025", 50
+  )
+  testthat::expect_identical(
+    whep:::.nbd_positive_fert_areas(fert_pol),
+    68L
+  )
+  testthat::expect_identical(
+    whep:::.nbd_positive_fert_areas(fert_pol[1:2, ]),
+    integer()
+  )
+
+  fert_ac <- tibble::tribble(
+    ~Year, ~`Area Code`, ~Element,           ~Item,                         ~Value,
+    2010L, 203L,         "Agricultural Use", "Nutrient nitrogen N (total)", 1e308,
+    2010L, 203L,         "Agricultural Use", "Nutrient nitrogen N (total)", 1e308,
+    2010L, 68L,          "Agricultural Use", "Nutrient nitrogen N (total)", 50
+  )
+  testthat::expect_identical(
+    whep:::.nbd_positive_fert_areas(fert_ac),
+    68L
+  )
+  testthat::expect_identical(
+    whep:::.nbd_positive_fert_areas(fert_ac[1:2, ]),
+    integer()
+  )
+})

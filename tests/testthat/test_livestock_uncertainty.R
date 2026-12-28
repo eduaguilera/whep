@@ -201,3 +201,24 @@ testthat::test_that(".get_uncertainty_bounds() guards shadowing, bad param, dupl
     )
   }
 })
+
+testthat::test_that(".get_uncertainty_bounds() aborts on missing parameter instead of hardcoded fallback", {
+  testthat::expect_error(
+    whep:::.get_uncertainty_bounds(whep::uncertainty_ranges, "UnknownParam"),
+    class = "whep_uncertainty_param_missing"
+  )
+
+  unc_na <- tibble::tribble(
+    ~parameter,    ~lower_mult, ~upper_mult,
+    NA_character_, 0.5,         1.5,
+    "Ym",          0.85,        1.15
+  )
+  testthat::expect_error(
+    whep:::.get_uncertainty_bounds(unc_na, "UnknownParam"),
+    class = "whep_uncertainty_param_missing"
+  )
+  testthat::expect_identical(
+    whep:::.get_uncertainty_bounds(unc_na, "Ym"),
+    list(lower = 0.85, upper = 1.15)
+  )
+})

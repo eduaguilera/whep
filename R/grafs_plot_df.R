@@ -2173,9 +2173,10 @@ create_grafs_plot_df <- function(
     is_crp & is_lv                 ,
     "{CROPS_TO_LIVESTOCK}"         ,
     # Not drawn as its own box in the GRAFS diagram (#379: aquaculture is
-    # sea-based, not land, and the flow is small) -- but it still needs
-    # its own label so {CRPLNDTOTN} (.create_cropland_total_df()) counts
-    # it in cropland's throughput total instead of silently dropping it.
+    # sea-based, not land, and the flow is small) and deliberately excluded
+    # from {CRPLNDTOTN} (.create_cropland_total_df()) so that total
+    # reconciles with the drawn arrows -- kept as its own label in the
+    # output table for anyone reading the underlying flows.
     is_crp & dest == "aquaculture" ,
     "{CROPS_TO_AQUACULTURE}"       ,
     orig == "Livestock" & is_pop   ,

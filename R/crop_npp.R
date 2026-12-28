@@ -458,9 +458,10 @@ calculate_npp_carbon_nitrogen <- function(x) {
        {.field lat} and {.field year} to join the gridded grass NPP."
     )
   }
-  # Gross above-ground grass NPP: grass_access_shares() keeps grazable = 1, so
-  # .lpjml_grass_to_dm() applies only the above-ground (0.46) and carbon-to-DM
-  # conversion, not the grazing access reduction.
+  # Gross above-ground grass NPP: grass_access_shares(grazable = 1) fixes
+  # grazable = 1 explicitly, so .lpjml_grass_to_dm() applies only the
+  # above-ground (0.46) and carbon-to-DM conversion, not a grazing access
+  # reduction even if grass_access_shares()'s default changes.
   grass_raw <- do.call(read_lpjml_grass_productivity, options)
   grass <- grass_raw |>
     dplyr::mutate(
@@ -468,7 +469,7 @@ calculate_npp_carbon_nitrogen <- function(x) {
       lat = round(lat, 2),
       npp_potential_dm_t_ha = .lpjml_grass_to_dm(
         grass_npp,
-        grass_access_shares()
+        grass_access_shares(grazable = 1)
       )
     ) |>
     dplyr::select(lon, lat, year, npp_potential_dm_t_ha)
