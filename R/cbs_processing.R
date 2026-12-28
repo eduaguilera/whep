@@ -991,7 +991,8 @@ build_processing_coefs <- function(
         c_rows <- cand[ok]
         p_rows <- hit_c[ok]
         vals <- as.double(cbs_dt[["value"]])
-        vals[c_rows] <- vals[c_rows] + as.double(pnb_dt[["value"]][p_rows])
+        vals[c_rows] <- vals[c_rows] +
+          data.table::fcoalesce(as.double(pnb_dt[["value"]][p_rows]), 0)
         data.table::set(cbs_dt, j = "value", value = vals)
         matched_p <- unique(p_rows)
       }
@@ -1327,11 +1328,16 @@ build_processing_coefs <- function(
   ]
   dest_tot <- .cbs_sum_exact_dt(dest_sub, c("year", "item_cbs"))
   d_hit <- .cbs_match_key_rows(dest_tot, dest_sub, c("year", "item_cbs"))
+  dest_share_v <- .cbs_safe_ratio(
+    dest_sub[["value"]],
+    dest_tot[["value"]][d_hit]
+  )
+  keep_ds <- which(is.finite(dest_share_v))
   dest_shares <- data.table::setDT(list(
-    year = dest_sub[["year"]],
-    item_cbs = dest_sub[["item_cbs"]],
-    element = dest_sub[["element"]],
-    dest_share = dest_sub[["value"]] / dest_tot[["value"]][d_hit]
+    year = dest_sub[["year"]][keep_ds],
+    item_cbs = dest_sub[["item_cbs"]][keep_ds],
+    element = dest_sub[["element"]][keep_ds],
+    dest_share = dest_share_v[keep_ds]
   ))
 
   proc_in <- .ensure_polity_key(processed_agg_raw2)

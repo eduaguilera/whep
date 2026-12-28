@@ -1109,3 +1109,83 @@ testthat::test_that(".cbs_sum_exact_dt, .proc_carry_geo, .proc_restore_polity_co
   testthat::expect_identical(sw_non$area_code, "ESP-1800-2025")
   testthat::expect_true(is.na(sw_non$area))
 })
+
+testthat::test_that(".build_new_processed_balance and .cbs_second_processed_round guard 0/0 dest_share and NA/NaN fast-path additions", {
+  proc_agg <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs = "Soyabean Cake",
+    value_final = 10
+  )
+  cbs_glob_zero <- tibble::tibble(
+    year = rep(2010L, 4L),
+    item_cbs = rep("Soyabean Cake", 4L),
+    element = c("production", "export", "food", "feed"),
+    value = c(100, 10, 0, 0)
+  )
+  bal <- whep:::.build_new_processed_balance(proc_agg, cbs_glob_zero)
+  testthat::expect_false(any(is.nan(bal$value)))
+  testthat::expect_true(all(is.finite(bal$value)))
+  testthat::expect_setequal(
+    bal$element,
+    c("production", "export", "domestic_supply")
+  )
+  testthat::expect_equal(bal$value[bal$element == "production"], 10)
+  testthat::expect_equal(bal$value[bal$element == "export"], 1)
+  testthat::expect_equal(bal$value[bal$element == "domestic_supply"], 9)
+
+  # End-to-end round-2 with zero global destinies preserves existing live rows.
+  cbs_cur <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,       ~item_cbs_code, ~element,     ~value, ~source,
+    2010L, "ESP-1800-2025", "Soyabeans",     2555L,          "processing", 100,    "FAOSTAT_FBS_New",
+    2010L, "ESP-1800-2025", "Soyabean Cake", 2590L,          "food",       25,     "FAOSTAT_FBS_New",
+    2010L, "ESP-1800-2025", "Soyabean Cake", 2590L,          "feed",       10,     "FAOSTAT_FBS_New"
+  )
+  proc_res <- list(
+    cb_processing_glo = tibble::tibble(
+      ProcessedItem = "Soyabeans",
+      item_cbs = "Soyabean Cake",
+      year = 2010L,
+      Product_fraction = 0.8,
+      Required = 1
+    ),
+    cbs_glob = cbs_glob_zero,
+    no_data_products = "Soyabean Cake",
+    processed_agg = tibble::tibble(
+      year = integer(0),
+      polity_code = character(0),
+      item_cbs = character(0),
+      value = numeric(0)
+    )
+  )
+  out_r2 <- whep:::.cbs_second_processed_round(cbs_cur, proc_res)
+  cake_dest <- out_r2[
+    out_r2$item_cbs == "Soyabean Cake" & out_r2$element %in% c("food", "feed"),
+  ]
+  testthat::expect_false(any(is.nan(cake_dest$value)))
+  testthat::expect_equal(
+    cake_dest$value[match(c("food", "feed"), cake_dest$element)],
+    c(25, 10)
+  )
+
+  # Direct fast-path parity with slow-path coalesce(value_new, 0): an NA or NaN
+  # addition in processed_new_bal must not overwrite live CBS values.
+  testthat::local_mocked_bindings(
+    .build_new_processed_balance = function(...) {
+      tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs,       ~item_cbs_code, ~element, ~value,
+        2010L, "ESP-1800-2025", "Soyabean Cake", 2590L,          "food",   NA_real_,
+        2010L, "ESP-1800-2025", "Soyabean Cake", 2590L,          "feed",   NaN
+      )
+    }
+  )
+  out_fast <- whep:::.cbs_second_processed_round(cbs_cur, proc_res)
+  fast_dest <- out_fast[
+    out_fast$item_cbs == "Soyabean Cake" &
+      out_fast$element %in% c("food", "feed"),
+  ]
+  testthat::expect_equal(
+    fast_dest$value[match(c("food", "feed"), fast_dest$element)],
+    c(25, 10)
+  )
+})

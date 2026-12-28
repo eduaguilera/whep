@@ -76,12 +76,20 @@
     return(dt)
   }
 
-  items <- unique(
-    data.table::as.data.table(whep::items_full)[, .(item_cbs, comm_group)],
-    by = "item_cbs"
-  )
-  opr_flag <- items$comm_group == "Other processing residues"
-  is_opr <- opr_flag[match(dt$item_cbs, items$item_cbs)]
+  items_ref <- whep::items_full
+  opr_rows <- !is.na(items_ref$comm_group) &
+    items_ref$comm_group == "Other processing residues"
+  is_opr <- if (rlang::has_name(dt, "item_cbs_code")) {
+    opr_codes <- unique(as.integer(
+      items_ref$item_cbs_code[opr_rows & !is.na(items_ref$item_cbs_code)]
+    ))
+    !is.na(dt$item_cbs_code) & as.integer(dt$item_cbs_code) %in% opr_codes
+  } else {
+    opr_names <- unique(
+      items_ref$item_cbs[opr_rows & !is.na(items_ref$item_cbs)]
+    )
+    !is.na(dt$item_cbs) & dt$item_cbs %in% opr_names
+  }
 
   grp <- c("year", key_col, "item_cbs", "item_cbs_code")
   dt[, sum_dests := sum(value, na.rm = TRUE), by = grp]

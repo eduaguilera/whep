@@ -852,3 +852,40 @@ testthat::test_that("internal TVD, contamination, import-share, and scale helper
   )
   testthat::expect_lt(diff_noprod, 1e-12)
 })
+
+testthat::test_that(".hts_scale_invariance_mat and .hts_import_share_lost coalesce NA production/export to 0", {
+  btd <- tibble::tribble(
+    ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,   ~value,
+    2010L, 1049L,          "DEU-1990-2025", "ESP-1800-2025", "heads", 50000
+  )
+  cbs_na <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code,    ~unit,   ~production, ~export,  ~import,
+    2010L, 1049L,          "DEU-1990-2025", "heads", 200000,      50000,    NA_real_,
+    2010L, 1049L,          "ESP-1800-2025", "heads", 150000,      NA_real_, 50000,
+    2010L, 1049L,          "FRA-1919-2025", "heads", NA_real_,    NA_real_, NA_real_
+  )
+  cbs_zero <- dplyr::mutate(
+    cbs_na,
+    production = dplyr::coalesce(.data$production, 0),
+    export = dplyr::coalesce(.data$export, 0),
+    import = dplyr::coalesce(.data$import, 0)
+  )
+
+  diag_na <- whep::diagnose_head_trade_seeding(btd, cbs_na)
+  diag_zero <- whep::diagnose_head_trade_seeding(btd, cbs_zero)
+
+  testthat::expect_false(is.na(diag_na$matrix_checks$scale_invariance_max_diff))
+  testthat::expect_lt(diag_na$matrix_checks$scale_invariance_max_diff, 1e-12)
+  testthat::expect_false(is.na(diag_na$summary$max_scale_invariance_diff))
+  testthat::expect_lt(diag_na$summary$max_scale_invariance_diff, 1e-12)
+  testthat::expect_equal(
+    diag_na$matrix_checks$io_import_share_lost,
+    50000 / 350000,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    diag_na$matrix_checks$io_import_share_lost,
+    diag_zero$matrix_checks$io_import_share_lost,
+    tolerance = 1e-12
+  )
+})

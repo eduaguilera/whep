@@ -945,11 +945,17 @@ diagnose_zero_stock_effect <- function(
   if (n > 1L) {
     same_pol <- (is.na(pol[-1L]) & is.na(pol[-n])) |
       (!is.na(pol[-1L]) & !is.na(pol[-n]) & pol[-1L] == pol[-n])
+    same_itm <- (is.na(itm[-1L]) & is.na(itm[-n])) |
+      (!is.na(itm[-1L]) & !is.na(itm[-n]) & itm[-1L] == itm[-n])
     same_grp <- (is.na(grp[-1L]) & is.na(grp[-n])) |
       (!is.na(grp[-1L]) & !is.na(grp[-n]) & grp[-1L] == grp[-n])
-    same_ser <- c(FALSE, same_pol & (itm[-1L] == itm[-n]) & same_grp)
+    same_ser <- c(FALSE, same_pol & same_itm & same_grp)
     ser_id <- cumsum(!same_ser)
-    consec <- same_ser & c(FALSE, (yr[-1L] - yr[-n]) == 1L)
+    consec <- same_ser &
+      c(
+        FALSE,
+        !is.na(yr[-1L]) & !is.na(yr[-n]) & (yr[-1L] - yr[-n]) == 1L
+      )
 
     p_dso <- c(NA_real_, ds_o[-n])
     p_dsz <- c(NA_real_, ds_z[-n])
@@ -960,7 +966,15 @@ diagnose_zero_stock_effect <- function(
     ok_pr <- consec & is.finite(pr) & is.finite(p_pr)
     d_prod <- data.table::fifelse(ok_pr, pr - p_pr, NA_real_)
 
-    ok_log <- consec & ds_o > 0 & p_dso > 0 & ds_z > 0 & p_dsz > 0
+    ok_log <- consec &
+      is.finite(ds_o) &
+      is.finite(p_dso) &
+      is.finite(ds_z) &
+      is.finite(p_dsz) &
+      ds_o > 0 &
+      p_dso > 0 &
+      ds_z > 0 &
+      p_dsz > 0
     dl_obs <- rep(NA_real_, n)
     dl_zero <- rep(NA_real_, n)
     if (any(ok_log)) {

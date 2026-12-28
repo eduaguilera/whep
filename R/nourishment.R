@@ -294,32 +294,41 @@ normalize_nourishment <- function(
   x_pol <- x_keyed$polity_code
   b_yr <- bounds$year
   b_pol <- bounds$polity_code
-  u_yr <- unique(b_yr)
-  u_pol <- unique(b_pol)
-  n_yr <- length(u_yr)
-  n_grid <- as.double(length(u_pol)) * as.double(n_yr)
-  if (nrow(bounds) == 0L || nrow(x_keyed) == 0L) {
-    m_idx <- rep(NA_integer_, nrow(x_keyed))
-  } else if (n_grid <= 5e6) {
-    b_k <- (data.table::chmatch(b_pol, u_pol) - 1L) * n_yr + match(b_yr, u_yr)
-    lut <- integer(as.integer(n_grid))
-    lut[b_k] <- seq_len(nrow(bounds))
-    xp <- data.table::chmatch(x_pol, u_pol, nomatch = 0L)
-    xy <- match(x_yr, u_yr, nomatch = 0L)
-    m_idx <- rep(NA_integer_, length(x_yr))
-    hit_rows <- which(xp > 0L & xy > 0L)
-    if (length(hit_rows) > 0L) {
-      m_hit <- lut[(xp[hit_rows] - 1L) * n_yr + xy[hit_rows]]
-      ok_h <- m_hit > 0L
-      if (any(ok_h)) {
-        m_idx[hit_rows[ok_h]] <- m_hit[ok_h]
+  b_ok <- which(!is.na(b_pol) & !is.na(b_yr))
+  x_ok <- which(!is.na(x_pol) & !is.na(x_yr))
+  m_idx <- rep(NA_integer_, nrow(x_keyed))
+  if (length(b_ok) > 0L && length(x_ok) > 0L) {
+    b_pol_ok <- b_pol[b_ok]
+    b_yr_ok <- b_yr[b_ok]
+    x_pol_ok <- x_pol[x_ok]
+    x_yr_ok <- x_yr[x_ok]
+    u_yr <- unique(b_yr_ok)
+    u_pol <- unique(b_pol_ok)
+    n_yr <- length(u_yr)
+    n_grid <- as.double(length(u_pol)) * as.double(n_yr)
+    if (n_grid <= 5e6) {
+      b_k <- (data.table::chmatch(b_pol_ok, u_pol) - 1L) *
+        n_yr +
+        match(b_yr_ok, u_yr)
+      lut <- integer(as.integer(n_grid))
+      lut[b_k] <- b_ok
+      xp <- data.table::chmatch(x_pol_ok, u_pol, nomatch = 0L)
+      xy <- match(x_yr_ok, u_yr, nomatch = 0L)
+      hit_rows <- which(xp > 0L & xy > 0L)
+      if (length(hit_rows) > 0L) {
+        m_hit <- lut[(xp[hit_rows] - 1L) * n_yr + xy[hit_rows]]
+        ok_h <- m_hit > 0L
+        if (any(ok_h)) {
+          m_idx[x_ok[hit_rows[ok_h]]] <- m_hit[ok_h]
+        }
       }
+    } else {
+      m_hit <- match(
+        paste(x_pol_ok, x_yr_ok, sep = "\r"),
+        paste(b_pol_ok, b_yr_ok, sep = "\r")
+      )
+      m_idx[x_ok] <- b_ok[m_hit]
     }
-  } else {
-    m_idx <- match(
-      paste(x_pol, x_yr, sep = "\r"),
-      paste(b_pol, b_yr, sep = "\r")
-    )
   }
   fl <- bounds$.nourish_floor[m_idx]
   ce <- bounds$.nourish_ceiling[m_idx]

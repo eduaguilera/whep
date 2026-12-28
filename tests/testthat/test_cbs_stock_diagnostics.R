@@ -1089,3 +1089,43 @@ test_that("unknown items, NA keys, varying groups, data.table immutability, rest
   expect_equal(nrow(v0), 0L)
   expect_true(all(c("buffer_ratio", "log_buffer_ratio") %in% names(v0)))
 })
+
+testthat::test_that("diagnose_zero_stock_effect and .cbs_stk_volatility guard NA year and NA item_cbs_code", {
+  cbs_na_yr <- tibble::tibble(
+    year = c(2010L, NA_integer_, 2011L, 2012L),
+    polity_code = rep("ESP-1800-2025", 4L),
+    item_cbs_code = rep(2511L, 4L),
+    production = c(100, 110, 120, 130),
+    import = c(10, 10, 10, 10),
+    export = c(5, 5, 5, 5),
+    stock_variation = c(5, 0, -5, 5),
+    domestic_supply = c(100, 115, 130, 130),
+    food = c(100, 115, 130, 130)
+  )
+  res_yr <- whep::diagnose_zero_stock_effect(cbs_na_yr, years = NULL)
+  testthat::expect_type(res_yr, "list")
+  testthat::expect_true("volatility" %in% names(res_yr))
+  # Only (2010->2011) and (2011->2012) are consecutive: 2 pairs; NA year is not consecutive
+  testthat::expect_identical(res_yr$volatility$n_pairs, 2L)
+  testthat::expect_identical(res_yr$volatility$n_years, 4L)
+
+  cbs_na_it <- tibble::tibble(
+    year = c(2010L, 2011L, 2012L),
+    polity_code = rep("ESP-1800-2025", 3L),
+    item_cbs_code = c(NA_integer_, NA_integer_, 2511L),
+    production = c(100, 110, 120),
+    import = c(10, 10, 10),
+    export = c(5, 5, 5),
+    stock_variation = c(5, 0, -5),
+    domestic_supply = c(100, 115, 130),
+    food = c(100, 115, 130)
+  )
+  res_it <- whep::diagnose_zero_stock_effect(cbs_na_it, years = NULL)
+  testthat::expect_type(res_it, "list")
+  testthat::expect_true("volatility" %in% names(res_it))
+  testthat::expect_identical(nrow(res_it$volatility), 2L)
+  testthat::expect_identical(
+    res_it$volatility$n_pairs[is.na(res_it$volatility$item_cbs_code)],
+    1L
+  )
+})

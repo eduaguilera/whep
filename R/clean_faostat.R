@@ -170,13 +170,14 @@
     names(df)
   )
 
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
+  dt <- if (data.table::is.data.table(df)) {
+    data.table::copy(df)
+  } else {
+    data.table::as.data.table(df)
   }
-  dt <- df
 
   if (length(flag_cols) == 0) {
-    dt[, qc_flag := NA_character_]
+    data.table::set(dt, j = "qc_flag", value = rep(NA_character_, nrow(dt)))
     return(dt)
   }
 
@@ -239,10 +240,11 @@
   value_col = "value",
   time_col = "year"
 ) {
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
+  dt <- if (data.table::is.data.table(df)) {
+    data.table::copy(df)
+  } else {
+    data.table::as.data.table(df)
   }
-  dt <- df
   data.table::setorderv(dt, c(by, time_col))
 
   # Step 1: compute anchor flags
@@ -302,9 +304,25 @@
   # Step 3: replace carry-forward values with smoothed values
   dt[, (value_col) := data.table::fifelse(.is_cf, .smoothed, .val)]
 
-  # Remove temporary columns
-  tmp_cols <- grep("^\\.", names(dt), value = TRUE)
-  data.table::set(dt, j = tmp_cols, value = NULL)
+  # Remove only internal scratch columns (preserve any dot-prefixed caller cols)
+  tmp_cols <- intersect(
+    c(
+      ".val",
+      ".time",
+      ".is_cf",
+      ".anchor",
+      ".n_anchor",
+      ".anchor_start",
+      ".use_anchor",
+      ".slope",
+      ".intercept",
+      ".smoothed"
+    ),
+    names(dt)
+  )
+  if (length(tmp_cols) > 0L) {
+    data.table::set(dt, j = tmp_cols, value = NULL)
+  }
 
   dt
 }
