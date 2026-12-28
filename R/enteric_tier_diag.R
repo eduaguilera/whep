@@ -378,6 +378,7 @@ diagnose_enteric_ch4_tier_gap <- function(
   }
   if (
     any(cnt_vec < 0, na.rm = TRUE) ||
+      any(is.nan(cnt_vec)) ||
       any(!is.finite(cnt_vec) & !is.na(cnt_vec))
   ) {
     cli::cli_abort(
@@ -457,6 +458,7 @@ diagnose_enteric_ch4_tier_gap <- function(
   }
   if (
     any(em_val < 0, na.rm = TRUE) ||
+      any(is.nan(em_val)) ||
       any(!is.finite(em_val) & !is.na(em_val))
   ) {
     cli::cli_abort(

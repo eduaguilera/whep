@@ -967,3 +967,23 @@ testthat::test_that("missing species or heads columns abort cleanly", {
     "Missing columns.*heads"
   )
 })
+
+testthat::test_that("zero Dairy system_share with zero milk_yield_kg_day yields 0, not NaN", {
+  # BUG-14: 0 / 0 produced NaN milk_yield_kg_day on Dairy / Adult Female.
+  h <- tibble::tibble(
+    species = "Cattle",
+    heads = 100,
+    milk_yield_kg_day = 0
+  )
+  sh <- tibble::tribble(
+    ~species_gen, ~system, ~system_share,
+    "Cattle",     "Dairy", 0,
+    "Cattle",     "Beef",  1
+  )
+  out <- whep::calculate_cohorts_systems(h, system_shares = sh)
+  testthat::expect_false(any(is.nan(out$milk_yield_kg_day)))
+  dairy_af <- out[out$system == "Dairy" & out$cohort == "Adult Female", ]
+  testthat::expect_identical(nrow(dairy_af), 1L)
+  testthat::expect_equal(dairy_af$cohort_heads, 0)
+  testthat::expect_equal(dairy_af$milk_yield_kg_day, 0)
+})

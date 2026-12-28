@@ -4416,3 +4416,71 @@ test_that(".build_feed_avail_national warns and drops non-finite CBS feed", {
   expect_identical(avail_inf$item_cbs_code, 2514L)
   expect_true(all(is.finite(avail_inf$avail_dm_t)))
 })
+
+test_that(".apply_residue_kgdm_fast and _vec validate (0, 1] and restrict to residue items", {
+  # BUG-03: fast paths must match canonical .apply_residue_kgdm() on (0, 1]
+  # validation and never overwrite non-residue items such as Wheat (2511).
+  df <- tibble::tibble(
+    year = c(2000L, 2000L),
+    polity_code = rep("ESP-1800-2025", 2),
+    item_cbs_code = c(2105L, 2511L),
+    product_kgdm_kgfm = c(0.85, 0.87),
+    feed_group = c("residues", "cereals"),
+    intake_dm_t = c(100, 100)
+  )
+  item_kgdm <- tibble::tibble(
+    item_cbs_code = c(2105L, 2511L),
+    product_kgdm_kgfm = c(0.85, 0.87)
+  )
+
+  for (bad_v in c(0, -0.2, 1.5, Inf, NaN)) {
+    rk_bad <- tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2105L,
+      residue_kgdm_kgfm = bad_v
+    )
+    expect_error(
+      whep:::.apply_residue_kgdm_fast(df, rk_bad),
+      class = "whep_invalid_residue_kgdm"
+    )
+    expect_error(
+      whep:::.apply_residue_kgdm_vec(
+        df$year,
+        df$polity_code,
+        df$item_cbs_code,
+        df$product_kgdm_kgfm,
+        rk_bad
+      ),
+      class = "whep_invalid_residue_kgdm"
+    )
+    expect_error(
+      whep:::.intake_to_fresh_matter(
+        df[1L, ],
+        item_kgdm,
+        residue_kgdm = rk_bad
+      ),
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
+
+  rk_wheat <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    residue_kgdm_kgfm = 0.50
+  )
+  out_canon <- whep:::.apply_residue_kgdm(df, rk_wheat)
+  out_fast <- whep:::.apply_residue_kgdm_fast(df, rk_wheat)
+  out_vec <- whep:::.apply_residue_kgdm_vec(
+    df$year,
+    df$polity_code,
+    df$item_cbs_code,
+    df$product_kgdm_kgfm,
+    rk_wheat
+  )
+  expect_identical(out_fast$product_kgdm_kgfm, out_canon$product_kgdm_kgfm)
+  expect_identical(out_vec, out_canon$product_kgdm_kgfm)
+  expect_equal(out_fast$product_kgdm_kgfm[2L], 0.87)
+  expect_equal(out_vec[2L], 0.87)
+})

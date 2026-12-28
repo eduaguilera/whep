@@ -511,7 +511,7 @@ diagnose_animal_mass_coverage <- function(
       )
     }
     non_na <- vals[!is.na(vals)]
-    if (any(!is.finite(non_na)) || any(non_na < 0)) {
+    if (any(is.nan(vals)) || any(!is.finite(non_na)) || any(non_na < 0)) {
       cli::cli_abort(
         "{.field heads} in {.arg herds} must be finite and non-negative.",
         class = "whep_error_tam_value"
@@ -553,7 +553,7 @@ diagnose_animal_mass_coverage <- function(
     )
   }
   non_na <- vals[!is.na(vals)]
-  if (any(!is.finite(non_na)) || any(non_na < 0)) {
+  if (any(is.nan(vals)) || any(!is.finite(non_na)) || any(non_na < 0)) {
     cli::cli_abort(
       "{.field value} in {.arg herds} must be finite and non-negative.",
       class = "whep_error_tam_value"

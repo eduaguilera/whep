@@ -612,9 +612,10 @@ apply_management_losses <- function(split, options = list()) {
 
   is_graze <- !is.na(sp_in$stream) & sp_in$stream == "grazing"
   n_st <- as.numeric(sp_in$n_stream)
-  bad_n <- !is.na(n_st) & (!is.finite(n_st) | n_st < 0)
+  non_fin_n <- is.nan(n_st) | (!is.na(n_st) & !is.finite(n_st))
+  bad_n <- non_fin_n | (!is.na(n_st) & n_st < 0)
   if (any(bad_n)) {
-    err_cls <- if (any(!is.na(n_st) & !is.finite(n_st))) {
+    err_cls <- if (any(non_fin_n)) {
       c("whep_manure_invalid_stream", "whep_manure_applied_non_finite")
     } else {
       "whep_manure_invalid_stream"
@@ -783,7 +784,7 @@ apply_management_losses <- function(split, options = list()) {
     }
   }
   if (anyNA(val)) {
-    missing <- sort(unique(mms_v[is.na(val)]))
+    missing <- sort(unique(mms_v[is.na(val)]), na.last = TRUE)
     if (length(missing) > 0L) {
       cli::cli_abort(c(
         "No storage carbon-loss fraction for MMS {.val {missing}}.",
@@ -990,7 +991,7 @@ apply_management_losses <- function(split, options = list()) {
   if (any(miss_sp)) {
     val[miss_sp] <- fallback[miss_sp]
   }
-  missing <- sort(unique(out$mms_type[is.na(val)]))
+  missing <- sort(unique(out$mms_type[is.na(val)]), na.last = TRUE)
   if (length(missing) > 0) {
     cli::cli_abort(c(
       "No storage carbon-loss fraction for MMS {.val {missing}}.",

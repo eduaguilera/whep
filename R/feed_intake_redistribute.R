@@ -2042,35 +2042,53 @@ build_feed_demand <- function(
   )
 }
 
+.validate_residue_kgdm_vals <- function(vals) {
+  bad <- is.nan(vals) |
+    (!is.na(vals) & (!is.finite(vals) | vals <= 0 | vals > 1))
+  if (any(bad)) {
+    cli::cli_abort(
+      "{.arg residue_kgdm} contains {.field residue_kgdm_kgfm} outside \\
+       {.val (0, 1]}.",
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
+  invisible(NULL)
+}
+
 # Restrict `.apply_residue_kgdm()` to rows whose `item_cbs_code` can actually
 # match `residue_kgdm` (or trigger `.warn_residue_kgdm_gap()` when `mass_col`
 # is supplied), avoiding full-table polity validation and joins over non-residue
 # feeds while preserving identical output and warnings.
-.apply_residue_kgdm_fast <- function(df, residue_kgdm, mass_col = NULL) {
+.apply_residue_kgdm_fast <- function(
+  df,
+  residue_kgdm,
+  mass_col = NULL,
+  feed_items = c(2105L, 2106L)
+) {
   if (is.null(residue_kgdm) || nrow(df) == 0L) {
+    return(df)
+  }
+  feed_items_int <- as.integer(feed_items)
+  items_int <- as.integer(df$item_cbs_code)
+  idx <- which(!is.na(items_int) & items_int %in% feed_items_int)
+  if (length(idx) == 0L) {
     return(df)
   }
   kgdm_pol <- .ensure_residue_kgdm_polity(residue_kgdm)
   if (is.null(kgdm_pol) || !rlang::has_name(kgdm_pol, "polity_code")) {
-    return(.apply_residue_kgdm(df, residue_kgdm, mass_col = mass_col))
-  }
-  res_codes <- unique(as.integer(kgdm_pol$item_cbs_code))
-  if (!is.null(mass_col)) {
-    res_codes <- unique(c(2105L, 2106L, res_codes))
-  }
-  if (length(res_codes) == 0L) {
-    return(df)
-  }
-  items_int <- as.integer(df$item_cbs_code)
-  idx <- which(items_int %in% res_codes)
-  if (length(idx) == 0L) {
-    return(df)
+    return(.apply_residue_kgdm(
+      df,
+      residue_kgdm,
+      mass_col = mass_col,
+      feed_items = feed_items_int
+    ))
   }
   if (!rlang::has_name(df, "polity_code")) {
     sub_out <- .apply_residue_kgdm(
       df[idx, , drop = FALSE],
       residue_kgdm,
-      mass_col = mass_col
+      mass_col = mass_col,
+      feed_items = feed_items_int
     )
     df$product_kgdm_kgfm[idx] <- sub_out$product_kgdm_kgfm
     return(df)
@@ -2087,13 +2105,15 @@ build_feed_demand <- function(
   if (!all(k_valid)) {
     k_dt <- k_dt[k_valid]
   }
+  .validate_residue_kgdm_vals(k_dt$residue_kgdm_kgfm)
   if (
     anyDuplicated(k_dt, by = c("year", "polity_code", "item_cbs_code")) > 0L
   ) {
     sub_out <- .apply_residue_kgdm(
       df[idx, , drop = FALSE],
       residue_kgdm,
-      mass_col = mass_col
+      mass_col = mass_col,
+      feed_items = feed_items_int
     )
     df$product_kgdm_kgfm[idx] <- sub_out$product_kgdm_kgfm
     return(df)
@@ -2113,14 +2133,14 @@ build_feed_demand <- function(
     matched[q_na] <- NA_real_
   }
   if (!is.null(mass_col)) {
-    gap <- items_int[idx] %in% c(2105L, 2106L) & is.na(matched)
+    gap <- items_int[idx] %in% feed_items_int & is.na(matched)
     if (any(gap)) {
       gap_df <- tibble::tibble(
         .item_cbs_code = items_int[idx][gap],
         residue_kgdm_kgfm = NA_real_
       )
       gap_df[[mass_col]] <- df[[mass_col]][idx][gap]
-      .warn_residue_kgdm_gap(gap_df, mass_col)
+      .warn_residue_kgdm_gap(gap_df, mass_col, feed_items = feed_items_int)
     }
   }
   hit <- !is.na(matched)
@@ -3398,8 +3418,21 @@ build_feed_demand <- function(
   invisible(NULL)
 }
 
-.apply_residue_kgdm_vec <- function(yr, pol, ic, kgdm, residue_kgdm) {
+.apply_residue_kgdm_vec <- function(
+  yr,
+  pol,
+  ic,
+  kgdm,
+  residue_kgdm,
+  feed_items = c(2105L, 2106L)
+) {
   if (is.null(residue_kgdm) || length(ic) == 0L) {
+    return(kgdm)
+  }
+  feed_items_int <- as.integer(feed_items)
+  ic_int <- as.integer(ic)
+  idx <- which(!is.na(ic_int) & ic_int %in% feed_items_int)
+  if (length(idx) == 0L) {
     return(kgdm)
   }
   kgdm_pol <- .ensure_residue_kgdm_polity(residue_kgdm)
@@ -3408,20 +3441,18 @@ build_feed_demand <- function(
       list(
         year = yr,
         polity_code = pol,
-        item_cbs_code = ic,
+        item_cbs_code = ic_int,
         product_kgdm_kgfm = kgdm
       ),
-      nrow = length(ic)
+      nrow = length(ic_int)
     )
-    return(.apply_residue_kgdm_fast(tmp, residue_kgdm)$product_kgdm_kgfm)
-  }
-  res_codes <- unique(as.integer(kgdm_pol$item_cbs_code))
-  if (length(res_codes) == 0L) {
-    return(kgdm)
-  }
-  idx <- which(ic %in% res_codes)
-  if (length(idx) == 0L) {
-    return(kgdm)
+    return(
+      .apply_residue_kgdm_fast(
+        tmp,
+        residue_kgdm,
+        feed_items = feed_items_int
+      )$product_kgdm_kgfm
+    )
   }
   k_dt <- data.table::setDT(list(
     year = as.integer(kgdm_pol$year),
@@ -3435,6 +3466,7 @@ build_feed_demand <- function(
   if (!all(k_valid)) {
     k_dt <- k_dt[k_valid]
   }
+  .validate_residue_kgdm_vals(k_dt$residue_kgdm_kgfm)
   if (
     anyDuplicated(k_dt, by = c("year", "polity_code", "item_cbs_code")) > 0L
   ) {
@@ -3442,18 +3474,22 @@ build_feed_demand <- function(
       list(
         year = yr[idx],
         polity_code = pol[idx],
-        item_cbs_code = ic[idx],
+        item_cbs_code = ic_int[idx],
         product_kgdm_kgfm = kgdm[idx]
       ),
       nrow = length(idx)
     )
-    kgdm[idx] <- .apply_residue_kgdm(tmp, residue_kgdm)$product_kgdm_kgfm
+    kgdm[idx] <- .apply_residue_kgdm(
+      tmp,
+      residue_kgdm,
+      feed_items = feed_items_int
+    )$product_kgdm_kgfm
     return(kgdm)
   }
   q_dt <- data.table::setDT(list(
-    year = yr[idx],
-    polity_code = pol[idx],
-    item_cbs_code = ic[idx]
+    year = as.integer(yr[idx]),
+    polity_code = as.character(pol[idx]),
+    item_cbs_code = ic_int[idx]
   ))
   matched <- k_dt[
     q_dt,

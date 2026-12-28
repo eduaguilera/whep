@@ -1106,3 +1106,29 @@ testthat::test_that("diagnose_animal_mass_coverage rejects non-finite or out-of-
     )
   }
 })
+
+testthat::test_that("diagnose_animal_mass_coverage rejects NaN heads and value", {
+  # BUG-18: vals[!is.na(vals)] stripped NaN before the finite check.
+  h_nan <- tibble::tibble(
+    polity_code = "ESP-1978-2025",
+    year = 2010L,
+    item_cbs_code = 960L,
+    heads = NaN
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(h_nan, warn_on_issues = FALSE),
+    class = "whep_error_tam_value"
+  )
+
+  v_nan <- tibble::tibble(
+    polity_code = "ESP-1978-2025",
+    year = 2010L,
+    item_cbs_code = 960L,
+    value = NaN,
+    unit = "An"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(v_nan, warn_on_issues = FALSE),
+    class = "whep_error_tam_value"
+  )
+})

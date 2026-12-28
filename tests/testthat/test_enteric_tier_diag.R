@@ -1230,3 +1230,36 @@ testthat::test_that("camelid_mapping option propagates in .etd_assemble_rows", {
     "tier2_energy_balance"
   )
 })
+
+testthat::test_that("diagnose_enteric_ch4_tier_gap rejects NaN heads and tier1_ref emissions", {
+  # BUG-17: !is.finite(x) & !is.na(x) let NaN bypass whep_error_invalid_arg.
+  d_nan_h <- tibble::tibble(
+    polity_code = "ESP-1978-2025",
+    year = 2010L,
+    species = "Cattle",
+    heads = NaN,
+    enteric_ch4_kg = 1000
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(d_nan_h),
+    class = "whep_error_invalid_arg"
+  )
+
+  d_ok <- tibble::tibble(
+    polity_code = "ESP-1978-2025",
+    year = 2010L,
+    species = "Cattle",
+    heads = 100,
+    enteric_ch4_kg = 1000
+  )
+  r_nan <- tibble::tibble(
+    polity_code = "ESP-1978-2025",
+    year = 2010L,
+    species = "Cattle",
+    enteric_ch4_kg = NaN
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(d_ok, tier1_ref = r_nan),
+    class = "whep_error_invalid_arg"
+  )
+})

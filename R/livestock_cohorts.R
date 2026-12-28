@@ -264,7 +264,7 @@ calculate_cohorts_systems <- function(
     data$milk_yield_kg_day <- data.table::fifelse(
       !routed,
       my,
-      data.table::fifelse(is_milked, my / milked_frac, 0)
+      data.table::fifelse(is_milked & milked_frac > 0, my / milked_frac, 0)
     )
     data$method_milk_yield <- data.table::fifelse(
       !routed,
