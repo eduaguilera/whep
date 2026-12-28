@@ -1928,13 +1928,13 @@ fill_proxy_growth <- function(
   }
   if (
     !is.null(value_smooth_window) &&
-      (!rlang::is_scalar_integerish(value_smooth_window) ||
+      (!rlang::is_scalar_integerish(value_smooth_window, finite = TRUE) ||
         value_smooth_window < 1)
   ) {
     cli::cli_abort("`value_smooth_window` must be a positive integer or NULL")
   }
   if (
-    !rlang::is_scalar_integerish(proxy_smooth_window) ||
+    !rlang::is_scalar_integerish(proxy_smooth_window, finite = TRUE) ||
       proxy_smooth_window < 1
   ) {
     cli::cli_abort("`proxy_smooth_window` must be a positive integer")

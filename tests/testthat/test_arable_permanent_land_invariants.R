@@ -1191,6 +1191,108 @@ testthat::test_that("fallow weights obey invariance and orthogonality", {
   )
 })
 
+testthat::test_that("NaN fallow weights trigger cropped-area fallback while NA_real_ stays zero", {
+  items <- .apli_items()
+  base <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+    2019L, "ESP-1800-2025", 2511L,          300,
+    2019L, "ESP-1800-2025", 2513L,          100,
+    2019L, "FRA-1919-2025", 2511L,          300,
+    2019L, "FRA-1919-2025", 2513L,          100,
+    2019L, "ITA-1947-2025", 2511L,          300,
+    2019L, "ITA-1947-2025", 2513L,          100,
+    2019L, "PRT-1800-2025", 2511L,          300,
+    2019L, "PRT-1800-2025", 2513L,          100
+  )
+  ap <- tibble::tribble(
+    ~polity_code,    ~year, ~arable_ha, ~permanent_ha,
+    "ESP-1800-2025", 2019L, 800,        0,
+    "FRA-1919-2025", 2019L, 800,        0,
+    "ITA-1947-2025", 2019L, 800,        0,
+    "PRT-1800-2025", 2019L, 800,        0
+  )
+  # ESP: NaN alongside positive weight -> fallback to cropped area (3:1).
+  # FRA: Inf alongside positive weight -> fallback to cropped area (3:1).
+  # ITA: -Inf alongside positive weight -> fallback to cropped area (3:1).
+  # PRT: genuine NA_real_ alongside positive weight -> treated as 0 (NOT
+  #      fallback), so all 400 ha fallow goes to 2513.
+  wt_stat <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~weight,
+    "ESP-1800-2025", 2511L,          NaN,
+    "ESP-1800-2025", 2513L,          2,
+    "FRA-1919-2025", 2511L,          Inf,
+    "FRA-1919-2025", 2513L,          2,
+    "ITA-1947-2025", 2511L,          -Inf,
+    "ITA-1947-2025", 2513L,          2,
+    "PRT-1800-2025", 2511L,          NA_real_,
+    "PRT-1800-2025", 2513L,          2
+  )
+
+  out <- whep::build_fao_arable_fallow_extension(
+    arable_permanent = ap,
+    base_extension = base,
+    fallow_weights = wt_stat,
+    temporary_grassland = .apli_empty_tg(),
+    items_prod_full = items
+  )
+
+  for (pol in c("ESP-1800-2025", "FRA-1919-2025", "ITA-1947-2025")) {
+    sub <- out[out$polity_code == pol, ]
+    testthat::expect_equal(
+      sub$impact_u[match(c(2511L, 2513L), sub$item_cbs_code)],
+      c(600, 200),
+      tolerance = 1e-12
+    )
+  }
+  prt <- out[out$polity_code == "PRT-1800-2025", ]
+  testthat::expect_equal(
+    prt$impact_u[match(c(2511L, 2513L), prt$item_cbs_code)],
+    c(300, 500),
+    tolerance = 1e-12
+  )
+
+  # Year-varying weights: NaN in 2019 triggers fallback for 2019 only, leaving
+  # 2020 with valid weights unaffected.
+  base_yr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+    2019L, "ESP-1800-2025", 2511L,          300,
+    2019L, "ESP-1800-2025", 2513L,          100,
+    2020L, "ESP-1800-2025", 2511L,          300,
+    2020L, "ESP-1800-2025", 2513L,          100
+  )
+  ap_yr <- tibble::tribble(
+    ~polity_code,    ~year, ~arable_ha, ~permanent_ha,
+    "ESP-1800-2025", 2019L, 800,        0,
+    "ESP-1800-2025", 2020L, 800,        0
+  )
+  wt_yr <- tibble::tribble(
+    ~polity_code,    ~year, ~item_cbs_code, ~weight,
+    "ESP-1800-2025", 2019L, 2511L,          NaN,
+    "ESP-1800-2025", 2019L, 2513L,          2,
+    "ESP-1800-2025", 2020L, 2511L,          1,
+    "ESP-1800-2025", 2020L, 2513L,          3
+  )
+  out_yr <- whep::build_fao_arable_fallow_extension(
+    arable_permanent = ap_yr,
+    base_extension = base_yr,
+    fallow_weights = wt_yr,
+    temporary_grassland = .apli_empty_tg(),
+    items_prod_full = items
+  )
+  y19 <- out_yr[out_yr$year == 2019L, ]
+  testthat::expect_equal(
+    y19$impact_u[match(c(2511L, 2513L), y19$item_cbs_code)],
+    c(600, 200),
+    tolerance = 1e-12
+  )
+  y20 <- out_yr[out_yr$year == 2020L, ]
+  testthat::expect_equal(
+    y20$impact_u[match(c(2511L, 2513L), y20$item_cbs_code)],
+    c(400, 400),
+    tolerance = 1e-12
+  )
+})
+
 testthat::test_that("temp grassland netting handles clamping and 5 bases", {
   # .temp_grassland_unsourced() tags "none" as "not_netted", others "absent".
   testthat::expect_identical(
