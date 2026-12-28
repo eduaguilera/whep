@@ -3410,3 +3410,300 @@ testthat::test_that("offline invariants: 0-row schemas, mass conservation, bound
   )
   testthat::expect_identical(pol_dbl, pol_out)
 })
+
+testthat::test_that("luh2_all_grassland with charged_grassland grazing conserves both fluxes (whep#2176)", {
+  d <- .gn_partial_cover_grazed()
+  msgs <- character()
+  out <- withCallingHandlers(
+    .gn_build_npp(
+      resolution = "grid",
+      data = d,
+      method_grazing = "whep",
+      excreta_area_basis = "luh2_all_grassland",
+      grazed_area_basis = "charged_grassland"
+    ),
+    warning = function(w) {
+      msgs <<- c(msgs, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  # Grazing report fires for the 600 ha uncovered LUH2 grassland; neither a
+  # spurious over-production warning on the zero-NPP cell nor an excreta-loss
+  # warning fires.
+  testthat::expect_true(any(grepl(
+    "removes their .* of grazed carbon from the covered hectares instead",
+    msgs
+  )))
+  testthat::expect_false(any(grepl("exceeds grassland production", msgs)))
+  testthat::expect_false(any(grepl("grazing excreta carbon", msgs)))
+
+  grass <- out |>
+    dplyr::filter(.data$land_use == "grassland") |>
+    dplyr::inner_join(
+      d$land_use,
+      by = c("lon", "lat", "polity_code", "year", "land_use")
+    ) |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_identical(nrow(grass), 3L)
+  # Cell A (0.25, 100 ha): plant_c = 2 - 450/400 = 0.875, excreta = 1.0 -> 1.875
+  # Cell B (0.75, 300 ha): plant_c = 4 - 450/400 = 2.875, excreta = 1.0 -> 3.875
+  # Cell C (1.25, 600 ha): plant_c = 0, excreta = 1.0 -> 1.0
+  testthat::expect_equal(
+    grass$c_input_mgc_ha_yr,
+    c(1.875, 3.875, 1.0),
+    tolerance = 1e-12
+  )
+  # Total grassland carbon mass = 1400 NPP - 450 grazed + 1000 excreta = 1950 MgC
+  testthat::expect_equal(
+    sum(grass$c_input_mgc_ha_yr * grass$area_ha),
+    1950,
+    tolerance = 1e-12
+  )
+  # Excreta mass conserved on all 1000 ha (measured against a zero-excreta
+  # baseline with identical grazing); grazed removal conserved on 400 ha.
+  base_no_excreta <- suppressWarnings(.gn_build_npp(
+    resolution = "grid",
+    data = utils::modifyList(
+      d,
+      list(excreta = dplyr::mutate(d$excreta, applied_c = 0))
+    ),
+    method_grazing = "whep",
+    excreta_area_basis = "luh2_all_grassland",
+    grazed_area_basis = "charged_grassland"
+  )) |>
+    dplyr::filter(.data$land_use == "grassland") |>
+    dplyr::select(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      no_excreta = "c_input_mgc_ha_yr"
+    )
+  added_excreta_mg <- grass |>
+    dplyr::inner_join(
+      base_no_excreta,
+      by = c("lon", "lat", "polity_code", "year")
+    ) |>
+    dplyr::summarise(
+      mass = sum((.data$c_input_mgc_ha_yr - .data$no_excreta) * .data$area_ha)
+    ) |>
+    dplyr::pull("mass")
+  testthat::expect_equal(added_excreta_mg, 1000, tolerance = 1e-12)
+  base_ungrazed <- .gn_build_npp(
+    resolution = "grid",
+    data = utils::modifyList(
+      d,
+      list(livestock_intake = .gn_intake_fixture(grass_dm_t = 0))
+    ),
+    method_grazing = "whep",
+    excreta_area_basis = "luh2_all_grassland",
+    grazed_area_basis = "charged_grassland"
+  ) |>
+    dplyr::filter(.data$land_use == "grassland") |>
+    dplyr::select(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      ungrazed = "c_input_mgc_ha_yr"
+    )
+  removed_mg <- grass |>
+    dplyr::inner_join(
+      base_ungrazed,
+      by = c("lon", "lat", "polity_code", "year")
+    ) |>
+    dplyr::summarise(
+      mass = sum((.data$ungrazed - .data$c_input_mgc_ha_yr) * .data$area_ha)
+    ) |>
+    dplyr::pull("mass")
+  testthat::expect_equal(removed_mg, 450, tolerance = 1e-12)
+
+  # Humified carbon mass equals 950 MgC plant (weed) + 1000 MgC excreta.
+  hf_plant <- whep::residue_humification$humified_fraction[
+    whep::residue_humification$input_type == "weed"
+  ]
+  hf_excreta <- whep::residue_humification$humified_fraction[
+    whep::residue_humification$input_type == "excreta"
+  ]
+  testthat::expect_equal(
+    sum(grass$c_input_mgc_ha_yr * grass$humified_fraction * grass$area_ha),
+    950 * hf_plant + 1000 * hf_excreta,
+    tolerance = 1e-12
+  )
+
+  # Polity resolution with c_mass weighting conserves total and humified C.
+  pol <- suppressWarnings(.gn_build_npp(
+    resolution = "polity",
+    data = d,
+    method_grazing = "whep",
+    excreta_area_basis = "luh2_all_grassland",
+    grazed_area_basis = "charged_grassland",
+    humified_weighting = "c_mass"
+  )) |>
+    dplyr::filter(.data$land_use == "grassland")
+  testthat::expect_equal(pol$c_input_mgc_ha_yr, 1.95, tolerance = 1e-12)
+  testthat::expect_equal(
+    pol$humified_fraction,
+    (950 * hf_plant + 1000 * hf_excreta) / 1950,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("luh2_all_grassland with default grazed basis keeps densities and avoids false over-prod warning", {
+  d <- .gn_partial_cover_grazed()
+  msgs <- character()
+  out <- withCallingHandlers(
+    .gn_build_npp(
+      resolution = "grid",
+      data = d,
+      method_grazing = "whep",
+      excreta_area_basis = "luh2_all_grassland",
+      grazed_area_basis = "luh2_grassland"
+    ),
+    warning = function(w) {
+      msgs <<- c(msgs, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_true(any(grepl(
+    "of the grazed carbon is removed from nothing",
+    msgs
+  )))
+  testthat::expect_false(any(grepl("exceeds grassland production", msgs)))
+
+  grass <- out |>
+    dplyr::filter(.data$land_use == "grassland") |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(
+    grass$c_input_mgc_ha_yr,
+    c(2.55, 4.55, 1.0),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("luh2_all_grassland with charged_grassland handles zero-stand polities and standless layers", {
+  d <- .gn_partial_cover_grazed()
+  # Add an island polity with 200 ha LUH2 grassland, 50 MgC excreta, 0 stands.
+  d$country_grid <- dplyr::bind_rows(
+    d$country_grid,
+    tibble::tibble(
+      lon = 5.25,
+      lat = 5.25,
+      polity_code = "MLT-1964-2025",
+      cell_area_frac = 1
+    )
+  )
+  d$land_use <- dplyr::bind_rows(
+    d$land_use,
+    tibble::tibble(
+      lon = 5.25,
+      lat = 5.25,
+      polity_code = "MLT-1964-2025",
+      year = 2000L,
+      land_use = "grassland",
+      area_ha = 200
+    )
+  )
+  d$excreta <- dplyr::bind_rows(
+    d$excreta,
+    tibble::tibble(
+      year = 2000L,
+      territory = "MLT-1964-2025",
+      sub_territory = NA_character_,
+      land_use = "Grassland",
+      crop = NA_character_,
+      applied_c = 50
+    )
+  )
+  d$livestock_intake <- dplyr::bind_rows(
+    d$livestock_intake,
+    tibble::tibble(
+      year = 2000L,
+      territory = "MLT-1964-2025",
+      feed_quality = "grass",
+      intake_dm_t = 40
+    )
+  )
+  out <- suppressWarnings(.gn_build_npp(
+    resolution = "grid",
+    data = d,
+    method_grazing = "whep",
+    excreta_area_basis = "luh2_all_grassland",
+    grazed_area_basis = "charged_grassland"
+  ))
+  mlt <- dplyr::filter(
+    out,
+    .data$land_use == "grassland",
+    .data$polity_code == "MLT-1964-2025"
+  )
+  testthat::expect_identical(nrow(mlt), 1L)
+  testthat::expect_equal(mlt$c_input_mgc_ha_yr, 0.25, tolerance = 1e-12)
+
+  arm <- dplyr::filter(
+    out,
+    .data$land_use == "grassland",
+    .data$polity_code == "ARM-1991-2025"
+  ) |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(
+    arm$c_input_mgc_ha_yr,
+    c(1.875, 3.875, 1.0),
+    tolerance = 1e-12
+  )
+
+  # Standless layer (0 LPJmL grassland rows) with excreta still extends cleanly.
+  d_no_stands <- .gn_partial_cover_grazed()
+  d_no_stands$net_c <- dplyr::filter(
+    d_no_stands$net_c,
+    .data$land_use == "natural"
+  )
+  out_no_stands <- suppressWarnings(.gn_build_npp(
+    resolution = "grid",
+    data = d_no_stands,
+    method_grazing = "whep",
+    excreta_area_basis = "luh2_all_grassland",
+    grazed_area_basis = "charged_grassland"
+  ))
+  gr_ns <- dplyr::filter(out_no_stands, .data$land_use == "grassland")
+  testthat::expect_identical(nrow(gr_ns), 3L)
+  testthat::expect_equal(
+    gr_ns$c_input_mgc_ha_yr,
+    rep(1.0, 3L),
+    tolerance = 1e-12
+  )
+
+  # Real over-production on a stand cell still warns, counting only stand cells
+  # (2 stand cell-years, not the 3rd uncovered LUH2 cell).
+  d_heavy <- .gn_partial_cover_grazed()
+  d_heavy$livestock_intake <- .gn_intake_fixture(grass_dm_t = 2500)
+  heavy_msgs <- character()
+  out_heavy <- withCallingHandlers(
+    .gn_build_npp(
+      resolution = "grid",
+      data = d_heavy,
+      method_grazing = "whep",
+      excreta_area_basis = "luh2_all_grassland",
+      grazed_area_basis = "charged_grassland"
+    ),
+    warning = function(w) {
+      heavy_msgs <<- c(heavy_msgs, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_true(any(grepl(
+    "exceeds grassland production on\\s+1 of 2 cell-years",
+    heavy_msgs
+  )))
+  gr_heavy <- out_heavy |>
+    dplyr::filter(.data$land_use == "grassland") |>
+    dplyr::arrange(.data$lon)
+  # 2500 * 0.45 = 1125 MgC over 400 ha = 2.8125 MgC/ha:
+  # Cell A (npp 2): plant 0 + excreta 1 = 1.0
+  # Cell B (npp 4): plant 1.1875 + excreta 1 = 2.1875
+  # Cell C (uncovered): plant 0 + excreta 1 = 1.0
+  testthat::expect_equal(
+    gr_heavy$c_input_mgc_ha_yr,
+    c(1.0, 2.1875, 1.0),
+    tolerance = 1e-12
+  )
+})
