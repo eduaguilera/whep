@@ -175,6 +175,21 @@ create_n_soil_inputs <- function(example = FALSE) {
   is_sn <- box_vec %in% categories$semi_natural_agroecosystems
   box_vec[is_sn] <- "semi_natural_agroecosystems"
 
+  exc <- as.double(nb_src[["Excreta"]])
+  sol <- as.double(nb_src[["Solid"]])
+  liq <- as.double(nb_src[["Liquid"]])
+  manure_vec <- if (anyNA(exc) || anyNA(sol) || anyNA(liq)) {
+    data.table::fifelse(
+      is.na(exc) & is.na(sol) & is.na(liq),
+      NA_real_,
+      data.table::fcoalesce(exc, 0) +
+        data.table::fcoalesce(sol, 0) +
+        data.table::fcoalesce(liq, 0)
+    )
+  } else {
+    exc + sol + liq
+  }
+
   dt <- data.table::data.table(
     Year = nb_src[["Year"]],
     Province_name = nb_src[["Province_name"]],
@@ -184,7 +199,7 @@ create_n_soil_inputs <- function(example = FALSE) {
     deposition = nb_src[["Deposition"]],
     fixation = nb_src[["BNF"]],
     synthetic = nb_src[["Synthetic"]],
-    manure = nb_src[["Excreta"]] + nb_src[["Solid"]] + nb_src[["Liquid"]],
+    manure = manure_vec,
     urban = nb_src[["Urban"]]
   )
 

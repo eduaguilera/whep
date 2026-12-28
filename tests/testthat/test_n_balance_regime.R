@@ -2706,3 +2706,102 @@ testthat::test_that("diagnose_regime_ratio_divergence flags differing infinities
     class = "whep_regime_area_range"
   )
 })
+
+testthat::test_that("NaN regime areas and shares abort cleanly instead of coercing to rainfed", {
+  testthat::expect_error(
+    whep:::.nb_rescale_regime_area(
+      tibble::tibble(
+        area_ha = 100,
+        rainfed_share_ha = NaN,
+        irrigated_share_ha = 20
+      )
+    ),
+    class = "whep_regime_area_range"
+  )
+  testthat::expect_error(
+    whep:::.nb_rescale_regime_area(
+      tibble::tibble(
+        area_ha = 100,
+        rainfed_share_ha = 20,
+        irrigated_share_ha = NaN
+      )
+    ),
+    class = "whep_regime_area_range"
+  )
+
+  # Genuine NA_real_ regime areas still propagate NA_real_ without aborting.
+  na_area <- whep:::.nb_rescale_regime_area(
+    tibble::tibble(
+      area_ha = 100,
+      rainfed_share_ha = NA_real_,
+      irrigated_share_ha = 20
+    )
+  )
+  testthat::expect_true(is.na(na_area$irrigated_ha))
+  testthat::expect_true(is.na(na_area$rainfed_ha))
+
+  x <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    synthetic = 100,
+    bnf = 10,
+    prod_n_t = 80
+  )
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
+
+  sh_nan_a <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    irrigated_area_share = NaN,
+    irrigated_yield_share = 0.5
+  )
+  sh_nan_y <- dplyr::mutate(
+    sh_nan_a,
+    irrigated_area_share = 0.5,
+    irrigated_yield_share = NaN
+  )
+  sh_nan_both <- dplyr::mutate(
+    sh_nan_a,
+    irrigated_area_share = NaN,
+    irrigated_yield_share = NaN
+  )
+
+  for (sh_bad in list(sh_nan_a, sh_nan_y, sh_nan_both)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.nb_split_regime(
+          x,
+          sh_bad,
+          key,
+          area_cols = "bnf",
+          yield_cols = c("synthetic", "prod_n_t")
+        ),
+        class = "whep_regime_share_range"
+      )
+    )
+  }
+
+  # Genuine NA_real_ shares still book wholly rainfed with no_regime_share.
+  sh_na <- dplyr::mutate(
+    sh_nan_a,
+    irrigated_area_share = NA_real_,
+    irrigated_yield_share = 0.5
+  )
+  out_na <- whep:::.nb_split_regime(
+    x,
+    sh_na,
+    key,
+    area_cols = "bnf",
+    yield_cols = c("synthetic", "prod_n_t")
+  )
+  testthat::expect_identical(
+    unique(out_na$method_regime_split),
+    "no_regime_share"
+  )
+})

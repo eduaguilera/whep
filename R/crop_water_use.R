@@ -403,6 +403,8 @@ build_crop_water_use <- function(
   } else {
     .cwu_band_group(agg[["band_name"]])
   }
+  sw <- agg[["..cnwp_sw"]]
+  cw <- agg[["..cnwp_cw"]]
   tibble::tibble(
     polity_code = agg[["polity_code"]],
     year = agg[["year"]],
@@ -410,8 +412,16 @@ build_crop_water_use <- function(
     band = agg[["band"]],
     band_name = agg[["band_name"]],
     crop_group = crop_grp,
-    airrig_stand_mm = agg[["..cnwp_sxw"]] / agg[["..cnwp_sw"]],
-    airrig_cell_mm = agg[["..cnwp_cxw"]] / agg[["..cnwp_cw"]]
+    airrig_stand_mm = dplyr::if_else(
+      sw > 0,
+      agg[["..cnwp_sxw"]] / sw,
+      NA_real_
+    ),
+    airrig_cell_mm = dplyr::if_else(
+      cw > 0,
+      agg[["..cnwp_cxw"]] / cw,
+      NA_real_
+    )
   )
 }
 

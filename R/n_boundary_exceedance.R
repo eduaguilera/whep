@@ -2702,6 +2702,21 @@ build_n_boundary_exceedance <- function(
   out
 }
 
+.nbsp_has_na_key <- function(actual, valid) {
+  anyNA(actual$cell_id) ||
+    anyNA(actual$source_row) ||
+    anyNA(actual$source_col) ||
+    anyNA(actual$lon) ||
+    anyNA(actual$lat) ||
+    anyNA(actual$year) ||
+    anyNA(valid$cell_id) ||
+    anyNA(valid$source_row) ||
+    anyNA(valid$source_col) ||
+    anyNA(valid$lon) ||
+    anyNA(valid$lat) ||
+    anyNA(valid$year)
+}
+
 .nbsp_join_valid_cells <- function(actual, valid) {
   keep_cols <- .nbx_attribution_cell_cols()
   key_cols <- c("cell_id", "source_row", "source_col", "lon", "lat", "year")
@@ -2709,7 +2724,8 @@ build_n_boundary_exceedance <- function(
   if (
     nrow(actual) == 0L ||
       nrow(valid) == 0L ||
-      anyDuplicated(valid$cell_id) > 0L
+      anyDuplicated(valid$cell_id) > 0L ||
+      .nbsp_has_na_key(actual, valid)
   ) {
     return(dplyr::inner_join(
       actual,

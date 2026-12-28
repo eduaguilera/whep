@@ -1143,3 +1143,42 @@ testthat::test_that("restricted crosswalk provenance propagates to output and au
   testthat::expect_s3_class(audit_emp, "whep_restricted_tbl")
   testthat::expect_identical(whep::whep_data_access(audit_emp), "restricted")
 })
+
+testthat::test_that("NaN n_content_fraction in crosswalk aborts instead of reclassifying to other_synthetic", {
+  pd <- tibble::tibble(
+    polity_code = "ESP-1978-2025",
+    year = 2010L,
+    product_code = 1001L,
+    element = "Agricultural Use",
+    value = 1000
+  )
+  tn <- tibble::tibble(
+    polity_code = "ESP-1978-2025",
+    year = 2010L,
+    total_n_t = 500
+  )
+  cw_nan <- tibble::tibble(
+    product_code = 1001L,
+    product_name = "Urea",
+    manner_product = "Urea",
+    n_content_fraction = NaN,
+    is_intermediate_feedstock = FALSE
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(pd, tn, crosswalk = cw_nan),
+    class = "whep_error_invalid_crosswalk"
+  )
+
+  # Genuine NA_real_ for an unmapped/zero-N product still passes validation.
+  cw_na <- tibble::tribble(
+    ~product_code, ~product_name, ~manner_product, ~n_content_fraction,
+    ~is_intermediate_feedstock,
+    1001L,         "Urea",        "Urea",          0.46,
+    FALSE,
+    1002L,         "Potash",      NA_character_,   NA_real_,
+    FALSE
+  )
+  out_na <- whep::build_synthetic_n_products(pd, tn, crosswalk = cw_na)
+  testthat::expect_equal(sum(out_na$n_t), 500, tolerance = 1e-12)
+  testthat::expect_true("Urea" %in% out_na$product_name)
+})

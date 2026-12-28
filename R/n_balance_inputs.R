@@ -2811,12 +2811,13 @@ build_n_inputs <- function(
   val <- as.numeric(ha[[area_col]])
   pol <- as.character(ha$polity_code)
   base_keep <- keep & !is.na(pol) & !is.na(ic) & !(ic %in% grass)
-  if (any(is.infinite(val[base_keep]))) {
+  bad_area <- is.infinite(val[base_keep]) | is.nan(val[base_keep])
+  if (any(bad_area)) {
     cli::cli_abort(
       c(
         "{.field {area_col}} in {.field primary_prod} must be finite.",
-        x = "{sum(is.infinite(val[base_keep]))} crop-area row{?s} carr{?ies/y}
-             infinite values."
+        x = "{sum(bad_area)} crop-area row{?s} carr{?ies/y}
+             non-finite values."
       ),
       class = "whep_n_inputs_nonfinite"
     )

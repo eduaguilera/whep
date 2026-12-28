@@ -754,3 +754,38 @@ testthat::test_that("0-row airrig_month returns valid 0-row schema at both resol
     }
   }
 })
+
+testthat::test_that("polity aggregation returns NA_real_ rather than NaN when total weight is zero", {
+  d <- list(
+    airrig_month = tibble::tribble(
+      ~lon, ~lat, ~year, ~month, ~band, ~band_name,        ~value,
+      0.25, 0.25, 2010L, 7L,     19L,   "irrigated maize", 100,
+      0.75, 0.25, 2010L, 7L,     19L,   "irrigated maize", 200
+    ),
+    stand_frac = tibble::tribble(
+      ~lon, ~lat, ~year, ~band, ~band_name,        ~value,
+      0.25, 0.25, 2010L, 19L,   "irrigated maize", 0.4,
+      0.75, 0.25, 2010L, 19L,   "irrigated maize", 0.5
+    ),
+    country_grid = tibble::tribble(
+      ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+      0.25, 0.25, "ARM-1991-2025", 0,
+      0.75, 0.25, "AFG-1919-2025", 1
+    )
+  )
+  out <- whep::build_crop_water_use(
+    resolution = "polity",
+    years = 2010L,
+    data = d
+  )
+  arm <- out[out$polity_code == "ARM-1991-2025", ]
+  afg <- out[out$polity_code == "AFG-1919-2025", ]
+  testthat::expect_identical(nrow(arm), 1L)
+  testthat::expect_true(is.na(arm$airrig_stand_mm))
+  testthat::expect_false(is.nan(arm$airrig_stand_mm))
+  testthat::expect_true(is.na(arm$airrig_cell_mm))
+  testthat::expect_false(is.nan(arm$airrig_cell_mm))
+
+  testthat::expect_equal(afg$airrig_stand_mm, 200)
+  testthat::expect_equal(afg$airrig_cell_mm, 100)
+})

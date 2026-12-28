@@ -775,7 +775,9 @@ diagnose_regime_ratio_divergence <- function(
 .nb_rescale_regime_area <- function(cells) {
   rf <- cells$rainfed_share_ha
   ir <- cells$irrigated_share_ha
-  bad <- (!is.na(rf) & (!is.finite(rf) | rf < 0)) |
+  bad <- is.nan(rf) |
+    is.nan(ir) |
+    (!is.na(rf) & (!is.finite(rf) | rf < 0)) |
     (!is.na(ir) & (!is.finite(ir) | ir < 0))
   if (any(bad)) {
     cli::cli_abort(
@@ -939,24 +941,28 @@ diagnose_regime_ratio_divergence <- function(
 # A row with no share is booked wholly rainfed and says so. Shares outside
 # [0, 1] are a contract violation, not a quantity, so they abort.
 .nb_fill_missing_share <- function(joined, include_stamp = TRUE) {
-  bad <- (joined$irrigated_area_share < 0 |
-    joined$irrigated_area_share > 1 |
-    joined$irrigated_yield_share < 0 |
-    joined$irrigated_yield_share > 1) %in%
-    TRUE
+  bad <- is.nan(joined$irrigated_area_share) |
+    is.nan(joined$irrigated_yield_share) |
+    (joined$irrigated_area_share < 0 |
+      joined$irrigated_area_share > 1 |
+      joined$irrigated_yield_share < 0 |
+      joined$irrigated_yield_share > 1) %in%
+      TRUE
   if (any(bad)) {
-    worst <- max(
-      abs(c(joined$irrigated_area_share, joined$irrigated_yield_share) - 0.5),
-      na.rm = TRUE
-    ) -
-      0.5
-    cli::cli_abort(
-      c(
-        "{sum(bad)} row{?s} carr{?ies/y} a regime share outside [0, 1].",
+    vals <- c(joined$irrigated_area_share, joined$irrigated_yield_share)
+    oob <- vals[!is.na(vals) & (vals < 0 | vals > 1)]
+    msg <- "{sum(bad)} row{?s} carr{?ies/y} a regime share outside [0, 1]."
+    if (length(oob) > 0L) {
+      worst <- max(abs(oob - 0.5)) - 0.5
+      msg <- c(
+        msg,
         i = "The furthest lies {signif(worst, 3)} beyond the interval."
-      ),
-      class = "whep_regime_share_range"
-    )
+      )
+    }
+    if (any(is.nan(vals))) {
+      msg <- c(msg, i = "NaN regime shares are not allowed.")
+    }
+    cli::cli_abort(msg, class = "whep_regime_share_range")
   }
   missing <- is.na(joined$irrigated_area_share) |
     is.na(joined$irrigated_yield_share)

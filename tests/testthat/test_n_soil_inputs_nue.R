@@ -211,7 +211,7 @@ test_that("soil inputs and NUE helpers handle empty inputs, NA keys, and Fish", 
   expect_identical(nrow(out_empty), 0L)
   expect_null(attr(out_empty, ".internal.selfref", exact = TRUE))
 
-  # Unmatched biomass + NA Irrig_cat + NA manure component
+  # Unmatched biomass + NA Irrig_cat + partial NA manure component
   nb_na <- tibble::tribble(
     ~Year, ~Province_name, ~Name_biomass, ~LandUse, ~Irrig_cat,
     ~Deposition, ~BNF, ~Synthetic, ~Excreta, ~Solid, ~Liquid, ~Urban,
@@ -221,7 +221,7 @@ test_that("soil inputs and NUE helpers handle empty inputs, NA keys, and Fish", 
   out_na <- whep:::.calculate_n_soil_inputs(nb_na, cb)
   expect_identical(nrow(out_na), 1L)
   expect_true(is.na(out_na$Item))
-  expect_identical(out_na$manure, 0)
+  expect_equal(out_na$manure, 2)
 
   # .calculate_n_production: empty, NA box dropped, Fish zeroed, NA mg_n
   empty_gr <- tibble::tibble(
@@ -892,4 +892,38 @@ test_that("calculate_system_nue guards zero soil inputs to NA_real_ instead of I
   expect_true(all(is.na(out$nue_system)))
   expect_false(any(is.nan(out$nue_system)))
   expect_false(any(is.infinite(out$nue_system)))
+})
+
+test_that(".calculate_n_soil_inputs preserves non-NA manure streams when another stream is NA", {
+  cb <- tibble::tribble(
+    ~Name_biomass, ~Item,
+    "Wheat",       "Wheat",
+    "Barley",      "Barley",
+    "Oats",        "Oats"
+  )
+  nb <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~LandUse,   ~Irrig_cat,
+    ~Deposition, ~BNF, ~Synthetic, ~Excreta, ~Solid,   ~Liquid,  ~Urban,
+    2000L, "Madrid",       "Wheat",       "Cropland", "Rainfed",
+    10,          5,    20,         NA_real_, 50,       30,       2,
+    2000L, "Madrid",       "Wheat",       "Cropland", "Rainfed",
+    1,           0,    0,          10,       NA_real_, 5,        0,
+    2000L, "Madrid",       "Barley",      "Cropland", "Rainfed",
+    3,           0,    0,          NA_real_, NA_real_, NA_real_, 0,
+    2000L, "Madrid",       "Oats",        "Cropland", "Rainfed",
+    4,           1,    2,          3,        4,        5,        6
+  )
+
+  out <- whep:::.calculate_n_soil_inputs(nb, cb)
+  wheat <- dplyr::filter(out, .data$Item == "Wheat")
+  barley <- dplyr::filter(out, .data$Item == "Barley")
+  oats <- dplyr::filter(out, .data$Item == "Oats")
+
+  # Partial NA manure streams preserve the remaining finite streams:
+  # row 1 = 50 + 30 = 80; row 2 = 10 + 5 = 15; total = 95.
+  expect_equal(wheat$manure, 95)
+  # All-NA manure streams aggregate to 0 (matching sum(..., na.rm = TRUE)).
+  expect_equal(barley$manure, 0)
+  # Fully populated finite streams remain unchanged (3 + 4 + 5 = 12).
+  expect_equal(oats$manure, 12)
 })

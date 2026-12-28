@@ -313,7 +313,10 @@ build_synthetic_n_products <- function(
     )
   }
   frac <- out$n_content_fraction[!is.na(out$n_content_fraction)]
-  if (any(!is.finite(frac) | frac < 0 | frac > 1)) {
+  if (
+    any(is.nan(out$n_content_fraction)) ||
+      any(!is.finite(frac) | frac < 0 | frac > 1)
+  ) {
     cli::cli_abort(
       "{.arg crosswalk} {.field n_content_fraction} must lie in [0, 1].",
       class = "whep_error_invalid_crosswalk"
