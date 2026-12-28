@@ -357,9 +357,16 @@ would distort the inverse.</li>
 <li>
 <strong>Column sums of
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>A</mi><annotation encoding="application/x-tex">A</annotation></semantics></math>
-are capped at 1</strong>: this ensures
+are capped via <code>max_column_sum</code></strong>:
+<code><a href="../reference/compute_leontief_inverse.html">compute_leontief_inverse()</a></code> defaults to
+<code>max_column_sum = 1 - value_added_floor</code> (<code>0.999</code>
+with default <code>value_added_floor = 1e-3</code>) so
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false" form="prefix">(</mo><mi>I</mi><mo>−</mo><mi>A</mi><mo stretchy="false" form="postfix">)</mo></mrow><annotation encoding="application/x-tex">(I - A)</annotation></semantics></math>
-is invertible even when reported inputs exceed reported output.</li>
+has a non-negative dense inverse, whereas the sparse
+<code>compute_footprint(z_mat = ...)</code> path defaults to
+<code>max_column_sum = 100</code> because physical biomass systems can
+require more than one unit of intermediate input per unit of output
+(clipping only extreme columns).</li>
 </ul>
 <p>The Leontief inverse captures the <strong>total requirements</strong>
 — both direct and indirect — needed to deliver one unit of final demand.
@@ -507,8 +514,9 @@ pre-compute L:</p>
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false" form="prefix">(</mo><mi>I</mi><mo>−</mo><mi>A</mi><mo stretchy="false" form="postfix">)</mo></mrow><annotation encoding="application/x-tex">(I - A)</annotation></semantics></math>
 matrix. Column sums of
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>A</mi><annotation encoding="application/x-tex">A</annotation></semantics></math>
-are internally capped at 1 to prevent singularity, and negative entries
-are zeroed.</p>
+are internally capped at
+<code>max_column_sum = 1 - value_added_floor</code> (<code>0.999</code>
+by default) to prevent singularity, and negative entries are zeroed.</p>
 <div class="section level4">
 <h4 id="for-large-systems">For large systems<a class="anchor" aria-label="anchor" href="#for-large-systems"></a>
 </h4>
@@ -518,7 +526,8 @@ requires too much memory (e.g. 4.8 GiB for 25 000 sectors). In those
 cases, pass <code>z_mat</code> directly to
 <code><a href="../reference/compute_footprint.html">compute_footprint()</a></code>, which solves
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false" form="prefix">(</mo><mi>I</mi><mo>−</mo><mi>A</mi><mo stretchy="false" form="postfix">)</mo><mi>x</mi><mo>=</mo><mi>Y</mi></mrow><annotation encoding="application/x-tex">(I - A)x = Y</annotation></semantics></math>
-without ever materialising the full L.</p>
+without ever materialising the full L (using
+<code>max_column_sum = 100</code> by default).</p>
 </div>
 </div>
 <div class="section level3">
@@ -697,7 +706,7 @@ loop over them:</p>
 <span>    <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">year</span>, <span class="va">polity_code</span>, <span class="va">item_cbs_code</span>, <span class="va">impact_u</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">all_footprints</span> <span class="op">&lt;-</span> <span class="fu">purrr</span><span class="fu">::</span><span class="fu"><a href="https://purrr.tidyverse.org/reference/map_dfr.html" class="external-link">pmap_dfr</a></span><span class="op">(</span></span>
+<span><span class="va">all_footprints</span> <span class="op">&lt;-</span> <span class="fu">purrr</span><span class="fu">::</span><span class="fu"><a href="https://purrr.tidyverse.org/reference/pmap.html" class="external-link">pmap</a></span><span class="op">(</span></span>
 <span>  <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span>
 <span>    <span class="va">io</span><span class="op">$</span><span class="va">Z</span>, <span class="va">io</span><span class="op">$</span><span class="va">X</span>, <span class="va">io</span><span class="op">$</span><span class="va">Y</span>, <span class="va">io</span><span class="op">$</span><span class="va">labels</span>,</span>
 <span>    <span class="va">io</span><span class="op">$</span><span class="va">fd_labels</span>, <span class="va">io</span><span class="op">$</span><span class="va">year</span></span>
@@ -720,7 +729,8 @@ loop over them:</p>
 <span>    <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>      <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>year <span class="op">=</span> <span class="va">yr</span><span class="op">)</span></span>
 <span>  <span class="op">}</span></span>
-<span><span class="op">)</span></span></code></pre></div>
+<span><span class="op">)</span> <span class="op">|&gt;</span></span>
+<span>  <span class="fu">purrr</span><span class="fu">::</span><span class="fu"><a href="https://purrr.tidyverse.org/reference/list_c.html" class="external-link">list_rbind</a></span><span class="op">(</span><span class="op">)</span></span></code></pre></div>
 <div class="section level4">
 <h4 id="parallel-execution-optional">Parallel execution (optional)<a class="anchor" aria-label="anchor" href="#parallel-execution-optional"></a>
 </h4>
@@ -730,7 +740,7 @@ loop over them:</p>
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://github.com/futureverse/furrr" class="external-link">furrr</a></span><span class="op">)</span></span>
 <span><span class="fu">future</span><span class="fu">::</span><span class="fu">plan</span><span class="op">(</span><span class="va">multisession</span>, workers <span class="op">=</span> <span class="fl">4</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">all_footprints</span> <span class="op">&lt;-</span> <span class="fu">furrr</span><span class="fu">::</span><span class="fu">future_pmap_dfr</span><span class="op">(</span></span>
+<span><span class="va">all_footprints</span> <span class="op">&lt;-</span> <span class="fu">furrr</span><span class="fu">::</span><span class="fu">future_pmap</span><span class="op">(</span></span>
 <span>  <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span>
 <span>    <span class="va">io</span><span class="op">$</span><span class="va">Z</span>, <span class="va">io</span><span class="op">$</span><span class="va">X</span>, <span class="va">io</span><span class="op">$</span><span class="va">Y</span>, <span class="va">io</span><span class="op">$</span><span class="va">labels</span>,</span>
 <span>    <span class="va">io</span><span class="op">$</span><span class="va">fd_labels</span>, <span class="va">io</span><span class="op">$</span><span class="va">year</span></span>
@@ -753,7 +763,8 @@ loop over them:</p>
 <span>    <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>      <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>year <span class="op">=</span> <span class="va">yr</span><span class="op">)</span></span>
 <span>  <span class="op">}</span></span>
-<span><span class="op">)</span></span></code></pre></div>
+<span><span class="op">)</span> <span class="op">|&gt;</span></span>
+<span>  <span class="fu">purrr</span><span class="fu">::</span><span class="fu"><a href="https://purrr.tidyverse.org/reference/list_c.html" class="external-link">list_rbind</a></span><span class="op">(</span><span class="op">)</span></span></code></pre></div>
 </div>
 </div>
 <div class="section level2">

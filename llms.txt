@@ -1061,6 +1061,8 @@ Production, supply/use, and processing datasets.
   : Read the dig-a crop-to-WHEP item bridge table
 - [`map_diga_crops_to_items()`](https://eduaguilera.github.io/whep/reference/map_diga_crops_to_items.md)
   : Map dig-a crop slugs onto WHEP item codes
+- [`resolve_diga_polities()`](https://eduaguilera.github.io/whep/reference/resolve_diga_polities.md)
+  : Resolve dig-a territory labels to WHEP polity codes
 
 ### Trade
 

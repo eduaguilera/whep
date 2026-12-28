@@ -209,8 +209,14 @@ Before inversion, two corrections are applied:
 
 - **Negative entries in $`A`$ are set to zero**: these arise from data
   inconsistencies and would distort the inverse.
-- **Column sums of $`A`$ are capped at 1**: this ensures $`(I - A)`$ is
-  invertible even when reported inputs exceed reported output.
+- **Column sums of $`A`$ are capped via `max_column_sum`**:
+  [`compute_leontief_inverse()`](https://eduaguilera.github.io/whep/reference/compute_leontief_inverse.md)
+  defaults to `max_column_sum = 1 - value_added_floor` (`0.999` with
+  default `value_added_floor = 1e-3`) so $`(I - A)`$ has a non-negative
+  dense inverse, whereas the sparse `compute_footprint(z_mat = ...)`
+  path defaults to `max_column_sum = 100` because physical biomass
+  systems can require more than one unit of intermediate input per unit
+  of output (clipping only extreme columns).
 
 The Leontief inverse captures the **total requirements** — both direct
 and indirect — needed to deliver one unit of final demand. Entry
@@ -348,7 +354,8 @@ dim(l_inv)
 ```
 
 This inverts the $`(I - A)`$ matrix. Column sums of $`A`$ are internally
-capped at 1 to prevent singularity, and negative entries are zeroed.
+capped at `max_column_sum = 1 - value_added_floor` (`0.999` by default)
+to prevent singularity, and negative entries are zeroed.
 
 #### For large systems
 
@@ -357,7 +364,8 @@ products = 24 000 sectors), computing the explicit Leontief inverse
 requires too much memory (e.g. 4.8 GiB for 25 000 sectors). In those
 cases, pass `z_mat` directly to
 [`compute_footprint()`](https://eduaguilera.github.io/whep/reference/compute_footprint.md),
-which solves $`(I - A)x = Y`$ without ever materialising the full L.
+which solves $`(I - A)x = Y`$ without ever materialising the full L
+(using `max_column_sum = 100` by default).
 
 ### Step 3: Compute the footprint
 
@@ -536,7 +544,7 @@ land <- dplyr::bind_rows(
     dplyr::select(year, polity_code, item_cbs_code, impact_u)
 )
 
-all_footprints <- purrr::pmap_dfr(
+all_footprints <- purrr::pmap(
   list(
     io$Z, io$X, io$Y, io$labels,
     io$fd_labels, io$year
@@ -559,7 +567,8 @@ all_footprints <- purrr::pmap_dfr(
     ) |>
       dplyr::mutate(year = yr)
   }
-)
+) |>
+  purrr::list_rbind()
 ```
 
 #### Parallel execution (optional)
@@ -571,7 +580,7 @@ Since each year is independent, you can parallelise using `furrr`:
 library(furrr)
 future::plan(multisession, workers = 4)
 
-all_footprints <- furrr::future_pmap_dfr(
+all_footprints <- furrr::future_pmap(
   list(
     io$Z, io$X, io$Y, io$labels,
     io$fd_labels, io$year
@@ -594,7 +603,8 @@ all_footprints <- furrr::future_pmap_dfr(
     ) |>
       dplyr::mutate(year = yr)
   }
-)
+) |>
+  purrr::list_rbind()
 ```
 
 ## Summary
