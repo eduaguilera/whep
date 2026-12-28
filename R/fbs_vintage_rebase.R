@@ -152,12 +152,20 @@
 # PROVISIONAL: on a real 2009-2011 build it leaves world milk feed at 41.9 Mt,
 # below both vintages (79.7 new, 74.4 old), and Russia's food at 19.7 Mt
 # against 27.8 published and 25.0 in the old vintage.
-# Not listed, though the new vintage's imports exceed its exports there too:
-# "Vegetables, other" (2605) converts even fresh vegetables at 2.45 on the
-# import side against 1.36 on the export side, which is not this mechanism;
-# cassava (2532) and palm kernels (2562) book their excess in rows with no
-# food, so the rule would not apply; plantains (2616) and sorghum (2518) have
-# no import-side excess the rule would remove (whep#1584).
+# Not listed, though the new vintage's imports diverge from exports there too
+# (whep#1584, diagnosed by diagnose_fbs_trade_mechanisms()):
+# "Vegetables, other" (item 2605) is also processed-form import inflation
+# (97% importer-weighted food) -- within-polity first differences over
+# 2010-2022 show fresh vegetables are not inflated on the import side (0.724
+# imp vs 0.897 exp once melons 567 and 568 are separated; 0.96 vs 1.04 in the
+# 3-class diagnostic), while processed forms such as item 471 vinegar and
+# items 469/450 dehydrated carry the excess -- and stays unlisted pending the
+# whep#1584 decision; cassava (item 2532, 98% other_uses) and palm kernels
+# (item 2562, 100% processing) book their excess in non-food rows so a
+# food-absorbing rule does not apply; plantains (item 2616) reflects upstream
+# raw-trade asymmetry and exporter omissions; and sorghum (item 2518)
+# reflects missing importing polities in pinned faostat-fbs-new (whep#1666),
+# not an import-side excess.
 .fbs_rebase_destinies <- function() {
   tibble::tribble(
     ~item_cbs_code, ~element,

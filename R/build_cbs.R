@@ -68,36 +68,40 @@
 #'   The conflict count is reported by every build under either setting.
 #' @param share_overflow One of `"report"` (default), `"clamp"`, `"drop"` or
 #'   `"abort"`, selecting what happens when a pre-1962 destiny share exceeds 1
-#'   — a destiny larger than the `domestic_supply` it is apportioned from
-#'   (whep#980). Measured on a real 1950–1965 build, 108 of 207,816 rows do:
-#'   `other_uses` 70, `processing_primary` 19, `food` 15, `feed` 4. They are
-#'   1.03% of the 1961 `other_uses` mass and 0.17% of the `food` mass. The
-#'   cause is not this arithmetic: 89 of them are FAOSTAT's own 1961 balances
-#'   not closing (the non-food Commodity Balances, which carry tobacco, hides
-#'   and skins, silk, wool and fibres as `other_uses` and which no
-#'   better-ranked source overwrites), and the other 19 are hops in
-#'   net-exporting years, whose `processing_primary` is the whole production
-#'   by construction — a trade ratio rather than an apportionment, which no
-#'   setting can move, so the warning names that subset separately.
-#'   `"report"` therefore keeps every value as measured and
-#'   only warns, so it **moves no published value**; it names the count, the
-#'   split by destiny and the three largest. `"clamp"` caps the share at 1,
-#'   `"drop"` sets it to `NA` so the key is filled from a neighbouring year
-#'   instead (and booked as 0 where the violating year is the only
-#'   observation), and `"abort"` refuses to build. The share is an
-#'   intermediate, not a published number: `.cbs_fill_destinies()` later
-#'   re-derives each destiny as `domestic_supply` times a share normalised to
-#'   sum to one. Re-measured under the current defaults
-#'   (`negative_supply = "floor"`, `hist_trade_scale = "correct"`), no
-#'   published row carries a destiny above its supply or a negative use under
-#'   any setting, and every difference between the settings sits at 1960 or
-#'   earlier. Against `"report"`, `"clamp"` moves 766 rows (`other_uses`
-#'   -0.91 Mt, `food` -1.00 Mt, `domestic_supply` -1.90 Mt) and `"drop"`
-#'   moves 557 (`other_uses` -3.15 Mt, `domestic_supply` -3.18 Mt), against
-#'   15,898 Mt of 1950–1960 `other_uses` and 15,411 Mt of `food`: at most
-#'   0.02%. The +23 Mt and +825 Mt once recorded here were whep#1065's
-#'   negative supplies, which the `"floor"` default now removes. The
-#'   reporting default is the one that invents nothing.
+#'   -- a destiny larger than the `domestic_supply` it is apportioned from
+#'   (whep#980). Measured on a real 1950--1965 build (`c1ba4fd0`, 211,236 wide
+#'   rows), 107 shares exceed 1: 89 at the 1961 FAOSTAT anchor (`other_uses`
+#'   70, `food` 15, `feed` 4, `processing` 0; total excess 648.0 kt) and 18
+#'   structural `processing_primary` hops rows over 1950--1960 (excess
+#'   57.0 kt). The cause is not this arithmetic: all 89 non-structural rows
+#'   match raw 1961 FAOSTAT balances not closing (chiefly non-food Commodity
+#'   Balances items -- tobacco, hides and skins, silk, wool and fibres --
+#'   which no better-ranked source overwrites), and the 18 hops rows copy
+#'   whole production into `processing_primary` in net-exporting years -- a
+#'   trade ratio rather than an apportionment, so `"clamp"` and `"drop"` skip
+#'   structural rows, `"abort"` aborts only when non-structural rows exist,
+#'   and the warning names that subset separately. `"report"` keeps every
+#'   value as measured and only warns, so it **moves no published value**; it
+#'   names the count, the split by destiny and the three largest. `"clamp"`
+#'   caps non-structural shares at 1, `"drop"` sets them to `NA` and masks
+#'   violating anchors from `.fill_with_proxies()` before restoring the
+#'   observed anchor values, and `"abort"` refuses to build. Because Step 7
+#'   (`.cbs_impute_trade()`) runs before Step 8 (`.cbs_fill_destinies()`) and
+#'   lifts `domestic_supply` (or adjusts `stock_variation` / trade) to match
+#'   `sum(destinies)`, an inflated share does not simply cancel during
+#'   normalisation. Under the current defaults (`negative_supply = "floor"`,
+#'   `hist_trade_scale = "correct"`), no published row carries a destiny above
+#'   its supply or a negative use under any setting, and every difference
+#'   between settings sits at 1950--1960. Against `"report"`, `"clamp"` moves
+#'   1,422 published rows (`domestic_supply` -1.992 Mt, `other_uses`
+#'   -1.049 Mt, `food` -0.943 Mt, `stock_variation` +1.064 Mt, `import`
+#'   -0.717 Mt, `export` +0.211 Mt) against 1950--1960 totals of 20,834 Mt
+#'   `other_uses` and 15,250 Mt `food` (<= 0.006%), and `"drop"` moves 9,630
+#'   published rows (`domestic_supply` -7.20 Mt, `other_uses` -4.25 Mt,
+#'   `food` -5.58 Mt, `feed` +2.64 Mt, `stock_variation` +6.17 Mt) because
+#'   zeroing pre-1961 destinies shifts Step 7 trade imputation across all 89
+#'   keys before Step 8 refills normalised shares. The reporting default is
+#'   the one that invents nothing.
 #' @param negative_supply One of `"floor"` (default), `"report"` or
 #'   `"abort"`, selecting what happens when a pre-1962 row has no observed
 #'   `domestic_supply` and the `production + import - export` reconstruction
@@ -1430,7 +1434,8 @@ build_commodity_balances <- function(
     bilat_reconciled <- rec_tr$bilateral_reconciled
   }
 
-  # 6b. Recover trade the CBS row set cannot see (opt-in, whep#762)
+  # 6b. Recover trade the CBS row set cannot see. Default is
+  # "byproduct_residual" (whep#762, whep#1450).
   if (trade_recovery != "none") {
     cli::cli_progress_step("Recovering trade-only rows")
     recovered <- .cbs_trade_recovery_rows(

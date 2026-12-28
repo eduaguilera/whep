@@ -94,36 +94,40 @@ The conflict count is reported by every build under either setting.}
 
 \item{share_overflow}{One of \code{"report"} (default), \code{"clamp"}, \code{"drop"} or
 \code{"abort"}, selecting what happens when a pre-1962 destiny share exceeds 1
-— a destiny larger than the \code{domestic_supply} it is apportioned from
-(whep#980). Measured on a real 1950–1965 build, 108 of 207,816 rows do:
-\code{other_uses} 70, \code{processing_primary} 19, \code{food} 15, \code{feed} 4. They are
-1.03\% of the 1961 \code{other_uses} mass and 0.17\% of the \code{food} mass. The
-cause is not this arithmetic: 89 of them are FAOSTAT's own 1961 balances
-not closing (the non-food Commodity Balances, which carry tobacco, hides
-and skins, silk, wool and fibres as \code{other_uses} and which no
-better-ranked source overwrites), and the other 19 are hops in
-net-exporting years, whose \code{processing_primary} is the whole production
-by construction — a trade ratio rather than an apportionment, which no
-setting can move, so the warning names that subset separately.
-\code{"report"} therefore keeps every value as measured and
-only warns, so it \strong{moves no published value}; it names the count, the
-split by destiny and the three largest. \code{"clamp"} caps the share at 1,
-\code{"drop"} sets it to \code{NA} so the key is filled from a neighbouring year
-instead (and booked as 0 where the violating year is the only
-observation), and \code{"abort"} refuses to build. The share is an
-intermediate, not a published number: \code{.cbs_fill_destinies()} later
-re-derives each destiny as \code{domestic_supply} times a share normalised to
-sum to one. Re-measured under the current defaults
-(\code{negative_supply = "floor"}, \code{hist_trade_scale = "correct"}), no
-published row carries a destiny above its supply or a negative use under
-any setting, and every difference between the settings sits at 1960 or
-earlier. Against \code{"report"}, \code{"clamp"} moves 766 rows (\code{other_uses}
--0.91 Mt, \code{food} -1.00 Mt, \code{domestic_supply} -1.90 Mt) and \code{"drop"}
-moves 557 (\code{other_uses} -3.15 Mt, \code{domestic_supply} -3.18 Mt), against
-15,898 Mt of 1950–1960 \code{other_uses} and 15,411 Mt of \code{food}: at most
-0.02\%. The +23 Mt and +825 Mt once recorded here were whep#1065's
-negative supplies, which the \code{"floor"} default now removes. The
-reporting default is the one that invents nothing.}
+-- a destiny larger than the \code{domestic_supply} it is apportioned from
+(whep#980). Measured on a real 1950--1965 build (\code{c1ba4fd0}, 211,236 wide
+rows), 107 shares exceed 1: 89 at the 1961 FAOSTAT anchor (\code{other_uses}
+70, \code{food} 15, \code{feed} 4, \code{processing} 0; total excess 648.0 kt) and 18
+structural \code{processing_primary} hops rows over 1950--1960 (excess
+57.0 kt). The cause is not this arithmetic: all 89 non-structural rows
+match raw 1961 FAOSTAT balances not closing (chiefly non-food Commodity
+Balances items -- tobacco, hides and skins, silk, wool and fibres --
+which no better-ranked source overwrites), and the 18 hops rows copy
+whole production into \code{processing_primary} in net-exporting years -- a
+trade ratio rather than an apportionment, so \code{"clamp"} and \code{"drop"} skip
+structural rows, \code{"abort"} aborts only when non-structural rows exist,
+and the warning names that subset separately. \code{"report"} keeps every
+value as measured and only warns, so it \strong{moves no published value}; it
+names the count, the split by destiny and the three largest. \code{"clamp"}
+caps non-structural shares at 1, \code{"drop"} sets them to \code{NA} and masks
+violating anchors from \code{.fill_with_proxies()} before restoring the
+observed anchor values, and \code{"abort"} refuses to build. Because Step 7
+(\code{.cbs_impute_trade()}) runs before Step 8 (\code{.cbs_fill_destinies()}) and
+lifts \code{domestic_supply} (or adjusts \code{stock_variation} / trade) to match
+\code{sum(destinies)}, an inflated share does not simply cancel during
+normalisation. Under the current defaults (\code{negative_supply = "floor"},
+\code{hist_trade_scale = "correct"}), no published row carries a destiny above
+its supply or a negative use under any setting, and every difference
+between settings sits at 1950--1960. Against \code{"report"}, \code{"clamp"} moves
+1,422 published rows (\code{domestic_supply} -1.992 Mt, \code{other_uses}
+-1.049 Mt, \code{food} -0.943 Mt, \code{stock_variation} +1.064 Mt, \code{import}
+-0.717 Mt, \code{export} +0.211 Mt) against 1950--1960 totals of 20,834 Mt
+\code{other_uses} and 15,250 Mt \code{food} (<= 0.006\%), and \code{"drop"} moves 9,630
+published rows (\code{domestic_supply} -7.20 Mt, \code{other_uses} -4.25 Mt,
+\code{food} -5.58 Mt, \code{feed} +2.64 Mt, \code{stock_variation} +6.17 Mt) because
+zeroing pre-1961 destinies shifts Step 7 trade imputation across all 89
+keys before Step 8 refills normalised shares. The reporting default is
+the one that invents nothing.}
 
 \item{negative_supply}{One of \code{"floor"} (default), \code{"report"} or
 \code{"abort"}, selecting what happens when a pre-1962 row has no observed
