@@ -2,13 +2,14 @@
 # used to be a 28-element ISO3 literal in the script. It is not one list, it is
 # two independent choices, and only one of them is this project's to make.
 #
-# `whep::polity_regions$eu27` marks the 29 ISO3 codes (and all 295 matching
-# polities) inside EU27 territory. Twenty-seven ISO3 codes are the member states
-# that still exist. The other two are dissolved: `BLX` (Belgium-Luxembourg,
-# polities to 1999) and `CSK` (Czechoslovakia, polities to 1993). That is
-# coherent rather than stale -- the flag means "territory now inside the EU27",
-# which is what a long time series needs -- and it is the part the published
-# data can supply, so it is derived here instead of retyped.
+# `whep::polity_regions$eu27` marks 312 polities inside EU27 territory: 295
+# carrying one of 29 ISO3 codes plus 17 `NA`-`iso3c` draft sub-polities and
+# regional aggregates. Twenty-seven ISO3 codes are the member states that still
+# exist. The other two are dissolved: `BLX` (Belgium-Luxembourg, polities to
+# 1999) and `CSK` (Czechoslovakia, polities to 1993). That is coherent rather
+# than stale -- the flag means "territory now inside the EU27", which is what a
+# long time series needs -- and it is the part the published data can supply, so
+# it is derived here instead of retyped.
 #
 # Whether an aggregate wants those predecessors is not cosmetic, and both
 # models the FABIO comparison lines up agree on that. FABIO books Belgium and

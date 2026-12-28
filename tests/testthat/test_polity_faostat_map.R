@@ -259,21 +259,17 @@ testthat::test_that("a row with no reporting area is labelled as one", {
   # and so shipped as `matched`, indistinguishable from a real area mapping.
   #
   # The count is one row per territory-and-polity-PERIOD, not per territory:
-  # Aland answers to three Finnish periods and Saint Barthelemy to three French
-  # ones, Guernsey, Jersey and the Isle of Man to two British ones each, and
-  # the six aggregates to one apiece. That is 18, and Sint Maarten brings the
-  # nineteenth. It used to bring two: until the 2026-08-25 whep-polities
-  # re-sync it had no polity of its own and fell back to BOTH Dutch periods
-  # (`NLD-1800-1830` and `NLD-1830-2025`), where it now resolves to the single
-  # `SXM-2010-2025` upstream minted for it. Six territories still, one row
-  # fewer, and the `area_iso3c` set below is unchanged -- which is how to tell
-  # this apart from a territory going missing.
+  # Aland (`ALA`) answers to 5 Finnish periods (`FIN-1809-1917` through
+  # `FIN-1944-2025`), Saint Barthelemy (`BLM`) to 4 French periods
+  # (`FRA-1800-1860` through `FRA-1919-2025`), Guernsey (`GGY`), the Isle of
+  # Man (`IMN`), Jersey (`JEY`) and Sint Maarten (`SXM`) to 1 minted polity
+  # apiece (`GGY-1800-2025`, `IMN-1800-2025`, `JEY-1800-2025`,
+  # `SXM-2010-2025`), and the 6 regional aggregates (`RAFR`, `RASI`, `REUR`,
+  # `RLAM`, `RNAM`, `ROCE`) to 1 apiece: 5 + 4 + 1 + 1 + 1 + 1 + 6 = 19 rows
+  # across 6 territories plus the 6 regional aggregates.
   cw <- as.data.frame(whep::polity_area_crosswalk)
   no_area <- cw[cw$mapping_status == "not_a_reporting_area", ]
 
-  #
-  # 17 -> 19 with whep-polities@428ce0d4 (issue #1671): Finland split into
-  # five historical periods, giving Aland (ALA) two additional rows.
   testthat::expect_equal(nrow(no_area), 19L)
   # The label means exactly one thing, in both directions.
   testthat::expect_equal(

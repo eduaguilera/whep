@@ -372,3 +372,188 @@ testthat::test_that(".combine_polity_validity handles empty, mixed, huge", {
   combined_big <- whep:::.combine_polity_validity(list(big1, big2))
   testthat::expect_equal(combined_big$n_rows, 4e9)
 })
+
+testthat::test_that("native polity_code tables enforce half-open span in all modes", {
+  # Native polity_code-only table (no area_code):
+  # - AZE-1991-2025 (open-ended at 2025): 1901 & 2026 out of span; 1991 & 2025 valid.
+  # - F51-1947-1993 (succeeded in 1993): 1992 valid; 1993 exclusive (out of span).
+  # - ESP-1800-2025 in 2010: valid control.
+  # - ZZZ-9999-9999 in 1901: unknown polity, not falsely flagged out of span.
+  native_tbl <- tibble::tribble(
+    ~polity_code,    ~year, ~value,
+    "AZE-1991-2025", 1901L, 1,
+    "AZE-1991-2025", 1991L, 2,
+    "AZE-1991-2025", 2025L, 4,
+    "AZE-1991-2025", 2026L, 8,
+    "F51-1947-1993", 1992L, 16,
+    "F51-1947-1993", 1993L, 32,
+    "ESP-1800-2025", 2010L, 64,
+    "ZZZ-9999-9999", 1901L, 128
+  )
+  expected_oos <- c(TRUE, FALSE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE)
+
+  gaps <- whep:::.polity_validity_gaps(native_tbl)
+  testthat::expect_named(gaps, c("polity_code", "year"))
+  testthat::expect_equal(nrow(gaps), 3L)
+  testthat::expect_identical(
+    gaps$polity_code,
+    c("AZE-1991-2025", "AZE-1991-2025", "F51-1947-1993")
+  )
+  testthat::expect_identical(gaps$year, c(1901L, 2026L, 1993L))
+
+  # "keep" warns and leaves the native table byte-identical.
+  testthat::expect_warning(
+    kept <- whep:::.apply_polity_validity(
+      native_tbl,
+      "keep",
+      attach_flag = TRUE
+    ),
+    class = "whep_report"
+  )
+  testthat::expect_identical(kept, native_tbl)
+
+  # "flag" warns, marks exact out-of-span rows, and moves no values.
+  testthat::expect_warning(
+    flagged <- whep:::.apply_polity_validity(
+      native_tbl,
+      "flag",
+      attach_flag = TRUE
+    ),
+    "kept and flagged in reporting_polity_out_of_span"
+  )
+  testthat::expect_identical(flagged$reporting_polity_out_of_span, expected_oos)
+  testthat::expect_identical(
+    dplyr::select(flagged, -"reporting_polity_out_of_span"),
+    native_tbl
+  )
+
+  # "drop" warns and removes only the three out-of-span rows.
+  testthat::expect_warning(
+    dropped <- whep:::.apply_polity_validity(native_tbl, "drop"),
+    "they are dropped"
+  )
+  testthat::expect_equal(nrow(dropped), 5L)
+  testthat::expect_equal(
+    sum(dropped$value),
+    sum(native_tbl$value[!expected_oos])
+  )
+
+  # .resolve_polity_validity() matches .apply_polity_validity() on native input.
+  testthat::expect_warning(
+    res_keep <- whep:::.resolve_polity_validity(native_tbl, "keep"),
+    "did not exist in that row's year"
+  )
+  testthat::expect_warning(
+    res_flag <- whep:::.resolve_polity_validity(native_tbl, "flag"),
+    "kept and flagged in reporting_polity_out_of_span"
+  )
+  testthat::expect_warning(
+    res_drop <- whep:::.resolve_polity_validity(native_tbl, "drop"),
+    "they are dropped"
+  )
+  testthat::expect_equal(nrow(res_keep), nrow(native_tbl))
+  testthat::expect_identical(
+    res_flag$reporting_polity_out_of_span,
+    expected_oos
+  )
+  testthat::expect_equal(nrow(res_drop), 5L)
+  testthat::expect_equal(
+    sum(res_drop$value),
+    sum(native_tbl$value[!expected_oos])
+  )
+
+  # All-in-span native table stays silent across all three modes.
+  in_span <- native_tbl[!expected_oos, ]
+  testthat::expect_no_warning(
+    in_flag <- whep:::.apply_polity_validity(
+      in_span,
+      "flag",
+      attach_flag = TRUE
+    )
+  )
+  testthat::expect_false(any(in_flag$reporting_polity_out_of_span))
+  testthat::expect_no_warning(
+    in_drop <- whep:::.apply_polity_validity(in_span, "drop")
+  )
+  testthat::expect_identical(in_drop, in_span)
+})
+
+testthat::test_that("native polity_code handles data.table, factors, blocks, and bad types", {
+  # data.table preserves restricted access, selfref, and immutability.
+  rdt <- whep::whep_carry_access(
+    data.table::data.table(
+      polity_code = c("ESP-1800-2025", "AZE-1991-2025"),
+      year = c(2010L, 1901L),
+      data_access = "restricted"
+    )
+  )
+  rdt[, data_access := NULL]
+
+  flagged <- suppressWarnings(
+    whep:::.apply_polity_validity(rdt, "flag", attach_flag = TRUE)
+  )
+  testthat::expect_equal(whep::whep_data_access(flagged), "restricted")
+  testthat::expect_identical(
+    flagged$reporting_polity_out_of_span,
+    c(FALSE, TRUE)
+  )
+  testthat::expect_false("reporting_polity_out_of_span" %in% names(rdt))
+  testthat::expect_no_warning(flagged[, extra := 1L])
+
+  dropped <- suppressWarnings(whep:::.apply_polity_validity(rdt, "drop"))
+  testthat::expect_equal(whep::whep_data_access(dropped), "restricted")
+  testthat::expect_equal(nrow(dropped), 1L)
+  testthat::expect_identical(dropped$polity_code, "ESP-1800-2025")
+  testthat::expect_no_warning(dropped[, extra := 1L])
+
+  # Factor polity_code and NA year.
+  fac_tbl <- tibble::tibble(
+    polity_code = factor(c("AZE-1991-2025", "AZE-1991-2025", "ESP-1800-2025")),
+    year = c(1901L, NA_integer_, 2010L)
+  )
+  fac_flag <- suppressWarnings(
+    whep:::.apply_polity_validity(fac_tbl, "flag", attach_flag = TRUE)
+  )
+  testthat::expect_identical(
+    fac_flag$reporting_polity_out_of_span,
+    c(TRUE, FALSE, FALSE)
+  )
+  fac_drop <- suppressWarnings(whep:::.apply_polity_validity(fac_tbl, "drop"))
+  testthat::expect_equal(nrow(fac_drop), 2L)
+
+  # Empty native schema and invalid polity_code type.
+  empty_nat <- whep:::.polity_validity_gaps(
+    tibble::tibble(polity_code = character(), year = integer())
+  )
+  testthat::expect_equal(nrow(empty_nat), 0L)
+  testthat::expect_named(empty_nat, c("polity_code", "year"))
+  testthat::expect_error(
+    whep:::.polity_validity_gaps(
+      tibble::tibble(polity_code = 52L, year = 1901L)
+    ),
+    class = "rlang_error"
+  )
+
+  # Multi-block combine + emit preserves native polity_code gaps.
+  b1 <- list(
+    gaps = tibble::tibble(polity_code = "AZE-1991-2025", year = 1901L),
+    n_rows = 2L,
+    polity_validity = "flag"
+  )
+  b2 <- list(
+    gaps = tibble::tibble(polity_code = "F51-1947-1993", year = 1993L),
+    n_rows = 3L,
+    polity_validity = "flag"
+  )
+  comb <- whep:::.combine_polity_validity(list(b1, b2))
+  testthat::expect_equal(nrow(comb$gaps), 2L)
+  testthat::expect_named(comb$gaps, c("polity_code", "year"))
+  testthat::expect_equal(comb$n_rows, 5L)
+  cnd <- rlang::catch_cnd(
+    whep:::.emit_polity_validity(comb),
+    classes = "warning"
+  )
+  testthat::expect_s3_class(cnd, "whep_report")
+  testthat::expect_match(conditionMessage(cnd), "AZE-1991-2025")
+  testthat::expect_match(conditionMessage(cnd), "F51-1947-1993")
+})

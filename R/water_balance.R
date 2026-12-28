@@ -312,14 +312,11 @@ get_soc_climate_drivers <- function(
   }
   out <- .socd_build(run_dir, years, polity_validity, partial_year, data)
   if (rlang::has_name(out, "polity_code")) {
-    return(
-      .apply_polity_validity(
-        tibble::as_tibble(out),
-        polity_validity,
-        attach_flag = TRUE
-      ) |>
-        whep_carry_access(out, data)
-    )
+    out_tbl <- tibble::as_tibble(out)
+    if (polity_validity == "flag") {
+      out_tbl <- .mark_polity_validity(out_tbl, .polity_validity_gaps(out_tbl))
+    }
+    return(whep_carry_access(out_tbl, out, data))
   }
   status <- if (polity_validity == "flag") "flag" else NULL
   .add_reporting_polity_columns(out, mapping_status = status) |>

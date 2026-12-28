@@ -1809,3 +1809,113 @@ testthat::test_that(".als_read_gridded_pasture aborts on NA, non-finite, or nega
     )
   }
 })
+
+testthat::test_that(".als_native_out_of_span uses half-open end_year matching .grass_polity_validity", {
+  # Closed/succeeded polities treat end_year as exclusive:
+  # F51-1947-1993 in 1993 and ANT-1961-2010 in 2010 are out of span.
+  # Open-ended polities (AZE-1991-2025) stay valid at end_year (2025) and
+  # go out of span at 2026. Unknown codes and NA years return FALSE.
+  tbl <- tibble::tribble(
+    ~polity_code,    ~year,
+    "F51-1947-1993", 1946L,
+    "F51-1947-1993", 1947L,
+    "F51-1947-1993", 1992L,
+    "F51-1947-1993", 1993L,
+    "F51-1947-1993", 1994L,
+    "ANT-1961-2010", 1960L,
+    "ANT-1961-2010", 1961L,
+    "ANT-1961-2010", 2009L,
+    "ANT-1961-2010", 2010L,
+    "AZE-1991-2025", 1990L,
+    "AZE-1991-2025", 1991L,
+    "AZE-1991-2025", 2025L,
+    "AZE-1991-2025", 2026L,
+    "ZZZ-9999-9999", 1993L,
+    "F51-1947-1993", NA_integer_
+  )
+  expected <- c(
+    TRUE,
+    FALSE,
+    FALSE,
+    TRUE,
+    TRUE,
+    TRUE,
+    FALSE,
+    FALSE,
+    TRUE,
+    TRUE,
+    FALSE,
+    FALSE,
+    TRUE,
+    FALSE,
+    FALSE
+  )
+  testthat::expect_identical(whep:::.als_native_out_of_span(tbl), expected)
+
+  # Exact parity with .grass_polity_validity() on every finite-year row.
+  fin_tbl <- tbl[!is.na(tbl$year), ]
+  grass_flagged <- suppressWarnings(
+    whep:::.grass_polity_validity(fin_tbl, "flag")
+  )
+  testthat::expect_identical(
+    whep:::.als_native_out_of_span(fin_tbl),
+    grass_flagged$reporting_polity_out_of_span
+  )
+
+  # End-to-end build_ag_land_support() on F51-1947-1993 across 1992 (valid)
+  # and 1993 (exclusive succession year, out of span).
+  d <- list(
+    cell_polity = tibble::tribble(
+      ~lon, ~lat,  ~polity_code,    ~polity_frac,
+      0.25, 50.25, "F51-1947-1993", 1
+    ),
+    type_cropland = tibble::tribble(
+      ~lon, ~lat,  ~year, ~luh2_type, ~type_ha,
+      0.25, 50.25, 1992L, "c3ann",    500,
+      0.25, 50.25, 1993L, "c3ann",    500
+    ),
+    crop_allocation = list(
+      weights = tibble::tribble(
+        ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha, ~area_weight,
+        0.25, 50.25, "F51-1947-1993", 15L,             1992L, 500,           1,
+        0.25, 50.25, "F51-1947-1993", 15L,             1993L, 500,           1
+      ),
+      fallback = tibble::tribble(
+        ~lon, ~lat,  ~polity_code,    ~year, ~cropland_weight,
+        0.25, 50.25, "F51-1947-1993", 1992L, 1,
+        0.25, 50.25, "F51-1947-1993", 1993L, 1
+      )
+    ),
+    harvested_area = tibble::tribble(
+      ~polity_code,    ~item_prod_code, ~year, ~faostat_area_ha,
+      "F51-1947-1993", 15L,             1992L, 500,
+      "F51-1947-1993", 15L,             1993L, 500
+    )
+  )
+  testthat::expect_warning(
+    kept <- whep::build_ag_land_support(grassland = "none", data = d),
+    "F51-1947-1993"
+  )
+  testthat::expect_setequal(kept$year, c(1992L, 1993L))
+  testthat::expect_warning(
+    flagged <- whep::build_ag_land_support(
+      grassland = "none",
+      polity_validity = "flag",
+      data = d
+    ),
+    "F51-1947-1993"
+  )
+  testthat::expect_identical(
+    flagged$reporting_polity_out_of_span,
+    flagged$year == 1993L
+  )
+  testthat::expect_warning(
+    dropped <- whep::build_ag_land_support(
+      grassland = "none",
+      polity_validity = "drop",
+      data = d
+    ),
+    "F51-1947-1993"
+  )
+  testthat::expect_identical(unique(dropped$year), 1992L)
+})

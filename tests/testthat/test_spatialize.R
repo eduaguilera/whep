@@ -5157,3 +5157,70 @@ testthat::test_that("S1 mech: native irrigated_area_ha rejects <0/non-finite", {
     )
   }
 })
+
+testthat::test_that(".extend_base_grid_pattern preserves luh2_type from type_mapping for patternless items", {
+  # Item 15 exists in crop_patterns (and base_grid_cp); item 44 is globally
+  # absent from crop_patterns but defined in type_mapping; item 999 is unmapped.
+  type_mapping <- tibble::tribble(
+    ~item_prod_code, ~luh2_type,
+    15L,             "c3ann",
+    44L,             "c4ann"
+  )
+  country_grid <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    0.25, 50.25, "ESP-1800-2025", "ESP-A1-1900-2025", 1L,     1.0
+  )
+  crop_patterns <- tibble::tribble(
+    ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25, 50.25, 15L,             1.0
+  )
+  ca <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+    2000L, "ESP-1800-2025", "ESP-A1-1900-2025", 15L,             100,                0,
+    2000L, "ESP-1800-2025", "ESP-A1-1900-2025", 44L,             100,                0,
+    2000L, "ESP-1800-2025", "ESP-A1-1900-2025", 999L,            50,                 0
+  )
+
+  base_cp <- whep:::.build_base_grid_cp(
+    country_grid,
+    crop_patterns,
+    type_mapping
+  )
+  ext <- suppressMessages(whep:::.extend_base_grid_pattern(
+    base_cp,
+    country_grid,
+    ca,
+    list(pattern_extension = "granted_units", type_lookup = type_mapping)
+  ))
+  testthat::expect_identical(
+    ext$luh2_type[ext$item_prod_code == 15L],
+    "c3ann"
+  )
+  testthat::expect_identical(
+    ext$luh2_type[ext$item_prod_code == 44L],
+    "c4ann"
+  )
+  testthat::expect_true(is.na(ext$luh2_type[ext$item_prod_code == 999L]))
+
+  # Also works via opts$type_mapping and when base_grid_cp has zero rows.
+  empty_base <- base_cp[0L, ]
+  ext_empty <- suppressMessages(whep:::.extend_base_grid_pattern(
+    empty_base,
+    country_grid,
+    ca,
+    list(pattern_extension = "granted_units", type_mapping = type_mapping)
+  ))
+  testthat::expect_identical(
+    ext_empty$luh2_type[ext_empty$item_prod_code == 44L],
+    "c4ann"
+  )
+
+  # Default level-0 build (pattern_extension = "none") stays untouched.
+  ext_none <- whep:::.extend_base_grid_pattern(
+    base_cp,
+    country_grid,
+    ca,
+    list(pattern_extension = "none", type_lookup = type_mapping)
+  )
+  testthat::expect_identical(ext_none, base_cp)
+})

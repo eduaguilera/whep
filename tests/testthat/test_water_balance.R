@@ -1272,6 +1272,31 @@ testthat::test_that("SOC drivers honour polity_validity as well", {
     "dropped"
   )
   testthat::expect_equal(nrow(empty), 0L)
+
+  # Native polity_code-only cell_polity honours flag/drop with a single warning.
+  nat_data <- data
+  nat_data$cell_polity <- data$cell_polity |>
+    dplyr::select(-"area_code") |>
+    dplyr::mutate(polity_code = "AZE-1991-2025")
+  nat_warns <- character()
+  drv_nat <- withCallingHandlers(
+    whep::get_soc_climate_drivers(data = nat_data, polity_validity = "flag"),
+    warning = function(w) {
+      nat_warns <<- c(nat_warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_length(nat_warns, 1L)
+  testthat::expect_match(nat_warns[[1L]], "AZE-1991-2025")
+  testthat::expect_true(all(drv_nat$reporting_polity_out_of_span))
+  testthat::expect_warning(
+    empty_nat <- whep::get_soc_climate_drivers(
+      data = nat_data,
+      polity_validity = "drop"
+    ),
+    "dropped"
+  )
+  testthat::expect_equal(nrow(empty_nat), 0L)
 })
 
 # --- #737: the LPJmL 6.x green/blue defect makes cft_native wrong ------------

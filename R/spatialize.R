@@ -560,6 +560,7 @@ build_gridded_landuse <- function(
     pattern_extension = config$pattern_extension,
     expansion_mode = config$expansion_mode,
     expansion_threshold = config$expansion_threshold,
+    type_lookup = type_lookup,
     native = native
   )
 
@@ -1268,6 +1269,7 @@ build_gridded_landuse <- function(
       if (legacy_key) .spatial_legacy_rename_out(base_grid_cp) else base_grid_cp
     )
   }
+  type_lookup <- opts$type_lookup %||% opts$type_mapping
   if (rlang::has_name(base_grid_cp, "luh2_type")) {
     types <- unique(base_grid_cp[
       !is.na(luh2_type),
@@ -1275,6 +1277,32 @@ build_gridded_landuse <- function(
       with = FALSE
     ])
     filled[types, luh2_type := i.luh2_type, on = "item_prod_code"]
+  }
+  if (!is.null(type_lookup)) {
+    tlu_dt <- data.table::as.data.table(type_lookup)
+    tlu_dt <- unique(
+      tlu_dt[
+        !is.na(luh2_type),
+        c("item_prod_code", "luh2_type"),
+        with = FALSE
+      ],
+      by = "item_prod_code"
+    )
+    if (nrow(tlu_dt) > 0L) {
+      if (rlang::has_name(filled, "luh2_type")) {
+        filled[
+          tlu_dt,
+          luh2_type := data.table::fifelse(
+            is.na(luh2_type),
+            i.luh2_type,
+            luh2_type
+          ),
+          on = "item_prod_code"
+        ]
+      } else {
+        filled[tlu_dt, luh2_type := i.luh2_type, on = "item_prod_code"]
+      }
+    }
   }
   cli::cli_inform(
     "Pattern extension: {nrow(filled)} zero-pattern compartment-item row{?s}

@@ -173,9 +173,11 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 #   `"reconstructed"`, or `NA_character_` when genuinely unknown). The
 #   four observational-lane tier-2 families and official tier-1 statistical
 #   agencies are `"observed"` (overridden per row by Eurostat `"e"`/`"f"`
-#   flags or JRC `calculated_*` flags); `admin-stats-latam` is
-#   `"reconstructed"` because all surviving rows come from the
-#   `legacy_balanced` reconstruction (`whep#1341`).
+#   flags or JRC `calculated_*` flags); `admin-stats-latam` carries a
+#   `"reconstructed"` baseline reflecting its 100% `legacy_balanced` crop
+#   panel (while its 31,578 surviving livestock rows mix observational and
+#   `legacy_balanced` head counts when `lane` is absent from the family
+#   pin; see `whep::diagnose_admin_treatment()` and `whep#1341`).
 #
 # It is CODE, not a data file, on purpose. The manifest is a build product
 # rewritten by both preparers, so a permission recorded there can be
