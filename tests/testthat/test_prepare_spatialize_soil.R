@@ -61,9 +61,10 @@
 }
 
 testthat::test_that("prepare_soil_inputs does not invent pH 7.0 for missing HWSD pH (#1034)", {
-  env <- .load_prep_soil_env()
+  testthat::skip_if_not_installed("ncdf4")
   testthat::skip_if_not_installed("terra")
   testthat::skip_if_not_installed("nanoparquet")
+  env <- .load_prep_soil_env()
 
   tmp_dir <- withr::local_tempdir()
   hwsd_attr <- tibble::tribble(
@@ -101,9 +102,10 @@ testthat::test_that("prepare_soil_inputs does not invent pH 7.0 for missing HWSD
 })
 
 testthat::test_that("prepare_soil_inputs aborts when no map unit carries pH (#1034)", {
-  env <- .load_prep_soil_env()
+  testthat::skip_if_not_installed("ncdf4")
   testthat::skip_if_not_installed("terra")
   testthat::skip_if_not_installed("nanoparquet")
+  env <- .load_prep_soil_env()
 
   tmp_dir <- withr::local_tempdir()
   hwsd_attr <- tibble::tribble(
