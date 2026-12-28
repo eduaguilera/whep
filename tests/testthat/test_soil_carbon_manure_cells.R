@@ -1069,3 +1069,56 @@ testthat::test_that("BUG-SCM-4: duplicate keys in cell_area or harvested_area ab
     class = "whep_sci_duplicate_keys"
   )
 })
+
+testthat::test_that(".sci_manure_cell_area and .sci_place_cell_manure preserve keyed DT immutability and zero-area re-indexing (#390)", {
+  w_dt <- data.table::data.table(
+    lon = c(-3.75, -3.25),
+    lat = c(40.25, 40.25),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_prod_code = c("15", "15"),
+    crop_area_ha = c(30, 10),
+    area_weight = c(0.75, 0.25)
+  )
+  data.table::setkeyv(w_dt, c("polity_code", "item_prod_code"))
+  w_dt_snap <- data.table::copy(w_dt)
+  w_dt_r <- whep:::.mark_restricted_derived(w_dt)
+  ha <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = 2020L,
+    faostat_area_ha = 100
+  )
+  ca_key_unres <- whep:::.sci_manure_cell_area(w_dt, 2020L, ha)
+  ca_key <- whep:::.sci_manure_cell_area(w_dt_r, 2020L, ha)
+  ca_tbl <- whep:::.sci_manure_cell_area(
+    tibble::as_tibble(w_dt_snap),
+    2020L,
+    ha
+  )
+  testthat::expect_identical(ca_key_unres, ca_tbl)
+  testthat::expect_identical(whep::whep_data_access(ca_key), "restricted")
+  testthat::expect_identical(names(w_dt), names(w_dt_snap))
+  testthat::expect_identical(as.list(w_dt), as.list(w_dt_snap))
+  testthat::expect_null(attr(ca_key, ".internal.selfref"))
+
+  # Empty faostat year and NULL harvested_area on fast keyed DT path.
+  ca_empty <- whep:::.sci_manure_cell_area(w_dt_r, 2021L, ha)
+  testthat::expect_identical(nrow(ca_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(ca_empty), "restricted")
+  ca_noha <- whep:::.sci_manure_cell_area(w_dt_r, 2020L, NULL)
+  testthat::expect_equal(ca_noha$crop_area_ha, c(30, 10))
+
+  # Zero-area rows filtered after .sci_index_check_unique still re-index cleanly.
+  ca_with_zero <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha,
+    -3.75, 40.25, "ESP-1800-2025", "15",            2020L, 75,
+    -3.25, 40.25, "ESP-1800-2025", "15",            2020L, 0
+  )
+  app <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~land_use,  ~crop, ~applied_n, ~applied_c, ~over_cap,
+    2020L, "ESP-1800-2025", "-3.25_40.25",  "Cropland", "15",  1,          10,         FALSE
+  )
+  pl <- whep:::.sci_place_cell_manure(app, ca_with_zero)
+  testthat::expect_equal(sum(pl$rows$c_mass_mg), 10)
+  testthat::expect_identical(pl$rows$lon, -3.75)
+})

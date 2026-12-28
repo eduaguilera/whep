@@ -2247,11 +2247,11 @@ build_io_model <- function(
   out <- tibble::as_tibble(df)
   codes <- as.character(out[[polity_col]])
   pol <- whep::polities
-  idx <- match(
-    codes,
-    .subset2(pol, "polity_code"),
-    incomparables = NA_character_
-  )
+  pol_codes <- .subset2(pol, "polity_code")
+  idx <- data.table::chmatch(codes, pol_codes)
+  if (anyNA(pol_codes)) {
+    idx[is.na(codes)] <- NA_integer_
+  }
   out[["reporting_polity_code"]] <- codes
   out[["reporting_polity_name"]] <- .subset2(pol, "polity_name")[idx]
   out[["reporting_polity_has_geometry"]] <- .subset2(pol, "has_geometry")[idx]

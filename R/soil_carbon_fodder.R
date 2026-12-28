@@ -302,21 +302,44 @@
   } else {
     "polity_code"
   }
-  w_keys <- unique(paste0(weights[[geo_col]], "\r", weights$item_prod_code))
-  f_keys <- paste0(fodder_base[[geo_col]], "\r", fodder_base$item_prod_code)
-  keep <- !(f_keys %in% w_keys)
-  if (!any(keep)) {
-    empty_added <- tibble::tibble(item_prod_code = weights$item_prod_code[0L])
-    empty_added[[geo_col]] <- weights[[geo_col]][0L]
-    empty_added <- dplyr::relocate(empty_added, dplyr::all_of(geo_col))
-    return(list(weights = weights, added = empty_added))
+  f_items <- unique(fodder_base$item_prod_code)
+  w_in_f <- weights$item_prod_code %in% f_items
+  f_dt <- data.table::setDT(list(
+    .geo = fodder_base[[geo_col]],
+    item_prod_code = fodder_base$item_prod_code
+  ))
+  if (!any(w_in_f)) {
+    if (nrow(fodder_base) == 0L) {
+      return(list(
+        weights = weights,
+        added = .sci_empty_fodder_added(weights, geo_col)
+      ))
+    }
+    f_kept <- fodder_base
+    u_dt <- unique(f_dt)
+  } else {
+    w_sub <- unique(data.table::setDT(list(
+      .geo = weights[[geo_col]][w_in_f],
+      item_prod_code = weights$item_prod_code[w_in_f]
+    )))
+    hit <- w_sub[f_dt, on = c(".geo", "item_prod_code"), which = TRUE]
+    keep <- is.na(hit)
+    if (!any(keep)) {
+      return(list(
+        weights = weights,
+        added = .sci_empty_fodder_added(weights, geo_col)
+      ))
+    }
+    f_kept <- fodder_base[keep, , drop = FALSE]
+    u_dt <- unique(f_dt[keep])
   }
-  f_kept <- fodder_base[keep, , drop = FALSE]
-  added <- f_kept[
-    !duplicated(f_keys[keep]),
-    c(geo_col, "item_prod_code"),
-    drop = FALSE
-  ]
+  added <- tibble::new_tibble(
+    stats::setNames(
+      list(u_dt[[".geo"]], u_dt$item_prod_code),
+      c(geo_col, "item_prod_code")
+    ),
+    nrow = nrow(u_dt)
+  )
   out <- data.table::rbindlist(
     list(weights, f_kept),
     use.names = TRUE,
@@ -330,6 +353,12 @@
     fodder_base
   )
   list(weights = out_tbl, added = whep_carry_access(added, fodder_base))
+}
+
+.sci_empty_fodder_added <- function(weights, geo_col) {
+  ea <- tibble::tibble(item_prod_code = weights$item_prod_code[0L])
+  ea[[geo_col]] <- weights[[geo_col]][0L]
+  dplyr::relocate(ea, dplyr::all_of(geo_col))
 }
 
 # One year's components that the fodder layer placed. Taken per year, because
