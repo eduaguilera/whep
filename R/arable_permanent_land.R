@@ -2896,7 +2896,9 @@ check_arable_composition <- function(
         )
       }
       w_raw <- w_dt[["weight"]]
-      bad_w <- as.integer(!is.na(w_raw) & (!is.finite(w_raw) | w_raw < 0))
+      bad_w <- as.integer(
+        is.nan(w_raw) | (!is.na(w_raw) & (!is.finite(w_raw) | w_raw < 0))
+      )
       w_clean <- w_raw
       w_clean[is.na(w_clean)] <- 0
       data.table::set(w_dt, j = "bad_w", value = bad_w)

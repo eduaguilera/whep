@@ -1377,7 +1377,19 @@ testthat::test_that("fill_proxy_growth aborts cleanly on invalid arguments and e
     "Group columns"
   )
 
-  for (bad_w in list(0, -1, 1.5, c(1L, 3L), "3", TRUE)) {
+  for (bad_w in list(
+    0,
+    -1,
+    1.5,
+    NA_real_,
+    NA_integer_,
+    NaN,
+    Inf,
+    -Inf,
+    c(1L, 3L),
+    "3",
+    TRUE
+  )) {
     testthat::expect_error(
       whep::fill_proxy_growth(
         df,
@@ -1389,17 +1401,21 @@ testthat::test_that("fill_proxy_growth aborts cleanly on invalid arguments and e
       "value_smooth_window"
     )
   }
-  testthat::expect_error(
-    whep::fill_proxy_growth(
-      df,
-      val,
-      "proxy",
-      value_smooth_window = NA_real_,
-      verbose = FALSE
-    )
-  )
 
-  for (bad_pw in list(0, -1, 2.5, NULL, c(1L, 2L), "1", TRUE)) {
+  for (bad_pw in list(
+    0,
+    -1,
+    2.5,
+    NULL,
+    NA_real_,
+    NA_integer_,
+    NaN,
+    Inf,
+    -Inf,
+    c(1L, 2L),
+    "1",
+    TRUE
+  )) {
     testthat::expect_error(
       whep::fill_proxy_growth(
         df,
@@ -1411,15 +1427,6 @@ testthat::test_that("fill_proxy_growth aborts cleanly on invalid arguments and e
       "proxy_smooth_window"
     )
   }
-  testthat::expect_error(
-    whep::fill_proxy_growth(
-      df,
-      val,
-      "proxy",
-      proxy_smooth_window = NA_real_,
-      verbose = FALSE
-    )
-  )
 
   for (bad_mg in list(-1, NA_real_, NaN, "5", c(1, 2))) {
     testthat::expect_error(
