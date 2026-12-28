@@ -1512,3 +1512,48 @@ testthat::test_that("attach_nh3_windspeed aborts under nearest_cell when no mont
   testthat::expect_true(is.na(out_keep$windspeed_ms))
   testthat::expect_identical(out_keep$method_windspeed, "missing_wind")
 })
+
+testthat::test_that(".nh3w_is_organic_row matches explicit known organic labels rather than negation", {
+  ft_tbl <- tibble::tibble(
+    fert_type = c(
+      "Solid",
+      "Liquid",
+      "Human",
+      "Urban",
+      "Excreta",
+      "Excreta_cattle_monog",
+      "Excreta_other",
+      "Synthetic",
+      "Recycling",
+      "SOM",
+      "BNF",
+      "Deposition",
+      NA_character_,
+      "Bogus"
+    )
+  )
+  testthat::expect_identical(
+    whep:::.nh3w_is_organic_row(ft_tbl),
+    c(rep(TRUE, 7L), rep(FALSE, 7L))
+  )
+
+  mf_tbl <- tibble::tibble(
+    manner_fertiliser = c(
+      "cattle_slurry",
+      "pig_slurry",
+      "FYM",
+      "poultry_manure",
+      "urban",
+      "Urea",
+      "AN",
+      "CAN",
+      "AS",
+      NA_character_,
+      "Bogus"
+    )
+  )
+  testthat::expect_identical(
+    whep:::.nh3w_is_organic_row(mf_tbl),
+    c(rep(TRUE, 5L), rep(FALSE, 6L))
+  )
+})

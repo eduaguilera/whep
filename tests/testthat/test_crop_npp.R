@@ -2173,3 +2173,41 @@ test_that("calculate_crop_npp and calculate_potential_npp validate names, column
     )
   )
 })
+
+test_that(".potential_npp_lpjml passes grazable = 1 explicitly to grass_access_shares", {
+  seen <- new.env(parent = emptyenv())
+  seen$grazable <- NULL
+  seen$explicit <- FALSE
+
+  testthat::local_mocked_bindings(
+    read_lpjml_grass_productivity = function(...) {
+      tibble::tibble(
+        lon = -3.75,
+        lat = 40.25,
+        year = 2010L,
+        grass_npp = 500
+      )
+    },
+    grass_access_shares = function(
+      aboveground = 0.46,
+      grazable = 0.5,
+      w_c_dm = 0.45
+    ) {
+      seen$explicit <- !missing(grazable)
+      seen$grazable <- grazable
+      list(aboveground = aboveground, grazable = grazable, w_c_dm = w_c_dm)
+    },
+    .package = "whep"
+  )
+
+  x <- tibble::tibble(lon = -3.75, lat = 40.25, year = 2010L)
+  out <- whep::calculate_potential_npp(x, method = "lpjml")
+
+  testthat::expect_true(seen$explicit)
+  testthat::expect_identical(seen$grazable, 1)
+  testthat::expect_equal(
+    out$npp_potential_dm_t_ha,
+    500 * 0.46 * 1 * 0.01 / 0.45,
+    tolerance = 1e-12
+  )
+})

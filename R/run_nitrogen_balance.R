@@ -653,13 +653,19 @@
     !rlang::has_name(fertilizer, "Area Code")
   if (is_polity_fert) {
     pos_pol <- .synthetic_n_polity(fertilizer) |>
-      dplyr::filter(.data$synthetic_n_t > 0) |>
+      dplyr::filter(
+        is.finite(.data$synthetic_n_t),
+        .data$synthetic_n_t > 0
+      ) |>
       dplyr::pull("polity_code") |>
       unique()
     return(.nbd_polity_to_area_codes(pos_pol))
   }
   .synthetic_n_country(fertilizer) |>
-    dplyr::filter(.data$synthetic_n_t > 0) |>
+    dplyr::filter(
+      is.finite(.data$synthetic_n_t),
+      .data$synthetic_n_t > 0
+    ) |>
     dplyr::pull("area_code") |>
     as.integer()
 }

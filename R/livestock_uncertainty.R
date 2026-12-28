@@ -154,7 +154,10 @@ calculate_uncertainty_bounds <- function(data) {
   params <- unc[["parameter"]]
   idx <- which(!is.na(params) & params == param)
   if (length(idx) == 0L) {
-    return(list(lower = 0.80, upper = 1.20))
+    cli::cli_abort(
+      "No uncertainty bounds found for parameter {.val {param}}.",
+      class = "whep_uncertainty_param_missing"
+    )
   }
   if (length(idx) > 1L) {
     cli::cli_abort(

@@ -5290,23 +5290,31 @@ build_carbon_balance <- function(
 # Halving that flux is not on its own an argument for Position A, because it
 # also removes the stock. On the 1,675 cells LPJmL calls more than half
 # cropland in 2010, at WHEP's own 0-30 cm depth (see the Soil depth section),
-# the two openings against two benchmarks, in MgC/ha:
+# the two openings against the LPJmL benchmark, in MgC/ha:
 #
 #                            benchmark   cell-average   own-equilibrium
 #   opening stock                   --        70.5            25.4
 #   LPJmL simulated               80.3        0.88            0.32
-#   HWSD2 observed                92.8        0.76            0.27
+#   HWSD2 clean (>50% crp)*       61.1          --              --
+#
+# * The original whep#1128 table cited 92.8 MgC/ha (median 82.2) from HWSD2
+# before PR #1923 fixed negative HWSD2 sentinel codes (-9 * -9 = +2,430
+# MgC/ha) and overwritten component shares. Re-measured with clean HWSD2
+# 0-30 cm SOC (whep#1525, post-#1923): global mean is 67.9 MgC/ha (median
+# 51.1), and on the 4,020 cells with >50% cropland in 2010 mean is 61.1
+# MgC/ha (median 58.4, area-weighted 57.6).
 #
 # THE OBSERVATIONAL ANCHOR is the new leg (whep#1128): until now both positions
 # argued against LPJmL, another model. `read_hwsd_topsoil_soc()` exists to be
 # exactly this benchmark and nothing had used it for this. Rebuilt from the
 # HWSD2 archive the carbon balance already reads for clay -- D1 (0-20 cm) plus
 # half of D2 (20-40 cm) to reach the modelled 0-30 cm, share-weighted over each
-# map unit's components, measured bulk density -- observed topsoil carbon on
-# those same cells is 92.8 MgC/ha, median 82.2. It agrees with LPJmL, not with
-# either opening, so the benchmark leg of Position B is not a model artifact:
-# the own-equilibrium opening starts cropland at about a quarter to a third of
-# the carbon those soils are measured to hold. (The observation is a map-unit
+# map unit's components, measured bulk density -- clean observed topsoil carbon
+# is 67.9 MgC/ha globally (median 51.1) and 61.1 MgC/ha (median 58.4) on >50%
+# cropland cells (whep#1525, post-#1923). That still sits well above the
+# own-equilibrium cropland opening, so the benchmark leg of Position B is not
+# a model artifact: the own-equilibrium opening starts cropland well below the
+# carbon those soils are measured to hold. (The observation is a map-unit
 # property, not land-use resolved; on cells that are over half cropland it is
 # dominated by cropland soils, not restricted to them.) The depth-invariant
 # natural-to-cropland ratio says the same more sharply: 1.27 to 1.36 observed

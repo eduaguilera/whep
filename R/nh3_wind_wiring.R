@@ -213,6 +213,10 @@ diagnose_nh3_wind_driver <- function(
   c("Urea", "AN", "CAN", "AS")
 }
 
+.nh3w_organic_keys <- function() {
+  c("cattle_slurry", "pig_slurry", "FYM", "poultry_manure", "urban")
+}
+
 .nh3w_options <- function(options) {
   if (is.null(options)) {
     options <- list()
@@ -1058,10 +1062,9 @@ diagnose_nh3_wind_driver <- function(
 
 .nh3w_is_organic_row <- function(x) {
   if (rlang::has_name(x, "manner_fertiliser")) {
-    !is.na(x$manner_fertiliser) &
-      !x$manner_fertiliser %in% .nh3w_synthetic_keys()
+    x$manner_fertiliser %in% .nh3w_organic_keys()
   } else {
-    !x$fert_type %in% c("Synthetic", "Recycling", "SOM")
+    x$fert_type %in% c(.nh3_organic_fert_types(), "Urban")
   }
 }
 

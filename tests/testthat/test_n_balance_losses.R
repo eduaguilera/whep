@@ -5019,3 +5019,47 @@ testthat::test_that("MANNER organic path aborts cleanly on unsupported (species,
     class = "whep_error_nh3_species_stream"
   )
 })
+
+testthat::test_that("calculate_nh3(method = \"ipcc\") preserves NA on Recycling/SOM and validates fert_type", {
+  na_tbl <- tibble::tribble(
+    ~n_input_t, ~fert_type,
+    10,         "Recycling",
+    0,          "SOM",
+    NA_real_,   "Recycling",
+    NA_real_,   "SOM",
+    10,         "Synthetic",
+    10,         "Solid",
+    10,         "Liquid",
+    10,         "Human",
+    10,         "Excreta",
+    10,         "Excreta_cattle_monog",
+    10,         "Excreta_other"
+  )
+  out <- whep::calculate_nh3(na_tbl, method = "ipcc")
+  testthat::expect_equal(
+    out$nh3_n_t,
+    c(0, 0, NA_real_, NA_real_, 1.1, rep(2.1, 6L))
+  )
+
+  # 0-row tibble passes cleanly with expected schema.
+  out0 <- whep::calculate_nh3(na_tbl[0L, ], method = "ipcc")
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_identical(out0$nh3_n_t, double())
+
+  # Legacy "Urban" maps to "Human" with deprecation warning.
+  leg <- tibble::tibble(n_input_t = 10, fert_type = "Urban")
+  testthat::expect_warning(
+    out_leg <- whep::calculate_nh3(leg, method = "ipcc"),
+    class = "whep_urban_fert_type_deprecated"
+  )
+  testthat::expect_equal(out_leg$nh3_n_t, 2.1)
+
+  # NA, non-volatilising inputs outside Eq. 11.9, and typos abort cleanly.
+  for (bad_ft in c(NA_character_, "BNF", "Deposition", "synthetic", "Bogus")) {
+    bad_tbl <- tibble::tibble(n_input_t = 10, fert_type = bad_ft)
+    testthat::expect_error(
+      whep::calculate_nh3(bad_tbl, method = "ipcc"),
+      class = "whep_nh3_fert_type"
+    )
+  }
+})
