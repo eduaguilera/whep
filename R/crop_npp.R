@@ -1042,8 +1042,13 @@ calculate_npp_carbon_nitrogen <- function(x) {
   unmapped <- is.na(s_val)
   fill_val <- if (identical(unmapped_root_n, "uncorrected")) 0 else 1
   s_val[unmapped] <- fill_val
+  factor <- data.table::fifelse(
+    s_val == 0,
+    1,
+    1 + (n_rs_factor_raw - 1) * s_val
+  )
   list(
-    factor = 1 + (n_rs_factor_raw - 1) * s_val,
+    factor = factor,
     method = data.table::fifelse(
       unmapped,
       paste0("unmapped_", unmapped_root_n),

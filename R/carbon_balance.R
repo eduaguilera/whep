@@ -3629,6 +3629,7 @@ build_carbon_balance <- function(
     100 *
     (-(20 + 1.3 * clay_vec - 0.01 * clay_vec^2)) /
     23
+  .check_max_tsmd(max_tsmd)
   threshold <- 0.444 * max_tsmd
 
   ab_map <- .cb_rothc_ab_by_regime(
@@ -4033,6 +4034,7 @@ build_carbon_balance <- function(
     100 *
     (-(20 + 1.3 * clay - 0.01 * clay^2)) /
     23
+  .check_max_tsmd(max_tsmd)
 
   threshold <- 0.444 * max_tsmd
   b <- .cb_rothc_b(balance, max_tsmd, threshold)

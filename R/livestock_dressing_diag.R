@@ -1213,7 +1213,8 @@ diagnose_dressing_percentages <- function(
   if (is.null(tagged) || nrow(tagged) == 0L) {
     return(NULL)
   }
-  is_meat <- !is.na(tagged$Liv_prod_cat) & tagged$Liv_prod_cat != "Milk"
+  is_meat <- !is.na(tagged$Liv_prod_cat) &
+    !tagged$Liv_prod_cat %in% c("Milk", "Eggs")
   if (!any(is_meat)) {
     return(NULL)
   }

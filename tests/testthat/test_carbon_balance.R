@@ -6963,3 +6963,92 @@ testthat::test_that("conflicting natural_cover, out-of-span climate block parity
   testthat::expect_false(any(is.nan(pooled_z$cropland_cover)))
   testthat::expect_true(all(is.na(pooled_z$cropland_cover)))
 })
+
+testthat::test_that("RothC fast paths validate max_tsmd identically to soc_rate_modifier_rothc()", {
+  lu <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "cropland",
+    area_ha = 100
+  )
+  ci <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    land_use = "cropland",
+    c_input_mgc_ha_yr = 3,
+    humified_fraction = 0.3
+  )
+  cl_base <- tidyr::expand_grid(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    month = seq_len(12L)
+  ) |>
+    dplyr::mutate(
+      temp_c = 15,
+      water_minus_pet_mm = -10,
+      clay_pct = 20
+    )
+
+  for (bad_clay in c(200, Inf, -Inf, NaN)) {
+    cl_bad <- dplyr::mutate(cl_base, clay_pct = bad_clay)
+
+    # Full build_carbon_balance() path (uses .cb_rothc_chunk_fast()).
+    testthat::expect_error(
+      whep::build_carbon_balance(
+        model = "rothc",
+        init = "own_equilibrium",
+        resolution = "grid",
+        data = list(land_use = lu, c_inputs = ci, climate = cl_bad),
+        years = 2000L,
+        block_years = Inf
+      ),
+      class = "whep_soc_climate_input"
+    )
+
+    # Direct .cb_rothc_chunk_fast() path.
+    testthat::expect_error(
+      whep:::.cb_rothc_chunk_fast(
+        cl_bad,
+        NULL,
+        "rothc",
+        c("lon", "lat", "polity_code", "year"),
+        "cropland"
+      ),
+      class = "whep_soc_climate_input"
+    )
+
+    # Direct .cb_rothc_modifier_vectorised() path.
+    prep_bad <- dplyr::mutate(cl_bad, soil_cover = 1)
+    testthat::expect_error(
+      whep:::.cb_rothc_modifier_vectorised(
+        prep_bad,
+        "rothc",
+        c("lon", "lat", "polity_code", "year")
+      ),
+      class = "whep_soc_climate_input"
+    )
+  }
+
+  # Valid clay_pct in [0, 100] matches canonical soc_rate_modifier_rothc().
+  for (ok_clay in c(0, 20, 100)) {
+    prep_ok <- dplyr::mutate(cl_base, clay_pct = ok_clay, soil_cover = 1)
+    fast_mod <- whep:::.cb_rothc_modifier_vectorised(
+      prep_ok,
+      "rothc",
+      c("lon", "lat", "polity_code", "year")
+    )$climate_modifier
+    ref_mod <- whep::soc_rate_modifier_rothc(
+      temp_c = prep_ok$temp_c,
+      water_minus_pet_mm = prep_ok$water_minus_pet_mm,
+      clay_pct = ok_clay,
+      soil_cover = 1
+    )
+    testthat::expect_equal(fast_mod, ref_mod, tolerance = 1e-12)
+  }
+})
