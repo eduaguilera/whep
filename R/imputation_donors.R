@@ -301,7 +301,7 @@ splice_panel_sources <- function(
   n <- nrow(data)
   if (!is.null(sd_col) && rlang::has_name(data, sd_col)) {
     s <- as.numeric(data[[sd_col]])
-    bad <- !is.na(s) & (!is.finite(s) | s <= 0)
+    bad <- is.nan(s) | (!is.na(s) & (!is.finite(s) | s <= 0))
     if (any(bad)) {
       cli::cli_abort(
         "Non-missing values in {.field {sd_col}} must be positive."

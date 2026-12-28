@@ -813,7 +813,7 @@ testthat::test_that("loss wedge handles 0-row inputs, empty regions, edge values
   testthat::expect_identical(nrow(res_dup_ok), 1L)
   testthat::expect_equal(res_dup_ok$omega, 1 - 0.98 * 0.75)
 
-  # Zero protein_t and NaN protein_t produce NA omega + warning; Inf yields NaN.
+  # Zero and NA protein_t produce NA omega + warning.
   ps_zero <- tibble::tribble(
     ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
     2010L, "AUS-1901-2025", 2511L,          0
@@ -825,15 +825,15 @@ testthat::test_that("loss wedge handles 0-row inputs, empty regions, edge values
   testthat::expect_true(is.na(out_z$omega))
   testthat::expect_true(is.na(out_z$protein_grouped_share))
 
-  ps_nan <- tibble::tribble(
+  ps_na <- tibble::tribble(
     ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
-    2010L, "BWA-1966-2025", 2511L,          NaN
+    2010L, "BWA-1966-2025", 2511L,          NA_real_
   )
   testthat::expect_warning(
-    out_nan <- whep::build_loss_wedge(data = list(protein_supply = ps_nan)),
+    out_na <- whep::build_loss_wedge(data = list(protein_supply = ps_na)),
     "BWA-1966-2025"
   )
-  testthat::expect_true(is.na(out_nan$omega))
+  testthat::expect_true(is.na(out_na$omega))
 
   # Argument and schema validation guards.
   testthat::expect_error(
@@ -1167,4 +1167,15 @@ testthat::test_that("out-of-range or non-finite loss_pct in food_loss_wedge abor
       )
     }
   }
+})
+
+testthat::test_that("build_loss_wedge rejects NaN protein_t like Inf", {
+  ps_nan <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "ESP-1800-2025", 2511L,          NaN
+  )
+  testthat::expect_error(
+    whep::build_loss_wedge(data = list(protein_supply = ps_nan)),
+    class = "whep_loss_wedge_invalid_protein"
+  )
 })

@@ -663,7 +663,8 @@ consolidate_sources <- function(
 }
 
 .cs_check_sd_values <- function(sd_vals, label) {
-  bad <- !is.na(sd_vals) & (!is.finite(sd_vals) | sd_vals <= 0)
+  bad <- is.nan(sd_vals) |
+    (!is.na(sd_vals) & (!is.finite(sd_vals) | sd_vals <= 0))
   if (any(bad)) {
     cli::cli_abort(
       "Non-missing values in {.arg {label}} must be finite and positive."

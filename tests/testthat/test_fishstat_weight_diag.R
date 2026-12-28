@@ -903,3 +903,28 @@ testthat::test_that("rejects non-finite years cleanly and avoids 1000x distortio
     class = "whep_fishstat_weight_invalid_unit"
   )
 })
+
+testthat::test_that("diagnose_fishstat_weight_basis rejects NaN value and year like Inf", {
+  mk <- function(v, y) {
+    tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      year = y,
+      item_cbs_code = 2761L,
+      element = "import",
+      value = v
+    )
+  }
+  ok <- mk(10, 2000)
+  for (bad_v in c(Inf, NaN)) {
+    testthat::expect_error(
+      whep::diagnose_fishstat_weight_basis(mk(bad_v, 2000), ok),
+      class = "whep_fishstat_weight_invalid_value"
+    )
+  }
+  for (bad_y in c(Inf, NaN)) {
+    testthat::expect_error(
+      whep::diagnose_fishstat_weight_basis(mk(10, bad_y), ok),
+      class = "whep_fishstat_weight_invalid_value"
+    )
+  }
+})

@@ -307,6 +307,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
       length(val) != 1L ||
       !is.finite(val) ||
       val < 1 ||
+      val > .Machine$integer.max ||
       val != floor(val)
   ) {
     cli::cli_abort("{.code {opt_nm}} must be a positive integer.")
@@ -453,7 +454,8 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   }
 
   s_ids <- unique(s_id)
-  s_rows <- split(seq_len(n_rows), s_id)[s_ids]
+  s_idx <- match(s_id, s_ids)
+  s_rows <- unname(split(seq_len(n_rows), s_idx))
   pos_by_series <- lapply(s_rows, function(r_idx) r_idx[is_pos[r_idx]])
   n_pos <- lengths(pos_by_series)
   first_row <- vapply(s_rows, `[`, integer(1L), 1L)
@@ -525,11 +527,15 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     return(list(elig_ids))
   }
   k_folds <- min(as.integer(max_folds), n_elig)
-  peers <- series_peer[elig_ids]
-  peer_groups <- split(elig_ids, peers)
+  peers <- series_peer[match(elig_ids, names(series_peer))]
+  peer_key <- as.character(peers)
+  if (anyNA(peer_key)) {
+    peer_key[is.na(peer_key)] <- "\x1dNA\x1d"
+  }
+  peer_idx <- match(peer_key, unique(peer_key))
+  peer_groups <- split(seq_len(n_elig), peer_idx)
 
   fold_map <- integer(n_elig)
-  names(fold_map) <- elig_ids
   for (pg in peer_groups) {
     fold_map[pg] <- ((seq_along(pg) - 1L) %% k_folds) + 1L
   }

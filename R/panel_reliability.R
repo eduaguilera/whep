@@ -353,14 +353,26 @@ pool_sources_precision <- function(
   df[[col_nm]]
 }
 
+.panel_encode_key_col <- function(col_nm, df) {
+  x <- as.character(df[[col_nm]])
+  if (anyNA(x)) {
+    x[is.na(x)] <- "\x1dNA\x1d"
+  }
+  empty <- !nzchar(x)
+  if (any(empty)) {
+    x[empty] <- "\x1dEMPTY\x1d"
+  }
+  x
+}
+
 .panel_make_key <- function(df, cols) {
   if (is.null(cols) || length(cols) == 0L) {
     return(rep("__all__", nrow(df)))
   }
   if (length(cols) == 1L) {
-    return(as.character(df[[cols]]))
+    return(.panel_encode_key_col(cols, df))
   }
-  parts <- lapply(cols, .panel_col_as_char, df = df)
+  parts <- lapply(cols, .panel_encode_key_col, df = df)
   do.call(paste, c(parts, list(sep = "\x1f")))
 }
 
@@ -723,7 +735,8 @@ pool_sources_precision <- function(
   n <- nrow(data)
   if (!is.null(opts$sd_col)) {
     sd_vals <- as.numeric(data[[opts$sd_col]])
-    bad <- !is.na(sd_vals) & (!is.finite(sd_vals) | sd_vals <= 0)
+    bad <- is.nan(sd_vals) |
+      (!is.na(sd_vals) & (!is.finite(sd_vals) | sd_vals <= 0))
     if (any(bad)) {
       cli::cli_abort(
         "Non-missing values in {.field {opts$sd_col}} must be positive."

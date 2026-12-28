@@ -440,7 +440,8 @@ validate_polity_keys <- function(
   if (!is.null(reference_year)) {
     if (
       !rlang::is_scalar_integerish(reference_year, finite = TRUE) ||
-        is.na(reference_year)
+        is.na(reference_year) ||
+        abs(reference_year) > .Machine$integer.max
     ) {
       cli::cli_abort(
         "{.arg reference_year} must be a single finite integer year."
@@ -469,7 +470,12 @@ validate_polity_keys <- function(
     )
   }
   non_na <- raw_yr[!is.na(raw_yr)]
-  if (any(!is.finite(non_na)) || any(non_na != trunc(non_na))) {
+  if (
+    any(is.nan(raw_yr)) ||
+      any(!is.finite(non_na)) ||
+      any(abs(non_na) > .Machine$integer.max) ||
+      any(non_na != trunc(non_na))
+  ) {
     cli::cli_abort(
       "Column {.field {yr_col}} must contain finite whole-number years."
     )

@@ -347,6 +347,7 @@ diagnose_pre1961_fish_production <- function(
     !is.numeric(years) ||
       length(years) == 0L ||
       any(!is.finite(years)) ||
+      any(abs(years) > .Machine$integer.max) ||
       any(years != floor(years))
   ) {
     cli::cli_abort(

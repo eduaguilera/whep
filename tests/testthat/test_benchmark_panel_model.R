@@ -1226,3 +1226,99 @@ testthat::test_that(".bm_method_options and benchmark_panel_model do not leak sd
   cl_cal <- b_cal$cell_errors[b_cal$cell_errors$method == "carry_last", ]
   testthat::expect_true(all(is.na(cl_cal$sd_log)))
 })
+
+testthat::test_that(".bm_assign_folds distributes NA-peer and empty-id series across folds", {
+  elig <- c("A", "B", "C", "D", "E", "F")
+  sp <- stats::setNames(
+    c("P1", "P1", NA_character_, NA_character_, NA_character_, NA_character_),
+    elig
+  )
+  folds <- whep:::.bm_assign_folds(elig, sp, max_folds = 3L)
+  testthat::expect_length(folds, 3L)
+  testthat::expect_setequal(unlist(folds), elig)
+  testthat::expect_identical(sum(lengths(folds)), 6L)
+  # C, D, E, F must span all 3 folds instead of collapsing into fold 0
+  na_in_folds <- vapply(
+    folds,
+    function(f) sum(f %in% c("C", "D", "E", "F")),
+    integer(1L)
+  )
+  testthat::expect_true(all(na_in_folds >= 1L))
+  testthat::expect_identical(max(na_in_folds), 2L)
+
+  # Empty string "" and NA_character_ series IDs in non-contiguous info
+  uns_df <- tibble::tribble(
+    ~polity_code,  ~region,      ~year, ~value,
+    "",            NA_character_, 2001L, 10,
+    NA_character_, "",            2001L, 20,
+    "",            NA_character_, 2002L, 12,
+    NA_character_, "",            2002L, 24
+  )
+  si <- whep:::.bm_prepare_series_info(
+    uns_df,
+    "value",
+    "polity_code",
+    list(model_options = list(peer_by = "region"))
+  )
+  testthat::expect_false(si$contiguous)
+  testthat::expect_identical(si$n_pos, c(2L, 2L))
+  testthat::expect_false(anyNA(si$series_ids))
+  testthat::expect_true(all(nzchar(si$series_ids)))
+
+  # End-to-end benchmark_panel_model with "" and NA_character_ keys/peers
+  bm_edge <- tibble::tibble(
+    polity_code = rep(c("", NA_character_, "A", "B"), each = 15L),
+    region = rep(c(NA_character_, NA_character_, "", ""), each = 15L),
+    year = rep(2001L:2015L, 4L),
+    value = rep(seq(10, 24), 4L) * rep(c(1, 2, 3, 4), each = 15L)
+  )
+  bm_res <- whep::benchmark_panel_model(
+    bm_edge,
+    value,
+    year,
+    .by = "polity_code",
+    methods = "ssm_peer",
+    options = list(
+      scenarios = "short_interior",
+      short_len = 3L,
+      min_obs = 10L,
+      model_options = list(peer_by = "region", peer_min_donors = 1L)
+    )
+  )
+  testthat::expect_identical(nrow(bm_res$summary), 1L)
+  testthat::expect_identical(bm_res$summary$n_series, 4L)
+})
+
+testthat::test_that("benchmark_panel_model rejects 32-bit integer overflow in positive integer options", {
+  df <- tibble::tibble(
+    polity_code = rep(c("A", "B"), each = 25L),
+    year = rep(2000L:2024L, 2L),
+    value = c(10:34, 20:44)
+  )
+  testthat::expect_no_warning(testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      year,
+      .by = "polity_code",
+      methods = "interp_linear",
+      options = list(
+        max_series = 3e9,
+        scenarios = "short_interior",
+        min_obs = 10L
+      )
+    ),
+    "positive integer"
+  ))
+  testthat::expect_no_warning(testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      year,
+      .by = "polity_code",
+      methods = "interp_linear",
+      options = list(short_len = 3e9, scenarios = "short_interior")
+    ),
+    "positive integer"
+  ))
+})

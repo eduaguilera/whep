@@ -692,6 +692,30 @@ impute_whep_panel <- function(
   dnr
 }
 
+.pm_vec_same <- function(a, b) {
+  na_a <- is.na(a)
+  na_b <- is.na(b)
+  (na_a & na_b) | (!na_a & !na_b & a == b)
+}
+
+.pm_env_key <- function(x) {
+  if (length(x) == 0L) {
+    return(character(0))
+  }
+  out <- paste0("k", x)
+  if (anyNA(x)) {
+    out[is.na(x)] <- "\x1dNA\x1d"
+  }
+  too_long <- nchar(out, type = "bytes") > 9000L
+  if (any(too_long)) {
+    out[too_long] <- paste0(
+      "h",
+      vapply(out[too_long], rlang::hash, character(1L))
+    )
+  }
+  out
+}
+
 .pm_build_peer_index <- function(work) {
   keep_pos <- which(
     work$..kind == "anchor" &
@@ -710,7 +734,7 @@ impute_whep_panel <- function(
   sk_s <- sk[ord]
   yr_s <- yr[ord]
 
-  same_seg <- sk_s[-1L] == sk_s[-n_pos]
+  same_seg <- .pm_vec_same(sk_s[-1L], sk_s[-n_pos])
   consec <- (yr_s[-1L] - yr_s[-n_pos]) == 1L
   keep <- which(same_seg & consec)
   if (length(keep) == 0L) {
@@ -737,7 +761,7 @@ impute_whep_panel <- function(
   n_yrs <- y_max - y_min + 1L
 
   if (as.numeric(n_peers) * n_yrs > 2000000) {
-    keys <- paste0(p_vec, "\x1e", y_vec)
+    keys <- paste0(.pm_env_key(p_vec), "\x1e", y_vec)
     tbl <- split(
       data.table::data.table(series_id = s_vec, g = g_vals),
       keys
@@ -808,12 +832,12 @@ impute_whep_panel <- function(
   ov_ends <- c(ov_starts[-1L] - 1L, n_g)
 
   peer_map <- list2env(
-    as.list(stats::setNames(seq_along(u_peers), u_peers)),
+    as.list(stats::setNames(seq_along(u_peers), .pm_env_key(u_peers))),
     hash = TRUE,
     parent = emptyenv()
   )
   ser_map <- list2env(
-    as.list(stats::setNames(seq_along(u_ser), u_ser)),
+    as.list(stats::setNames(seq_along(u_ser), .pm_env_key(u_ser))),
     hash = TRUE,
     parent = emptyenv()
   )
@@ -854,13 +878,13 @@ impute_whep_panel <- function(
   shrink <- opt$peer_shrink
 
   if (!isTRUE(peer_index$dense)) {
-    keys <- paste0(peer_id, "\x1e", grid_years)
+    keys <- paste0(.pm_env_key(peer_id), "\x1e", grid_years)
     for (t in 2:tt) {
       entry <- get0(keys[[t]], envir = peer_index$env, inherits = FALSE)
       if (is.null(entry)) {
         next
       }
-      donors <- entry$g[entry$series_id != series_id]
+      donors <- entry$g[!.pm_vec_same(entry$series_id, series_id)]
       n_d <- length(donors)
       if (n_d >= min_d) {
         raw_med <- .irp_fast_median(donors)
@@ -873,7 +897,11 @@ impute_whep_panel <- function(
     return(list(g_peer = g_peer, g_raw = g_raw, has_peer = has_peer))
   }
 
-  p_i <- get0(peer_id, envir = peer_index$peer_map, inherits = FALSE)
+  p_i <- get0(
+    .pm_env_key(peer_id),
+    envir = peer_index$peer_map,
+    inherits = FALSE
+  )
   if (is.null(p_i)) {
     return(list(g_peer = g_peer, g_raw = g_raw, has_peer = has_peer))
   }
@@ -892,7 +920,11 @@ impute_whep_panel <- function(
   med_v[in_rng] <- peer_index$med_all[p_i, yr_off[in_rng]]
   nd_v[in_rng] <- peer_index$n_all[p_i, yr_off[in_rng]]
 
-  s_i <- get0(series_id, envir = peer_index$ser_map, inherits = FALSE)
+  s_i <- get0(
+    .pm_env_key(series_id),
+    envir = peer_index$ser_map,
+    inherits = FALSE
+  )
   if (!is.null(s_i)) {
     o_idx <- seq.int(peer_index$ov_starts[[s_i]], peer_index$ov_ends[[s_i]])
     o_peer <- peer_index$ov_peer[o_idx]
@@ -1761,7 +1793,7 @@ impute_whep_panel <- function(
     return(invisible(TRUE))
   }
   v <- as.numeric(data[[col_nm]])
-  bad <- !is.na(v) & (!is.finite(v) | v < 0)
+  bad <- is.nan(v) | (!is.na(v) & (!is.finite(v) | v < 0))
   if (any(bad)) {
     cli::cli_abort(
       paste0(
@@ -1879,7 +1911,11 @@ impute_whep_panel <- function(
     idx_list <- NULL
   } else {
     sk <- work$..seg_key
-    run_starts <- if (n == 1L) 1L else which(c(TRUE, sk[-1L] != sk[-n]))
+    run_starts <- if (n == 1L) {
+      1L
+    } else {
+      which(c(TRUE, !.pm_vec_same(sk[-1L], sk[-n])))
+    }
     run_keys <- sk[run_starts]
     is_contig <- !anyDuplicated(run_keys)
 
@@ -1888,7 +1924,8 @@ impute_whep_panel <- function(
       n_seg <- length(run_starts)
       idx_list <- NULL
     } else {
-      idx_list <- unname(split(seq_len(n), sk))
+      sk_grp <- match(sk, unique(sk))
+      idx_list <- unname(split(seq_len(n), sk_grp))
       n_seg <- length(idx_list)
     }
   }

@@ -1222,3 +1222,33 @@ testthat::test_that(".pcd_carve_cell_rows handles NA land_area_ha and deduplicat
   testthat::expect_equal(res_dup$summary$carved_land_ha, 20)
   testthat::expect_identical(nrow(whep:::.pcd_transitive_reduce(ov_dup)), 1L)
 })
+
+testthat::test_that("diagnose_containment_overlap rejects NaN and 32-bit overflow years", {
+  edges <- whep::polity_containment
+  for (bad_yr in c(NaN, 3e9, -3e9)) {
+    testthat::expect_no_warning(testthat::expect_error(
+      whep::diagnose_containment_overlap(
+        tibble::tibble(year = bad_yr, polity_code = "ESP-1800-2025"),
+        containment = edges
+      ),
+      class = "whep_containment_diag_years"
+    ))
+  }
+  for (bad_yr in c(3e9, -3e9)) {
+    testthat::expect_no_warning(testthat::expect_error(
+      whep::diagnose_containment_overlap(
+        tibble::tibble(year = 2000L, polity_code = "ESP-1800-2025"),
+        years = bad_yr,
+        containment = edges
+      ),
+      class = "whep_containment_diag_years"
+    ))
+  }
+  testthat::expect_no_warning(testthat::expect_error(
+    whep::diagnose_containment_overlap(
+      list("3000000000" = "ESP-1800-2025"),
+      containment = edges
+    ),
+    class = "whep_containment_diag_years"
+  ))
+})
