@@ -3,19 +3,31 @@
 from the dig-a crop bridge onto a tibble returned by
 read_diga_crop_export(), read_diga_exports_dir(), or a compatible raw
 dig-a crop table.
+Publication-scoped bridge entries (such as &quot;m&quot;, &quot;s&quot;, and &quot;t&quot; for
+&quot;fao-crops-1949&quot; Table 12) are matched first against source_slug (either
+passed explicitly or read per row from data$source_slug), falling back to
+unscoped bridge rows (source_slug = NA_character_) only when no scoped
+entry matches. A scoped override takes precedence even when it maps a crop
+to &quot;unmapped&quot;.
 All input rows are preserved: crops absent from bridge, missing crop
-values, and explicitly unmapped slugs (such as &quot;mulberry&quot;, which reports
-sericulture leaf production in IIA 1938-39 Table 111) retain NA_integer_
-codes and mapping_type == &quot;unmapped&quot; rather than being dropped. No unit or
+values, and explicitly unmapped slugs (such as &quot;mulberry&quot;, &quot;raisins&quot;,
+and &quot;figs: production&quot;) retain NA_integer_ codes and
+mapping_type == &quot;unmapped&quot; rather than being dropped. No unit or
 mass-basis conversions are applied. Attach human-readable item names
 downstream with add_item_prod_name() or add_item_cbs_name()."><meta property="og:description" content="Joins item_prod_code, item_cbs_code, mapping_type, and basis_note
 from the dig-a crop bridge onto a tibble returned by
 read_diga_crop_export(), read_diga_exports_dir(), or a compatible raw
 dig-a crop table.
+Publication-scoped bridge entries (such as &quot;m&quot;, &quot;s&quot;, and &quot;t&quot; for
+&quot;fao-crops-1949&quot; Table 12) are matched first against source_slug (either
+passed explicitly or read per row from data$source_slug), falling back to
+unscoped bridge rows (source_slug = NA_character_) only when no scoped
+entry matches. A scoped override takes precedence even when it maps a crop
+to &quot;unmapped&quot;.
 All input rows are preserved: crops absent from bridge, missing crop
-values, and explicitly unmapped slugs (such as &quot;mulberry&quot;, which reports
-sericulture leaf production in IIA 1938-39 Table 111) retain NA_integer_
-codes and mapping_type == &quot;unmapped&quot; rather than being dropped. No unit or
+values, and explicitly unmapped slugs (such as &quot;mulberry&quot;, &quot;raisins&quot;,
+and &quot;figs: production&quot;) retain NA_integer_ codes and
+mapping_type == &quot;unmapped&quot; rather than being dropped. No unit or
 mass-basis conversions are applied. Attach human-readable item names
 downstream with add_item_prod_name() or add_item_cbs_name()."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
@@ -61,17 +73,28 @@ downstream with add_item_prod_name() or add_item_cbs_name()."><meta property="og
 from the <code>dig-a</code> crop bridge onto a tibble returned by
 <code><a href="read_diga_crop_export.html">read_diga_crop_export()</a></code>, <code><a href="read_diga_exports_dir.html">read_diga_exports_dir()</a></code>, or a compatible raw
 <code>dig-a</code> crop table.</p>
+<p>Publication-scoped bridge entries (such as <code>"m"</code>, <code>"s"</code>, and <code>"t"</code> for
+<code>"fao-crops-1949"</code> Table 12) are matched first against <code>source_slug</code> (either
+passed explicitly or read per row from <code>data$source_slug</code>), falling back to
+unscoped bridge rows (<code>source_slug = NA_character_</code>) only when no scoped
+entry matches. A scoped override takes precedence even when it maps a crop
+to <code>"unmapped"</code>.</p>
 <p>All input rows are preserved: crops absent from <code>bridge</code>, missing crop
-values, and explicitly unmapped slugs (such as <code>"mulberry"</code>, which reports
-sericulture leaf production in IIA 1938-39 Table 111) retain <code>NA_integer_</code>
-codes and <code>mapping_type == "unmapped"</code> rather than being dropped. No unit or
+values, and explicitly unmapped slugs (such as <code>"mulberry"</code>, <code>"raisins"</code>,
+and <code>"figs: production"</code>) retain <code>NA_integer_</code> codes and
+<code>mapping_type == "unmapped"</code> rather than being dropped. No unit or
 mass-basis conversions are applied. Attach human-readable item names
 downstream with <code><a href="add_item_prod_name.html">add_item_prod_name()</a></code> or <code><a href="add_item_cbs_name.html">add_item_cbs_name()</a></code>.</p>
     </div>
 
     <div class="section level2">
     <h2 id="ref-usage">Usage<a class="anchor" aria-label="anchor" href="#ref-usage"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">map_diga_crops_to_items</span><span class="op">(</span><span class="va">data</span>, bridge <span class="op">=</span> <span class="cn">NULL</span>, crop_col <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span></span></code></pre></div>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">map_diga_crops_to_items</span><span class="op">(</span></span>
+<span>  <span class="va">data</span>,</span>
+<span>  bridge <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  crop_col <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  source_slug <span class="op">=</span> <span class="cn">NULL</span></span>
+<span><span class="op">)</span></span></code></pre></div>
     </div>
 
     <div class="section level2">
@@ -88,8 +111,8 @@ downstream with <code><a href="add_item_prod_name.html">add_item_prod_name()</a>
 <dd><p>Optional data frame overriding the default bridge table from
 <code><a href="read_diga_crop_bridge.html">read_diga_crop_bridge()</a></code>. Must contain columns <code>diga_crop</code>,
 <code>item_prod_code</code>, <code>item_cbs_code</code>, <code>mapping_type</code>, and <code>basis_note</code>
-(and pass the same key-uniqueness and <a href="items_prod_full.html">items_prod_full</a> foreign-key
-checks).</p></dd>
+(optionally <code>source_slug</code>), and pass the same key-uniqueness and
+<a href="items_prod_full.html">items_prod_full</a> foreign-key checks.</p></dd>
 
 
 <dt id="arg-crop-col">crop_col<a class="anchor" aria-label="anchor" href="#arg-crop-col"></a></dt>
@@ -98,6 +121,13 @@ checks).</p></dd>
 schema returned by <code><a href="read_diga_crop_export.html">read_diga_crop_export()</a></code> and
 <code><a href="read_diga_exports_dir.html">read_diga_exports_dir()</a></code>) or <code>"crop"</code> (raw <code>dig-a</code> long CSVs), aborting
 if neither or both columns are present.</p></dd>
+
+
+<dt id="arg-source-slug">source_slug<a class="anchor" aria-label="anchor" href="#arg-source-slug"></a></dt>
+<dd><p>Optional character scalar forcing a publication scope
+(e.g. <code>"fao-crops-1949"</code>) for every row of <code>data</code>. When <code>NULL</code> (default),
+uses <code>data$source_slug</code> per row when present, or unscoped matching only
+when <code>data</code> has no <code>source_slug</code> column.</p></dd>
 
 </dl></div>
     <div class="section level2">

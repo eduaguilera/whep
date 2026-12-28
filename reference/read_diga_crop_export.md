@@ -44,9 +44,11 @@ read_diga_crop_export(
 - crop:
 
   Optional character scalar supplying or overriding the `item` column.
-  For wide exports lacking a `crop` column, an unambiguous single-table
-  sibling `*_head.csv` file is consulted when `crop` is `NULL`;
-  otherwise `item` is `NA_character_`.
+  For wide exports lacking a `crop` column, a sibling `*_head.csv` file
+  is consulted when `crop` is `NULL` (on single-table pages and
+  unambiguously keyed multi-table pages such as `p100_t49.csv`);
+  ambiguous multi-table pages keep `item = NA_character_` rather than
+  guessing.
 
 - resolve_polity:
 

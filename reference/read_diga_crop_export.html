@@ -99,9 +99,10 @@ inferred from the <code>_ref</code>/<code>ref</code> provenance prefix or filena
 
 <dt id="arg-crop">crop<a class="anchor" aria-label="anchor" href="#arg-crop"></a></dt>
 <dd><p>Optional character scalar supplying or overriding the <code>item</code>
-column. For wide exports lacking a <code>crop</code> column, an unambiguous
-single-table sibling <code>*_head.csv</code> file is consulted when <code>crop</code> is <code>NULL</code>;
-otherwise <code>item</code> is <code>NA_character_</code>.</p></dd>
+column. For wide exports lacking a <code>crop</code> column, a sibling <code>*_head.csv</code>
+file is consulted when <code>crop</code> is <code>NULL</code> (on single-table pages and
+unambiguously keyed multi-table pages such as <code>p100_t49.csv</code>); ambiguous
+multi-table pages keep <code>item = NA_character_</code> rather than guessing.</p></dd>
 
 
 <dt id="arg-resolve-polity">resolve_polity<a class="anchor" aria-label="anchor" href="#arg-resolve-polity"></a></dt>

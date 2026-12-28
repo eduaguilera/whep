@@ -6,12 +6,19 @@ Joins `item_prod_code`, `item_cbs_code`, `mapping_type`, and
 [`read_diga_exports_dir()`](https://eduaguilera.github.io/whep/reference/read_diga_exports_dir.md),
 or a compatible raw `dig-a` crop table.
 
+Publication-scoped bridge entries (such as `"m"`, `"s"`, and `"t"` for
+`"fao-crops-1949"` Table 12) are matched first against `source_slug`
+(either passed explicitly or read per row from `data$source_slug`),
+falling back to unscoped bridge rows (`source_slug = NA_character_`)
+only when no scoped entry matches. A scoped override takes precedence
+even when it maps a crop to `"unmapped"`.
+
 All input rows are preserved: crops absent from `bridge`, missing crop
-values, and explicitly unmapped slugs (such as `"mulberry"`, which
-reports sericulture leaf production in IIA 1938-39 Table 111) retain
-`NA_integer_` codes and `mapping_type == "unmapped"` rather than being
-dropped. No unit or mass-basis conversions are applied. Attach
-human-readable item names downstream with
+values, and explicitly unmapped slugs (such as `"mulberry"`,
+`"raisins"`, and `"figs: production"`) retain `NA_integer_` codes and
+`mapping_type == "unmapped"` rather than being dropped. No unit or
+mass-basis conversions are applied. Attach human-readable item names
+downstream with
 [`add_item_prod_name()`](https://eduaguilera.github.io/whep/reference/add_item_prod_name.md)
 or
 [`add_item_cbs_name()`](https://eduaguilera.github.io/whep/reference/add_item_cbs_name.md).
@@ -19,7 +26,12 @@ or
 ## Usage
 
 ``` r
-map_diga_crops_to_items(data, bridge = NULL, crop_col = NULL)
+map_diga_crops_to_items(
+  data,
+  bridge = NULL,
+  crop_col = NULL,
+  source_slug = NULL
+)
 ```
 
 ## Arguments
@@ -37,9 +49,10 @@ map_diga_crops_to_items(data, bridge = NULL, crop_col = NULL)
   Optional data frame overriding the default bridge table from
   [`read_diga_crop_bridge()`](https://eduaguilera.github.io/whep/reference/read_diga_crop_bridge.md).
   Must contain columns `diga_crop`, `item_prod_code`, `item_cbs_code`,
-  `mapping_type`, and `basis_note` (and pass the same key-uniqueness and
+  `mapping_type`, and `basis_note` (optionally `source_slug`), and pass
+  the same key-uniqueness and
   [items_prod_full](https://eduaguilera.github.io/whep/reference/items_prod_full.md)
-  foreign-key checks).
+  foreign-key checks.
 
 - crop_col:
 
@@ -51,6 +64,13 @@ map_diga_crops_to_items(data, bridge = NULL, crop_col = NULL)
   [`read_diga_exports_dir()`](https://eduaguilera.github.io/whep/reference/read_diga_exports_dir.md))
   or `"crop"` (raw `dig-a` long CSVs), aborting if neither or both
   columns are present.
+
+- source_slug:
+
+  Optional character scalar forcing a publication scope (e.g.
+  `"fao-crops-1949"`) for every row of `data`. When `NULL` (default),
+  uses `data$source_slug` per row when present, or unscoped matching
+  only when `data` has no `source_slug` column.
 
 ## Value
 
