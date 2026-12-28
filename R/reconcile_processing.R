@@ -2100,7 +2100,8 @@ diagnose_processing_reconcile <- function(
 
   scale_ref <- max(1, abs(rhs), sum(abs(g_a * x_a)))
   feas_tol <- 1e-12 * scale_ref
-  sd_pos <- sd_a > 0
+  v <- sd_a * sd_a
+  sd_pos <- (sd_a > 0) & (v > 0)
 
   if (any(!sd_pos & (x_a < lo_a - feas_tol))) {
     x_fix <- x_a
@@ -2119,8 +2120,8 @@ diagnose_processing_reconcile <- function(
     ))
   }
 
-  v <- sd_a * sd_a
-  free_cap <- sd_pos & (g_a != 0)
+  vg <- v * g_a
+  free_cap <- sd_pos & (g_a != 0) & (vg != 0) & ((g_a * vg) > 0)
   x_fix <- x_a
   viol_init <- sd_pos & (x_a < lo_a)
   if (any(viol_init)) {
@@ -2146,13 +2147,17 @@ diagnose_processing_reconcile <- function(
   g_fc <- g_a[fc]
   lo_fc <- lo_a[fc]
   x_fc <- x_a[fc]
-  vg_fc <- v[fc] * g_fc
+  vg_fc <- vg[fc]
 
   # Fast path: unconstrained GLS solution satisfies all lower bounds.
   denom_all <- sum(g_fc * vg_fc)
   lam_gls <- (rhs - h_fix - sum(g_fc * x_fc)) / denom_all
   x_gls_fc <- x_fc + lam_gls * vg_fc
-  if (all(x_gls_fc >= lo_fc)) {
+  if (
+    is.finite(lam_gls) &&
+      all(is.finite(x_gls_fc)) &&
+      all(x_gls_fc >= lo_fc)
+  ) {
     val_a <- x_fix
     val_a[fc] <- x_gls_fc
     b_act <- rep(FALSE, n)

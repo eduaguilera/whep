@@ -1073,10 +1073,17 @@ diagnose_head_trade_seeding <- function(
       idx <- data.table::chmatch(cbs_yi$polity_code, areas)
       valid <- !is.na(idx)
       if (any(valid)) {
-        prod_v <- cbs_yi$production[valid]
-        exp_v <- cbs_yi$export[valid]
+        prod_v <- as.numeric(cbs_yi$production[valid])
+        prod_v[is.na(prod_v)] <- 0
+        exp_v <- if (rlang::has_name(cbs_yi, "export")) {
+          v <- as.numeric(cbs_yi$export[valid])
+          v[is.na(v)] <- 0
+          v
+        } else {
+          numeric(sum(valid))
+        }
         sw_v <- if (rlang::has_name(cbs_yi, "stock_withdrawal")) {
-          v <- cbs_yi$stock_withdrawal[valid]
+          v <- as.numeric(cbs_yi$stock_withdrawal[valid])
           v[is.na(v)] <- 0
           v
         } else {
@@ -1174,14 +1181,23 @@ diagnose_head_trade_seeding <- function(
     return(0)
   }
   imp <- sum(cbs_yi$import, na.rm = TRUE)
-  sw <- if (rlang::has_name(cbs_yi, "stock_withdrawal")) {
-    v <- cbs_yi$stock_withdrawal
+  prod <- as.numeric(cbs_yi$production)
+  prod[is.na(prod)] <- 0
+  exp_v <- if (rlang::has_name(cbs_yi, "export")) {
+    v <- as.numeric(cbs_yi$export)
     v[is.na(v)] <- 0
     v
   } else {
     numeric(nrow(cbs_yi))
   }
-  own <- sum(pmax(cbs_yi$production + sw - cbs_yi$export, 0), na.rm = TRUE)
+  sw <- if (rlang::has_name(cbs_yi, "stock_withdrawal")) {
+    v <- as.numeric(cbs_yi$stock_withdrawal)
+    v[is.na(v)] <- 0
+    v
+  } else {
+    numeric(nrow(cbs_yi))
+  }
+  own <- sum(pmax(prod + sw - exp_v, 0), na.rm = TRUE)
   denom <- own + imp
   if (denom <= 0) 0 else imp / denom
 }

@@ -2728,3 +2728,40 @@ testthat::test_that("get_bilateral_trade and .ipf_2d reject infinite values in f
     class = "whep_btd_nonfinite"
   )
 })
+
+testthat::test_that(".check_btd_finite(allow_na = FALSE) and .ipf_2d reject NaN and NA cleanly", {
+  testthat::expect_error(
+    whep:::.check_btd_finite(c(1, NaN), "test_vec", allow_na = FALSE),
+    class = "whep_btd_nonfinite"
+  )
+  testthat::expect_error(
+    whep:::.check_btd_finite(c(1, NA_real_), "test_vec", allow_na = FALSE),
+    class = "whep_btd_nonfinite"
+  )
+  testthat::expect_no_error(
+    whep:::.check_btd_finite(c(1, NA_real_, NaN), "test_vec", allow_na = TRUE)
+  )
+
+  # NaN or NA in seed matrix or targets aborts cleanly instead of crashing .ipf_2d_core
+  testthat::expect_error(
+    whep:::.ipf_2d(matrix(c(0, NaN, 1, 0), nrow = 2L), c(10, 10), c(10, 10)),
+    class = "whep_btd_nonfinite"
+  )
+  testthat::expect_error(
+    whep:::.ipf_2d(
+      matrix(c(0, NA_real_, 1, 0), nrow = 2L),
+      c(10, 10),
+      c(10, 10)
+    ),
+    class = "whep_btd_nonfinite"
+  )
+  seed_ok <- matrix(c(0, 1, 1, 0), nrow = 2L)
+  testthat::expect_error(
+    whep:::.ipf_2d(seed_ok, c(NaN, 10), c(10, 10)),
+    class = "whep_btd_nonfinite"
+  )
+  testthat::expect_error(
+    whep:::.ipf_2d(seed_ok, c(10, 10), c(10, NaN)),
+    class = "whep_btd_nonfinite"
+  )
+})

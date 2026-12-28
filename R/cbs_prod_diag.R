@@ -35,7 +35,7 @@
     c("item_cbs_code", "group"),
     "items_prod_full"
   )
-  .check_columns(cb_processing, "ProcessedItem", "cb_processing")
+  .check_columns(cb_processing, "item_cbs", "cb_processing")
 
   items_tbl <- .cbs_diag_as_tibble(items_full)
   prod_tbl <- .cbs_diag_as_tibble(items_prod_full)
@@ -52,7 +52,7 @@
       .by = "item_cbs_code"
     )
 
-  proc_outputs <- unique(as.character(cb_processing$ProcessedItem))
+  proc_outputs <- unique(as.character(cb_processing$item_cbs))
   processed_groups <- c(
     "Vegetable oils",
     "Oil cakes",

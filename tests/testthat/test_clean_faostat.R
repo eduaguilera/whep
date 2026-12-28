@@ -629,3 +629,71 @@ testthat::test_that(".qc_summary reports missing column, zero flags, breakdown, 
   testthat::expect_true(any(grepl("Flagged:\\s+0 \\(0%\\)", msg_empty)))
   testthat::expect_false(any(grepl("NaN%", msg_empty, fixed = TRUE)))
 })
+
+testthat::test_that(".collapse_qc_flags and .smooth_carry_forward do not mutate callers or drop caller dot-columns", {
+  df1 <- tibble::tibble(
+    area_code = c(203L, 203L),
+    item_code = c(15L, 15L),
+    element = c("production", "production"),
+    year = c(2011L, 2010L),
+    value = c(100, 100),
+    qc_carry_forward = c(TRUE, FALSE),
+    qc_spike = c(FALSE, TRUE)
+  )
+  snap1 <- serialize(df1, NULL)
+  out1 <- suppressMessages(whep:::.collapse_qc_flags(df1))
+  testthat::expect_true(tibble::is_tibble(df1))
+  testthat::expect_false(data.table::is.data.table(df1))
+  testthat::expect_identical(serialize(df1, NULL), snap1)
+  testthat::expect_identical(out1$qc_flag, c("carry_forward", "spike"))
+
+  dt1 <- data.table::as.data.table(df1)
+  snap_dt1 <- serialize(dt1, NULL)
+  invisible(suppressMessages(whep:::.collapse_qc_flags(dt1)))
+  testthat::expect_identical(serialize(dt1, NULL), snap_dt1)
+
+  # Unordered tibble with a dot-prefixed caller column (.row_id)
+  df2 <- tibble::tibble(
+    area_code = rep(203L, 5L),
+    item_code = rep(15L, 5L),
+    element = rep("production", 5L),
+    year = c(2014L, 2012L, 2011L, 2013L, 2010L),
+    value = c(160, 120, 120, 120, 100),
+    qc_carry_forward = c(FALSE, TRUE, TRUE, TRUE, FALSE),
+    .row_id = 1L:5L
+  )
+  snap2 <- serialize(df2, NULL)
+  out2 <- whep:::.smooth_carry_forward(
+    df2,
+    by = c("area_code", "item_code", "element")
+  )
+  testthat::expect_true(tibble::is_tibble(df2))
+  testthat::expect_false(data.table::is.data.table(df2))
+  testthat::expect_identical(serialize(df2, NULL), snap2)
+  testthat::expect_true(".row_id" %in% names(out2))
+  testthat::expect_identical(out2$.row_id, c(5L, 3L, 2L, 4L, 1L))
+  testthat::expect_false(any(
+    c(
+      ".val",
+      ".time",
+      ".is_cf",
+      ".anchor",
+      ".n_anchor",
+      ".anchor_start",
+      ".use_anchor",
+      ".slope",
+      ".intercept",
+      ".smoothed"
+    ) %in%
+      names(out2)
+  ))
+
+  dt2 <- data.table::as.data.table(df2)
+  snap_dt2 <- serialize(dt2, NULL)
+  out_dt2 <- whep:::.smooth_carry_forward(
+    dt2,
+    by = c("area_code", "item_code", "element")
+  )
+  testthat::expect_identical(serialize(dt2, NULL), snap_dt2)
+  testthat::expect_true(".row_id" %in% names(out_dt2))
+})

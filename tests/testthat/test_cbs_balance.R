@@ -1184,3 +1184,44 @@ testthat::test_that(".normalise_cbs_values and .format_cbs_output handle list va
   out_na_flg <- whep:::.format_cbs_output(cbs_na_flg)
   testthat::expect_identical(out_na_flg, out_no_flg)
 })
+
+testthat::test_that(".compute_destiny_shares handles NA comm_group and uncatalogued items without wiping dest_share", {
+  # Animal draught (4000) has comm_group = NA in whep::items_full; an
+  # uncatalogued item has no match in items_full; an OPR code (2103) matched
+  # by item_cbs_code still routes 100% to feed.
+  dt <- data.table::data.table(
+    year = rep(2010L, 6L),
+    polity_code = rep("ESP-1800-2025", 6L),
+    item_cbs = c(
+      "Animal draught",
+      "Animal draught",
+      "Custom uncatalogued item",
+      "Custom uncatalogued item",
+      "Renamed soy hulls",
+      "Renamed soy hulls"
+    ),
+    item_cbs_code = c(4000L, 4000L, 99999L, 99999L, 2103L, 2103L),
+    element = c("food", "feed", "food", "feed", "food", "feed"),
+    value = c(60, 40, 30, 70, 50, 50)
+  )
+
+  out <- whep:::.compute_destiny_shares(dt, key_col = "polity_code")
+  ad <- out[out$item_cbs_code == 4000L]
+  testthat::expect_equal(
+    ad$dest_share[match(c("food", "feed"), ad$element)],
+    c(0.6, 0.4),
+    tolerance = 1e-12
+  )
+  cu <- out[out$item_cbs_code == 99999L]
+  testthat::expect_equal(
+    cu$dest_share[match(c("food", "feed"), cu$element)],
+    c(0.3, 0.7),
+    tolerance = 1e-12
+  )
+  opr <- out[out$item_cbs_code == 2103L]
+  testthat::expect_equal(
+    opr$dest_share[match(c("food", "feed"), opr$element)],
+    c(0, 1),
+    tolerance = 1e-12
+  )
+})

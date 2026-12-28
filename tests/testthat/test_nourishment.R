@@ -391,3 +391,56 @@ testthat::test_that("normalize_nourishment handles empty, NA bounds, data.table,
     class = "dplyr_error_join_relationship_many_to_one"
   )
 })
+
+testthat::test_that(".nourish_match_bounds never matches NA polity_code or NA year across rows", {
+  # Distinct unresolved area_codes both resolve to polity_code = NA in 2010;
+  # area 99999 must NOT inherit area 88888's threshold via NA == NA matching.
+  x_n <- tibble::tibble(
+    year = c(2010L, 2010L),
+    area_code = c(203L, 99999L),
+    kcal_cap_day = c(2500, 2500)
+  )
+  th_n <- tibble::tibble(
+    year = c(2010L, 2010L),
+    area_code = c(203L, 88888L),
+    floor = c(2000, 1800),
+    ceiling = c(2600, 2200)
+  )
+  testthat::expect_warning(
+    out <- whep::normalize_nourishment(x_n, kcal_cap_day, thresholds = th_n),
+    "no threshold band"
+  )
+  testthat::expect_identical(out$nourish[1L], "Adequate")
+  testthat::expect_true(is.na(out$value_norm[2L]))
+  testthat::expect_true(is.na(out$nourish[2L]))
+
+  # Large-grid branch (n_grid > 5e6) must also never match NA polity_code or
+  # NA year via paste("NA", ...).
+  n_big <- 2500L
+  th_big <- tibble::tibble(
+    year = c(seq_len(n_big), 2010L, NA_integer_),
+    polity_code = c(
+      sprintf("POL-%04d", seq_len(n_big)),
+      NA_character_,
+      "ESP-1800-2025"
+    ),
+    floor = rep(2000, n_big + 2L),
+    ceiling = rep(2600, n_big + 2L)
+  )
+  x_big <- tibble::tibble(
+    year = c(1L, 2010L, NA_integer_),
+    polity_code = c("POL-0001", NA_character_, "ESP-1800-2025"),
+    kcal_cap_day = c(2500, 2500, 2500)
+  )
+  testthat::expect_warning(
+    out_big <- whep::normalize_nourishment(
+      x_big,
+      kcal_cap_day,
+      thresholds = th_big
+    ),
+    "no threshold band"
+  )
+  testthat::expect_identical(out_big$nourish[1L], "Adequate")
+  testthat::expect_true(all(is.na(out_big$value_norm[2:3])))
+  testthat::expect_true(all(is.na(out_big$nourish[2:3])))
+})

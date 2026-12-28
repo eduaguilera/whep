@@ -299,7 +299,10 @@ testthat::test_that(".classify_cbs_prod_items covers all 7 classes, precedence, 
     8L,             "Primary crops",
     9L,             "Primary crops"
   )
-  syn_proc <- tibble::tibble(ProcessedItem = c("Custom flour", "Palm oil"))
+  syn_proc <- tibble::tibble(
+    ProcessedItem = c("Barley", "Barley"),
+    item_cbs = c("Custom flour", "Palm oil")
+  )
 
   syn_cls <- whep:::.classify_cbs_prod_items(
     items_full = syn_items,
@@ -321,10 +324,14 @@ testthat::test_that(".classify_cbs_prod_items covers all 7 classes, precedence, 
   testthat::expect_identical(cls_of(8L), "primary_crop")
   # Processed comm_group overrides has_crop for item 9L.
   testthat::expect_identical(cls_of(9L), "processed_cbs")
-  # cb_processing ProcessedItem promotes unclassified item 10L.
+  # cb_processing item_cbs (output) promotes unclassified item 10L;
+  # ProcessedItem (input, Barley) is NOT marked as a processed output.
   testthat::expect_identical(cls_of(10L), "processed_cbs")
   testthat::expect_true(
     syn_cls$is_cb_proc_output[syn_cls$item_cbs_code == 10L]
+  )
+  testthat::expect_false(
+    syn_cls$is_cb_proc_output[syn_cls$item_cbs_code == 8L]
   )
   testthat::expect_identical(cls_of(11L), "other_cbs")
 
@@ -787,4 +794,23 @@ testthat::test_that("cbs_prod_diag regression guards: provenance, Inf/unit/NA/ne
     whep:::.cbs_diag_check_classes(c("all", "bogus")),
     class = "whep_invalid_item_classes"
   )
+})
+
+testthat::test_that(".classify_cbs_prod_items identifies cb_processing outputs via item_cbs, not ProcessedItem inputs", {
+  cls <- whep:::.classify_cbs_prod_items()
+  true_out <- unique(as.character(whep::cb_processing$item_cbs))
+
+  testthat::expect_identical(
+    cls$is_cb_proc_output,
+    cls$item_cbs %in% true_out
+  )
+  # True processed outputs in cb_processing$item_cbs
+  testthat::expect_true(cls$is_cb_proc_output[cls$item_cbs_code == 2656L])
+  testthat::expect_true(cls$is_cb_proc_output[cls$item_cbs_code == 2590L])
+  testthat::expect_true(cls$is_cb_proc_output[cls$item_cbs_code == 2542L])
+  testthat::expect_true(cls$is_cb_proc_output[cls$item_cbs_code == 2740L])
+  # Raw inputs in cb_processing$ProcessedItem must NOT be flagged as outputs
+  testthat::expect_false(cls$is_cb_proc_output[cls$item_cbs_code == 2511L])
+  testthat::expect_false(cls$is_cb_proc_output[cls$item_cbs_code == 2555L])
+  testthat::expect_false(cls$is_cb_proc_output[cls$item_cbs_code == 2848L])
 })

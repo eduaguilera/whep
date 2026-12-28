@@ -832,10 +832,20 @@ get_bilateral_trade <- function(
   invisible(NULL)
 }
 
-.check_btd_finite <- function(x, label) {
-  if (length(x) > 0L && any(is.infinite(x))) {
+.check_btd_finite <- function(x, label, allow_na = TRUE) {
+  bad <- if (isTRUE(allow_na)) {
+    length(x) > 0L && any(is.infinite(x))
+  } else {
+    length(x) > 0L && any(!is.finite(x))
+  }
+  if (bad) {
+    msg <- if (isTRUE(allow_na)) {
+      "{label} must not contain infinite values."
+    } else {
+      "{label} must contain only finite values (no NA, NaN, or Inf)."
+    }
     cli::cli_abort(
-      "{label} must not contain infinite values.",
+      msg,
       class = "whep_btd_nonfinite"
     )
   }
@@ -1935,9 +1945,9 @@ get_bilateral_trade <- function(
   max_iter = 1000L,
   tol = 0.1
 ) {
-  .check_btd_finite(m, "IPF seed matrix")
-  .check_btd_finite(target_rows, "IPF target_rows")
-  .check_btd_finite(target_cols, "IPF target_cols")
+  .check_btd_finite(m, "IPF seed matrix", allow_na = FALSE)
+  .check_btd_finite(target_rows, "IPF target_rows", allow_na = FALSE)
+  .check_btd_finite(target_cols, "IPF target_cols", allow_na = FALSE)
   nr <- nrow(m)
   nc <- ncol(m)
   rs <- .rowSums(m, nr, nc)
@@ -1985,17 +1995,21 @@ get_bilateral_trade <- function(
     rs <- u * c(sub %*% v)
     if (i %% 5L == 0L || i == max_iter) {
       if (
-        max(abs(rs - tr)) < tol &&
-          max(abs(v * cs_raw - tc)) < tol
+        isTRUE(
+          max(abs(rs - tr)) < tol &&
+            max(abs(v * cs_raw - tc)) < tol
+        )
       ) {
         break
       }
       if (
         i < max_iter &&
-          (max(u) > 1e50 ||
-            min(u) < 1e-50 ||
-            max(v) > 1e50 ||
-            min(v) < 1e-50)
+          isTRUE(
+            max(u) > 1e50 ||
+              min(u) < 1e-50 ||
+              max(v) > 1e50 ||
+              min(v) < 1e-50
+          )
       ) {
         sub <- (sub * u) * rep.int(v, each_sr)
         u <- rep.int(1, sr)

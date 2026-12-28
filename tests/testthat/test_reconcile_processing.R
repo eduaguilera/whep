@@ -1779,3 +1779,62 @@ testthat::test_that("diagnose_processing_reconcile carries restricted provenance
     )
   }
 })
+
+testthat::test_that(".tlcp_rpj_solve_block handles underflowing sd without crashing and matches reconcile_balance_block", {
+  cases <- list(
+    # Infeasible: v = sd^2 underflows to 0, x0 violates g %*% x = 0
+    list(
+      x0 = c(10, 12),
+      sd = c(1e-200, 1e-200),
+      g = c(1, -1),
+      rhs = 0,
+      dsd = 0
+    ),
+    # Feasible: v = sd^2 underflows to 0, x0 already balanced
+    list(
+      x0 = c(10, 10),
+      sd = c(1e-200, 1e-200),
+      g = c(1, -1),
+      rhs = 0,
+      dsd = 0
+    ),
+    # Mixed: one underflowing sd (fixed), one normal sd (free)
+    list(x0 = c(10, 12), sd = c(1e-200, 2), g = c(1, -1), rhs = 0, dsd = 0),
+    # Underflowing discrepancy_sd with underflowing element sds
+    list(
+      x0 = c(10, 12),
+      sd = c(1e-200, 1e-200),
+      g = c(1, -1),
+      rhs = 0,
+      dsd = 1e-200
+    ),
+    # Lower-bound violation on underflowing-sd (effectively fixed) element
+    list(x0 = c(-5, 10), sd = c(1e-200, 1), g = c(1, -1), rhs = 0, dsd = 0)
+  )
+
+  for (cs in cases) {
+    fast <- whep:::.tlcp_rpj_solve_block(
+      cs$x0,
+      cs$sd,
+      cs$g,
+      rhs = cs$rhs,
+      lower = c(0, 0),
+      disc_sd = cs$dsd
+    )
+    ref <- whep::reconcile_balance_block(
+      x0 = cs$x0,
+      sd = cs$sd,
+      g = cs$g,
+      rhs = cs$rhs,
+      options = list(
+        lower = c(0, 0),
+        upper = c(Inf, Inf),
+        discrepancy_sd = if (cs$dsd > 0) cs$dsd else NULL
+      )
+    )
+    testthat::expect_identical(fast$feasible, ref$feasible)
+    testthat::expect_equal(fast$value, ref$elements$value, tolerance = 1e-12)
+    testthat::expect_equal(fast$residual, ref$residual, tolerance = 1e-12)
+    testthat::expect_identical(fast$bound_active, ref$elements$bound_active)
+  }
+})
