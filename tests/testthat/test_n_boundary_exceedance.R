@@ -2670,3 +2670,72 @@ testthat::test_that("0-row critical normalization preserves character type and d
     testthat::expect_null(attr(out_0, ".internal.selfref", exact = TRUE))
   }
 })
+
+testthat::test_that(".nbsp_join_valid_cells matches dplyr::inner_join when join keys contain NA", {
+  val_cols <- whep:::.nbx_attribution_cell_cols()
+  key_cols <- c("cell_id", "source_row", "source_col", "lon", "lat", "year")
+
+  act <- tibble::tibble(
+    cell_id = c(1L, 2L),
+    source_row = c(1L, 2L),
+    source_col = c(1L, 2L),
+    lon = c(-3.75, -3.25),
+    lat = c(40.25, 40.25),
+    year = c(2010L, NA_integer_),
+    actual_n_t = c(10, 20)
+  )
+  val <- tibble::tibble(
+    cell_id = c(1L, 2L),
+    source_row = c(1L, 2L),
+    source_col = c(1L, 2L),
+    lon = c(-3.75, -3.25),
+    lat = c(40.25, 40.25),
+    year = c(2010L, NA_integer_)
+  )
+  for (cn in setdiff(val_cols, names(val))) {
+    val[[cn]] <- 1
+  }
+
+  # Mixed valid + NA key must not fabricate a phantom all-NA row.
+  ref_mix <- dplyr::inner_join(
+    act,
+    dplyr::select(val, dplyr::all_of(val_cols)),
+    by = key_cols,
+    relationship = "many-to-one"
+  )
+  got_mix <- whep:::.nbsp_join_valid_cells(act, val)
+  testthat::expect_identical(got_mix, ref_mix)
+
+  # All-NA key must not crash on if (!any(ok)).
+  ref_one <- dplyr::inner_join(
+    act[2L, ],
+    dplyr::select(val, dplyr::all_of(val_cols)),
+    by = key_cols,
+    relationship = "many-to-one"
+  )
+  got_one <- whep:::.nbsp_join_valid_cells(act[2L, ], val)
+  testthat::expect_identical(got_one, ref_one)
+
+  # Mismatched NA vs finite key must return 0 rows cleanly.
+  val_fin <- dplyr::mutate(val, year = c(2010L, 2011L))
+  ref_zero <- dplyr::inner_join(
+    act[2L, ],
+    dplyr::select(val_fin, dplyr::all_of(val_cols)),
+    by = key_cols,
+    relationship = "many-to-one"
+  )
+  got_zero <- whep:::.nbsp_join_valid_cells(act[2L, ], val_fin)
+  testthat::expect_identical(got_zero, ref_zero)
+
+  # NA cell_id also matches dplyr::inner_join exactly.
+  act_cid <- dplyr::mutate(act, cell_id = c(1L, NA_integer_), year = 2010L)
+  val_cid <- dplyr::mutate(val, cell_id = c(1L, NA_integer_), year = 2010L)
+  ref_cid <- dplyr::inner_join(
+    act_cid,
+    dplyr::select(val_cid, dplyr::all_of(val_cols)),
+    by = key_cols,
+    relationship = "many-to-one"
+  )
+  got_cid <- whep:::.nbsp_join_valid_cells(act_cid, val_cid)
+  testthat::expect_identical(got_cid, ref_cid)
+})

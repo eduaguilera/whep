@@ -4302,6 +4302,43 @@ testthat::test_that("synthetic totals and crop-area helpers reject Inf and missi
     ),
     class = "whep_n_inputs_missing_year"
   )
+
+  # NaN crop areas must abort identically to Inf instead of silently shifting
+  # 100% of synthetic N onto remaining crops.
+  prod_nan <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2010L, pol,          2511L,          "ha",  NaN,
+    2010L, pol,          2807L,          "ha",  1000
+  )
+  ft_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = pol,
+    element = "Agricultural Use",
+    item = "Nutrient nitrogen N (total)",
+    Value = 500
+  )
+  testthat::expect_error(
+    whep:::.ni_crop_area_polity(prod_nan),
+    class = "whep_n_inputs_nonfinite"
+  )
+  testthat::expect_error(
+    whep::build_n_inputs(
+      years = 2010L,
+      resolution = "polity",
+      synthetic_method = "area_share",
+      data = list(primary_prod = prod_nan, fertilizer = ft_pol)
+    ),
+    class = "whep_n_inputs_nonfinite"
+  )
+
+  # Genuine NA_real_ crop area still drops cleanly without aborting.
+  prod_na <- dplyr::mutate(
+    prod_nan,
+    value = dplyr::if_else(is.nan(.data$value), NA_real_, .data$value)
+  )
+  area_na <- whep:::.ni_crop_area_polity(prod_na)
+  testthat::expect_identical(area_na$item_cbs_code, 2807L)
+  testthat::expect_equal(area_na$area_ha, 1000)
 })
 
 testthat::test_that(".ni_pool_stranded() preserves method_deposition during reallocation", {

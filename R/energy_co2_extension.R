@@ -1173,7 +1173,7 @@ build_energy_co2_extension <- function(
     ))
   }
   vals <- as.numeric(primary_prod[["value"]][keep])
-  bad_h <- !is.na(vals) & (!is.finite(vals) | vals < 0)
+  bad_h <- is.nan(vals) | (!is.na(vals) & (!is.finite(vals) | vals < 0))
   if (any(bad_h)) {
     cli::cli_abort(
       c(

@@ -1495,8 +1495,12 @@ testthat::test_that("negative or non-finite slaughtered_heads abort cleanly", {
     p_inf,
     value = dplyr::if_else(is.infinite(.data$value), -Inf, .data$value)
   )
+  p_nan <- dplyr::mutate(
+    p_inf,
+    value = dplyr::if_else(is.infinite(.data$value), NaN, .data$value)
+  )
 
-  for (bad in list(p_mixed, p_inf, p_ninf)) {
+  for (bad in list(p_mixed, p_inf, p_ninf, p_nan)) {
     .muffle_gleam_gap_warn(
       testthat::expect_error(
         whep::build_energy_co2_extension(data = list(primary_prod = bad)),
@@ -1504,6 +1508,17 @@ testthat::test_that("negative or non-finite slaughtered_heads abort cleanly", {
       )
     )
   }
+
+  # Genuine NA slaughtered_heads still aggregates without triggering the NaN
+  # validation error.
+  p_na <- dplyr::mutate(
+    p_inf,
+    value = dplyr::if_else(is.infinite(.data$value), NA_real_, .data$value)
+  )
+  out_na <- .muffle_gleam_gap_warn(
+    whep::build_energy_co2_extension(data = list(primary_prod = p_na))
+  )
+  testthat::expect_true(all(is.finite(out_na$impact_u)))
 })
 
 testthat::test_that("non-positive dressing and non-finite carcass or impact_u abort cleanly", {
