@@ -619,8 +619,12 @@ build_livestock_nutrient_flows <- function(
       year = grass_cap$year,
       territory = grass_cap$territory,
       sub_territory = grass_cap$sub_territory,
-      grass_cap_n = grass_cap$grass_n_cap
+      grass_cap_n = as.numeric(grass_cap$grass_n_cap)
     ))
+    g_dt <- g_dt[,
+      .(grass_cap_n = sum(grass_cap_n, na.rm = TRUE)),
+      by = by_cols
+    ]
     b_dt <- merge(crop_cap_dt, g_dt, by = by_cols, all = TRUE, sort = FALSE)
     b_dt[, `:=`(
       cap = data.table::fcoalesce(cap, 0),

@@ -205,8 +205,16 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
 #' @noRd
 .resolve_tier <- function(data, tier) {
   if (!is.null(tier)) {
-    if (!tier %in% c(1L, 2L, 1, 2)) {
-      cli::cli_abort("{.arg tier} must be 1 or 2.")
+    if (
+      !is.numeric(tier) ||
+        length(tier) != 1L ||
+        is.na(tier) ||
+        !(tier %in% c(1L, 2L, 1, 2))
+    ) {
+      cli::cli_abort(
+        "{.arg tier} must be a single numeric value: 1 or 2.",
+        class = "whep_error_invalid_arg"
+      )
     }
     return(as.integer(tier))
   }

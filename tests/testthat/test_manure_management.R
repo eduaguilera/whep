@@ -1442,3 +1442,44 @@ testthat::test_that(".resolve_mms_shares strips data.table selfref on 0-row data
   testthat::expect_identical(whep::whep_data_access(out0_r), "restricted")
   testthat::expect_null(attr(out0_r, ".internal.selfref"))
 })
+
+testthat::test_that("apply_management_losses rejects NaN n_stream and storage C-loss aborts on NA MMS", {
+  # BUG-11: is.na(NaN) bypassed whep_manure_applied_non_finite, and
+  # sort(unique(NA)) silently dropped NA in storage C-loss lookups.
+  sp_nan <- tibble::tibble(
+    year = 2010L,
+    territory = "ESP-1978-2025",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_Dairy",
+    species_gen = "Cattle",
+    loss_category = "Dairy Cattle",
+    cn_species = "Cattle",
+    mms_type = "Solid Storage",
+    stream = "managed",
+    n_stream = NaN,
+    c_stream = 100,
+    vs_stream = 50
+  )
+  testthat::expect_error(
+    whep::apply_management_losses(sp_nan),
+    class = "whep_manure_applied_non_finite"
+  )
+
+  testthat::expect_error(
+    whep:::.attach_storage_c_loss(tibble::tibble(
+      mms_type = NA_character_,
+      cn_species = "Cattle"
+    )),
+    "No storage carbon-loss fraction"
+  )
+
+  testthat::expect_error(
+    whep:::.lookup_storage_c_loss_tbl(
+      m_idx = NA_integer_,
+      m_vocab = "Solid Storage",
+      mms_v = NA_character_,
+      cn_species = "Cattle"
+    ),
+    "No storage carbon-loss fraction"
+  )
+})

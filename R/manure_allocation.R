@@ -1512,16 +1512,32 @@ summarize_manure_fates <- function(
     data.table::set(fa_agg, j = col, value = pair$y)
   }
 
+  data.table::set(s_dt, j = ".ma_in_alloc", value = rep.int(TRUE, nrow(s_dt)))
+  data.table::set(
+    fa_agg,
+    j = ".ma_in_fa",
+    value = rep.int(TRUE, nrow(fa_agg))
+  )
+
   merged <- merge(s_dt, fa_agg, by = group_by, all = TRUE, sort = FALSE)
+  miss_alloc <- is.na(merged[[".ma_in_alloc"]])
+  miss_fa <- is.na(merged[[".ma_in_fa"]])
   num_cols <- setdiff(names(summary), group_by)
   zero_cols <- if (has_over_cap) num_cols else setdiff(num_cols, "over_cap_n")
   out_cols <- as.list(merged)
-  for (col in c(zero_cols, "field_available_n")) {
-    v <- out_cols[[col]]
-    if (anyNA(v)) {
-      v[is.na(v)] <- 0
+  out_cols[[".ma_in_alloc"]] <- NULL
+  out_cols[[".ma_in_fa"]] <- NULL
+  if (any(miss_alloc)) {
+    for (col in zero_cols) {
+      v <- out_cols[[col]]
+      v[miss_alloc] <- 0
       out_cols[[col]] <- v
     }
+  }
+  if (any(miss_fa)) {
+    v <- out_cols[["field_available_n"]]
+    v[miss_fa] <- 0
+    out_cols[["field_available_n"]] <- v
   }
   out_cols$field_available_diff_n <- out_cols$total_n -
     out_cols$field_available_n

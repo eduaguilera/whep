@@ -353,3 +353,19 @@ testthat::test_that("empty inputs keep tibble contract across tiers", {
       names(out_t1)
   ))
 })
+
+testthat::test_that("calculate_livestock_emissions rejects non-scalar and NA tier cleanly", {
+  # BUG-19: .resolve_tier() crashed with base-R 'condition has length > 1'.
+  h <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1978-2025",
+    species = "Cattle",
+    heads = 100
+  )
+  for (bad_tier in list(c(1L, 2L), integer(0), NA_integer_, NaN, "1")) {
+    testthat::expect_error(
+      whep::calculate_livestock_emissions(h, tier = bad_tier),
+      class = "whep_error_invalid_arg"
+    )
+  }
+})

@@ -1695,3 +1695,66 @@ test_that(".polity_room_landing conserves C and VS when applied_n is zero", {
   expect_equal(sum(out_bt0$applied_c), 10, tolerance = 1e-12)
   expect_equal(sum(out_bt0$applied_vs), 5, tolerance = 1e-12)
 })
+
+test_that("duplicate grass cell rows match aggregated grass caps in subnational flows", {
+  # BUG-02: .cell_room_with_cap() previously merged unaggregated grass_cap
+  # into crop_cap_dt, fanning out crop_room_n and breaching the cell cap.
+  intake <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+    2020L, "ESP-1800-2025", "0.25_40.25",   "Pigs",              2513L,          "high_quality", 5000
+  )
+  crops <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~crop, ~manure_n_receptivity, ~crop_area_ha,
+    2020L, "ESP-1800-2025", "0.25_40.25",   "15",  10,                    10,
+    2020L, "ESP-1800-2025", "0.75_40.25",   "15",  50,                    50
+  )
+  grass_agg <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~grass_area_ha,
+    2020L, "ESP-1800-2025", "0.25_40.25",   5,
+    2020L, "ESP-1800-2025", "0.75_40.25",   100
+  )
+  grass_dup <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~grass_area_ha,
+    2020L, "ESP-1800-2025", "0.25_40.25",   5,
+    2020L, "ESP-1800-2025", "0.75_40.25",   50,
+    2020L, "ESP-1800-2025", "0.75_40.25",   50
+  )
+
+  r_agg <- whep::build_livestock_nutrient_flows(
+    intake,
+    resolution = "subnational",
+    methods = list(allocation = list(cap_method = "fixed_ceiling")),
+    gridded = list(crops = crops, grass = grass_agg)
+  )
+  warnings_seen <- character()
+  r_dup <- withCallingHandlers(
+    whep::build_livestock_nutrient_flows(
+      intake,
+      resolution = "subnational",
+      methods = list(allocation = list(cap_method = "fixed_ceiling")),
+      gridded = list(crops = crops, grass = grass_dup)
+    ),
+    warning = function(w) {
+      warnings_seen <<- c(warnings_seen, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  expect_identical(warnings_seen, character())
+
+  cell_n <- function(res, cell) {
+    a <- res$applied
+    sum(a$applied_n[a$sub_territory == cell & a$land_use != "Unallocated"])
+  }
+  # Legal cap for 0.75_40.25: 50 * 0.17 (crop) + 100 * 0.17 (grass) = 25.5 t N
+  expect_equal(cell_n(r_dup, "0.75_40.25"), 25.5, tolerance = 1e-12)
+  expect_equal(
+    cell_n(r_dup, "0.75_40.25"),
+    cell_n(r_agg, "0.75_40.25"),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    r_dup$applied,
+    r_agg$applied,
+    tolerance = 1e-12
+  )
+})

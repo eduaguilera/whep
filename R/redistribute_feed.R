@@ -2220,14 +2220,38 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (nrow(caps) == 0) {
     return(.empty_caps())
   }
-  caps |>
+  caps <- caps |>
     dplyr::transmute(
       livestock_category = as.character(livestock_category),
       var = as.character(var),
       var_value = as.character(var_value),
       max_intake_share = pmin(pmax(max_intake_share, 0), 1)
     ) |>
-    dplyr::filter(is.finite(max_intake_share)) |>
+    dplyr::filter(is.finite(max_intake_share))
+  item_mask <- !is.na(caps$var) & caps$var == "item_cbs_code"
+  if (any(item_mask)) {
+    raw_vals <- caps$var_value[item_mask]
+    num_vals <- suppressWarnings(as.numeric(raw_vals))
+    int_vals <- suppressWarnings(as.integer(num_vals))
+    bad <- is.na(raw_vals) |
+      is.na(num_vals) |
+      !is.finite(num_vals) |
+      num_vals != floor(num_vals) |
+      is.na(int_vals)
+    if (any(bad)) {
+      bad_vals <- unique(raw_vals[bad])
+      cli::cli_abort(
+        c(
+          "{.arg max_intake_share} has non-integer {.field var_value} for \\
+           {.val item_cbs_code}: {.val {bad_vals}}.",
+          i = "Rows with {.code var == \"item_cbs_code\"} must supply valid \\
+               integer item codes."
+        ),
+        class = "whep_invalid_max_intake_share"
+      )
+    }
+  }
+  caps |>
     dplyr::summarise(
       max_intake_share = max(max_intake_share, na.rm = TRUE),
       .by = c(livestock_category, var, var_value)
@@ -2304,7 +2328,10 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     with = FALSE
   ]
   grass_capped_lc <- caps$livestock_category[
-    caps$var == "feed_quality" & caps$var_value == "grass"
+    !is.na(caps$var) &
+      caps$var == "feed_quality" &
+      !is.na(caps$var_value) &
+      caps$var_value == "grass"
   ]
   is_capped <- freed$livestock_category %in% grass_capped_lc
   parts <- list(r_dt)
@@ -2340,14 +2367,23 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 }
 
 .item_cap_violations <- function(r_dt, caps, totals_dt) {
-  item_caps <- caps[caps$var == "item_cbs_code", , drop = FALSE]
+  item_caps <- caps[
+    !is.na(caps$var) & caps$var == "item_cbs_code",
+    ,
+    drop = FALSE
+  ]
   if (nrow(item_caps) == 0L) {
     return(.empty_viol("item_cbs_code"))
   }
   item_caps$item_cbs_code <- suppressWarnings(as.integer(item_caps$var_value))
+  item_caps <- item_caps[!is.na(item_caps$item_cbs_code), , drop = FALSE]
+  if (nrow(item_caps) == 0L) {
+    return(.empty_viol("item_cbs_code"))
+  }
   sub_dt <- r_dt[
-    livestock_category %in%
-      item_caps$livestock_category &
+    !is.na(item_cbs_code) &
+      livestock_category %in%
+        item_caps$livestock_category &
       item_cbs_code %in% item_caps$item_cbs_code
   ]
   if (nrow(sub_dt) == 0L) {
@@ -2373,14 +2409,23 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 }
 
 .quality_cap_violations <- function(r_dt, caps, totals_dt) {
-  qual_caps <- caps[caps$var == "feed_quality", , drop = FALSE]
+  qual_caps <- caps[
+    !is.na(caps$var) & caps$var == "feed_quality",
+    ,
+    drop = FALSE
+  ]
   if (nrow(qual_caps) == 0L) {
     return(.empty_viol("feed_quality"))
   }
   qual_caps$feed_quality <- qual_caps$var_value
+  qual_caps <- qual_caps[!is.na(qual_caps$feed_quality), , drop = FALSE]
+  if (nrow(qual_caps) == 0L) {
+    return(.empty_viol("feed_quality"))
+  }
   sub_dt <- r_dt[
-    livestock_category %in%
-      qual_caps$livestock_category &
+    !is.na(feed_quality) &
+      livestock_category %in%
+        qual_caps$livestock_category &
       feed_quality %in% qual_caps$feed_quality
   ]
   if (nrow(sub_dt) == 0L) {

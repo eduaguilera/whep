@@ -1918,3 +1918,87 @@ test_that("overlapping item_cbs_code and feed_quality max_intake_share caps cons
     tolerance = 1e-9
   )
 })
+
+test_that("max_intake_share rejects non-integer item_cbs_code and never matches NA items", {
+  # BUG-06: non-numeric or NA var_value for var == "item_cbs_code" coerced to
+  # NA_integer_, matching grass/substitute rows (item_cbs_code = NA_integer_).
+  dem <- tibble::tibble(
+    year = c(2000L, 2000L),
+    territory = rep("ESP", 2),
+    sub_territory = rep(NA_character_, 2),
+    livestock_category = rep("Cattle", 2),
+    item_cbs_code = c(2511L, NA_integer_),
+    feed_group = c("cereals", "grass"),
+    feed_quality = c("high_quality", "grass"),
+    demand_dm_t = c(20, 80),
+    fixed_demand = c(TRUE, TRUE)
+  )
+  avail <- tibble::tibble(
+    year = c(2000L, 2000L),
+    territory = rep("ESP", 2),
+    sub_territory = rep(NA_character_, 2),
+    item_cbs_code = c(2511L, NA_integer_),
+    feed_group = c("cereals", "grass"),
+    feed_quality = c("high_quality", "grass"),
+    feed_scale = c("national", "national"),
+    avail_dm_t = c(20, 100)
+  )
+
+  for (bad_code in c("bad_code", NA_character_, "2511.5")) {
+    caps_bad <- tibble::tibble(
+      livestock_category = "Cattle",
+      var = "item_cbs_code",
+      var_value = bad_code,
+      max_intake_share = 0.1
+    )
+    expect_error(
+      whep::redistribute_feed(
+        dem,
+        avail,
+        options = list(max_intake_share = caps_bad)
+      ),
+      class = "whep_invalid_max_intake_share"
+    )
+  }
+
+  # NA var must not inject phantom NA rows into item or quality caps.
+  base <- whep::redistribute_feed(dem, avail)
+  caps_na_var <- tibble::tibble(
+    livestock_category = "Cattle",
+    var = NA_character_,
+    var_value = "2511",
+    max_intake_share = 0.1
+  )
+  out_na_var <- whep::redistribute_feed(
+    dem,
+    avail,
+    options = list(max_intake_share = caps_na_var)
+  )
+  expect_identical(out_na_var, base)
+
+  # Direct helper guard: .item_cap_violations() must ignore non-integer / NA
+  # var_value and never match rows where item_cbs_code is NA.
+  r_dt <- data.table::data.table(
+    year = 2000L,
+    territory = "ESP",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle",
+    item_cbs_code = NA_integer_,
+    intake_dm_t = 80
+  )
+  totals_dt <- data.table::data.table(
+    year = 2000L,
+    territory = "ESP",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle",
+    total_dm = 100
+  )
+  caps_direct <- tibble::tibble(
+    livestock_category = "Cattle",
+    var = "item_cbs_code",
+    var_value = "bad_code",
+    max_intake_share = 0.1
+  )
+  viol <- whep:::.item_cap_violations(r_dt, caps_direct, totals_dt)
+  expect_identical(nrow(viol), 0L)
+})

@@ -1661,3 +1661,61 @@ test_that("negative applied_n, applied_c, or applied_vs aborts instead of silent
     class = "whep_manure_applied_negative"
   )
 })
+
+test_that("summarize_manure_fates preserves genuine NAs when reconciling field_available by group", {
+  # BUG-05: outer-join zero-filling must apply only to keys absent from one
+  # side, never masking genuine NA applied_n or field_available values as 0.
+  alloc <- tibble::tribble(
+    ~year, ~territory,      ~land_use,  ~source_stream, ~applied_n,
+    2010L, "ESP-1978-2025", "Cropland", "managed",      NA_real_,
+    2010L, "FRA-1958-2025", "Cropland", "managed",      NA_real_,
+    2010L, "DEU-1990-2025", "Cropland", "managed",      10,
+    2010L, "ITA-1946-2025", "Cropland", "managed",      12
+  )
+  fa <- tibble::tribble(
+    ~year, ~territory,      ~applied_n,
+    2010L, "ESP-1978-2025", NA_real_,
+    2010L, "FRA-1958-2025", 10,
+    2010L, "DEU-1990-2025", NA_real_,
+    2010L, "PRT-1976-2025", 8
+  )
+
+  res <- whep::summarize_manure_fates(
+    alloc,
+    group_by = c("year", "territory"),
+    field_available = fa
+  )
+
+  # ESP: both sides NA -> must stay NA, never total_n = 0 / balanced = TRUE.
+  esp <- res[res$territory == "ESP-1978-2025", ]
+  expect_true(is.na(esp$total_n))
+  expect_true(is.na(esp$field_available_n))
+  expect_true(is.na(esp$field_available_diff_n))
+  expect_true(is.na(esp$balanced))
+
+  # FRA: alloc NA, fa finite -> total_n stays NA, diff/balanced NA.
+  fra <- res[res$territory == "FRA-1958-2025", ]
+  expect_true(is.na(fra$total_n))
+  expect_equal(fra$field_available_n, 10)
+  expect_true(is.na(fra$balanced))
+
+  # DEU: alloc finite, fa NA -> field_available_n stays NA, balanced NA.
+  deu <- res[res$territory == "DEU-1990-2025", ]
+  expect_equal(deu$total_n, 10)
+  expect_true(is.na(deu$field_available_n))
+  expect_true(is.na(deu$balanced))
+
+  # ITA: present in alloc only -> field_available_n legitimately zero-filled.
+  ita <- res[res$territory == "ITA-1946-2025", ]
+  expect_equal(ita$total_n, 12)
+  expect_equal(ita$field_available_n, 0)
+  expect_equal(ita$field_available_diff_n, 12)
+  expect_false(ita$balanced)
+
+  # PRT: present in fa only -> alloc totals legitimately zero-filled.
+  prt <- res[res$territory == "PRT-1976-2025", ]
+  expect_equal(prt$total_n, 0)
+  expect_equal(prt$field_available_n, 8)
+  expect_equal(prt$field_available_diff_n, -8)
+  expect_false(prt$balanced)
+})
