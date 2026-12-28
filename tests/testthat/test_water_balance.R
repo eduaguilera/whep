@@ -3882,3 +3882,180 @@ testthat::test_that(".wb_aggregate_polity excludes double-negative polity weight
   testthat::expect_equal(out$water_input_mm, 500)
   testthat::expect_equal(out$aet_mm, 270)
 })
+
+testthat::test_that(".socd_fast_base & .socd_fast_assemble match general path bit-for-bit (#353)", {
+  cells <- tibble::tribble(
+    ~lon,  ~lat,
+    -3.25, 40.25,
+    9.25,  47.75,
+    20.25, -10.25
+  )
+  # Include leap year (2000) and non-leap year (2001) + border cell (9.25, 47.75)
+  # split across two polities + non-trivial SWC order (shuffled pin order).
+  base_grid <- tidyr::expand_grid(
+    year = c(2000L, 2001L),
+    month = 1L:12L,
+    cells
+  )
+  n_row <- nrow(base_grid)
+  pin_ord <- c(seq.int(2L, n_row, by = 2L), seq.int(1L, n_row, by = 2L))
+  pin_grid <- base_grid[pin_ord, ]
+
+  make_val <- function(df, offset) {
+    offset + 0.1 * df$lon - 0.05 * df$lat + 0.5 * df$month + (df$year - 2000L)
+  }
+  d <- list(
+    swc = dplyr::mutate(pin_grid, value = 0.35 + 0.01 * .data$month),
+    prec = dplyr::mutate(pin_grid, value = abs(make_val(pin_grid, 40))),
+    irrig = dplyr::mutate(pin_grid, value = 5 + (.data$month %% 3L)),
+    temp = dplyr::mutate(base_grid, value = make_val(base_grid, 12)),
+    pet = dplyr::mutate(base_grid, value = abs(make_val(base_grid, 3)) / 10),
+    clay = dplyr::mutate(cells, clay_pct = c(22, 30, 15)),
+    soil_hydraulic = dplyr::mutate(
+      cells,
+      t_field = c(0.29, 0.31, 0.25),
+      t_wilt = c(0.14, 0.16, 0.11),
+      porosity = c(0.43, 0.45, 0.40)
+    ),
+    cell_polity = tibble::tribble(
+      ~lon,  ~lat,   ~polity_code,
+      -3.25, 40.25,  "ESP-1978-2025",
+      9.25,  47.75,  "DEU-1990-2025",
+      9.25,  47.75,  "CHE-1800-2025",
+      20.25, -10.25, "AGO-1975-2025"
+    )
+  )
+
+  # Direct comparison between fast path and explicit general path.
+  swc <- whep:::.wb_swc_topsoil(d, NULL, 2000L:2001L, NULL)
+  sources <- whep:::.socd_monthly_sources(d, NULL, 2000L:2001L, NULL)
+  fb <- whep:::.socd_fast_base(swc, sources, "abort", NULL)
+  testthat::expect_false(is.null(fb))
+
+  pol_n <- whep:::.wb_normalize_cell_polity(d$cell_polity)
+  fast_out <- whep:::.socd_fast_assemble(
+    fb,
+    d$clay,
+    pol_n,
+    d$soil_hydraulic,
+    NULL
+  )
+  gen_monthly <- whep:::.socd_monthly_from_sources(sources, NULL, "abort")
+  gen_out <- whep:::.assemble_soc_drivers(
+    swc,
+    gen_monthly,
+    d$clay,
+    pol_n,
+    d$soil_hydraulic,
+    NULL
+  )
+  testthat::expect_identical(fast_out, gen_out)
+  testthat::expect_null(attr(fast_out, ".internal.selfref", exact = TRUE))
+
+  # NA_real_ value inside temp is kept (not dropped as a missing row).
+  d_na <- d
+  d_na$temp$value[[5L]] <- NA_real_
+  src_na <- whep:::.socd_monthly_sources(d_na, NULL, 2000L:2001L, NULL)
+  fb_na <- whep:::.socd_fast_base(swc, src_na, "abort", NULL)
+  testthat::expect_false(is.null(fb_na))
+  testthat::expect_identical(
+    whep:::.socd_fast_assemble(fb_na, d$clay, pol_n, d$soil_hydraulic, NULL),
+    whep:::.assemble_soc_drivers(
+      swc,
+      whep:::.socd_monthly_from_sources(src_na, NULL, "abort"),
+      d$clay,
+      pol_n,
+      d$soil_hydraulic,
+      NULL
+    )
+  )
+
+  # Restricted access propagates through fast path.
+  d_r <- d
+  d_r$temp <- whep::whep_carry_access(
+    d_r$temp,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_r <- whep::get_soc_climate_drivers(years = 2000L:2001L, data = d_r)
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+
+  # Soil temperature (lpjml) and legacy area_code polity both match general path.
+  d_st <- d
+  d_st$soil_temp <- dplyr::mutate(
+    base_grid,
+    temp_soil_c = 10 + 0.5 * .data$month
+  )
+  out_st <- whep:::.socd_fast_assemble(
+    fb,
+    d$clay,
+    pol_n,
+    d$soil_hydraulic,
+    d_st$soil_temp
+  )
+  gen_st <- whep:::.assemble_soc_drivers(
+    swc,
+    gen_monthly,
+    d$clay,
+    pol_n,
+    d$soil_hydraulic,
+    d_st$soil_temp
+  )
+  testthat::expect_identical(out_st, gen_st)
+
+  d_ac <- d
+  d_ac$cell_polity <- tibble::tribble(
+    ~lon,  ~lat,   ~area_code,
+    -3.25, 40.25,  203L,
+    9.25,  47.75,  79L,
+    20.25, -10.25, 7L
+  )
+  pol_ac <- whep:::.wb_normalize_cell_polity(d_ac$cell_polity)
+  testthat::expect_identical(
+    whep:::.socd_fast_assemble(fb, d$clay, pol_ac, d$soil_hydraulic, NULL),
+    whep:::.assemble_soc_drivers(
+      swc,
+      gen_monthly,
+      d$clay,
+      pol_ac,
+      d$soil_hydraulic,
+      NULL
+    )
+  )
+
+  # Fallback guards: partial year, shuffled temp months, duplicate keys, off-grid.
+  d_part <- d
+  d_part$temp <- d_part$temp[
+    !(d_part$temp$lon == -3.25 & d_part$temp$month == 12L),
+  ]
+  src_part <- whep:::.socd_monthly_sources(d_part, NULL, 2000L:2001L, NULL)
+  testthat::expect_null(whep:::.socd_fast_base(swc, src_part, "drop", NULL))
+  dropped <- whep::get_soc_climate_drivers(
+    years = 2000L:2001L,
+    partial_year = "drop",
+    data = d_part
+  )
+  testthat::expect_false(any(dropped$lon == -3.25))
+
+  d_shuf <- d
+  d_shuf$temp <- d_shuf$temp[rev(seq_len(nrow(d_shuf$temp))), ]
+  src_shuf <- whep:::.socd_monthly_sources(d_shuf, NULL, 2000L:2001L, NULL)
+  testthat::expect_null(whep:::.socd_fast_base(swc, src_shuf, "abort", NULL))
+
+  d_off <- d
+  d_off$swc$lon <- d_off$swc$lon + 0.1
+  d_off$prec$lon <- d_off$prec$lon + 0.1
+  d_off$irrig$lon <- d_off$irrig$lon + 0.1
+  d_off$temp$lon <- d_off$temp$lon + 0.1
+  d_off$pet$lon <- d_off$pet$lon + 0.1
+  src_off <- whep:::.socd_monthly_sources(d_off, NULL, 2000L:2001L, NULL)
+  swc_off <- whep:::.wb_swc_topsoil(d_off, NULL, 2000L:2001L, NULL)
+  testthat::expect_null(whep:::.socd_fast_base(swc_off, src_off, "abort", NULL))
+
+  # Shortfall exceeding threshold aborts with whep_socd_cell_loss (1 of 3 = 33%).
+  d_loss <- d
+  d_loss$temp <- d_loss$temp[d_loss$temp$lon != 20.25, ]
+  testthat::expect_error(
+    whep::get_soc_climate_drivers(years = 2000L:2001L, data = d_loss),
+    class = "whep_socd_cell_loss"
+  )
+})

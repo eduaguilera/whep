@@ -2164,3 +2164,173 @@ test_that("composition-gap warning counts LUH2-absent support polycells without 
   )
   testthat::expect_identical(nrow(out_empty), 0L)
 })
+
+test_that("LUH2 2x2 folding fast path matches slice+aggregate bit-for-bit (#353)", {
+  testthat::skip_if_not_installed("ncdf4")
+  lon <- c(-3.375, -3.125, -2.875, -2.625)
+  lat <- c(40.375, 40.125, 39.875, 39.625)
+  spec <- whep:::.luh2_half_deg_grid_spec(lon, lat)
+  testthat::expect_false(is.null(spec))
+
+  # Construct coastal pattern where cell (i=1, j=1) has only southern sub-row
+  # (only_bot) while cell (i=2, j=1) has northern sub-row (has_top), exercising
+  # exact first-appearance row ordering.
+  m1 <- matrix(NA_real_, nrow = 4L, ncol = 4L)
+  m1[1L, 2L] <- 0.40
+  m1[3L, 1L] <- 0.25
+  m1[4L, 1L] <- 0.35
+  m1[3L, 3L] <- 0.10
+  m1[4L, 4L] <- 0.50
+
+  mask_env <- new.env(parent = emptyenv())
+  mask_env$cache <- NULL
+  fast1 <- whep:::.app_dt_to_tibble(data.table::setDT(
+    whep:::.luh2_fold_slice_half_deg(m1, "c3ann", 2000L, spec, mask_env)
+  ))
+  ref1 <- whep:::.luh2_aggregate_half_degree(
+    whep:::.luh2_slice_to_cells(m1, lon, lat, "c3ann"),
+    2000L
+  )
+  testthat::expect_identical(fast1, ref1)
+
+  # Varying NA mask in next state updates mask_env cache cleanly.
+  m2 <- matrix(NA_real_, nrow = 4L, ncol = 4L)
+  m2[2L, 1L] <- 0.60
+  m2[1L, 4L] <- 0.20
+  fast2 <- whep:::.app_dt_to_tibble(data.table::setDT(
+    whep:::.luh2_fold_slice_half_deg(m2, "pastr", 2000L, spec, mask_env)
+  ))
+  ref2 <- whep:::.luh2_aggregate_half_degree(
+    whep:::.luh2_slice_to_cells(m2, lon, lat, "pastr"),
+    2000L
+  )
+  testthat::expect_identical(fast2, ref2)
+
+  # All-NA slice returns typed 0-row list.
+  m_na <- matrix(NA_real_, nrow = 4L, ncol = 4L)
+  fast_na <- whep:::.luh2_fold_slice_half_deg(
+    m_na,
+    "urban",
+    2000L,
+    spec,
+    mask_env
+  )
+  testthat::expect_identical(length(fast_na$lon), 0L)
+  testthat::expect_type(fast_na$fraction, "double")
+
+  # Negative / Inf value aborts identically to .luh2_slice_to_cells().
+  m_bad <- m1
+  m_bad[3L, 1L] <- -0.01
+  testthat::expect_error(
+    whep:::.luh2_fold_slice_half_deg(m_bad, "c3ann", 2000L, spec, mask_env),
+    "fraction"
+  )
+
+  # Odd grid dimensions and unpaired coordinates decline fast spec (NULL).
+  testthat::expect_null(whep:::.luh2_half_deg_grid_spec(lon[1:3], lat))
+  testthat::expect_null(
+    whep:::.luh2_half_deg_grid_spec(c(-3.375, -2.875), c(40.375, 40.125))
+  )
+})
+
+test_that("LUH2 aligned class-map & polycell CSR fast paths match general path (#353)", {
+  states_all <- whep:::.luh2_class_lookup()$state
+  cells <- tibble::tribble(
+    ~lon,  ~lat,
+    -3.25, 40.25,
+    9.25,  47.75,
+    35.25, -1.25
+  )
+  # Contiguous per-year, per-state blocks (matching .luh2_read_states_nc()).
+  parts <- list()
+  for (yr in 2000L:2001L) {
+    for (k in seq_along(states_all)) {
+      parts[[length(parts) + 1L]] <- tibble::tibble(
+        lon = cells$lon,
+        lat = cells$lat,
+        year = rep.int(yr, nrow(cells)),
+        land_use = rep.int(states_all[[k]], nrow(cells)),
+        fraction = (k / 100) + c(0.01, 0.02, 0.03) * (yr - 1999L)
+      )
+    }
+  }
+  aligned <- dplyr::bind_rows(parts)
+  fast_map <- whep:::.luh2_map_classes(aligned)
+  testthat::expect_false(is.null(whep:::.luh2_map_classes_aligned(
+    aligned$lon,
+    aligned$lat,
+    aligned$year,
+    aligned$land_use,
+    aligned$fraction,
+    whep:::.luh2_class_lookup()
+  )))
+  # Exact bit-for-bit parity against the general path in the same row order.
+  gen_same_order <- testthat::with_mocked_bindings(
+    whep:::.luh2_map_classes(aligned),
+    .luh2_map_classes_aligned = function(...) NULL,
+    .package = "whep"
+  )
+  testthat::expect_identical(fast_map, gen_same_order)
+
+  # Reversed rows force the fallback path directly and agree within 1 ULP.
+  rev_idx <- rev(seq_len(nrow(aligned)))
+  gen_rev <- whep:::.luh2_map_classes(aligned[rev_idx, ])
+  key_ord <- \(df) {
+    dplyr::arrange(df, .data$year, .data$land_use, .data$lon, .data$lat)
+  }
+  testthat::expect_equal(key_ord(fast_map), key_ord(gen_rev), tolerance = 1e-15)
+
+  # Restricted access survives the aligned fast path.
+  aligned_r <- whep::whep_carry_access(
+    aligned,
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.luh2_map_classes(aligned_r)),
+    "restricted"
+  )
+
+  # Off-grid coords and non-contiguous years decline aligned fast path cleanly.
+  off_grid <- dplyr::mutate(aligned, lon = .data$lon + 0.1)
+  testthat::expect_null(whep:::.luh2_map_classes_aligned(
+    off_grid$lon,
+    off_grid$lat,
+    off_grid$year,
+    off_grid$land_use,
+    off_grid$fraction,
+    whep:::.luh2_class_lookup()
+  ))
+
+  # Polycell CSR fast path matches general path on multi-polity border cell + gap.
+  cg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac, ~cell_area_ha, ~land_area_ha,
+    -3.25, 40.25, "ESP-1978-2025", 1.0,             235000,        200000,
+    9.25,  47.75, "DEU-1990-2025", 0.6,             207000,        120000,
+    9.25,  47.75, "CHE-1800-2025", 0.4,             207000,        80000,
+    10.25, 50.25, "DEU-1990-2025", 1.0,             197000,        190000
+  )
+  grid_in <- fast_map
+  grid_in$area_ha <- grid_in$fraction *
+    whep:::.app_cell_area_ha_lat(grid_in$lat)
+  warn_fast <- testthat::expect_warning(
+    out_fast <- whep:::.luh2_areas_polycell_land(grid_in, cg),
+    class = "whep_luh2_composition_gap"
+  )
+  # Non-contiguous class blocks force general fallback in .luh2_areas_polycell_land.
+  grid_interleaved <- grid_in[order(grid_in$lon, grid_in$year), ]
+  testthat::expect_null(whep:::.luh2_areas_polycell_fast(grid_interleaved, cg))
+  warn_gen <- testthat::expect_warning(
+    out_gen <- whep:::.luh2_areas_polycell_land(grid_interleaved, cg),
+    class = "whep_luh2_composition_gap"
+  )
+  testthat::expect_identical(
+    conditionMessage(warn_fast),
+    conditionMessage(warn_gen)
+  )
+  ord_out <- \(dt) {
+    d <- data.table::copy(dt)
+    data.table::setorderv(d, c("year", "land_use", "lon", "lat", "polity_code"))
+    d
+  }
+  testthat::expect_identical(ord_out(out_fast), ord_out(out_gen))
+})

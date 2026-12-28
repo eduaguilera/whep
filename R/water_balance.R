@@ -335,21 +335,38 @@ get_soc_climate_drivers <- function(
 .socd_build <- function(run_dir, years, polity_validity, partial_year, data) {
   pin <- .socd_pin_hydrology(data, run_dir, years)
   swc <- .wb_swc_topsoil(data, run_dir, years, pin)
-  monthly <- .socd_monthly_climate(data, run_dir, years, pin, partial_year)
+  sources <- .socd_monthly_sources(data, run_dir, years, pin)
+  pin_access <- if (identical(whep_data_access(pin), "restricted")) {
+    whep_carry_access(tibble::tibble(), pin)
+  } else {
+    NULL
+  }
+  fast_base <- .socd_fast_base(swc, sources, partial_year, pin_access)
+  monthly <- if (is.null(fast_base)) {
+    .socd_monthly_from_sources(sources, pin_access, partial_year)
+  } else {
+    NULL
+  }
   # The pin carries swc_topsoil, prec_mm and irrig_mm for every requested year --
   # ~12 GB at 1901-2022 -- and nothing below reads it, because swc and monthly
-  # are already derived from it. Left referenced it stays resident through
-  # .assemble_soc_drivers(), which is exactly where this read peaks. The same
-  # applies to the four monthly source series .socd_monthly_climate() holds
-  # internally; reclaiming here releases those too.
-  rm(pin)
+  # (or fast_base) are already derived from it. Left referenced it stays
+  # resident through assembly, which is exactly where this read peaks. Releasing
+  # `sources` here frees the four monthly source series too.
+  rm(pin, sources)
+  if (!is.null(fast_base)) {
+    rm(swc)
+  }
   .collect_garbage()
   clay <- .wb_require_input(data$clay, "clay", c("clay_pct"))
   polity <- .wb_normalize_cell_polity(data$cell_polity)
   hydraulic <- .socd_soil_hydraulic(data)
   soil_temp <- .socd_soil_temp(data, run_dir, years)
-  .assemble_soc_drivers(swc, monthly, clay, polity, hydraulic, soil_temp) |>
-    .apply_polity_validity(polity_validity)
+  out <- if (!is.null(fast_base)) {
+    .socd_fast_assemble(fast_base, clay, polity, hydraulic, soil_temp)
+  } else {
+    .assemble_soc_drivers(swc, monthly, clay, polity, hydraulic, soil_temp)
+  }
+  .apply_polity_validity(out, polity_validity)
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -1839,6 +1856,14 @@ get_soc_climate_drivers <- function(
   partial_year = "abort"
 ) {
   sources <- .socd_monthly_sources(data, run_dir, years, pin)
+  .socd_monthly_from_sources(sources, pin, partial_year)
+}
+
+.socd_monthly_from_sources <- function(
+  sources,
+  pin = NULL,
+  partial_year = "abort"
+) {
   groups <- purrr::map(sources, \(x) .wbp_split_year_idx(x[["year"]]))
   shared <- Reduce(intersect, purrr::map(groups, names))
   if (length(shared) == 0L) {
@@ -1888,6 +1913,556 @@ get_soc_climate_drivers <- function(
     sources,
     pin
   )
+}
+
+# Exact 0.5-degree cell index in 1..259200, or NULL if any coordinate lies off
+# the standard (-179.75..179.75, -89.75..89.75) half-degree lattice.
+.wbp_halfdeg_cell_id <- function(lon, lat) {
+  n <- length(lon)
+  if (n == 0L) {
+    return(integer(0L))
+  }
+  if (!is.numeric(lon) || !is.numeric(lat)) {
+    return(NULL)
+  }
+  lon2 <- lon * 2 + 359.5
+  lat2 <- lat * 2 + 179.5
+  li <- suppressWarnings(as.integer(lon2))
+  lj <- suppressWarnings(as.integer(lat2))
+  if (anyNA(li) || anyNA(lj)) {
+    return(NULL)
+  }
+  if (min(li) < 0L || max(li) > 719L || min(lj) < 0L || max(lj) > 359L) {
+    return(NULL)
+  }
+  if (any(li != lon2) || any(lj != lat2)) {
+    return(NULL)
+  }
+  lj * 720L + li + 1L
+}
+
+# Validate whole-number finite year/month vectors for the dense grid fast path.
+.socd_fast_int_vec <- function(x, min_val = NULL, max_val = NULL) {
+  if (!is.numeric(x) || length(x) == 0L) {
+    return(NULL)
+  }
+  if (is.integer(x)) {
+    if (anyNA(x)) {
+      return(NULL)
+    }
+    out <- x
+  } else {
+    if (any(!is.finite(x)) || any(x != trunc(x))) {
+      return(NULL)
+    }
+    if (any(abs(x) > .Machine$integer.max)) {
+      return(NULL)
+    }
+    out <- as.integer(x)
+  }
+  if (!is.null(min_val) && any(out < min_val)) {
+    return(NULL)
+  }
+  if (!is.null(max_val) && any(out > max_val)) {
+    return(NULL)
+  }
+  out
+}
+
+# Index one monthly source (`temp` or `pet`) onto compact dense slots
+# `(mo - 1L) * n_cy + (yi - 1L) * n_act + act`. Returns a list with the dense
+# row-index lookup (`seen`), filtered source indices (`in_idx`), and per-year
+# cell presence (`has_cy`), or NULL if duplicate keys or unordered months occur.
+.socd_fast_index_cru <- function(
+  cid,
+  yr,
+  mo,
+  act_map,
+  y_min,
+  y_max,
+  y_lut,
+  n_act,
+  n_cy,
+  n_slots,
+  contig_yrs = FALSE,
+  check_mo_order = FALSE
+) {
+  act <- act_map[cid]
+  all_in_yr <- min(yr) >= y_min && max(yr) <= y_max
+  if (all_in_yr && contig_yrs) {
+    in_idx <- which(act > 0L)
+    if (length(in_idx) == 0L) {
+      return(NULL)
+    }
+    yi <- yr[in_idx] - y_min + 1L
+  } else {
+    in_idx <- if (all_in_yr) {
+      which(act > 0L)
+    } else {
+      which(act > 0L & yr >= y_min & yr <= y_max)
+    }
+    if (length(in_idx) == 0L) {
+      return(NULL)
+    }
+    yi <- y_lut[yr[in_idx] - y_min + 1L]
+    if (any(yi == 0L)) {
+      keep <- which(yi > 0L)
+      if (length(keep) == 0L) {
+        return(NULL)
+      }
+      in_idx <- in_idx[keep]
+      yi <- yi[keep]
+    }
+  }
+  act_k <- act[in_idx]
+  mo_k <- mo[in_idx]
+  if (check_mo_order && length(in_idx) > 1L) {
+    # Fast O(N) C check when years and months are globally non-decreasing (CRU
+    # layout); otherwise require contiguous year runs with non-decreasing months.
+    if (is.unsorted(yi * 16L + mo_k)) {
+      diff_y <- which(yi[-1L] != yi[-length(yi)])
+      if (length(diff_y) > 0L) {
+        yr_runs <- yi[c(1L, diff_y + 1L)]
+        if (anyDuplicated(yr_runs) > 0L) {
+          return(NULL)
+        }
+      }
+      same_y <- yi[-1L] == yi[-length(yi)]
+      if (any(same_y & (mo_k[-1L] < mo_k[-length(mo_k)]))) {
+        return(NULL)
+      }
+    }
+  }
+  cy <- (yi - 1L) * n_act + act_k
+  slot <- (mo_k - 1L) * n_cy + cy
+  seen <- integer(n_slots)
+  seq_k <- seq_along(slot)
+  seen[slot] <- seq_k
+  if (!all(seen[slot] == seq_k)) {
+    return(NULL)
+  }
+  has_cy <- logical(n_cy)
+  has_cy[cy] <- TRUE
+  list(seen = seen, in_idx = in_idx, has_cy = has_cy)
+}
+
+# Dense 0.5-degree fast path for the monthly climate + swc inner join inside
+# `.socd_build()`. Eliminates per-year slicing, 4-table unique() scans, and
+# multi-million-row data.table bmerge joins while preserving exact `swc` row
+# order, bit-for-bit floating-point sums, shortfall reports, and access marks.
+# Returns NULL to fall back cleanly to the general path on any edge case.
+.socd_fast_base <- function(swc, sources, partial_year, pin_access = NULL) {
+  temp <- sources$temp
+  pet <- sources$pet
+  prec <- sources$prec
+  irrig <- sources$irrig
+  if (
+    nrow(swc) == 0L ||
+      nrow(temp) == 0L ||
+      nrow(pet) == 0L ||
+      nrow(prec) == 0L ||
+      nrow(irrig) == 0L
+  ) {
+    return(NULL)
+  }
+  key4 <- c("lon", "lat", "year", "month")
+  if (
+    !.wbp_same_key_vecs(swc, prec, key4) ||
+      !.wbp_same_key_vecs(prec, irrig, key4)
+  ) {
+    return(NULL)
+  }
+  pin_yr <- .socd_fast_int_vec(swc[["year"]], 1000L, 9999L)
+  t_yr <- .socd_fast_int_vec(temp[["year"]], 1000L, 9999L)
+  p_yr <- .socd_fast_int_vec(pet[["year"]], 1000L, 9999L)
+  pin_mo <- .socd_fast_int_vec(swc[["month"]], 1L, 12L)
+  t_mo <- .socd_fast_int_vec(temp[["month"]], 1L, 12L)
+  p_mo <- .socd_fast_int_vec(pet[["month"]], 1L, 12L)
+  if (
+    is.null(pin_yr) ||
+      is.null(t_yr) ||
+      is.null(p_yr) ||
+      is.null(pin_mo) ||
+      is.null(t_mo) ||
+      is.null(p_mo)
+  ) {
+    return(NULL)
+  }
+  shared_yrs <- sort(intersect(
+    intersect(unique(t_yr), unique(p_yr)),
+    unique(pin_yr)
+  ))
+  n_yrs <- length(shared_yrs)
+  if (n_yrs == 0L) {
+    return(NULL)
+  }
+  y_min <- shared_yrs[[1L]]
+  y_max <- shared_yrs[[n_yrs]]
+  if ((y_max - y_min + 1L) > 500L) {
+    return(NULL)
+  }
+  cid_pin <- .wbp_halfdeg_cell_id(swc[["lon"]], swc[["lat"]])
+  cid_t <- .wbp_halfdeg_cell_id(temp[["lon"]], temp[["lat"]])
+  cid_p <- .wbp_halfdeg_cell_id(pet[["lon"]], pet[["lat"]])
+  if (is.null(cid_pin) || is.null(cid_t) || is.null(cid_p)) {
+    return(NULL)
+  }
+  y_lut <- integer(y_max - y_min + 1L)
+  y_lut[shared_yrs - y_min + 1L] <- seq_len(n_yrs)
+  pin_in <- which(pin_yr >= y_min & pin_yr <= y_max)
+  pin_yi <- y_lut[pin_yr[pin_in] - y_min + 1L]
+  pin_keep_y <- which(pin_yi > 0L)
+  if (length(pin_keep_y) == 0L) {
+    return(NULL)
+  }
+  pin_in <- pin_in[pin_keep_y]
+  pin_yi <- pin_yi[pin_keep_y]
+  cid_pin_in <- cid_pin[pin_in]
+  pin_mo_in <- pin_mo[pin_in]
+
+  n_grid <- 259200L
+  has_pin_cell <- logical(n_grid)
+  has_pin_cell[cid_pin_in] <- TRUE
+  act_cells <- which(has_pin_cell)
+  n_act <- length(act_cells)
+  n_cy <- as.double(n_act) * as.double(n_yrs)
+  n_slots_dbl <- 12 * n_cy
+  if (n_act == 0L || n_slots_dbl > 1.5e8) {
+    return(NULL)
+  }
+  n_cy <- as.integer(n_cy)
+  n_slots <- as.integer(n_slots_dbl)
+  act_map <- integer(n_grid)
+  act_map[act_cells] <- seq_len(n_act)
+
+  pin_act <- act_map[cid_pin_in]
+  pin_cy <- (pin_yi - 1L) * n_act + pin_act
+  pin_slot <- (pin_mo_in - 1L) * n_cy + pin_cy
+  seen_pin <- integer(n_slots)
+  seq_pin <- seq_along(pin_slot)
+  seen_pin[pin_slot] <- seq_pin
+  if (!all(seen_pin[pin_slot] == seq_pin)) {
+    return(NULL)
+  }
+  rm(seen_pin)
+
+  contig_yrs <- n_yrs == (y_max - y_min + 1L)
+  idx_t_obj <- .socd_fast_index_cru(
+    cid_t,
+    t_yr,
+    t_mo,
+    act_map,
+    y_min,
+    y_max,
+    y_lut,
+    n_act,
+    n_cy,
+    n_slots,
+    contig_yrs = contig_yrs,
+    check_mo_order = TRUE
+  )
+  if (is.null(idx_t_obj)) {
+    return(NULL)
+  }
+  idx_p_obj <- .socd_fast_index_cru(
+    cid_p,
+    p_yr,
+    p_mo,
+    act_map,
+    y_min,
+    y_max,
+    y_lut,
+    n_act,
+    n_cy,
+    n_slots,
+    contig_yrs = contig_yrs,
+    check_mo_order = FALSE
+  )
+  if (is.null(idx_p_obj)) {
+    return(NULL)
+  }
+
+  # Shortfall diagnostics matching `.socd_cell_shortfall()` per shared year.
+  has_r_cy <- logical(n_cy)
+  has_r_cy[pin_cy] <- TRUE
+  sf_n_grid <- integer(n_yrs)
+  sf_n_lost <- integer(n_yrs)
+  sf_temp <- integer(n_yrs)
+  sf_pet <- integer(n_yrs)
+  for (yi in seq_len(n_yrs)) {
+    sl <- ((yi - 1L) * n_act + 1L):(yi * n_act)
+    p_yr_mask <- has_r_cy[sl]
+    mt <- p_yr_mask & !idx_t_obj$has_cy[sl]
+    mp <- p_yr_mask & !idx_p_obj$has_cy[sl]
+    sf_n_grid[[yi]] <- sum(p_yr_mask)
+    sf_temp[[yi]] <- sum(mt)
+    sf_pet[[yi]] <- sum(mp)
+    sf_n_lost[[yi]] <- sum(mt | mp)
+  }
+  shortfall <- tibble::new_tibble(
+    list(
+      year = as.integer(shared_yrs),
+      n_grid = sf_n_grid,
+      n_lost = sf_n_lost,
+      temp = sf_temp,
+      pet = sf_pet,
+      irrig = integer(n_yrs)
+    ),
+    nrow = n_yrs
+  )
+  # Preserve abort precedence if cell loss exceeds threshold.
+  if (any(sf_n_lost > 0L)) {
+    valid_g <- sf_n_grid > 0L
+    max_share <- if (any(valid_g)) {
+      max(sf_n_lost[valid_g] / sf_n_grid[valid_g])
+    } else {
+      0
+    }
+    if (max_share > .socd_max_cell_loss()) {
+      .socd_report_cell_loss(shortfall)
+    }
+  }
+
+  t_hit <- idx_t_obj$seen[pin_slot]
+  p_hit <- idx_p_obj$seen[pin_slot]
+  ok <- which(t_hit > 0L & p_hit > 0L)
+  if (length(ok) == 0L) {
+    return(NULL)
+  }
+
+  slot_ok <- pin_slot[ok]
+  present_dense <- logical(n_slots)
+  present_dense[slot_ok] <- TRUE
+
+  pin_row <- pin_in[ok]
+  t_row <- idx_t_obj$in_idx[t_hit[ok]]
+  p_row <- idx_p_obj$in_idx[p_hit[ok]]
+  rm(idx_t_obj, idx_p_obj)
+
+  yr_ok <- pin_yr[pin_row]
+  mo_ok <- pin_mo_in[ok]
+  pet_mm <- pet[["pet_mm_day"]][p_row] * .days_in_month(yr_ok, mo_ok)
+  wmp <- (prec[["precip_mm"]][pin_row] + irrig[["irrig_mm"]][pin_row]) - pet_mm
+
+  wmp_dense <- rep(NA_real_, n_slots)
+  wmp_dense[slot_ok] <- wmp
+
+  base_off <- seq_len(n_cy)
+  cnt_cy <- as.integer(present_dense[base_off])
+  wb_cy <- wmp_dense[base_off]
+  for (mm in 2L:12L) {
+    sl <- base_off + (mm - 1L) * n_cy
+    cnt_cy <- cnt_cy + as.integer(present_dense[sl])
+    wb_cy <- wb_cy + wmp_dense[sl]
+  }
+  rm(present_dense, wmp_dense)
+  if (!all(cnt_cy == 0L | cnt_cy == 12L)) {
+    return(NULL)
+  }
+  # Guaranteed not to fall back past this point; emit shortfall info once.
+  .socd_report_cell_loss(shortfall)
+
+  yr_is_dbl <- is.double(swc[["year"]]) ||
+    is.double(temp[["year"]]) ||
+    is.double(pet[["year"]]) ||
+    is.double(prec[["year"]]) ||
+    is.double(irrig[["year"]])
+  mo_is_dbl <- is.double(swc[["month"]]) ||
+    is.double(temp[["month"]]) ||
+    is.double(pet[["month"]]) ||
+    is.double(prec[["month"]]) ||
+    is.double(irrig[["month"]])
+  n_ok <- length(ok)
+  base_tbl <- tibble::new_tibble(
+    list(
+      lon = as.double(swc[["lon"]][pin_row]),
+      lat = as.double(swc[["lat"]][pin_row]),
+      year = if (yr_is_dbl) as.double(yr_ok) else as.integer(yr_ok),
+      month = if (mo_is_dbl) as.double(mo_ok) else as.integer(mo_ok),
+      swc_topsoil = swc[["swc_topsoil"]][pin_row],
+      temp_c = temp[["temp_c"]][t_row],
+      precip_mm = prec[["precip_mm"]][pin_row],
+      pet_mm = pet_mm,
+      water_minus_pet_mm = wmp,
+      water_balance_mm = wb_cy[pin_cy[ok]],
+      method_water_input = rep.int("lpjml_prec_irrig", n_ok)
+    ),
+    nrow = n_ok
+  ) |>
+    whep_carry_access(swc, sources, pin_access)
+
+  list(
+    base = base_tbl,
+    act_map = act_map,
+    act_ok = pin_act[ok],
+    n_act = n_act
+  )
+}
+
+# Expand `.socd_fast_base()` onto `polity`, `clay`, `hydraulic`, and optional
+# `soil_temp` using direct cell-index CSR lookup instead of sorting millions of
+# monthly rows. Falls back to `.assemble_soc_from_base()` for off-grid or
+# non-unique soil layers.
+.socd_fast_assemble <- function(
+  fast_base,
+  clay,
+  polity,
+  hydraulic,
+  soil_temp = NULL
+) {
+  base <- fast_base$base
+  pol_cols <- intersect(
+    c("lon", "lat", "polity_code", "area_code"),
+    names(polity)
+  )
+  clay_slim <- tibble::new_tibble(
+    list(
+      lon = clay[["lon"]],
+      lat = clay[["lat"]],
+      clay_pct = clay[["clay_pct"]]
+    ),
+    nrow = nrow(clay)
+  )
+  hyd_slim <- tibble::new_tibble(
+    list(
+      lon = hydraulic[["lon"]],
+      lat = hydraulic[["lat"]],
+      t_field = hydraulic[["t_field"]],
+      t_wilt = hydraulic[["t_wilt"]],
+      porosity = hydraulic[["porosity"]]
+    ),
+    nrow = nrow(hydraulic)
+  )
+  pol_slim <- tibble::new_tibble(
+    as.list(polity)[pol_cols],
+    nrow = nrow(polity)
+  )
+  st_slim <- if (!is.null(soil_temp)) {
+    tibble::new_tibble(
+      list(
+        lon = soil_temp[["lon"]],
+        lat = soil_temp[["lat"]],
+        year = soil_temp[["year"]],
+        month = soil_temp[["month"]],
+        temp_soil_c = soil_temp[["temp_soil_c"]]
+      ),
+      nrow = nrow(soil_temp)
+    )
+  } else {
+    NULL
+  }
+
+  st_done <- FALSE
+  if (
+    !is.null(st_slim) &&
+      .wbp_keys_unique(st_slim, c("lon", "lat", "year", "month"))
+  ) {
+    base <- .wbp_left_join_dt(base, st_slim, c("lon", "lat", "year", "month"))
+    st_done <- TRUE
+  }
+  cell_unique <- .wbp_keys_unique(clay_slim, c("lon", "lat")) &&
+    .wbp_keys_unique(hyd_slim, c("lon", "lat"))
+  pc_cid <- if (cell_unique && nrow(pol_slim) > 0L) {
+    .wbp_halfdeg_cell_id(pol_slim[["lon"]], pol_slim[["lat"]])
+  } else {
+    NULL
+  }
+  if (cell_unique && !is.null(pc_cid)) {
+    pol_cells <- pol_slim |>
+      .wbp_left_join_dt(clay_slim, c("lon", "lat")) |>
+      .wbp_left_join_dt(hyd_slim, c("lon", "lat"))
+    pc_act <- fast_base$act_map[pc_cid]
+    pc_in <- which(pc_act > 0L)
+    if (length(pc_in) == 0L) {
+      joined <- .wbp_inner_join_dt(base, pol_cells, c("lon", "lat"))
+    } else {
+      pc_act_in <- pc_act[pc_in]
+      n_act <- fast_base$n_act
+      cnt_pc <- tabulate(pc_act_in, nbins = n_act)
+      ord_pc <- pc_in[order(pc_act_in)]
+      pos_pc <- which(cnt_pc > 0L)
+      off_pc <- integer(n_act)
+      off_pc[pos_pc] <- cumsum(c(1L, cnt_pc[pos_pc[-length(pos_pc)]]))
+      act_ok <- fast_base$act_ok
+      row_mult <- cnt_pc[act_ok]
+      keep_b <- which(row_mult > 0L)
+      if (length(keep_b) == 0L) {
+        joined <- .wbp_inner_join_dt(base, pol_cells, c("lon", "lat"))
+      } else {
+        mult_k <- row_mult[keep_b]
+        b_idx <- rep.int(keep_b, mult_k)
+        tot_out <- length(b_idx)
+        grp_start <- cumsum(c(1L, mult_k[-length(mult_k)]))
+        within_off <- seq_len(tot_out) - rep.int(grp_start, mult_k)
+        pc_idx <- ord_pc[rep.int(off_pc[act_ok[keep_b]], mult_k) + within_off]
+        base_cols <- as.list(base)
+        j_list <- vector("list", length(base_cols))
+        names(j_list) <- names(base_cols)
+        for (nm in names(base_cols)) {
+          j_list[[nm]] <- if (identical(nm, "method_water_input")) {
+            rep.int("lpjml_prec_irrig", tot_out)
+          } else {
+            base_cols[[nm]][b_idx]
+          }
+        }
+        for (col in setdiff(names(pol_cells), c("lon", "lat"))) {
+          j_list[[col]] <- pol_cells[[col]][pc_idx]
+        }
+        j_list[["theta"]] <- j_list[["swc_topsoil"]] * j_list[["porosity"]]
+        joined <- tibble::new_tibble(j_list, nrow = tot_out)
+      }
+    }
+  } else if (cell_unique) {
+    pol_cells <- pol_slim |>
+      .wbp_left_join_dt(clay_slim, c("lon", "lat")) |>
+      .wbp_left_join_dt(hyd_slim, c("lon", "lat"))
+    joined <- .wbp_inner_join_dt(base, pol_cells, c("lon", "lat"))
+    j_cols <- as.list(joined)
+    j_cols[["theta"]] <- j_cols[["swc_topsoil"]] * j_cols[["porosity"]]
+    joined <- tibble::new_tibble(j_cols, nrow = nrow(joined))
+  } else {
+    joined <- base |>
+      .wbp_left_join_dt(clay_slim, c("lon", "lat")) |>
+      .wbp_inner_join_dt(pol_slim, c("lon", "lat")) |>
+      .wbp_left_join_dt(hyd_slim, c("lon", "lat"))
+    j_cols <- as.list(joined)
+    j_cols[["theta"]] <- j_cols[["swc_topsoil"]] * j_cols[["porosity"]]
+    joined <- tibble::new_tibble(j_cols, nrow = nrow(joined))
+  }
+  if (!rlang::has_name(joined, "theta")) {
+    j_cols <- as.list(joined)
+    j_cols[["theta"]] <- j_cols[["swc_topsoil"]] * j_cols[["porosity"]]
+    joined <- tibble::new_tibble(j_cols, nrow = nrow(joined))
+  }
+  entered <- .nb_enter_polity(joined)
+  out <- entered$data
+  if (!is.null(st_slim) && !st_done) {
+    out <- .wbp_left_join_dt(out, st_slim, c("lon", "lat", "year", "month"))
+  }
+  .socd_check_assembled(out, soil_temp)
+  keep <- c(
+    "lon",
+    "lat",
+    "polity_code",
+    "year",
+    "month",
+    "temp_c",
+    intersect("temp_soil_c", names(out)),
+    "swc_topsoil",
+    "precip_mm",
+    "pet_mm",
+    "water_minus_pet_mm",
+    "water_balance_mm",
+    "clay_pct",
+    "theta",
+    "t_field",
+    "t_wilt",
+    "porosity",
+    "method_water_input"
+  )
+  tibble::new_tibble(as.list(out)[keep], nrow = nrow(out)) |>
+    .nb_exit_polity(entered) |>
+    whep_carry_access(base, clay, polity, hydraulic, soil_temp)
 }
 
 # The four monthly driver series, each renamed to the column it contributes.
@@ -2262,14 +2837,17 @@ get_soc_climate_drivers <- function(
   if (is.null(pin)) {
     return(NULL)
   }
-  dplyr::transmute(
-    pin,
-    .data$lon,
-    .data$lat,
-    .data$year,
-    .data$month,
-    value = .data[[column]]
-  )
+  tibble::new_tibble(
+    list(
+      lon = pin[["lon"]],
+      lat = pin[["lat"]],
+      year = pin[["year"]],
+      month = pin[["month"]],
+      value = pin[[column]]
+    ),
+    nrow = nrow(pin)
+  ) |>
+    whep_carry_access(pin)
 }
 
 .socd_lpjml <- function(input, var, run_dir, years) {

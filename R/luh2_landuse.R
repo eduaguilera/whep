@@ -221,6 +221,19 @@ read_luh2_landuse <- function(
   lu_k <- if (all(keep)) lu else lu[keep]
   frac_k <- if (all(keep)) states[["fraction"]] else states[["fraction"]][keep]
   .luh2_check_nonneg_finite(frac_k, "fraction", "states")
+  if (all(keep) && is.character(lu_k)) {
+    fast_mapped <- .luh2_map_classes_aligned(
+      lon_k,
+      lat_k,
+      year_k,
+      lu_k,
+      frac_k,
+      classes
+    )
+    if (!is.null(fast_mapped)) {
+      return(whep_carry_access(fast_mapped, states))
+    }
+  }
   key_tbl <- tibble::new_tibble(
     list(
       lon = as.double(lon_k),
@@ -248,6 +261,126 @@ read_luh2_landuse <- function(
     by = c("lon", "lat", "year", "land_use")
   ]
   whep_carry_access(.app_dt_to_tibble(agg), states)
+}
+
+# Exact 0.5-degree cell index in 1..259200, or NULL if any coordinate lies off
+# the standard (-179.75..179.75, -89.75..89.75) half-degree lattice.
+.luh2_halfdeg_cell_id <- function(lon, lat) {
+  n <- length(lon)
+  if (n == 0L) {
+    return(integer(0L))
+  }
+  if (!is.numeric(lon) || !is.numeric(lat)) {
+    return(NULL)
+  }
+  lon2 <- lon * 2 + 359.5
+  lat2 <- lat * 2 + 179.5
+  li <- suppressWarnings(as.integer(lon2))
+  lj <- suppressWarnings(as.integer(lat2))
+  if (anyNA(li) || anyNA(lj)) {
+    return(NULL)
+  }
+  if (min(li) < 0L || max(li) > 719L || min(lj) < 0L || max(lj) > 359L) {
+    return(NULL)
+  }
+  if (any(li != lon2) || any(lj != lat2)) {
+    return(NULL)
+  }
+  lj * 720L + li + 1L
+}
+
+# Fast path for `.luh2_map_classes()` when rows arrive as contiguous per-year
+# state blocks on identical half-degree coordinates (the exact layout emitted by
+# `.luh2_read_states_nc()`). Sums member states left-to-right in first-appearance
+# class order, matching data.table's `gsum` bit-for-bit without 4-column sorting.
+.luh2_map_classes_aligned <- function(
+  lon_k,
+  lat_k,
+  year_k,
+  lu_k,
+  frac_k,
+  classes
+) {
+  n_tot <- length(lu_k)
+  if (n_tot == 0L) {
+    return(NULL)
+  }
+  rids <- data.table::rleid(year_k, lu_k)
+  n_blk <- rids[[n_tot]]
+  if (n_blk > 10000L) {
+    return(NULL)
+  }
+  lens <- tabulate(rids, nbins = n_blk)
+  ends <- cumsum(lens)
+  starts <- ends - lens + 1L
+  blk_yr <- year_k[starts]
+  blk_lu <- lu_k[starts]
+  u_yrs <- unique(blk_yr)
+  # Require years to be contiguous so first-appearance order matches data.table.
+  if (n_blk > 1L) {
+    yr_runs <- blk_yr[c(1L, which(blk_yr[-1L] != blk_yr[-n_blk]) + 1L)]
+    if (length(yr_runs) != length(u_yrs)) {
+      return(NULL)
+    }
+  }
+  cls_map <- stats::setNames(classes$class, classes$state)
+  parts <- vector("list", length(u_yrs) * 4L)
+  p_i <- 0L
+  for (u_yr in u_yrs) {
+    bi <- which(blk_yr == u_yr)
+    b_states <- blk_lu[bi]
+    if (anyDuplicated(b_states) > 0L) {
+      return(NULL)
+    }
+    n_c <- lens[[bi[[1L]]]]
+    if (any(lens[bi] != n_c)) {
+      return(NULL)
+    }
+    s1 <- starts[[bi[[1L]]]]
+    e1 <- ends[[bi[[1L]]]]
+    ref_lon <- lon_k[s1:e1]
+    ref_lat <- lat_k[s1:e1]
+    cid <- .luh2_halfdeg_cell_id(ref_lon, ref_lat)
+    if (is.null(cid) || anyDuplicated(cid) > 0L) {
+      return(NULL)
+    }
+    if (length(bi) > 1L) {
+      for (k in seq.int(2L, length(bi))) {
+        sk <- starts[[bi[[k]]]]
+        ek <- ends[[bi[[k]]]]
+        if (
+          !identical(lon_k[sk:ek], ref_lon) ||
+            !identical(lat_k[sk:ek], ref_lat)
+        ) {
+          return(NULL)
+        }
+      }
+    }
+    b_cls <- unname(cls_map[b_states])
+    u_cls <- unique(b_cls)
+    for (cl_nm in u_cls) {
+      k_idx <- which(b_cls == cl_nm)
+      s0 <- starts[[bi[[k_idx[[1L]]]]]]
+      e0 <- ends[[bi[[k_idx[[1L]]]]]]
+      acc <- frac_k[s0:e0]
+      if (length(k_idx) > 1L) {
+        for (kk in k_idx[-1L]) {
+          sk <- starts[[bi[[kk]]]]
+          ek <- ends[[bi[[kk]]]]
+          acc <- acc + frac_k[sk:ek]
+        }
+      }
+      p_i <- p_i + 1L
+      parts[[p_i]] <- list(
+        lon = ref_lon,
+        lat = ref_lat,
+        year = rep.int(u_yr, n_c),
+        land_use = rep.int(cl_nm, n_c),
+        fraction = acc
+      )
+    }
+  }
+  .app_dt_to_tibble(data.table::rbindlist(parts[seq_len(p_i)]))
 }
 
 # The LUH2 v2h state -> carbon-balance class lookup (Hurtt et al. 2020).
@@ -381,6 +514,10 @@ read_luh2_landuse <- function(
     "land_area_ha",
     "country_grid"
   )
+  fast <- .luh2_areas_polycell_fast(grid, cg)
+  if (!is.null(fast)) {
+    return(fast)
+  }
   dt <- data.table::setDT(list(
     lon = as.double(grid[["lon"]]),
     lat = as.double(grid[["lat"]]),
@@ -420,6 +557,178 @@ read_luh2_landuse <- function(
   )
   .luh2_warn_composition_gap(tot, cg_sub)
   out
+}
+
+# Fast half-degree CSR path for `.luh2_areas_polycell_land()` when `grid` holds
+# contiguous per-year aligned class blocks (as produced by
+# `.luh2_map_classes_aligned()`). Eliminates the 1.35M-row data.table group-by
+# and two `bmerge` joins while matching row order, warnings, and values bit-for-bit.
+.luh2_areas_polycell_fast <- function(grid, cg) {
+  n_tot <- nrow(grid)
+  if (n_tot == 0L || nrow(cg) == 0L) {
+    return(NULL)
+  }
+  yr_v <- grid[["year"]]
+  lu_v <- grid[["land_use"]]
+  ar_v <- grid[["area_ha"]]
+  if (!is.character(lu_v) || anyNA(ar_v)) {
+    return(NULL)
+  }
+  cg_lon <- as.double(cg[["lon"]])
+  cg_lat <- as.double(cg[["lat"]])
+  cg_cid <- .luh2_halfdeg_cell_id(cg_lon, cg_lat)
+  if (is.null(cg_cid)) {
+    return(NULL)
+  }
+  rids <- data.table::rleid(yr_v, lu_v)
+  n_blk <- rids[[n_tot]]
+  if (n_blk > 10000L) {
+    return(NULL)
+  }
+  lens <- tabulate(rids, nbins = n_blk)
+  ends <- cumsum(lens)
+  starts <- ends - lens + 1L
+  blk_yr <- yr_v[starts]
+  blk_lu <- lu_v[starts]
+  u_yrs <- unique(blk_yr)
+  if (n_blk > 1L) {
+    yr_runs <- blk_yr[c(1L, which(blk_yr[-1L] != blk_yr[-n_blk]) + 1L)]
+    if (length(yr_runs) != length(u_yrs)) {
+      return(NULL)
+    }
+  }
+  g_lon <- as.double(grid[["lon"]])
+  g_lat <- as.double(grid[["lat"]])
+  g_fr <- grid[["fraction"]]
+
+  # Precompute CSR lookup on the 259,200 half-degree cells for `cg`.
+  n_grid <- 259200L
+  cnt_cg <- tabulate(cg_cid, nbins = n_grid)
+  ord_cg <- order(cg_cid)
+  pos_cg <- which(cnt_cg > 0L)
+  off_cg <- integer(n_grid)
+  off_cg[pos_cg] <- cumsum(c(1L, cnt_cg[pos_cg[-length(pos_cg)]]))
+  cg_pol <- cg[["polity_code"]]
+  cg_land <- cg[["land_area_ha"]]
+
+  tot_parts <- vector("list", length(u_yrs))
+  out_parts <- vector("list", n_blk)
+  o_i <- 0L
+  cached_cid <- NULL
+  cached_exp <- NULL
+
+  for (yi in seq_along(u_yrs)) {
+    u_yr <- u_yrs[[yi]]
+    bi <- which(blk_yr == u_yr)
+    if (anyDuplicated(blk_lu[bi]) > 0L) {
+      return(NULL)
+    }
+    n_c <- lens[[bi[[1L]]]]
+    if (any(lens[bi] != n_c)) {
+      return(NULL)
+    }
+    s1 <- starts[[bi[[1L]]]]
+    e1 <- ends[[bi[[1L]]]]
+    ref_lon <- g_lon[s1:e1]
+    ref_lat <- g_lat[s1:e1]
+    cid <- .luh2_halfdeg_cell_id(ref_lon, ref_lat)
+    if (is.null(cid) || anyDuplicated(cid) > 0L) {
+      return(NULL)
+    }
+    if (length(bi) > 1L) {
+      for (k in seq.int(2L, length(bi))) {
+        sk <- starts[[bi[[k]]]]
+        ek <- ends[[bi[[k]]]]
+        if (
+          !identical(g_lon[sk:ek], ref_lon) ||
+            !identical(g_lat[sk:ek], ref_lat)
+        ) {
+          return(NULL)
+        }
+      }
+    }
+    # Left-to-right sum of class areas per cell (matches data.table gsum 0 ULP).
+    tot_a <- ar_v[s1:e1]
+    if (length(bi) > 1L) {
+      for (k in seq.int(2L, length(bi))) {
+        sk <- starts[[bi[[k]]]]
+        ek <- ends[[bi[[k]]]]
+        tot_a <- tot_a + ar_v[sk:ek]
+      }
+    }
+    tot_parts[[yi]] <- list(
+      lon = ref_lon,
+      lat = ref_lat,
+      year = rep.int(u_yr, n_c),
+      luh2_land_ha = tot_a
+    )
+    if (is.null(cached_cid) || !identical(cid, cached_cid)) {
+      mult <- cnt_cg[cid]
+      keep_c <- which(mult > 0L)
+      if (length(keep_c) == 0L) {
+        cached_exp <- list(
+          n_out = 0L,
+          b_idx = integer(0L),
+          cg_idx = integer(0L),
+          lon_out = double(0L),
+          lat_out = double(0L),
+          pol_out = cg_pol[0L],
+          land_out = cg_land[0L]
+        )
+      } else {
+        mult_k <- mult[keep_c]
+        b_idx <- rep.int(keep_c, mult_k)
+        n_out <- length(b_idx)
+        grp_start <- cumsum(c(1L, mult_k[-length(mult_k)]))
+        within_off <- seq_len(n_out) - rep.int(grp_start, mult_k)
+        cg_idx <- ord_cg[rep.int(off_cg[cid[keep_c]], mult_k) + within_off]
+        cached_exp <- list(
+          n_out = n_out,
+          b_idx = b_idx,
+          cg_idx = cg_idx,
+          lon_out = ref_lon[b_idx],
+          lat_out = ref_lat[b_idx],
+          pol_out = cg_pol[cg_idx],
+          land_out = cg_land[cg_idx]
+        )
+      }
+      cached_cid <- cid
+    }
+    pos_land <- tot_a > 0
+    b_idx <- cached_exp$b_idx
+    n_out <- cached_exp$n_out
+    yr_out <- rep.int(u_yr, n_out)
+    for (k in seq_along(bi)) {
+      sk <- starts[[bi[[k]]]]
+      ek <- ends[[bi[[k]]]]
+      cs <- numeric(n_c)
+      ak <- ar_v[sk:ek]
+      cs[pos_land] <- ak[pos_land] / tot_a[pos_land]
+      cs_exp <- cs[b_idx]
+      o_i <- o_i + 1L
+      out_parts[[o_i]] <- list(
+        lon = cached_exp$lon_out,
+        lat = cached_exp$lat_out,
+        polity_code = cached_exp$pol_out,
+        land_area_ha = cached_exp$land_out,
+        year = yr_out,
+        luh2_land_ha = tot_a[b_idx],
+        land_use = rep.int(blk_lu[[bi[[k]]]], n_out),
+        fraction = g_fr[sk:ek][b_idx],
+        area_ha = cs_exp * cached_exp$land_out,
+        class_share = cs_exp
+      )
+    }
+  }
+  tot_dt <- data.table::rbindlist(tot_parts)
+  cg_sub <- data.table::setDT(list(
+    lon = cg_lon,
+    lat = cg_lat,
+    polity_code = cg_pol,
+    land_area_ha = cg_land
+  ))
+  .luh2_warn_composition_gap(tot_dt, cg_sub)
+  data.table::rbindlist(out_parts[seq_len(o_i)])
 }
 
 # The transitional basis: LUH2's own land total, split between the polycells of
@@ -648,7 +957,9 @@ read_luh2_landuse <- function(
 ) {
   rlang::check_installed("ncdf4", "to read the LUH2 states NetCDF.")
   beyond_horizon <- rlang::arg_match(beyond_horizon)
-  provenance <- .luh2_states_provenance(nc_path, origin)
+  nc <- ncdf4::nc_open(nc_path)
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
+  provenance <- .luh2_states_provenance_open(nc, nc_path, origin)
   vintage <- provenance$input_source_id
   span <- paste(
     provenance$input_first_year,
@@ -665,9 +976,30 @@ read_luh2_landuse <- function(
   if (length(plan$req_years) == 0L) {
     out <- .luh2_empty_states()
   } else {
+    vars <- .luh2_class_lookup()$state
+    .luh2_check_nc_schema(nc, nc_path, vars)
+    lon <- ncdf4::ncvar_get(nc, "lon")
+    lat <- ncdf4::ncvar_get(nc, "lat")
+    time_len <- nc$dim$time$len
+    grid_spec <- .luh2_half_deg_grid_spec(lon, lat)
+    mask_env <- new.env(parent = emptyenv())
+    mask_env$cache <- NULL
     unique_src <- unique(plan$src_years)
     cache <- rlang::set_names(
-      lapply(unique_src, \(yr) .luh2_read_states_nc_year(nc_path, yr)),
+      lapply(unique_src, \(yr) {
+        .luh2_read_nc_year_open(
+          nc,
+          nc_path,
+          yr,
+          vars,
+          lon,
+          lat,
+          time_len,
+          beyond_horizon = "error",
+          grid_spec = grid_spec,
+          mask_env = mask_env
+        )
+      }),
       as.character(unique_src)
     )
     layers <- purrr::map2(plan$req_years, plan$src_years, \(req_yr, src_yr) {
@@ -692,6 +1024,16 @@ read_luh2_landuse <- function(
 # checksum-verified download; a local tree is identified by its own source_id.
 .luh2_states_provenance <- function(nc_path, origin) {
   years <- .luh2_nc_years(nc_path)
+  .luh2_provenance_tbl(years, .luh2_nc_source_id(nc_path), origin)
+}
+
+.luh2_states_provenance_open <- function(nc, nc_path, origin) {
+  n <- .luh2_validate_time_len(.luh2_time_len_open(nc, nc_path))
+  years <- 850L + seq_len(n) - 1L
+  .luh2_provenance_tbl(years, .luh2_nc_source_id_open(nc), origin)
+}
+
+.luh2_provenance_tbl <- function(years, source_id, origin) {
   tibble::tibble(
     recorded_at = Sys.time(),
     whep_version = as.character(utils::packageVersion("whep")),
@@ -703,7 +1045,7 @@ read_luh2_landuse <- function(
       NA_character_
     },
     input_origin = origin,
-    input_source_id = .luh2_nc_source_id(nc_path),
+    input_source_id = source_id,
     input_first_year = min(years),
     input_last_year = max(years)
   )
@@ -738,6 +1080,10 @@ read_luh2_landuse <- function(
   rlang::check_installed("ncdf4", "to read LUH2 NetCDF metadata.")
   nc <- ncdf4::nc_open(nc_path)
   on.exit(ncdf4::nc_close(nc))
+  .luh2_nc_source_id_open(nc)
+}
+
+.luh2_nc_source_id_open <- function(nc) {
   named <- ncdf4::ncatt_get(nc, 0)[
     c("source_id", "dataset_version_number", "source")
   ]
@@ -757,17 +1103,7 @@ read_luh2_landuse <- function(
   850L + seq_len(n) - 1L
 }
 
-# Read one year's 12 states from states.nc and aggregate to 0.5 degrees.
-.luh2_read_states_nc_year <- function(
-  nc_path,
-  year,
-  beyond_horizon = c("error", "hold_last")
-) {
-  rlang::check_installed("ncdf4", "to read the LUH2 states NetCDF.")
-  beyond_horizon <- rlang::arg_match(beyond_horizon)
-  vars <- .luh2_class_lookup()$state
-  nc <- ncdf4::nc_open(nc_path)
-  on.exit(ncdf4::nc_close(nc))
+.luh2_check_nc_schema <- function(nc, nc_path, vars) {
   missing_dims <- setdiff(c("lon", "lat", "time"), names(nc$dim))
   if (length(missing_dims) > 0L) {
     cli::cli_abort(
@@ -782,14 +1118,195 @@ read_luh2_landuse <- function(
        {.file {nc_path}}: {.val {missing_vars}}."
     )
   }
-  lat <- ncdf4::ncvar_get(nc, "lat")
+  invisible(NULL)
+}
+
+# Precompute 2x2 folding geometry when native lon/lat form an even grid whose
+# consecutive pairs map uniquely onto 0.5-degree cells. Returns NULL otherwise,
+# letting `.luh2_read_nc_year_open()` fall back to `.luh2_slice_to_cells()` +
+# `.luh2_aggregate_half_degree()`.
+.luh2_half_deg_grid_spec <- function(lon, lat) {
+  lon_v <- as.double(lon)
+  lat_v <- as.double(lat)
+  n_lon <- length(lon_v)
+  n_lat <- length(lat_v)
+  if (
+    n_lon < 2L ||
+      n_lat < 2L ||
+      (n_lon %% 2L) != 0L ||
+      (n_lat %% 2L) != 0L ||
+      any(!is.finite(lon_v)) ||
+      any(!is.finite(lat_v)) ||
+      any(lat_v < -90 | lat_v > 90)
+  ) {
+    return(NULL)
+  }
+  odd_i <- seq.int(1L, n_lon, by = 2L)
+  even_i <- odd_i + 1L
+  odd_j <- seq.int(1L, n_lat, by = 2L)
+  even_j <- odd_j + 1L
+  lon_05 <- floor((lon_v[odd_i] + 180) / 0.5) * 0.5 - 180 + 0.25
+  lon_05_e <- floor((lon_v[even_i] + 180) / 0.5) * 0.5 - 180 + 0.25
+  lat_05 <- floor((lat_v[odd_j] + 90) / 0.5) * 0.5 - 90 + 0.25
+  lat_05_e <- floor((lat_v[even_j] + 90) / 0.5) * 0.5 - 90 + 0.25
+  if (
+    !identical(lon_05, lon_05_e) ||
+      !identical(lat_05, lat_05_e) ||
+      anyDuplicated(lon_05) > 0L ||
+      anyDuplicated(lat_05) > 0L
+  ) {
+    return(NULL)
+  }
+  nh_lon <- n_lon %/% 2L
+  nh_lat <- n_lat %/% 2L
+  base_j <- rep((odd_j - 1L) * n_lon, each = nh_lon)
+  base_i <- rep(odd_i, times = nh_lat)
+  c11_all <- base_j + base_i
+  list(
+    n_lon = n_lon,
+    n_lat = n_lat,
+    nh_lon = nh_lon,
+    nh_lat = nh_lat,
+    expected_len = as.double(n_lon) * as.double(n_lat),
+    lon_05 = lon_05,
+    lat_05 = lat_05,
+    w_odd = .app_cell_area_ha_lat(lat_v[odd_j], step_deg = 0.25),
+    w_even = .app_cell_area_ha_lat(lat_v[even_j], step_deg = 0.25),
+    a_05 = .app_cell_area_ha_lat(lat_05),
+    c11_all = c11_all,
+    c21_all = c11_all + 1L,
+    c12_all = c11_all + n_lon,
+    c22_all = c11_all + n_lon + 1L
+  )
+}
+
+# Fold one native [lon, lat] state slice onto 0.5 degrees using `grid_spec`,
+# reproducing `.luh2_slice_to_cells()` + `.luh2_aggregate_half_degree()` in
+# exact first-appearance order and bit-for-bit floating-point arithmetic.
+.luh2_fold_slice_half_deg <- function(vals, state, year, grid_spec, mask_env) {
+  m <- as.double(as.vector(vals))
+  if (length(m) != grid_spec$expected_len) {
+    cli::cli_abort(
+      "Slice dimension mismatch: {.arg vals} has length {length(m)}, expected {grid_spec$expected_len}."
+    )
+  }
+  na_vec <- is.na(m)
+  mc <- mask_env$cache
+  if (is.null(mc) || !identical(na_vec, mc$na_vec)) {
+    ok11 <- !na_vec[grid_spec$c11_all]
+    ok21 <- !na_vec[grid_spec$c21_all]
+    ok12 <- !na_vec[grid_spec$c12_all]
+    ok22 <- !na_vec[grid_spec$c22_all]
+    has_top <- ok11 | ok21
+    only_bot <- !has_top & (ok12 | ok22)
+    dim(has_top) <- c(grid_spec$nh_lon, grid_spec$nh_lat)
+    dim(only_bot) <- c(grid_spec$nh_lon, grid_spec$nh_lat)
+    hit <- which(rbind(has_top, only_bot))
+    n_hit <- length(hit)
+    if (n_hit == 0L) {
+      mc <- list(na_vec = na_vec, n_hit = 0L, keep_idx = integer(0L))
+    } else {
+      n_lon <- grid_spec$n_lon
+      nh_lon <- grid_spec$nh_lon
+      r_ord <- ((hit - 1L) %% n_lon) + 1L
+      j_idx <- ((hit - 1L) %/% n_lon) + 1L
+      i_idx <- r_ord
+      bot <- r_ord > nh_lon
+      i_idx[bot] <- r_ord[bot] - nh_lon
+      clin <- (j_idx - 1L) * nh_lon + i_idx
+      c11 <- grid_spec$c11_all[clin]
+      c21 <- grid_spec$c21_all[clin]
+      c12 <- grid_spec$c12_all[clin]
+      c22 <- grid_spec$c22_all[clin]
+      mc <- list(
+        na_vec = na_vec,
+        n_hit = n_hit,
+        keep_idx = which(!na_vec),
+        c11 = c11,
+        c21 = c21,
+        c12 = c12,
+        c22 = c22,
+        ok11 = !na_vec[c11],
+        ok21 = !na_vec[c21],
+        ok12 = !na_vec[c12],
+        ok22 = !na_vec[c22],
+        lon_hit = grid_spec$lon_05[i_idx],
+        lat_hit = grid_spec$lat_05[j_idx],
+        w_odd_hit = grid_spec$w_odd[j_idx],
+        w_even_hit = grid_spec$w_even[j_idx],
+        a_05_hit = grid_spec$a_05[j_idx]
+      )
+    }
+    mask_env$cache <- mc
+  }
+  if (mc$n_hit == 0L) {
+    return(list(
+      lon = double(),
+      lat = double(),
+      year = integer(),
+      land_use = character(),
+      fraction = double()
+    ))
+  }
+  .luh2_check_nonneg_finite(m[mc$keep_idx], "fraction", "vals")
+  x11 <- m[mc$c11] * mc$w_odd_hit
+  x11[!mc$ok11] <- 0
+  x21 <- m[mc$c21] * mc$w_odd_hit
+  x21[!mc$ok21] <- 0
+  x12 <- m[mc$c12] * mc$w_even_hit
+  x12[!mc$ok12] <- 0
+  x22 <- m[mc$c22] * mc$w_even_hit
+  x22[!mc$ok22] <- 0
+  list(
+    lon = mc$lon_hit,
+    lat = mc$lat_hit,
+    year = rep.int(year, mc$n_hit),
+    land_use = rep.int(state, mc$n_hit),
+    fraction = (((x11 + x21) + x12) + x22) / mc$a_05_hit
+  )
+}
+
+# Read one year's 12 states from an already-open states.nc handle.
+.luh2_read_nc_year_open <- function(
+  nc,
+  nc_path,
+  year,
+  vars,
+  lon,
+  lat,
+  time_len,
+  beyond_horizon = "error",
+  grid_spec = NULL,
+  mask_env = NULL
+) {
   time_idx <- .luh2_clamped_time_idx(
     nc_path,
     year,
     beyond_horizon = beyond_horizon,
-    time_len = nc$dim$time$len
+    time_len = time_len
   )
-  lon <- ncdf4::ncvar_get(nc, "lon")
+  yr_int <- .luh2_validate_years(year, arg = "year", scalar = TRUE)
+  if (!is.null(grid_spec)) {
+    if (is.null(mask_env)) {
+      mask_env <- new.env(parent = emptyenv())
+      mask_env$cache <- NULL
+    }
+    parts <- lapply(vars, \(v) {
+      .luh2_fold_slice_half_deg(
+        ncdf4::ncvar_get(
+          nc,
+          v,
+          start = c(1L, 1L, time_idx),
+          count = c(-1L, -1L, 1L)
+        ),
+        v,
+        yr_int,
+        grid_spec,
+        mask_env
+      )
+    })
+    return(.app_dt_to_tibble(data.table::rbindlist(parts)))
+  }
   long <- data.table::rbindlist(lapply(vars, \(v) {
     .luh2_slice_to_cells(
       ncdf4::ncvar_get(
@@ -803,7 +1320,34 @@ read_luh2_landuse <- function(
       v
     )
   }))
-  .luh2_aggregate_half_degree(long, year)
+  .luh2_aggregate_half_degree(long, yr_int)
+}
+
+# Read one year's 12 states from states.nc and aggregate to 0.5 degrees.
+.luh2_read_states_nc_year <- function(
+  nc_path,
+  year,
+  beyond_horizon = c("error", "hold_last")
+) {
+  rlang::check_installed("ncdf4", "to read the LUH2 states NetCDF.")
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
+  vars <- .luh2_class_lookup()$state
+  nc <- ncdf4::nc_open(nc_path)
+  on.exit(ncdf4::nc_close(nc))
+  .luh2_check_nc_schema(nc, nc_path, vars)
+  lat <- ncdf4::ncvar_get(nc, "lat")
+  lon <- ncdf4::ncvar_get(nc, "lon")
+  .luh2_read_nc_year_open(
+    nc,
+    nc_path,
+    year,
+    vars,
+    lon,
+    lat,
+    nc$dim$time$len,
+    beyond_horizon = beyond_horizon,
+    grid_spec = .luh2_half_deg_grid_spec(lon, lat)
+  )
 }
 
 # Turn a native [lon, lat] fraction slice into a long table of native cells,
@@ -908,6 +1452,10 @@ read_luh2_landuse <- function(
   rlang::check_installed("ncdf4", "to inspect LUH2 NetCDF time length.")
   nc <- ncdf4::nc_open(nc_path)
   on.exit(ncdf4::nc_close(nc))
+  .luh2_time_len_open(nc, nc_path)
+}
+
+.luh2_time_len_open <- function(nc, nc_path) {
   if (is.null(nc$dim$time)) {
     cli::cli_abort("Missing {.field time} dimension in {.file {nc_path}}.")
   }

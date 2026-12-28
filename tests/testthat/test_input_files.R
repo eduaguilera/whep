@@ -2034,3 +2034,50 @@ testthat::test_that(".validate_registry strips .internal.selfref from data.table
   testthat::expect_identical(class(out), c("tbl_df", "tbl", "data.frame"))
   testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
 })
+
+testthat::test_that(".read_parquet_years combines year pushdown, col_select, and row_filter (#140)", {
+  testthat::skip_if_not_installed("arrow")
+  pq <- withr::local_tempfile(fileext = ".parquet")
+  tbl <- tibble::tibble(
+    Year = rep(2010L:2015L, each = 4L),
+    Item = rep(c("Wheat", "Maize", "Rice", "Soy"), times = 6L),
+    Element = rep(c("Production", "Area"), times = 12L),
+    Value = seq_len(24L) * 1.5
+  )
+  arrow::write_parquet(tbl, pq, chunk_size = 8L)
+
+  # Non-contiguous years + row_filter + col_select excluding Year column.
+  sub_no_yr <- whep:::.read_parquet_years(
+    pq,
+    years = c(2011L, 2014L),
+    year_col = "Year",
+    col_select = c("Item", "Value"),
+    row_filter = list(
+      list(Item = c("Wheat", "Rice")),
+      list(Element = "Production")
+    )
+  )
+  expected <- tbl |>
+    dplyr::filter(
+      .data$Year %in% c(2011L, 2014L),
+      .data$Item %in% c("Wheat", "Rice"),
+      .data$Element == "Production"
+    ) |>
+    dplyr::select("Item", "Value")
+  testthat::expect_identical(sub_no_yr, expected)
+  testthat::expect_false("Year" %in% names(sub_no_yr))
+
+  # Contiguous year range with Year included in col_select.
+  sub_yr <- whep:::.read_parquet_years(
+    pq,
+    years = 2012L:2013L,
+    year_col = "Year",
+    col_select = c("Year", "Item", "Value")
+  )
+  testthat::expect_identical(
+    sub_yr,
+    tbl |>
+      dplyr::filter(.data$Year %in% 2012L:2013L) |>
+      dplyr::select("Year", "Item", "Value")
+  )
+})
