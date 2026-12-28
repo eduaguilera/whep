@@ -122,9 +122,12 @@ test_that("a workbook that cannot be found is reported, not passed", {
       unavailable = NULL,
       path = "somewhere/Biomass_coefs.xlsx",
       md5 = "3f0c4f2270ad103608fc7429c7cab741",
-      upstream_rows = 421L,
-      packaged_rows = 421L,
-      expected_rows = 421L,
+      upstream_rows = 418L,
+      packaged_rows = 418L,
+      matched_rows = 418L,
+      only_upstream_rows = character(),
+      only_packaged_rows = character(),
+      key_errors = character(),
       only_upstream = character(),
       only_packaged = character(),
       changed = integer()
@@ -137,6 +140,11 @@ test_that("a workbook that cannot be found is reported, not passed", {
   utils::modifyList(
     list(
       md5 = "3f0c4f2270ad103608fc7429c7cab741",
+      upstream_rows = 418L,
+      packaged_rows = 418L,
+      matched_rows = 418L,
+      only_upstream_rows = list(),
+      only_packaged_rows = list(),
       only_upstream = list(),
       only_packaged = list(),
       changed = list()
@@ -242,4 +250,190 @@ test_that("the METRIC line is the one validate_all.R parses", {
   expect_equal(coef_num("sources_ok"), 1)
   expect_equal(coef_num("drifted"), 1)
   expect_equal(coef_num("unavailable"), 2)
+})
+
+# ---- Key-based alignment and header filtering (#524, DL-MECH-03) -----------
+
+test_that("SOURCES uses key-based alignment and header filter without hardcoded 421L", {
+  env <- .upstream_coefs_env()
+  spec <- env$SOURCES[[1L]]
+
+  expect_null(spec$rows)
+  expect_identical(spec$key, c("Name_biomass", "Category"))
+  expect_true(is.function(spec$filter_upstream))
+
+  # The composite key uniquely identifies every packaged biomass_coefs row
+  # (Name_biomass alone repeats across Solid/Liquid/Excreta manure categories).
+  bc <- spec$packaged()
+  aligned_self <- env$align_by_key(bc, bc, spec$key)
+  expect_length(aligned_self$key_errors, 0L)
+  expect_identical(aligned_self$matched_rows, nrow(bc))
+  expect_length(aligned_self$only_upstream_rows, 0L)
+  expect_length(aligned_self$only_packaged_rows, 0L)
+})
+
+test_that("compare_source_tables strips spreadsheet headers and key-matches added rows", {
+  env <- .upstream_coefs_env()
+  spec <- env$SOURCES[[1L]]
+
+  # Synthetic upstream mimicking Biomass_coefs.xlsx: includes the 3 all-caps
+  # section headers (with ANIMAL PRODUCTS carrying the VLOOKUP index numbers
+  # from #752), duplicate-Name_biomass manure rows distinguished by Category,
+  # an upstream-only column, and shuffled order.
+  upstream <- tibble::tribble(
+    ~Code, ~Name_biomass,              ~Category,  ~Product_kgDM_kgFM, ~Edible_portion, ~N_kgN_kgFM, ~BG_Biomass_kgDM_ha,
+    "75",  "Oats",                     "Cereals",  0.867,              1.0,             0.017,       1200,
+    NA,    "TRANSFORMED PRODUCTS",     NA,         NA,                 NA,              NA,          NA,
+    NA,    "Cattle",                   "Solid",    0.250,              NA,              0.005,       NA,
+    NA,    "AGRO-INDUSTRY BYPRODUCTS", NA,         NA,                 NA,              NA,          NA,
+    NA,    "Cattle",                   "Liquid",   0.080,              NA,              0.003,       NA,
+    NA,    "ANIMAL PRODUCTS",          NA,         NA,                 4.0,             3.0,         NA,
+    NA,    "Calcium carbonate",        NA,         0.980,              NA,              0.000,       NA
+  )
+  # Synthetic packaged table: headers stripped, rows in different order,
+  # WHEP-added Aquatic Plants row (#1553), and one real edit on Cattle [Solid].
+  packaged <- tibble::tribble(
+    ~Code, ~Name_biomass,       ~Category,  ~Product_kgDM_kgFM, ~Edible_portion, ~N_kgN_kgFM,
+    NA,    "Calcium carbonate", NA,         0.980,              NA,              0.000,
+    NA,    "Aquatic Plants",    "Seafood",  0.154,              1.0,             0.0024,
+    NA,    "Cattle",            "Liquid",   0.080,              NA,              0.003,
+    "75",  "Oats",              "Cereals",  0.867,              1.0,             0.017,
+    NA,    "Cattle",            "Solid",    0.290,              NA,              0.005
+  )
+
+  cmp <- env$compare_source_tables(upstream, packaged, spec)
+
+  expect_length(cmp$key_errors, 0L)
+  expect_identical(cmp$upstream_rows, 4L)
+  expect_identical(cmp$packaged_rows, 5L)
+  expect_identical(cmp$matched_rows, 4L)
+  expect_identical(cmp$only_upstream_rows, character())
+  expect_identical(cmp$only_packaged_rows, "Aquatic Plants [Seafood]")
+  expect_identical(cmp$only_upstream, "BG_Biomass_kgDM_ha")
+  expect_identical(cmp$only_packaged, character())
+  # Only the 1 genuine coefficient edit is reported; header removal, row
+  # addition, and row reordering cause zero positional shift noise.
+  expect_named(cmp$changed, "Product_kgDM_kgFM")
+  expect_identical(unname(cmp$changed[["Product_kgDM_kgFM"]]), 1L)
+})
+
+test_that("compare_source_tables reconciles full packaged biomass_coefs against 421-row upstream shape", {
+  env <- .upstream_coefs_env()
+  spec <- env$SOURCES[[1L]]
+  packaged <- whep::biomass_coefs
+
+  # Reconstruct the 421-row upstream shape: 418 shared rows (without Aquatic
+  # Plants) + the 3 spreadsheet section headers stripped by data-raw/.
+  shared_418 <- dplyr::filter(
+    packaged,
+    !(.data$Name_biomass == "Aquatic Plants" & .data$Category == "Seafood")
+  )
+  header_rows <- packaged[1:3, ]
+  header_rows[] <- lapply(header_rows, function(col) {
+    vctrs::vec_init(col, 3L)
+  })
+  header_rows$Name_biomass <- c(
+    "TRANSFORMED PRODUCTS",
+    "AGRO-INDUSTRY BYPRODUCTS",
+    "ANIMAL PRODUCTS"
+  )
+  header_rows$Edible_portion[[3L]] <- 4
+  header_rows$N_kgN_kgFM[[3L]] <- 3
+  upstream_421 <- dplyr::bind_rows(
+    shared_418[1:226, ],
+    header_rows[1L, ],
+    shared_418[227:255, ],
+    header_rows[2L, ],
+    shared_418[256:287, ],
+    header_rows[3L, ],
+    shared_418[288:nrow(shared_418), ]
+  )
+  expect_identical(nrow(upstream_421), 421L)
+  expect_identical(nrow(packaged), 419L)
+
+  cmp <- env$compare_source_tables(upstream_421, packaged, spec)
+
+  expect_length(cmp$key_errors, 0L)
+  expect_identical(cmp$upstream_rows, 418L)
+  expect_identical(cmp$packaged_rows, 419L)
+  expect_identical(cmp$matched_rows, 418L)
+  expect_identical(cmp$only_upstream_rows, character())
+  expect_identical(cmp$only_packaged_rows, "Aquatic Plants [Seafood]")
+  expect_length(cmp$changed, 0L)
+})
+
+test_that("check_one accepts recorded asymmetric row counts and flags key errors or new rows", {
+  env <- .upstream_coefs_env()
+
+  obs_asym <- list(
+    name = "biomass_coefs",
+    unavailable = NULL,
+    path = "somewhere/Biomass_coefs.xlsx",
+    md5 = "3f0c4f2270ad103608fc7429c7cab741",
+    upstream_rows = 418L,
+    packaged_rows = 419L,
+    matched_rows = 418L,
+    only_upstream_rows = character(),
+    only_packaged_rows = "Aquatic Plants [Seafood]",
+    key_errors = character(),
+    only_upstream = character(),
+    only_packaged = character(),
+    changed = integer()
+  )
+  exp_asym <- list(
+    md5 = "3f0c4f2270ad103608fc7429c7cab741",
+    upstream_rows = 418L,
+    packaged_rows = 419L,
+    matched_rows = 418L,
+    only_upstream_rows = list(),
+    only_packaged_rows = list("Aquatic Plants [Seafood]"),
+    only_upstream = list(),
+    only_packaged = list(),
+    changed = list()
+  )
+
+  # Recorded 418 vs 419 split passes cleanly instead of permanently drifting.
+  ok_row <- env$check_one(obs_asym, exp_asym)
+  expect_identical(ok_row$verdict, "ok")
+
+  # An unrecorded upstream-only row is named explicitly.
+  added_up <- utils::modifyList(
+    obs_asym,
+    list(upstream_rows = 419L, only_upstream_rows = "Quinoa [Cereals]")
+  )
+  drift_row <- env$check_one(added_up, exp_asym)
+  expect_identical(drift_row$verdict, "DRIFTED")
+  expect_match(drift_row$detail, "upstream-only rows: Quinoa \\[Cereals\\]")
+
+  # Duplicate keys or missing key columns surface a KEY ERROR.
+  dup_tbl <- tibble::tribble(
+    ~Name_biomass, ~Category, ~x,
+    "Cattle",      "Solid",   1,
+    "Cattle",      "Solid",   2
+  )
+  ok_tbl <- tibble::tribble(
+    ~Name_biomass, ~Category, ~x,
+    "Cattle",      "Solid",   1
+  )
+  dup_cmp <- env$compare_source_tables(
+    dup_tbl,
+    ok_tbl,
+    list(key = c("Name_biomass", "Category"))
+  )
+  expect_true(length(dup_cmp$key_errors) > 0L)
+  expect_match(dup_cmp$key_errors[[1L]], "duplicate")
+  dup_check <- env$check_one(
+    utils::modifyList(obs_asym, list(key_errors = dup_cmp$key_errors)),
+    exp_asym
+  )
+  expect_identical(dup_check$verdict, "DRIFTED")
+  expect_match(dup_check$detail, "KEY ERROR")
+
+  missing_key_cmp <- env$compare_source_tables(
+    tibble::tibble(Name_biomass = "Oats", x = 1),
+    ok_tbl,
+    list(key = c("Name_biomass", "Category"))
+  )
+  expect_true(length(missing_key_cmp$key_errors) > 0L)
+  expect_match(missing_key_cmp$key_errors[[1L]], "missing key")
 })

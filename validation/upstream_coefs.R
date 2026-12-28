@@ -50,19 +50,35 @@ BASELINE_PATH <- "validation/gt_upstream_coefs.json"
 # ones. `"0.56000000000000005"` and `"0.56"` are the same number.
 CELL_TOL <- 1e-6
 
+# Same three spreadsheet section headers stripped at ingestion in
+# data-raw/harmonization_tables.R (#752). They cannot be removed from the
+# upstream workbook without breaking its VLOOKUP column indices, so they are
+# stripped here before key alignment just as data-raw/ does.
+BIOMASS_COEFS_HEADERS <- c(
+  "TRANSFORMED PRODUCTS",
+  "AGRO-INDUSTRY BYPRODUCTS",
+  "ANIMAL PRODUCTS"
+)
+
 # One entry per packaged table transcribed from an external workbook.
 #
-# `rows` is asserted rather than discovered: these are row-aligned
-# transcriptions, so a changed row count means the comparison below is
-# meaningless and must not be reported as a column diff.
+# Rows are matched by `key` after `filter_upstream` strips documented sheet
+# furniture, so added or removed rows (such as WHEP's Aquatic Plants row,
+# #1553) surface by row identity instead of shifting positional indices.
+# `Name_biomass` alone repeats across livestock manure categories (Solid,
+# Liquid, Excreta) and `Code` is NA on 286 of 419 packaged rows, so
+# `(Name_biomass, Category)` is the canonical unique key.
 SOURCES <- list(
   list(
     name = "biomass_coefs",
     workbook = "inst/extdata/Biomass_coefs.xlsx",
     sheet = "Coefs",
     skip = 1,
-    packaged = function() whep::biomass_coefs,
-    rows = 421L
+    key = c("Name_biomass", "Category"),
+    filter_upstream = function(df) {
+      dplyr::filter(df, !.data$Name_biomass %in% BIOMASS_COEFS_HEADERS)
+    },
+    packaged = function() whep::biomass_coefs
   )
 )
 
@@ -115,39 +131,200 @@ measure_source <- function(spec) {
 
   upstream <- readxl::read_excel(path, sheet = spec$sheet, skip = spec$skip)
   packaged <- spec$packaged()
+  cmp <- compare_source_tables(upstream, packaged, spec)
+
+  c(
+    list(
+      name = spec$name,
+      unavailable = NULL,
+      path = path,
+      md5 = unname(tools::md5sum(path))
+    ),
+    cmp
+  )
+}
+
+# Pure, offline-testable comparison between an upstream table and its packaged
+# counterpart: applies any documented upstream row filter, aligns rows by
+# `spec$key` (when supplied), records row-set differences and key errors, and
+# counts differing cells across shared columns on the matched rows.
+compare_source_tables <- function(upstream, packaged, spec = list()) {
+  if (is.function(spec$filter_upstream)) {
+    upstream <- spec$filter_upstream(upstream)
+  }
+  key <- spec$key
+  aligned <- if (!is.null(key)) {
+    align_by_key(upstream, packaged, key)
+  } else {
+    n <- min(nrow(upstream), nrow(packaged))
+    list(
+      key_errors = character(),
+      up_idx = seq_len(n),
+      pk_idx = seq_len(n),
+      only_upstream_rows = character(),
+      only_packaged_rows = character(),
+      matched_rows = as.integer(n)
+    )
+  }
+  changed <- if (length(aligned$key_errors) > 0L) {
+    stats::setNames(integer(), character())
+  } else {
+    changed_columns(upstream, packaged, key = key)
+  }
 
   list(
-    name = spec$name,
-    unavailable = NULL,
-    path = path,
-    md5 = unname(tools::md5sum(path)),
     upstream_rows = nrow(upstream),
     packaged_rows = nrow(packaged),
-    expected_rows = spec$rows,
+    matched_rows = aligned$matched_rows,
+    only_upstream_rows = aligned$only_upstream_rows,
+    only_packaged_rows = aligned$only_packaged_rows,
+    key_errors = aligned$key_errors,
     only_upstream = setdiff(names(upstream), names(packaged)),
     only_packaged = setdiff(names(packaged), names(upstream)),
-    changed = changed_columns(upstream, packaged)
+    changed = changed
+  )
+}
+
+# Normalize key columns to character (treating blank strings as NA) so Excel
+# and CSV reads compare identically regardless of column type guesses.
+normalize_key_frame <- function(df, key) {
+  cols <- lapply(key, function(col) {
+    v <- as.character(df[[col]])
+    v[!is.na(v) & !nzchar(v)] <- NA_character_
+    v
+  })
+  names(cols) <- key
+  tibble::new_tibble(cols, nrow = nrow(df))
+}
+
+# Human-readable label per row for reporting row-set drift and duplicate keys.
+format_row_keys <- function(key_df) {
+  n <- nrow(key_df)
+  if (n == 0L) {
+    return(character())
+  }
+  primary <- ifelse(is.na(key_df[[1L]]), "<NA>", key_df[[1L]])
+  if (ncol(key_df) == 1L) {
+    return(primary)
+  }
+  rest <- key_df[-1L]
+  vapply(
+    seq_len(n),
+    function(i) {
+      extras <- vapply(rest, function(v) v[[i]], character(1))
+      keep <- !is.na(extras)
+      if (!any(keep)) {
+        primary[[i]]
+      } else {
+        sprintf("%s [%s]", primary[[i]], paste(extras[keep], collapse = " | "))
+      }
+    },
+    character(1)
+  )
+}
+
+# Match rows between upstream and packaged by canonical composite key. Missing
+# key columns or duplicate keys invalidate 1-to-1 matching and are reported in
+# `key_errors` rather than silently falling back to positional indices.
+align_by_key <- function(upstream, packaged, key) {
+  empty <- list(
+    key_errors = character(),
+    up_idx = integer(),
+    pk_idx = integer(),
+    only_upstream_rows = character(),
+    only_packaged_rows = character(),
+    matched_rows = 0L
+  )
+  errs <- character()
+  miss_up <- setdiff(key, names(upstream))
+  miss_pk <- setdiff(key, names(packaged))
+  if (length(miss_up) > 0L) {
+    errs <- c(
+      errs,
+      sprintf(
+        "upstream missing key column(s): %s",
+        paste(miss_up, collapse = ", ")
+      )
+    )
+  }
+  if (length(miss_pk) > 0L) {
+    errs <- c(
+      errs,
+      sprintf(
+        "packaged missing key column(s): %s",
+        paste(miss_pk, collapse = ", ")
+      )
+    )
+  }
+  if (length(errs) > 0L) {
+    empty$key_errors <- errs
+    return(empty)
+  }
+
+  up_kf <- normalize_key_frame(upstream, key)
+  pk_kf <- normalize_key_frame(packaged, key)
+  up_labels <- format_row_keys(up_kf)
+  pk_labels <- format_row_keys(pk_kf)
+
+  up_dup <- unique(up_labels[vctrs::vec_duplicate_detect(up_kf)])
+  pk_dup <- unique(pk_labels[vctrs::vec_duplicate_detect(pk_kf)])
+  if (length(up_dup) > 0L) {
+    errs <- c(
+      errs,
+      sprintf("upstream duplicate key(s): %s", paste(up_dup, collapse = ", "))
+    )
+  }
+  if (length(pk_dup) > 0L) {
+    errs <- c(
+      errs,
+      sprintf("packaged duplicate key(s): %s", paste(pk_dup, collapse = ", "))
+    )
+  }
+  if (length(errs) > 0L) {
+    empty$key_errors <- errs
+    return(empty)
+  }
+
+  match_idx <- vctrs::vec_match(up_kf, pk_kf)
+  matched <- !is.na(match_idx)
+  up_idx <- which(matched)
+  pk_idx <- as.integer(match_idx[matched])
+
+  list(
+    key_errors = character(),
+    up_idx = up_idx,
+    pk_idx = pk_idx,
+    only_upstream_rows = up_labels[!matched],
+    only_packaged_rows = pk_labels[setdiff(seq_len(nrow(packaged)), pk_idx)],
+    matched_rows = as.integer(length(up_idx))
   )
 }
 
 # Per-column count of cells that differ, over the columns the two share.
 #
-# Numeric columns compare numerically with a tolerance; anything else compares
-# as text. A column that is character on one side and numeric on the other is
-# coerced to numeric first when both coerce cleanly, which is what keeps a
-# character `Equiv` holding "0.56000000000000005" from reading as a difference
-# against 0.56.
-changed_columns <- function(upstream, packaged) {
+# When `key` is provided, rows are aligned by `key` so added, removed, or
+# reordered rows never shift subsequent cells out of alignment. Numeric cells
+# compare numerically with a tolerance; anything else compares as text.
+changed_columns <- function(upstream, packaged, key = NULL) {
   shared <- intersect(names(upstream), names(packaged))
-  n <- min(nrow(upstream), nrow(packaged))
+  if (!is.null(key)) {
+    aligned <- align_by_key(upstream, packaged, key)
+    if (length(aligned$key_errors) > 0L) {
+      return(stats::setNames(integer(), character()))
+    }
+    up_idx <- aligned$up_idx
+    pk_idx <- aligned$pk_idx
+  } else {
+    n <- min(nrow(upstream), nrow(packaged))
+    up_idx <- seq_len(n)
+    pk_idx <- seq_len(n)
+  }
   counts <- vapply(
     shared,
     function(column) {
       cell_differences(
-        upstream[[column]][seq_len(n)],
-        packaged[[column]][
-          seq_len(n)
-        ]
+        upstream[[column]][up_idx],
+        packaged[[column]][pk_idx]
       )
     },
     integer(1)
@@ -210,6 +387,9 @@ write_baseline <- function(observed) {
         md5 = o$md5,
         upstream_rows = o$upstream_rows,
         packaged_rows = o$packaged_rows,
+        matched_rows = o$matched_rows,
+        only_upstream_rows = as.list(o$only_upstream_rows),
+        only_packaged_rows = as.list(o$only_packaged_rows),
         only_upstream = as.list(o$only_upstream),
         only_packaged = as.list(o$only_packaged),
         changed = as.list(o$changed)
@@ -283,7 +463,7 @@ check_one <- function(observed, expected) {
   }
 
   problems <- c(
-    row_problem(observed),
+    row_problem(observed, expected),
     schema_problem(observed, expected),
     md5_problem(observed, expected),
     column_problem(observed, expected)
@@ -303,22 +483,87 @@ check_one <- function(observed, expected) {
   )
 }
 
-# A changed row count invalidates the row-aligned comparison entirely, so it is
-# reported on its own rather than as a pile of column diffs.
-row_problem <- function(observed) {
-  up <- as.integer(observed$upstream_rows)
-  pk <- as.integer(observed$packaged_rows)
-  ex <- as.integer(observed$expected_rows)
-  if (identical(up, ex) && identical(pk, ex)) {
-    return(character())
+fmt_row_count <- function(v) {
+  if (length(v) == 1L && !is.na(v)) as.character(v) else "missing"
+}
+
+# Report key integrity failures (missing key columns or duplicate keys) and
+# row-set or row-count drift against the recorded baseline. Differing upstream
+# and packaged row counts that match the recorded baseline pass cleanly.
+row_problem <- function(observed, expected = NULL) {
+  out <- character()
+  key_errs <- as.character(unlist(observed$key_errors))
+  if (length(key_errs) > 0L) {
+    out <- c(out, sprintf("KEY ERROR: %s", paste(key_errs, collapse = "; ")))
   }
-  sprintf(
-    "ROW COUNT: upstream %d, packaged %d, expected %d -- the row-aligned
-     comparison below is meaningless until this is resolved",
-    up,
-    pk,
-    ex
-  )
+  if (is.null(expected)) {
+    return(out)
+  }
+
+  obs_up_rows <- as.character(unlist(observed$only_upstream_rows))
+  obs_pk_rows <- as.character(unlist(observed$only_packaged_rows))
+  exp_up_rows <- as.character(unlist(expected$only_upstream_rows))
+  exp_pk_rows <- as.character(unlist(expected$only_packaged_rows))
+
+  gained_up <- setdiff(obs_up_rows, exp_up_rows)
+  vanished_up <- setdiff(exp_up_rows, obs_up_rows)
+  gained_pk <- setdiff(obs_pk_rows, exp_pk_rows)
+  vanished_pk <- setdiff(exp_pk_rows, obs_pk_rows)
+
+  if (length(gained_up) > 0L) {
+    out <- c(
+      out,
+      sprintf("upstream-only rows: %s", paste(gained_up, collapse = ", "))
+    )
+  }
+  if (length(vanished_up) > 0L) {
+    out <- c(
+      out,
+      sprintf(
+        "upstream-only rows no longer absent: %s",
+        paste(vanished_up, collapse = ", ")
+      )
+    )
+  }
+  if (length(gained_pk) > 0L) {
+    out <- c(
+      out,
+      sprintf("packaged-only rows: %s", paste(gained_pk, collapse = ", "))
+    )
+  }
+  if (length(vanished_pk) > 0L) {
+    out <- c(
+      out,
+      sprintf(
+        "packaged-only rows vanished: %s",
+        paste(vanished_pk, collapse = ", ")
+      )
+    )
+  }
+
+  exp_up_n <- suppressWarnings(as.integer(expected$upstream_rows))
+  exp_pk_n <- suppressWarnings(as.integer(expected$packaged_rows))
+  obs_up_n <- suppressWarnings(as.integer(observed$upstream_rows))
+  obs_pk_n <- suppressWarnings(as.integer(observed$packaged_rows))
+  up_moved <- length(exp_up_n) == 1L &&
+    !is.na(exp_up_n) &&
+    !identical(obs_up_n, exp_up_n)
+  pk_moved <- length(exp_pk_n) == 1L &&
+    !is.na(exp_pk_n) &&
+    !identical(obs_pk_n, exp_pk_n)
+  if (up_moved || pk_moved) {
+    out <- c(
+      out,
+      sprintf(
+        "ROW COUNT: upstream %s (recorded %s), packaged %s (recorded %s)",
+        fmt_row_count(obs_up_n),
+        fmt_row_count(exp_up_n),
+        fmt_row_count(obs_pk_n),
+        fmt_row_count(exp_pk_n)
+      )
+    )
+  }
+  out
 }
 
 schema_problem <- function(observed, expected) {

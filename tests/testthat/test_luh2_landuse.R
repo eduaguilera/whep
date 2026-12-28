@@ -1168,7 +1168,7 @@ test_that("read_luh2_landuse promotes reporting_polity_code and enforces polity 
 
 test_that("read_luh2_landuse aborts on 2023 by default and holds 2022 under hold_last (#1822)", {
   states <- .luh2_states_2022_fixture()
-  cg <- .luh2_country_grid_fixture()
+  cg <- .luh2_country_grid_fixture()[1L, ]
 
   err <- testthat::expect_error(
     whep::read_luh2_landuse(
@@ -1799,17 +1799,41 @@ test_that("0-row inputs, schema validation, NetCDF, and cache edge cases fail cl
   for (res_mode in c("grid", "polity")) {
     for (basis in c("polycell_land", "luh2_fraction")) {
       for (inp in list(
-        list(states = raw[0L, ], country_grid = cg, years = NULL),
-        list(states = raw, country_grid = cg[0L, ], years = NULL),
-        list(states = raw, country_grid = disjoint_cg, years = NULL),
-        list(states = raw, country_grid = cg, years = integer(0L))
-      )) {
-        out <- whep::read_luh2_landuse(
-          resolution = res_mode,
-          years = inp$years,
-          area_basis = basis,
-          data = list(states = inp$states, country_grid = inp$country_grid)
+        list(states = raw[0L, ], country_grid = cg, years = NULL, gap = FALSE),
+        list(states = raw, country_grid = cg[0L, ], years = NULL, gap = FALSE),
+        list(
+          states = raw,
+          country_grid = disjoint_cg,
+          years = NULL,
+          gap = basis == "polycell_land"
+        ),
+        list(
+          states = raw,
+          country_grid = cg,
+          years = integer(0L),
+          gap = FALSE
         )
+      )) {
+        if (inp$gap) {
+          testthat::expect_warning(
+            out <- whep::read_luh2_landuse(
+              resolution = res_mode,
+              years = inp$years,
+              area_basis = basis,
+              data = list(states = inp$states, country_grid = inp$country_grid)
+            ),
+            class = "whep_luh2_composition_gap"
+          )
+        } else {
+          out <- testthat::expect_no_warning(
+            whep::read_luh2_landuse(
+              resolution = res_mode,
+              years = inp$years,
+              area_basis = basis,
+              data = list(states = inp$states, country_grid = inp$country_grid)
+            )
+          )
+        }
         testthat::expect_s3_class(out, "tbl_df")
         testthat::expect_identical(nrow(out), 0L)
         testthat::expect_null(attr(out, ".internal.selfref"))
@@ -2014,4 +2038,129 @@ test_that("grid-to-polity aggregation and 0.25-to-0.5 spherical area conserve ex
     agg$fraction * whep:::.app_cell_area_ha_lat(agg$lat, step_deg = 0.5)
   )
   testthat::expect_equal(agg_tot, native_tot, tolerance = 1e-10)
+})
+
+# ---- Composition-gap warning diagnostics (#1166, DL-MECH-04) ----------------
+
+test_that("composition-gap warning reports per-year Mha on multi-year calls (#1166)", {
+  years <- 2000L:2005L
+  states <- tidyr::expand_grid(
+    tibble::tribble(
+      ~lon,  ~lat,  ~land_use, ~fraction,
+      -3.25, 40.25, "c3ann",   0.40,
+      -3.25, 40.25, "pastr",   0.60,
+      0.25,  40.25, "c3ann",   0.00
+    ),
+    year = years
+  )
+  support <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
+    -3.25, 40.25, "ESP-1939-2025", 20000000,      2000000,       1,
+    0.25,  40.25, "AAA-1900-2025", 20000000,      12590000,      1
+  )
+
+  warn <- testthat::expect_warning(
+    out <- whep::read_luh2_landuse(
+      resolution = "grid",
+      area_basis = "polycell_land",
+      data = list(states = states, country_grid = support)
+    ),
+    "no land-use composition",
+    class = "whep_luh2_composition_gap"
+  )
+  msg <- conditionMessage(warn)
+  # 6 years x 12.59 Mha/yr must report 12.59 Mha/yr, not the 6-year sum 75.54.
+  testthat::expect_match(msg, "6 polycell-years across 6 years")
+  testthat::expect_match(msg, "12\\.59 Mha/yr")
+  testthat::expect_no_match(msg, "75\\.5")
+
+  # Returned class areas are untouched: covered cell tiles its 2 Mha per year,
+  # zero-LUH2 cell remains 0.
+  covered_tot <- out |>
+    dplyr::filter(.data$lon == -3.25) |>
+    dplyr::summarise(area_ha = sum(.data$area_ha), .by = "year")
+  testthat::expect_equal(covered_tot$area_ha, rep(2000000, length(years)))
+  zero_tot <- out |>
+    dplyr::filter(.data$lon == 0.25) |>
+    dplyr::pull(.data$area_ha)
+  testthat::expect_true(all(zero_tot == 0))
+})
+
+test_that("composition-gap warning counts LUH2-absent support polycells without altering output (#1166)", {
+  states <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~land_use, ~fraction,
+    -3.25, 40.25, 2000L, "c3ann",   0.50,
+    -3.25, 40.25, 2000L, "pastr",   0.50,
+    -3.25, 40.25, 2001L, "c3ann",   0.50,
+    -3.25, 40.25, 2001L, "pastr",   0.50,
+    0.25,  40.25, 2000L, "c3ann",   0.00,
+    0.25,  40.25, 2001L, "c3ann",   0.00,
+    20.25, 40.25, 2000L, "primf",   1.00
+  )
+  support <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
+    -3.25, 40.25, "ESP-1939-2025", 20000000,      2000000,       1,
+    0.25,  40.25, "AAA-1900-2025", 20000000,      12590000,      1,
+    10.25, 40.25, "BBB-1900-2025", 20000000,      5900000,       1,
+    15.25, 40.25, "CCC-1900-2025", 20000000,      0,             1,
+    20.25, 40.25, "DDD-1900-2025", 20000000,      4000000,       1
+  )
+
+  # Year 2000: 0.25 (zero-LUH2, 12.59 Mha) + 10.25 (absent, 5.90 Mha) = 18.49 Mha.
+  # Year 2001: 0.25 (12.59) + 10.25 (5.90) + 20.25 (absent in 2001, 4.00) = 22.49 Mha.
+  # Mean annual gap across 2 years = 20.49 Mha/yr (5 polycell-years: 2 zero, 3 absent).
+  # Zero-land absent cell 15.25 must not be counted.
+  warn <- testthat::expect_warning(
+    out <- whep::read_luh2_landuse(
+      resolution = "grid",
+      area_basis = "polycell_land",
+      data = list(states = states, country_grid = support)
+    ),
+    "no land-use composition",
+    class = "whep_luh2_composition_gap"
+  )
+  msg <- conditionMessage(warn)
+  testthat::expect_match(msg, "5 polycell-years across 2 years")
+  testthat::expect_match(msg, "20\\.49 Mha/yr")
+  testthat::expect_match(msg, "2 with zero LUH2 land")
+  testthat::expect_match(msg, "3 absent from LUH2 states")
+
+  # Output rows and areas stay strictly identical to the inner-join contract:
+  # absent polycells are not fabricated into output rows.
+  testthat::expect_false(any(out$lon %in% c(10.25, 15.25)))
+  testthat::expect_equal(
+    sum(out$area_ha[out$lon == -3.25 & out$year == 2000L]),
+    2000000
+  )
+  testthat::expect_equal(
+    sum(out$area_ha[out$lon == 20.25 & out$year == 2000L]),
+    4000000
+  )
+  testthat::expect_equal(sum(out$lon == 20.25 & out$year == 2001L), 0L)
+
+  # Pure LUH2-absent case (no zero-LUH2 cell at all) still warns.
+  states_covered <- states[states$lon == -3.25 & states$year == 2000L, ]
+  support_absent <- support[support$lon %in% c(-3.25, 10.25), ]
+  warn_abs <- testthat::expect_warning(
+    out_abs <- whep::read_luh2_landuse(
+      resolution = "grid",
+      area_basis = "polycell_land",
+      data = list(states = states_covered, country_grid = support_absent)
+    ),
+    "no land-use composition",
+    class = "whep_luh2_composition_gap"
+  )
+  testthat::expect_match(conditionMessage(warn_abs), "5\\.9 Mha")
+  testthat::expect_false(any(out_abs$lon == 10.25))
+
+  # Empty year selection emits no composition-gap warning.
+  testthat::expect_no_warning(
+    out_empty <- whep::read_luh2_landuse(
+      resolution = "grid",
+      years = integer(0L),
+      area_basis = "polycell_land",
+      data = list(states = states_covered, country_grid = support_absent)
+    )
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
 })
