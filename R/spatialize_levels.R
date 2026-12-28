@@ -5297,7 +5297,10 @@ build_level_crop_targets <- function(
     .extend_base_grid_pattern(
       grid_yr,
       ca,
-      list(pattern_extension = "granted_units")
+      list(
+        pattern_extension = "granted_units",
+        type_lookup = ctx$type_lookup
+      )
     )
   pot <- .spatialize_cell_potential(
     base,

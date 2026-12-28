@@ -73,23 +73,93 @@
 }
 
 .pv_drop_gaps <- function(table, gaps) {
-  gap_keys <- dplyr::distinct(dplyr::select(gaps, "area_code", "year"))
+  key_col <- .pv_key_col(table, gaps)
+  if (is.null(key_col)) {
+    return(table)
+  }
+  gap_keys <- dplyr::distinct(dplyr::select(
+    gaps,
+    dplyr::all_of(c(key_col, "year"))
+  ))
+  is_gap <- .pv_match_rows(table, gap_keys, key_col)
   if (data.table::is.data.table(table)) {
-    is_gap <- vctrs::vec_in(
-      tibble::new_tibble(
-        list(
-          area_code = .subset2(table, "area_code"),
-          year = .subset2(table, "year")
-        ),
-        nrow = nrow(table)
-      ),
-      gap_keys
-    )
     out <- data.table::copy(table[!is_gap])
     return(whep_carry_access(out, table))
   }
-  dplyr::anti_join(table, gap_keys, by = c("area_code", "year")) |>
-    whep_carry_access(table)
+  if (identical(key_col, "area_code")) {
+    return(
+      dplyr::anti_join(table, gap_keys, by = c("area_code", "year")) |>
+        whep_carry_access(table)
+    )
+  }
+  whep_carry_access(table[!is_gap, , drop = FALSE], table)
+}
+
+# Half-open [start_year, end_year) span check for native `polity_code` keys:
+# exclusive `end_year` at successions, inclusive at the open end
+# (`.open_polity_codes()` + `.polity_join_end_year()`), matching
+# `.grass_polity_validity()`. Unknown polity codes and missing years return
+# `FALSE`.
+.native_polity_out_of_span <- function(polity_code, year) {
+  n <- length(polity_code)
+  if (n == 0L) {
+    return(logical(0L))
+  }
+  pol <- whep::polities
+  codes <- if (is.character(polity_code)) {
+    polity_code
+  } else {
+    as.character(polity_code)
+  }
+  idx <- data.table::chmatch(codes, as.character(pol$polity_code))
+  open <- codes %in% .open_polity_codes()
+  starts <- as.numeric(pol$start_year[idx])
+  end_yr <- .polity_join_end_year(pol$end_year[idx], NA_integer_, open)
+  yr <- as.numeric(year)
+  !is.na(idx) &
+    !is.na(yr) &
+    ((!is.na(starts) & yr < starts) | yr >= end_yr)
+}
+
+.pv_key_col <- function(table, gaps = NULL) {
+  if (!"year" %in% names(table)) {
+    return(NULL)
+  }
+  if (!is.null(gaps)) {
+    if ("area_code" %in% names(table) && "area_code" %in% names(gaps)) {
+      return("area_code")
+    }
+    if ("polity_code" %in% names(table) && "polity_code" %in% names(gaps)) {
+      return("polity_code")
+    }
+    return(NULL)
+  }
+  if ("area_code" %in% names(table)) {
+    return("area_code")
+  }
+  if ("polity_code" %in% names(table)) {
+    return("polity_code")
+  }
+  NULL
+}
+
+.pv_match_rows <- function(table, gap_keys, key_col) {
+  key_vals <- .subset2(table, key_col)
+  gap_vals <- .subset2(gap_keys, key_col)
+  if (identical(key_col, "polity_code")) {
+    key_vals <- as.character(key_vals)
+    gap_vals <- as.character(gap_vals)
+  }
+  vctrs::vec_in(
+    tibble::new_tibble(
+      list(.k = key_vals, year = .subset2(table, "year")),
+      nrow = nrow(table)
+    ),
+    tibble::new_tibble(
+      list(.k = gap_vals, year = .subset2(gap_keys, "year")),
+      nrow = nrow(gap_keys)
+    )
+  )
 }
 
 .pv_check_key_col <- function(x, col) {
@@ -102,6 +172,39 @@
     )
   }
   x
+}
+
+.pv_check_polity_col <- function(x) {
+  if (is.logical(x) && all(is.na(x))) {
+    return(rep.int(NA_character_, length(x)))
+  }
+  if (!is.character(x) && !is.factor(x)) {
+    cli::cli_abort(
+      "Column {.field polity_code} must be character, not {.cls {class(x)}}."
+    )
+  }
+  as.character(x)
+}
+
+.pv_native_gaps <- function(table) {
+  pol_col <- .pv_check_polity_col(.subset2(table, "polity_code"))
+  year_col <- .pv_check_key_col(.subset2(table, "year"), "year")
+  if (nrow(table) == 0L) {
+    empty <- tibble::tibble(polity_code = character(0), year = integer(0))
+    return(whep_carry_access(empty, table))
+  }
+  p_dt <- unique(data.table::data.table(
+    polity_code = pol_col,
+    year = year_col
+  ))
+  oos <- .native_polity_out_of_span(p_dt$polity_code, p_dt$year)
+  p_dt <- p_dt[oos]
+  data.table::setorderv(p_dt, c("polity_code", "year"), na.last = TRUE)
+  out <- tibble::new_tibble(
+    .subset(p_dt, seq_along(p_dt)),
+    nrow = nrow(p_dt)
+  )
+  whep_carry_access(out, table)
 }
 
 # The (area_code, year) pairs of `table` whose polity is a nearest-period
@@ -125,9 +228,13 @@
   if (!is.data.frame(table)) {
     cli::cli_abort("{.arg table} must be a data frame.")
   }
-  if (!all(c("area_code", "year") %in% names(table))) {
+  key_col <- .pv_key_col(table)
+  if (is.null(key_col)) {
     empty <- tibble::tibble(area_code = integer(0), year = integer(0))
     return(whep_carry_access(empty, table))
+  }
+  if (identical(key_col, "polity_code")) {
+    return(.pv_native_gaps(table))
   }
   area_col <- .pv_check_key_col(.subset2(table, "area_code"), "area_code")
   year_col <- .pv_check_key_col(.subset2(table, "year"), "year")
@@ -164,20 +271,15 @@
   if (!is.data.frame(table)) {
     cli::cli_abort("{.arg table} must be a data frame.")
   }
-  if (!all(c("area_code", "year") %in% names(table)) || nrow(gaps) == 0L) {
+  key_col <- .pv_key_col(table, gaps)
+  if (is.null(key_col) || nrow(gaps) == 0L) {
     flag <- rep.int(FALSE, nrow(table))
   } else {
-    gap_keys <- dplyr::distinct(dplyr::select(gaps, "area_code", "year"))
-    flag <- vctrs::vec_in(
-      tibble::new_tibble(
-        list(
-          area_code = .subset2(table, "area_code"),
-          year = .subset2(table, "year")
-        ),
-        nrow = nrow(table)
-      ),
-      gap_keys
-    )
+    gap_keys <- dplyr::distinct(dplyr::select(
+      gaps,
+      dplyr::all_of(c(key_col, "year"))
+    ))
+    flag <- .pv_match_rows(table, gap_keys, key_col)
   }
   if (data.table::is.data.table(table)) {
     out <- data.table::copy(table)
@@ -196,20 +298,26 @@
   if (nrow(gaps) == 0L) {
     return(invisible(NULL))
   }
-  t_key <- .pack_area_year(table$area_code, table$year)
-  g_key <- .pack_area_year(gaps$area_code, gaps$year)
-  if (!is.null(t_key) && !is.null(g_key)) {
-    n_rows <- sum(t_key %in% unique(g_key))
+  key_col <- .pv_key_col(table, gaps)
+  if (identical(key_col, "polity_code")) {
+    gap_keys <- dplyr::distinct(dplyr::select(gaps, "polity_code", "year"))
+    n_rows <- sum(.pv_match_rows(table, gap_keys, "polity_code"))
   } else {
-    dt <- data.table::data.table(
-      area_code = table$area_code,
-      year = table$year
-    )
-    g_dt <- unique(data.table::data.table(
-      area_code = gaps$area_code,
-      year = gaps$year
-    ))
-    n_rows <- dt[g_dt, on = c("area_code", "year"), nomatch = NULL, .N]
+    t_key <- .pack_area_year(table$area_code, table$year)
+    g_key <- .pack_area_year(gaps$area_code, gaps$year)
+    if (!is.null(t_key) && !is.null(g_key)) {
+      n_rows <- sum(t_key %in% unique(g_key))
+    } else {
+      dt <- data.table::data.table(
+        area_code = table$area_code,
+        year = table$year
+      )
+      g_dt <- unique(data.table::data.table(
+        area_code = gaps$area_code,
+        year = gaps$year
+      ))
+      n_rows <- dt[g_dt, on = c("area_code", "year"), nomatch = NULL, .N]
+    }
   }
   .emit_polity_validity(list(
     gaps = gaps,
@@ -233,7 +341,7 @@
     arg_nm = "polity_validity"
   )
   n_rows <- summary$n_rows
-  codes <- sort(unique(gaps$area_code), na.last = TRUE)
+  is_native <- !"area_code" %in% names(gaps) && "polity_code" %in% names(gaps)
   fate <- c(
     keep = "kept as-is",
     flag = "kept and flagged in reporting_polity_out_of_span",
@@ -254,6 +362,23 @@
   } else {
     paste0("years ", min(fin_yrs), "-", max(fin_yrs))
   }
+  if (is_native) {
+    codes <- sort(unique(as.character(gaps$polity_code)), na.last = TRUE)
+    cli::cli_warn(
+      c(
+        "!" = "{n_rows} row{?s} over {length(codes)} polit{?y/ies} name a
+          polity that did not exist in that row's year ({year_span}); they are
+          {fate}.",
+        i = "Polity codes: {.val {codes}}.",
+        i = "{.code polity_validity = \"drop\"} removes them."
+      ),
+      class = "whep_report",
+      report_kind = "polity_validity",
+      report_summary = summary
+    )
+    return(invisible(NULL))
+  }
+  codes <- sort(unique(gaps$area_code), na.last = TRUE)
   cli::cli_warn(
     c(
       "!" = "{n_rows} row{?s} over {length(codes)} area code{?s} resolve to a
@@ -272,8 +397,8 @@
 }
 
 # The warnings of several blocks of one table as the one warning the whole
-# table raises. A gap is an (area_code, year) pair and the blocks split the
-# years, so the gaps unite and the row counts add.
+# table raises. A gap is an (area_code, year) or (polity_code, year) pair and
+# the blocks split the years, so the gaps unite and the row counts add.
 .combine_polity_validity <- function(summaries) {
   if (length(summaries) == 0L) {
     return(list(
@@ -299,7 +424,9 @@
     )
   }
   gaps <- dplyr::distinct(dplyr::bind_rows(purrr::map(summaries, "gaps")))
-  if (!all(c("area_code", "year") %in% names(gaps))) {
+  has_area <- all(c("area_code", "year") %in% names(gaps))
+  has_pol <- all(c("polity_code", "year") %in% names(gaps))
+  if (!has_area && !has_pol) {
     gaps <- tibble::tibble(area_code = integer(0), year = integer(0))
   }
   total <- sum(purrr::map_dbl(summaries, "n_rows"))

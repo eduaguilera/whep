@@ -122,11 +122,15 @@
 #   - The Latin American panel was NOT, and every one of its in-scope crop
 #     rows is `lane == "legacy_balanced"`: 667,142 area and 676,623
 #     production rows against ZERO observational ones in all six
-#     countries. Its only observational rows are 9,807 head counts, which
-#     are shares-only and multi-member, so they are dropped (see
-#     `whep::assemble_admin_livestock()`). Every surviving `admin-stats-latam` row
-#     is therefore tagged `"reconstructed"` from the registry baseline
-#     (overridden row-by-row if a future pin carries `lane` or
+#     countries (822,708 surviving crop rows in the published
+#     `admin-shares` pin). Its livestock slice mixes 9,807 observational
+#     head-count rows with `legacy_balanced` rows; only multi-member
+#     shares-only unit-years with >1 species present are dropped by
+#     `whep::assemble_admin_livestock()`, leaving 31,578 surviving LatAm
+#     livestock rows whose lane cannot be distinguished from the family
+#     pin alone (see `whep::diagnose_admin_treatment()` and `whep#1341`).
+#     The registry baseline for `admin-stats-latam` is `"reconstructed"`
+#     (overridden row-by-row if a pin carries `lane` or
 #     `treatment_value`).
 #   - Tier-1 public sources (`USDA_NASS`, `IBGE_PAM`, Eurostat, JRC) take
 #     their reader-stamped `treatment_value` when present; otherwise

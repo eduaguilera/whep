@@ -1117,12 +1117,7 @@ add_polity_code <- function(
     known <- !is.na(pol_idx)
     out_of_span <- rep.int(FALSE, n_out)
     if ("year" %in% names(cols) && n_out > 0L) {
-      yrs <- as.numeric(cols[["year"]])
-      sy <- pol$start_year[pol_idx]
-      ey <- pol$end_year[pol_idx]
-      out_of_span <- known &
-        !is.na(yrs) &
-        ((!is.na(sy) & yrs < sy) | (!is.na(ey) & yrs > ey))
+      out_of_span <- .native_polity_out_of_span(codes, cols[["year"]])
     }
     if (identical(mode, "flag")) {
       kept_status <- paste0(prefix, "polity_out_of_span")

@@ -1507,7 +1507,10 @@ testthat::test_that("vectorised RothC modifier is indistinguishable from the ref
 }
 
 testthat::test_that("build_carbon_balance names polity_code natively", {
-  out <- whep::build_carbon_balance(data = .cbpv_data())
+  testthat::expect_warning(
+    out <- whep::build_carbon_balance(data = .cbpv_data()),
+    "did not exist in that row's year"
+  )
 
   # "keep" is the default: both years survive and resolve to polity_code.
   testthat::expect_setequal(out$year, c(2010L, 2011L))
@@ -1516,19 +1519,31 @@ testthat::test_that("build_carbon_balance names polity_code natively", {
 })
 
 testthat::test_that("build_carbon_balance honours drop and flag", {
-  kept <- whep::build_carbon_balance(data = .cbpv_data())
-  dropped <- whep::build_carbon_balance(
-    data = .cbpv_data(),
-    polity_validity = "drop"
+  testthat::expect_warning(
+    kept <- whep::build_carbon_balance(data = .cbpv_data()),
+    "did not exist in that row's year"
   )
-  flagged <- whep::build_carbon_balance(
-    data = .cbpv_data(),
-    polity_validity = "flag"
+  testthat::expect_warning(
+    dropped <- whep::build_carbon_balance(
+      data = .cbpv_data(),
+      polity_validity = "drop"
+    ),
+    "they are dropped"
+  )
+  testthat::expect_warning(
+    flagged <- whep::build_carbon_balance(
+      data = .cbpv_data(),
+      polity_validity = "flag"
+    ),
+    "kept and flagged in reporting_polity_out_of_span"
   )
 
   testthat::expect_true("reporting_polity_out_of_span" %in% names(flagged))
-  testthat::expect_false(any(flagged$reporting_polity_out_of_span))
-  testthat::expect_identical(dropped, kept)
+  testthat::expect_identical(
+    flagged$reporting_polity_out_of_span,
+    flagged$year == 2010L
+  )
+  testthat::expect_identical(unique(dropped$year), 2011L)
   # "flag" is "keep" plus one logical column: no number moves.
   testthat::expect_equal(
     dplyr::select(flagged, -"reporting_polity_out_of_span"),
@@ -3580,17 +3595,25 @@ testthat::test_that("build_carbon_balance conserves mass and marches cleanly acr
   )
 
   # Single-block and multi-block runs both succeed with zero missing cell-years.
-  out_grid <- whep::build_carbon_balance(
-    resolution = "grid",
-    polity_validity = "flag",
-    data = d,
-    block_years = Inf
+  # F228-1945-1991 has exclusive succession end_year 1991, so 1991 rows trigger
+  # the polity_validity report while 1990 F228 and 1992 RUS/UKR stay in span.
+  testthat::expect_warning(
+    out_grid <- whep::build_carbon_balance(
+      resolution = "grid",
+      polity_validity = "flag",
+      data = d,
+      block_years = Inf
+    ),
+    "F228-1945-1991"
   )
-  out_blocked <- whep::build_carbon_balance(
-    resolution = "grid",
-    polity_validity = "flag",
-    data = d,
-    block_years = 1L
+  testthat::expect_warning(
+    out_blocked <- whep::build_carbon_balance(
+      resolution = "grid",
+      polity_validity = "flag",
+      data = d,
+      block_years = 1L
+    ),
+    "F228-1945-1991"
   )
   testthat::expect_equal(out_blocked, out_grid, tolerance = 1e-12)
 
@@ -3647,10 +3670,13 @@ testthat::test_that("build_carbon_balance conserves mass and marches cleanly acr
   testthat::expect_equal(luc_net$net, rep(0, nrow(luc_net)), tolerance = 1e-10)
 
   # Polity resolution rolls up cleanly onto year-aware polities with conserved mass.
-  out_pol <- whep::build_carbon_balance(
-    resolution = "polity",
-    data = d,
-    block_years = Inf
+  testthat::expect_warning(
+    out_pol <- whep::build_carbon_balance(
+      resolution = "polity",
+      data = d,
+      block_years = Inf
+    ),
+    "F228-1945-1991"
   )
   testthat::expect_true(all(is.finite(out_pol$modelled_land_frac)))
   testthat::expect_equal(

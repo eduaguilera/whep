@@ -940,12 +940,7 @@ check_crop_area_coverage <- function(
   if (nrow(table) == 0L) {
     return(logical(0L))
   }
-  pols <- whep::polities
-  idx <- match(table$polity_code, pols$polity_code)
-  starts <- as.integer(pols$start_year[idx])
-  ends <- as.integer(pols$end_year[idx])
-  yr <- as.integer(table$year)
-  !is.na(starts) & !is.na(ends) & (yr < starts | yr > ends)
+  .native_polity_out_of_span(table$polity_code, table$year)
 }
 
 .als_empty <- function() {
