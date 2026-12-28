@@ -8672,3 +8672,236 @@ test_that("caller DT immutability and edge diagnostics hold", {
   sh_cancel <- whep:::.compute_stock_shares(fao_stocks = st_cancel)
   expect_equal(nrow(sh_cancel), 0L)
 })
+
+test_that(".prod_source_rank ranks LUH2_polity_* and LUH2_grassland_held cleanly (#2256)", {
+  srcs <- c(
+    "LUH2_polity_cropland",
+    "LUH2_polity_agriland",
+    "LUH2_grassland_held"
+  )
+  expect_identical(whep:::.prod_source_rank(srcs), c(9L, 10L, 11L))
+  expect_identical(
+    whep:::.prod_source_rank(paste0(srcs, ":yield_spike_replaced")),
+    c(9L, 10L, 11L)
+  )
+  expect_true(all(
+    whep:::.prod_source_rank(srcs) < whep:::.prod_source_rank("Estimated")
+  ))
+  expect_identical(
+    whep:::.best_prod_source(c("LUH2_grassland_held", "LUH2_grassland")),
+    "LUH2_grassland"
+  )
+
+  dd_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value, ~source,
+    1900L, "ESP-1800-2025", "15",            "tonnes", 100,    "Estimated",
+    1900L, "ESP-1800-2025", "15",            "tonnes", 120,    "LUH2_polity_cropland",
+    1900L, "ESP-1800-2025", "866",           "tonnes", 50,     "Estimated",
+    1900L, "ESP-1800-2025", "866",           "tonnes", 60,     "LUH2_polity_agriland",
+    2023L, "ESP-1800-2025", "3001",          "ha",     80,     "Estimated",
+    2023L, "ESP-1800-2025", "3001",          "ha",     90,     "LUH2_grassland_held"
+  )
+  dd_out <- whep:::.dedup_production(dd_in)
+  expect_equal(
+    dd_out$source[match(c("15", "866", "3001"), dd_out$item_prod_code)],
+    c("LUH2_polity_cropland", "LUH2_polity_agriland", "LUH2_grassland_held")
+  )
+
+  # Paddy-to-milled rice conversion applies identically to LUH2_polity_* (#2256)
+  rice_df <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value, ~source,
+    1900L, "ESP-1800-2025", "27",            2807L,          "tonnes", 100,    "LUH2_cropland",
+    1901L, "ESP-1800-2025", "27",            2807L,          "tonnes", 100,    "LUH2_polity_cropland",
+    1902L, "ESP-1800-2025", "27",            2807L,          "tonnes", 100,    "LUH2_polity_agriland"
+  )
+  rice_out <- whep:::.fix_rice_milled_equiv(rice_df)
+  rate <- whep:::.rice_milled_extraction_rate()
+  expect_equal(rice_out$value, rep(100 * rate, 3L))
+})
+
+test_that(".carry_forward_shares renormalizes shares on asymmetric sub-item dropout (#2255)", {
+  sh <- tibble::tribble(
+    ~year, ~polity_code,    ~Item_Code, ~item_cbs_code, ~share,
+    2010L, "ESP-1975-2025", 866,        960,            0.3,
+    2010L, "ESP-1975-2025", 866,        961,            0.7,
+    2011L, "ESP-1975-2025", 866,        960,            1.0
+  )
+  res <- whep:::.carry_forward_shares(sh, 2010L:2012L)
+  sums <- dplyr::summarise(
+    res,
+    sum_share = sum(.data$share),
+    .by = c("year", "polity_code", "Item_Code")
+  )
+  expect_equal(sums$sum_share, rep(1, 3L), tolerance = 1e-12)
+
+  # Year 2010 already summed to 1 and stays bit-identical.
+  y10 <- dplyr::arrange(
+    dplyr::filter(res, .data$year == 2010L),
+    .data$item_cbs_code
+  )
+  expect_identical(y10$share, c(0.3, 0.7))
+
+  # Years 2011-2012 renormalize (1.0, 0.7) / 1.7.
+  y11 <- dplyr::arrange(
+    dplyr::filter(res, .data$year == 2011L),
+    .data$item_cbs_code
+  )
+  expect_equal(y11$share, c(1.0, 0.7) / 1.7, tolerance = 1e-12)
+
+  # Zero-total groups must not divide by zero into NaN.
+  sh_zero <- tibble::tribble(
+    ~year, ~polity_code,    ~Item_Code, ~item_cbs_code, ~share,
+    2010L, "ESP-1975-2025", 866,        960,            0,
+    2010L, "ESP-1975-2025", 866,        961,            0
+  )
+  res_zero <- whep:::.carry_forward_shares(sh_zero, 2010L:2011L)
+  expect_true(all(res_zero$share == 0 & is.finite(res_zero$share)))
+
+  # End-to-end slaughter conservation under asymmetric stock dropout.
+  stocks_drop <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~value,
+    2010L, "ESP-1975-2025", 960L,           300,
+    2010L, "ESP-1975-2025", 961L,           700,
+    2011L, "ESP-1975-2025", 960L,           400
+  )
+  slaughter <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~item_cbs_code, ~value,
+    2011L, "Spain", "ESP-1975-2025", 960L,           3000
+  )
+  split_out <- whep:::.split_slaughter_by_shares(
+    slaughter,
+    fao_stocks = stocks_drop
+  )
+  expect_equal(sum(split_out$value), 3000, tolerance = 1e-9)
+})
+
+test_that(".historical_land_wide re-anchors pin polities without area_code (#748)", {
+  # Mimics the published historical-land-areas pin schema (no area_code column):
+  # native historical polity codes such as ETH-1800-1889 and REU-1816-1946 must
+  # re-anchor onto the 1961 anchor polities so .extend_historical() joins them.
+  pin_like <- tibble::tribble(
+    ~year, ~polity_code,       ~Cropland, ~Pasture, ~agriland,
+    1850L, "ETH-1800-1889",    2,         3,        5,
+    1850L, "REU-1816-1946",    1,         1,        2,
+    1850L, "DZA-1831-1886",    4,         6,        10,
+    1945L, "ETH-1941-1952",    5,         5,        10,
+    1945L, "REU-1816-1946",    5,         5,        10,
+    1945L, "DZA-1919-1962",    5,         5,        10,
+    1946L, "ETH-1941-1952",    5,         5,        10,
+    1946L, "REU-1946-2025",    10,        10,       20,
+    1946L, "DZA-1919-1962",    10,        10,       20,
+    1961L, "ETH-1952-1993",    10,        10,       20,
+    1961L, "REU-1946-2025",    10,        10,       20,
+    1961L, "DZA-1919-1962",    10,        10,       20,
+    1961L, "PAK-1949-1971",    8,         4,        12,
+    1961L, "PAK-WP-1949-1971", 6,         3,        9
+  )
+
+  testthat::local_mocked_bindings(
+    .read_input = function(...) pin_like,
+    .package = "whep"
+  )
+
+  lw <- expect_no_warning(
+    whep:::.historical_land_wide(
+      "historical_polity",
+      c(1850L, 1945L, 1946L, 1961L)
+    )
+  )
+
+  expect_identical(
+    lw$polity_code[lw$year == 1850L],
+    c("ETH-1952-1993", "REU-1946-2025", "DZA-1919-1962")
+  )
+  expect_identical(
+    lw$polity_code[lw$year == 1945L],
+    c("ETH-1952-1993", "REU-1946-2025", "DZA-1919-1962")
+  )
+  # Direct crosswalk polity PAK-WP-1949-1971 is preserved without duplicating.
+  expect_equal(anyDuplicated(lw[, c("year", "polity_code")]), 0L)
+  expect_equal(
+    lw$Cropland[lw$year == 1961L & lw$polity_code == "PAK-WP-1949-1971"],
+    6
+  )
+
+  # End-to-end pre-1962 backcast join across a historical polity boundary.
+  yrs <- 1945L:1961L
+  pin_cont <- dplyr::bind_rows(
+    tibble::tibble(
+      year = yrs,
+      polity_code = ifelse(yrs < 1946L, "REU-1816-1946", "REU-1946-2025"),
+      Cropland = ifelse(yrs < 1946L, 5, 10),
+      Pasture = 0,
+      agriland = ifelse(yrs < 1946L, 5, 10)
+    ),
+    tibble::tibble(
+      year = yrs,
+      polity_code = ifelse(yrs < 1952L, "ETH-1941-1952", "ETH-1952-1993"),
+      Cropland = ifelse(yrs < 1952L, 5, 10),
+      Pasture = 0,
+      agriland = ifelse(yrs < 1952L, 5, 10)
+    )
+  )
+  lw_cont <- testthat::with_mocked_bindings(
+    whep:::.historical_land_wide("historical_polity", yrs),
+    .read_input = function(...) pin_cont,
+    .package = "whep"
+  )
+  primary_1961 <- tibble::tribble(
+    ~year, ~polity_code,    ~area,          ~item_prod, ~item_prod_code,
+    ~item_cbs,            ~item_cbs_code, ~live_anim,    ~live_anim_code,
+    ~unit, ~value, ~source,
+    1961L, "REU-1946-2025", "Reunion",      "Wheat",    15L,
+    "Wheat and products", 2511L,          NA_character_, NA_integer_,
+    "ha",  1000,            "FAOSTAT_prod",
+    1961L, "ETH-1952-1993", "Ethiopia PDR", "Wheat",    15L,
+    "Wheat and products", 2511L,          NA_character_, NA_integer_,
+    "ha",  2000,            "FAOSTAT_prod"
+  )
+  dummy_land <- tibble::tibble(
+    year = yrs,
+    polity_code = "ESP-1800-2025",
+    iso3c = "ESP",
+    area = "Spain",
+    Land_Use = "c3ann",
+    Area_Mha = 1
+  )
+  ext <- expect_no_warning(
+    whep:::.extend_historical(
+      primary_raw2 = primary_1961,
+      years_df = tibble::tibble(year = yrs),
+      land_areas = dummy_land,
+      federation_land = "none",
+      land_wide = lw_cont,
+      backcast_method = "legacy"
+    )
+  )
+  reu_45 <- dplyr::filter(
+    ext,
+    .data$polity_code == "REU-1946-2025",
+    .data$year == 1945L
+  )
+  eth_45 <- dplyr::filter(
+    ext,
+    .data$polity_code == "ETH-1952-1993",
+    .data$year == 1945L
+  )
+  expect_equal(reu_45$value, 500, tolerance = 1e-9)
+  expect_equal(eth_45$value, 1000, tolerance = 1e-9)
+  expect_identical(
+    c(reu_45$source, eth_45$source),
+    c("LUH2_polity_cropland", "LUH2_polity_cropland")
+  )
+  # Edge cases: empty input and unknown/NA polity codes pass through unchanged.
+  expect_identical(
+    whep:::.reanchor_hist_land_polity(character(0L), integer(0L)),
+    character(0L)
+  )
+  expect_identical(
+    whep:::.reanchor_hist_land_polity(
+      c("ZZZ-1234-5678", NA_character_),
+      c(1850L, 1850L)
+    ),
+    c("ZZZ-1234-5678", NA_character_)
+  )
+})

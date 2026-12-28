@@ -436,6 +436,8 @@
     "fill_linear_historical",
     "LUH2_cropland",
     "LUH2_agriland",
+    "LUH2_polity_cropland",
+    "LUH2_polity_agriland",
     "historical_LUH2_cropland",
     "historical_LUH2_agriland"
   )

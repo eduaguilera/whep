@@ -79,8 +79,8 @@
 #' Either way the row's `mapping_status` is `"backcast_anchor"` where the polity
 #' named is not live in the row's own year. Neither choice moves a value of
 #' the table being labelled or a `polity_area_code` bucket: over the
-#' crosswalk's 1850-1960 grid, `"present_day"` relabels 5,106 `(area, year)`
-#' pairs of 46 areas and leaves every bucket where it was. A consumer that
+#' crosswalk's 1850-1960 grid, `"present_day"` relabels 4,773 `(area, year)`
+#' pairs of 43 areas and leaves every bucket where it was. A consumer that
 #' joins on `reporting_polity_code` follows the label it is given.
 #'
 #' Without an explicit argument the session option
