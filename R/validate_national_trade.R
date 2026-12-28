@@ -668,7 +668,25 @@ plot_national_trade_flows_raw <- function(trade_flows = NULL) {
 
   all_excluded <- union(excluded_by_box, excluded_items)
 
-  .read_raw_trade_data() |>
+  raw_trade <- .read_raw_trade_data()
+  unmatched_mask <- !(raw_trade$Item %in% whep::cbs_trade_codes$item_trade)
+  if (any(unmatched_mask)) {
+    unmatched_items <- sort(
+      unique(raw_trade$Item[unmatched_mask]),
+      na.last = TRUE
+    )
+    n_dropped <- sum(unmatched_mask)
+    cli::cli_warn(
+      c(
+        "Dropped {n_dropped} raw trade row{?s} across {length(unmatched_items)}
+         item{?s} not found in {.code cbs_trade_codes}.",
+        "i" = "Unmatched item{?s}: {.val {unmatched_items}}."
+      ),
+      class = "whep_unmatched_trade_items"
+    )
+  }
+
+  raw_trade |>
     dplyr::inner_join(whep::cbs_trade_codes, by = c("Item" = "item_trade")) |>
     dplyr::mutate(Item = item_cbs) |>
     dplyr::filter(!Item %in% all_excluded) |>

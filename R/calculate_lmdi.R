@@ -1101,6 +1101,12 @@ calculate_lmdi <- function(
     if (!is.null(fast)) {
       data <- whep_carry_access(fast, data)
     } else {
+      orig_data <- data
+      for (nm in key_cols) {
+        if (is.factor(data[[nm]])) {
+          data[[nm]] <- droplevels(data[[nm]])
+        }
+      }
       data <- data |>
         tidyr::complete(
           !!!rlang::syms(key_cols),
@@ -1108,6 +1114,7 @@ calculate_lmdi <- function(
             stats::setNames(rep(NA_real_, length(numeric_vars)), numeric_vars)
           )
         )
+      data <- whep_carry_access(data, orig_data)
     }
   }
   n_added <- nrow(data) - n_before
@@ -1238,15 +1245,21 @@ calculate_lmdi <- function(
   n <- nrow(data)
   cols <- .subset(data, seq_along(data))
 
-  # Rows where at least one numeric column will be epsilon-replaced. Only these
-  # rows get their target re-derived, so adding a single zero elsewhere never
-  # rewrites the target of unaffected rows (behaviour stays continuous, #180).
+  # Rows where at least one numeric column will be epsilon-replaced. Only rows
+  # where a factor (not solely the target) was zero or missing get their target
+  # re-derived, so adding a single zero elsewhere never rewrites unaffected rows
+  # (#180) and a target-only zero on a broken identity is not overwritten with
+  # prod(factors) (#2297).
   affected <- rep(FALSE, n)
+  factor_affected <- rep(FALSE, n)
   for (nm in numeric_vars) {
     v <- cols[[nm]]
     bad <- is.na(v) | v == 0
     if (any(bad)) {
       affected <- affected | bad
+      if (!identical(nm, target_var)) {
+        factor_affected <- factor_affected | bad
+      }
       if (is.integer(v)) {
         v <- as.double(v)
       }
@@ -1255,8 +1268,8 @@ calculate_lmdi <- function(
     }
   }
 
-  # Re-derive the target from its factors on affected rows to maintain the
-  # identity after epsilon replacement, but only for simple-factor identities.
+  # Re-derive the target from its factors on factor-affected rows to maintain
+  # the identity after epsilon replacement, only for simple-factor identities.
   simple_factors <- factors[!stringr::str_detect(factors, "[/\\[\\]]")]
   is_simple <- length(simple_factors) == length(factors) &&
     all(simple_factors %in% names(cols))
@@ -1270,8 +1283,8 @@ calculate_lmdi <- function(
       "i" = "Use {.code zero_method = \"limit\"} (the default) instead."
     ))
   }
-  if (is_simple && any(affected)) {
-    aff_idx <- which(affected)
+  if (is_simple && any(factor_affected)) {
+    aff_idx <- which(factor_affected)
     prod_aff <- rep(1, length(aff_idx))
     for (sf in simple_factors) {
       prod_aff <- prod_aff * cols[[sf]][aff_idx]
@@ -1827,7 +1840,7 @@ calculate_lmdi <- function(
     unlist(f_final)
   )
   if (anyNA(values)) {
-    return(NULL)
+    return(rep(NA_real_, length(identity_info$factors)))
   }
   .lmdi_limit_terms(y0, y_final, f0, f_final)
 }
@@ -1862,7 +1875,7 @@ calculate_lmdi <- function(
 # Sum of values in which every zero stands for delta -> 0, written as
 # `coef * delta^power`: any non-zero sum is order 0; a sum of n zeros is
 # n * delta (order 1). An empty or cancelling sum cannot be written this way
-# and is `NA`, which drops the group as the small-value path does.
+# and is `NA`, marking the sub-category as non-finite (#2297).
 .lmdi_monomial_sum <- function(x) {
   x <- dplyr::coalesce(as.numeric(x), 0)
   total <- sum(x)
@@ -1895,8 +1908,14 @@ calculate_lmdi <- function(
   if (min(y0$power, y_final$power) > 0) {
     return(rep(0, n_factors))
   }
-  total_power_change <- sum(power_change)
-  if (total_power_change == 0) {
+  sum_p0 <- sum(f0$power)
+  sum_pf <- sum(f_final$power)
+  order_mismatch <- ((y0$power > 0) != (sum_p0 > 0)) ||
+    ((y_final$power > 0) != (sum_pf > 0)) ||
+    (y0$power == 0 && sum_p0 != 0) ||
+    (y_final$power == 0 && sum_pf != 0)
+  total_power_change <- sum_pf - sum_p0
+  if (order_mismatch || total_power_change == 0) {
     return(rep(NA_real_, n_factors))
   }
   change <- (y_final$power == 0) * y_final$coef - (y0$power == 0) * y0$coef
@@ -2947,8 +2966,9 @@ calculate_lmdi <- function(
       is.na(yf_p) |
       rowSums(is.na(f0_c) | is.na(f0_p) | is.na(ff_c) | is.na(ff_p)) > 0L
     keep <- !has_na
+    terms <- matrix(NA_real_, nrow = n_work, ncol = n_factors)
     if (any(keep)) {
-      terms <- .lmdi_limit_terms_mat(
+      terms[keep, ] <- .lmdi_limit_terms_mat(
         y0_c[keep],
         y0_p[keep],
         yf_c[keep],
@@ -2958,9 +2978,9 @@ calculate_lmdi <- function(
         ff_c[keep, , drop = FALSE],
         ff_p[keep, , drop = FALSE]
       )
-      rs <- rowsum(terms, work$.ap_id[keep], reorder = FALSE, na.rm = FALSE)
-      add_mat[as.integer(rownames(rs)), ] <- rs
     }
+    rs <- rowsum(terms, work$.ap_id, reorder = FALSE, na.rm = FALSE)
+    add_mat[as.integer(rownames(rs)), ] <- rs
   }
 
   na_ap <- which(rowSums(is.na(add_mat)) > 0L)
@@ -3019,9 +3039,16 @@ calculate_lmdi <- function(
   one_zero <- !both_pos & (pmin(y0_p, yf_p) <= 0)
   if (any(one_zero)) {
     oz_idx <- which(one_zero)
-    pc_oz <- power_change[oz_idx, , drop = FALSE]
-    tot_pc <- rowSums(pc_oz)
-    bad_oz <- tot_pc == 0
+    sum_p0 <- rowSums(f0_p[oz_idx, , drop = FALSE])
+    sum_pf <- rowSums(ff_p[oz_idx, , drop = FALSE])
+    y0_oz <- y0_p[oz_idx]
+    yf_oz <- yf_p[oz_idx]
+    tot_pc <- sum_pf - sum_p0
+    bad_oz <- tot_pc == 0 |
+      ((y0_oz > 0) != (sum_p0 > 0)) |
+      ((yf_oz > 0) != (sum_pf > 0)) |
+      (y0_oz == 0 & sum_p0 != 0) |
+      (yf_oz == 0 & sum_pf != 0)
     if (any(bad_oz)) {
       terms[oz_idx[bad_oz], ] <- NA_real_
     }
