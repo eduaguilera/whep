@@ -70,9 +70,10 @@
 #'   slug (e.g. `"iia-1938-39"`, `"fao-crops-1949"`). When `NULL` (default),
 #'   inferred from the `_ref`/`ref` provenance prefix or filename.
 #' @param crop Optional character scalar supplying or overriding the `item`
-#'   column. For wide exports lacking a `crop` column, an unambiguous
-#'   single-table sibling `*_head.csv` file is consulted when `crop` is `NULL`;
-#'   otherwise `item` is `NA_character_`.
+#'   column. For wide exports lacking a `crop` column, a sibling `*_head.csv`
+#'   file is consulted when `crop` is `NULL` (on single-table pages and
+#'   unambiguously keyed multi-table pages such as `p100_t49.csv`); ambiguous
+#'   multi-table pages keep `item = NA_character_` rather than guessing.
 #' @param resolve_polity Logical scalar. If `TRUE` (default), prepends
 #'   `polity_code` resolved via [resolve_polity_label()] (`back_cast = FALSE`).
 #' @param polity_source Optional character scalar forwarded to
@@ -299,6 +300,13 @@ read_diga_exports_dir <- function(
   invisible(x)
 }
 
+.diga_sidecar_rx <- function() {
+  paste0(
+    "(?:\\.status\\.csv$|",
+    "_(?:head|footnotes|fn[0-9a-zA-Z_-]*|contents|text|marks)\\.csv$)"
+  )
+}
+
 .diga_list_crop_files <- function(path, pattern, recursive) {
   all_files <- sort(list.files(
     path,
@@ -308,13 +316,9 @@ read_diga_exports_dir <- function(
   ))
   all_files <- all_files[!dir.exists(all_files)]
 
-  sidecar_rx <- paste0(
-    "(?:\\.status\\.csv$|",
-    "_(?:head|footnotes|fn[0-9a-zA-Z_-]*|contents|text|marks)\\.csv$)"
-  )
   is_sidecar <- stringr::str_detect(
     basename(all_files),
-    stringr::regex(sidecar_rx, ignore_case = TRUE)
+    stringr::regex(.diga_sidecar_rx(), ignore_case = TRUE)
   )
   files <- all_files[!is_sidecar]
 
@@ -611,13 +615,92 @@ read_diga_exports_dir <- function(
   }
 
   lines <- stringr::str_squish(head_df[["text"]])
-  tbl_lines <- lines[stringr::str_detect(lines, "^TABLE\\s+[-0-9]+\\.")]
-  if (length(tbl_lines) != 1L) {
+  sec <- .diga_select_head_section(lines, path = path, page = page_prefix)
+  if (is.null(sec)) {
     return(empty)
   }
 
-  item <- tbl_lines |>
-    stringr::str_replace("^TABLE\\s+[-0-9]+\\.\\s*-\\s*", "") |>
+  list(
+    item = .diga_extract_head_item(sec[[1L]]),
+    units = .diga_extract_head_units(sec, var_order = var_order)
+  )
+}
+
+.diga_select_head_section <- function(lines, path, page) {
+  tbl_rx <- "^TABLE\\s+-?([0-9]+[A-Za-z]?)\\."
+  tbl_idx <- which(stringr::str_detect(lines, tbl_rx))
+  if (length(tbl_idx) == 0L) {
+    return(NULL)
+  }
+
+  tbl_ids <- tolower(stringr::str_match(lines[tbl_idx], tbl_rx)[, 2L])
+  pos <- if (length(tbl_idx) == 1L) {
+    1L
+  } else {
+    file_tid <- tolower(
+      stringr::str_match(
+        basename(path),
+        stringr::regex(
+          "^p[0-9]+_t([0-9]+[a-z]?)\\.csv$",
+          ignore_case = TRUE
+        )
+      )[, 2L]
+    )
+    if (!is.na(file_tid)) {
+      hit <- which(tbl_ids == file_tid)
+      if (length(hit) == 1L) hit else NA_integer_
+    } else {
+      .diga_unclaimed_table_idx(path, page = page, tbl_ids = tbl_ids)
+    }
+  }
+
+  if (is.na(pos)) {
+    return(NULL)
+  }
+  end_idx <- if (pos < length(tbl_idx)) {
+    tbl_idx[pos + 1L] - 1L
+  } else {
+    length(lines)
+  }
+  lines[tbl_idx[pos]:end_idx]
+}
+
+.diga_unclaimed_table_idx <- function(path, page, tbl_ids) {
+  sibs <- list.files(
+    dirname(path),
+    pattern = paste0("^", page, "_.*\\.csv$"),
+    full.names = FALSE
+  )
+  is_sidecar <- stringr::str_detect(
+    sibs,
+    stringr::regex(.diga_sidecar_rx(), ignore_case = TRUE)
+  )
+  crop_sibs <- sibs[!is_sidecar]
+  tid_rx <- stringr::regex(
+    "^p[0-9]+_t([0-9]+[a-z]?)\\.csv$",
+    ignore_case = TRUE
+  )
+  sib_tids <- tolower(stringr::str_match(crop_sibs, tid_rx)[, 2L])
+  unkeyed <- crop_sibs[is.na(sib_tids)]
+  claimed <- stats::na.omit(sib_tids)
+  unclaimed <- which(!(tbl_ids %in% claimed))
+  if (
+    length(unkeyed) == 1L &&
+      identical(unkeyed, basename(path)) &&
+      length(unclaimed) == 1L
+  ) {
+    return(unclaimed)
+  }
+  NA_integer_
+}
+
+.diga_extract_head_item <- function(tbl_line) {
+  item <- tbl_line |>
+    stringr::str_replace(
+      stringr::regex("\\s*\\|\\s*TABLEAU\\b.*$", ignore_case = TRUE),
+      ""
+    ) |>
+    stringr::str_replace("^TABLE\\s+-?[0-9]+[A-Za-z]?\\.\\s*-\\s*", "") |>
     stringr::str_replace(
       stringr::regex(
         "\\s*\\((?:continued|concluded)\\)\\s*$",
@@ -627,24 +710,40 @@ read_diga_exports_dir <- function(
     ) |>
     stringr::str_squish() |>
     tolower()
-  if (!nzchar(item)) {
-    item <- NA_character_
-  }
+  if (!nzchar(item)) NA_character_ else item
+}
 
-  unit_lines <- lines[stringr::str_detect(lines, "^\\(\\s*[.:]")]
-  units <- character(0L)
-  if (length(unit_lines) == 1L) {
-    parts <- stringr::str_split(unit_lines, "\\|")[[1L]] |>
-      stringr::str_replace_all("[()]", "") |>
-      stringr::str_replace_all("^\\s*(?:[.:]\\s*)+|(?:\\s*[.:])+\\s*$", "") |>
-      stringr::str_squish()
-    parts <- parts[nzchar(parts)]
-    if (length(parts) == length(var_order) && length(parts) > 0L) {
-      units <- stats::setNames(parts, var_order)
-    }
+.diga_extract_head_units <- function(sec_lines, var_order) {
+  unit_lines <- sec_lines[stringr::str_detect(sec_lines, "^\\(\\s*[.:]")]
+  if (length(unit_lines) == 0L || length(var_order) == 0L) {
+    return(character(0L))
   }
-
-  list(item = item, units = units)
+  parts <- unlist(stringr::str_split(unit_lines, "\\|"), use.names = FALSE) |>
+    stringr::str_replace_all("[()]", "") |>
+    stringr::str_replace_all("^\\s*(?:[.:]\\s*)+|(?:\\s*[.:])+\\s*$", "") |>
+    stringr::str_squish()
+  parts <- parts[nzchar(parts)]
+  if (length(parts) == 0L) {
+    return(character(0L))
+  }
+  if (length(parts) == length(var_order)) {
+    return(stats::setNames(parts, var_order))
+  }
+  dim_vars <- c("area", "area_planted", "area_harvested", "yield")
+  if (length(parts) == 1L && !any(var_order %in% dim_vars)) {
+    return(stats::setNames(rep(parts, length(var_order)), var_order))
+  }
+  if (
+    length(parts) == 2L &&
+      identical(var_order, c("area_planted", "area_harvested", "production")) &&
+      stringr::str_detect(
+        parts[[1L]],
+        stringr::regex("hectare|ha\\b", ignore_case = TRUE)
+      )
+  ) {
+    return(stats::setNames(c(parts[[1L]], parts[[1L]], parts[[2L]]), var_order))
+  }
+  character(0L)
 }
 
 # -- Normalization & parsing helpers -------------------------------------------

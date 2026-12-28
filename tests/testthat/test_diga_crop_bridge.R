@@ -36,6 +36,64 @@
   )
 }
 
+.dcb_expected_fao1949_crops <- function() {
+  c(
+    "abaca (manila fiber)",
+    "bananas",
+    "barley",
+    "broad beans",
+    "cacao: area in selected countries",
+    "cacao: production",
+    "cassava",
+    "chick-peas",
+    "citrus fruit",
+    "coffee: area in selected countries",
+    "coffee: production",
+    "cotton (ginned)",
+    "cottonseed",
+    "dates: production",
+    "dry beans",
+    "dry peas",
+    "figs: production",
+    "flax fiber",
+    "grapes for wine and wine production",
+    "groundnuts",
+    "hemp fiber (cannabis sativa)",
+    "hempseed",
+    "henequen",
+    "hops",
+    "jute",
+    "lentils",
+    "linseed",
+    "m",
+    "maize",
+    "mixed grain",
+    "natural rubber: production",
+    "oats",
+    "olives and olive oil",
+    "potatoes",
+    "raisins",
+    "rapeseed",
+    "rice (paddy)",
+    "rye",
+    "s",
+    "sesame seed",
+    "sisal",
+    "soybeans",
+    "sugar beets",
+    "sugar cane",
+    "sugar, raw: production",
+    "sunflower seed",
+    "sweet potatoes and yams",
+    "t",
+    "tea: area in selected countries",
+    "tea: production",
+    "tobacco",
+    "total grapes",
+    "wheat"
+  )
+}
+
 .dcb_fixture_diga_csv <- function(path) {
   df <- tibble::tribble(
     ~crop,        ~region,   ~line_fr,     ~line_en,  ~variable,    ~unit,           ~period, ~value_printed, ~ref,
@@ -62,6 +120,7 @@ testthat::test_that("packaged diga_crop_bridge.csv satisfies foreign-key and uni
     names(br),
     c(
       "diga_crop",
+      "source_slug",
       "item_prod_code",
       "item_cbs_code",
       "item_prod_name",
@@ -70,21 +129,31 @@ testthat::test_that("packaged diga_crop_bridge.csv satisfies foreign-key and uni
     )
   )
   testthat::expect_type(br$diga_crop, "character")
+  testthat::expect_type(br$source_slug, "character")
   testthat::expect_type(br$item_prod_code, "integer")
   testthat::expect_type(br$item_cbs_code, "integer")
   testthat::expect_type(br$item_prod_name, "character")
   testthat::expect_type(br$mapping_type, "character")
   testthat::expect_type(br$basis_note, "character")
 
-  # Invariant: zero duplicate diga_crop keys (exact or normalized)
-  testthat::expect_equal(anyDuplicated(br$diga_crop), 0L)
-  testthat::expect_equal(
-    anyDuplicated(tolower(stringr::str_squish(br$diga_crop))),
-    0L
+  # Invariant: zero duplicate (diga_crop, source_slug) composite keys
+  comp_key <- paste0(
+    tolower(stringr::str_squish(br$diga_crop)),
+    "\r",
+    dplyr::coalesce(tolower(stringr::str_squish(br$source_slug)), "")
   )
+  testthat::expect_equal(anyDuplicated(comp_key), 0L)
 
-  # All 30 real iia-1938-39 crop slugs are covered
-  testthat::expect_setequal(br$diga_crop, .dcb_expected_iia_crops())
+  # All 30 real iia-1938-39 crop slugs and all 53 fao-crops-1949 slugs covered
+  br_iia <- whep::read_diga_crop_bridge(source_slug = "iia-1938-39")
+  br_fao <- whep::read_diga_crop_bridge(source_slug = "fao-crops-1949")
+  testthat::expect_true(all(.dcb_expected_iia_crops() %in% br_iia$diga_crop))
+  testthat::expect_true(all(
+    .dcb_expected_fao1949_crops() %in% br_fao$diga_crop
+  ))
+  testthat::expect_false(any(c("m", "s", "t") %in% br_iia$diga_crop))
+  testthat::expect_equal(anyDuplicated(br_fao$diga_crop), 0L)
+  testthat::expect_equal(nrow(br), 72L)
 
   # Invariant: every non-NA item_prod_code exists in whep::items_prod_full
   non_na_prod <- stats::na.omit(br$item_prod_code)
@@ -135,6 +204,42 @@ testthat::test_that("packaged diga_crop_bridge.csv satisfies foreign-key and uni
   testthat::expect_true(is.na(mul_row$item_prod_name))
   testthat::expect_equal(mul_row$mapping_type, "unmapped")
   testthat::expect_match(mul_row$basis_note, "leaf", ignore.case = TRUE)
+
+  # FAO 1949 basis nuances: dried fruits unmapped, composites aggregate, M/S/T scoped
+  figs_row <- dplyr::filter(br, .data$diga_crop == "figs: production")
+  testthat::expect_true(is.na(figs_row$item_prod_code))
+  testthat::expect_equal(figs_row$mapping_type, "unmapped")
+  testthat::expect_match(figs_row$basis_note, "dried", ignore.case = TRUE)
+
+  raisins_row <- dplyr::filter(br, .data$diga_crop == "raisins")
+  testthat::expect_true(is.na(raisins_row$item_prod_code))
+  testthat::expect_equal(raisins_row$mapping_type, "unmapped")
+  testthat::expect_match(raisins_row$basis_note, "561", ignore.case = TRUE)
+
+  spy_row <- dplyr::filter(br, .data$diga_crop == "sweet potatoes and yams")
+  testthat::expect_true(is.na(spy_row$item_prod_code))
+  testthat::expect_equal(spy_row$mapping_type, "aggregate")
+
+  hen_row <- dplyr::filter(br, .data$diga_crop == "henequen")
+  testthat::expect_equal(hen_row$item_prod_code, 800L)
+  testthat::expect_equal(hen_row$item_cbs_code, 2667L)
+  testthat::expect_equal(hen_row$mapping_type, "aggregate")
+
+  sraw_row <- dplyr::filter(br, .data$diga_crop == "sugar, raw: production")
+  testthat::expect_equal(sraw_row$item_prod_code, 162L)
+  testthat::expect_equal(sraw_row$item_cbs_code, 2542L)
+  testthat::expect_equal(sraw_row$mapping_type, "aggregate")
+
+  mst_rows <- dplyr::filter(br, .data$diga_crop %in% c("m", "s", "t"))
+  testthat::expect_true(all(mst_rows$source_slug == "fao-crops-1949"))
+  testthat::expect_equal(
+    mst_rows$item_prod_code[match(c("m", "s", "t"), mst_rows$diga_crop)],
+    c(79L, 83L, NA_integer_)
+  )
+  testthat::expect_equal(
+    mst_rows$mapping_type[match(c("m", "s", "t"), mst_rows$diga_crop)],
+    c("exact", "exact", "aggregate")
+  )
 })
 
 testthat::test_that("read_diga_crop_bridge satisfies pointblank expectations", {
@@ -145,6 +250,7 @@ testthat::test_that("read_diga_crop_bridge satisfies pointblank expectations", {
     br,
     columns = c(
       "diga_crop",
+      "source_slug",
       "item_prod_code",
       "item_cbs_code",
       "item_prod_name",
@@ -161,7 +267,7 @@ testthat::test_that("read_diga_crop_bridge satisfies pointblank expectations", {
     columns = "mapping_type",
     set = c("exact", "aggregate", "unmapped")
   )
-  pointblank::expect_rows_distinct(br, columns = "diga_crop")
+  pointblank::expect_rows_distinct(br, columns = c("diga_crop", "source_slug"))
 })
 
 testthat::test_that("read_diga_crop_bridge reads custom CSV and aborts on bad path", {
@@ -197,6 +303,151 @@ testthat::test_that("read_diga_crop_bridge reads custom CSV and aborts on bad pa
   testthat::expect_error(
     whep::read_diga_crop_bridge(td),
     class = "whep_diga_bridge_missing_file"
+  )
+  testthat::expect_error(
+    whep::read_diga_crop_bridge(source_slug = ""),
+    class = "whep_diga_bridge_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::read_diga_crop_bridge(source_slug = NA_character_),
+    class = "whep_diga_bridge_invalid_arg"
+  )
+})
+
+testthat::test_that("map_diga_crops_to_items handles fao-crops-1949 wide exports, source_slug scoping, and precedence", {
+  td <- withr::local_tempdir()
+
+  # Synthetic fao-crops-1949 directory: Table 12 (M/S/T), Table 39 (figs), Table 53 (rubber)
+  readr::write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~label,  ~crop, ~prod_1948,
+      "fao-crops-1949/p35/crops@1/r1", "India", "M",   "5000",
+      "fao-crops-1949/p35/crops@1/r2", "India", "S",   "4000",
+      "fao-crops-1949/p35/crops@1/r3", "Egypt", "T",   "600",
+      "fao-crops-1949/p35/crops@1/r4", "Total", "",    "9600"
+    ),
+    file.path(td, "p35_crops.csv"),
+    na = ""
+  )
+  readr::write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~label,   ~prod_1948,
+      "fao-crops-1949/p82/crops@1/r1", "Greece", "24"
+    ),
+    file.path(td, "p82_crops.csv"),
+    na = ""
+  )
+  readr::write_csv(
+    tibble::tribble(
+      ~`_ref`,                        ~text,
+      "fao-crops-1949/p82/head@1/r1", "TABLE 39. - FIGS: Production",
+      "fao-crops-1949/p82/head@1/r2", "( . . 1 000 metric tons . . )"
+    ),
+    file.path(td, "p82_head.csv"),
+    na = ""
+  )
+  readr::write_csv(
+    tibble::tribble(
+      ~`_ref`,                          ~label,   ~prod_1948,
+      "fao-crops-1949/p102/crops@1/r1", "Malaya", "700"
+    ),
+    file.path(td, "p102_crops.csv"),
+    na = ""
+  )
+  readr::write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~text,
+      "fao-crops-1949/p102/head@1/r1", "TABLE 53. - NATURAL RUBBER: Production",
+      "fao-crops-1949/p102/head@1/r2", "( . . 1 000 metric tons . . )"
+    ),
+    file.path(td, "p102_head.csv"),
+    na = ""
+  )
+
+  fao <- whep::read_diga_exports_dir(td, resolve_polity = FALSE)
+  mapped <- whep::map_diga_crops_to_items(fao)
+
+  testthat::expect_equal(nrow(mapped), nrow(fao))
+  m_row <- dplyr::filter(mapped, .data$item == "M")
+  s_row <- dplyr::filter(mapped, .data$item == "S")
+  t_row <- dplyr::filter(mapped, .data$item == "T")
+  f_row <- dplyr::filter(mapped, .data$item == "figs: production")
+  r_row <- dplyr::filter(mapped, .data$item == "natural rubber: production")
+
+  testthat::expect_equal(m_row$item_prod_code, 79L)
+  testthat::expect_equal(m_row$item_cbs_code, 2517L)
+  testthat::expect_equal(m_row$mapping_type, "exact")
+  testthat::expect_equal(s_row$item_prod_code, 83L)
+  testthat::expect_equal(s_row$item_cbs_code, 2518L)
+  testthat::expect_equal(s_row$mapping_type, "exact")
+  testthat::expect_true(is.na(t_row$item_prod_code))
+  testthat::expect_equal(t_row$mapping_type, "aggregate")
+  testthat::expect_true(is.na(f_row$item_prod_code))
+  testthat::expect_equal(f_row$mapping_type, "unmapped")
+  testthat::expect_false(is.na(f_row$basis_note))
+  testthat::expect_equal(r_row$item_prod_code, 836L)
+  testthat::expect_equal(r_row$item_cbs_code, 2672L)
+  testthat::expect_equal(r_row$mapping_type, "exact")
+
+  # Source-scoped keys M/S/T do NOT leak into other books or unscoped data
+  mixed <- tibble::tribble(
+    ~item,   ~source_slug,
+    "m",     "fao-crops-1949",
+    "m",     "iia-1938-39",
+    "m",     NA_character_,
+    "wheat", "fao-crops-1949",
+    "wheat", "iia-1938-39"
+  )
+  res_mix <- whep::map_diga_crops_to_items(mixed)
+  testthat::expect_equal(
+    res_mix$item_prod_code,
+    c(79L, NA_integer_, NA_integer_, 15L, 15L)
+  )
+  testthat::expect_equal(
+    res_mix$mapping_type,
+    c("exact", "unmapped", "unmapped", "exact", "exact")
+  )
+
+  # Explicit source_slug argument overrides missing or differing column
+  no_src <- tibble::tibble(item = c("m", "s", "wheat"))
+  testthat::expect_equal(
+    whep::map_diga_crops_to_items(no_src)$item_prod_code,
+    c(NA_integer_, NA_integer_, 15L)
+  )
+  testthat::expect_equal(
+    whep::map_diga_crops_to_items(
+      no_src,
+      source_slug = "fao-crops-1949"
+    )$item_prod_code,
+    c(79L, 83L, 15L)
+  )
+
+  # Scoped override (even explicit unmapped) shadows unscoped default
+  ovr_bridge <- tibble::tribble(
+    ~diga_crop, ~source_slug,   ~item_prod_code, ~item_cbs_code, ~mapping_type, ~basis_note,
+    "beans",    NA_character_,  176L,            2546L,          "exact",       "Default dry beans.",
+    "beans",    "special-book", NA_integer_,     NA_integer_,    "unmapped",    "Green beans excluded."
+  )
+  ovr_obs <- tibble::tibble(
+    item = c("beans", "beans"),
+    source_slug = c("iia-1938-39", "special-book")
+  )
+  res_ovr <- whep::map_diga_crops_to_items(ovr_obs, bridge = ovr_bridge)
+  testthat::expect_equal(res_ovr$item_prod_code, c(176L, NA_integer_))
+  testthat::expect_equal(res_ovr$mapping_type, c("exact", "unmapped"))
+  testthat::expect_equal(
+    res_ovr$basis_note,
+    c("Default dry beans.", "Green beans excluded.")
+  )
+
+  # Invalid source_slug argument aborts cleanly
+  testthat::expect_error(
+    whep::map_diga_crops_to_items(no_src, source_slug = ""),
+    class = "whep_diga_bridge_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::map_diga_crops_to_items(no_src, source_slug = c("a", "b")),
+    class = "whep_diga_bridge_invalid_arg"
   )
 })
 

@@ -24,9 +24,10 @@ slug (e.g. \code{"iia-1938-39"}, \code{"fao-crops-1949"}). When \code{NULL} (def
 inferred from the \verb{_ref}/\code{ref} provenance prefix or filename.}
 
 \item{crop}{Optional character scalar supplying or overriding the \code{item}
-column. For wide exports lacking a \code{crop} column, an unambiguous
-single-table sibling \verb{*_head.csv} file is consulted when \code{crop} is \code{NULL};
-otherwise \code{item} is \code{NA_character_}.}
+column. For wide exports lacking a \code{crop} column, a sibling \verb{*_head.csv}
+file is consulted when \code{crop} is \code{NULL} (on single-table pages and
+unambiguously keyed multi-table pages such as \code{p100_t49.csv}); ambiguous
+multi-table pages keep \code{item = NA_character_} rather than guessing.}
 
 \item{resolve_polity}{Logical scalar. If \code{TRUE} (default), prepends
 \code{polity_code} resolved via \code{\link[=resolve_polity_label]{resolve_polity_label()}} (\code{back_cast = FALSE}).}

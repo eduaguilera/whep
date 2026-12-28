@@ -4,7 +4,12 @@
 \alias{map_diga_crops_to_items}
 \title{Map dig-a crop slugs onto WHEP item codes}
 \usage{
-map_diga_crops_to_items(data, bridge = NULL, crop_col = NULL)
+map_diga_crops_to_items(
+  data,
+  bridge = NULL,
+  crop_col = NULL,
+  source_slug = NULL
+)
 }
 \arguments{
 \item{data}{A data frame or tibble containing a \code{dig-a} crop slug column
@@ -14,14 +19,19 @@ map_diga_crops_to_items(data, bridge = NULL, crop_col = NULL)
 \item{bridge}{Optional data frame overriding the default bridge table from
 \code{\link[=read_diga_crop_bridge]{read_diga_crop_bridge()}}. Must contain columns \code{diga_crop},
 \code{item_prod_code}, \code{item_cbs_code}, \code{mapping_type}, and \code{basis_note}
-(and pass the same key-uniqueness and \link{items_prod_full} foreign-key
-checks).}
+(optionally \code{source_slug}), and pass the same key-uniqueness and
+\link{items_prod_full} foreign-key checks.}
 
 \item{crop_col}{Optional character scalar naming the crop-slug column in
 \code{data}. When \code{NULL} (default), resolves unambiguously to \code{"item"} (the
 schema returned by \code{\link[=read_diga_crop_export]{read_diga_crop_export()}} and
 \code{\link[=read_diga_exports_dir]{read_diga_exports_dir()}}) or \code{"crop"} (raw \code{dig-a} long CSVs), aborting
 if neither or both columns are present.}
+
+\item{source_slug}{Optional character scalar forcing a publication scope
+(e.g. \code{"fao-crops-1949"}) for every row of \code{data}. When \code{NULL} (default),
+uses \code{data$source_slug} per row when present, or unscoped matching only
+when \code{data} has no \code{source_slug} column.}
 }
 \value{
 A tibble with the same number of rows as \code{data} and four appended
@@ -34,10 +44,17 @@ from the \code{dig-a} crop bridge onto a tibble returned by
 \code{\link[=read_diga_crop_export]{read_diga_crop_export()}}, \code{\link[=read_diga_exports_dir]{read_diga_exports_dir()}}, or a compatible raw
 \code{dig-a} crop table.
 
+Publication-scoped bridge entries (such as \code{"m"}, \code{"s"}, and \code{"t"} for
+\code{"fao-crops-1949"} Table 12) are matched first against \code{source_slug} (either
+passed explicitly or read per row from \code{data$source_slug}), falling back to
+unscoped bridge rows (\code{source_slug = NA_character_}) only when no scoped
+entry matches. A scoped override takes precedence even when it maps a crop
+to \code{"unmapped"}.
+
 All input rows are preserved: crops absent from \code{bridge}, missing crop
-values, and explicitly unmapped slugs (such as \code{"mulberry"}, which reports
-sericulture leaf production in IIA 1938-39 Table 111) retain \code{NA_integer_}
-codes and \code{mapping_type == "unmapped"} rather than being dropped. No unit or
+values, and explicitly unmapped slugs (such as \code{"mulberry"}, \code{"raisins"},
+and \code{"figs: production"}) retain \code{NA_integer_} codes and
+\code{mapping_type == "unmapped"} rather than being dropped. No unit or
 mass-basis conversions are applied. Attach human-readable item names
 downstream with \code{\link[=add_item_prod_name]{add_item_prod_name()}} or \code{\link[=add_item_cbs_name]{add_item_cbs_name()}}.
 }

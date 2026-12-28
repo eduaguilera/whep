@@ -353,6 +353,238 @@ testthat::test_that("wide parser handles braced cells, unit suffixes, inline cro
   testthat::expect_equal(res_override$period_type, "split_year")
 })
 
+testthat::test_that("wide head parser handles bilingual titles, alphanumeric/multi-table IDs, and unit layouts", {
+  td <- withr::local_tempdir()
+
+  # 1. Bilingual pipe-separated head title with (concluded)
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~label,  ~area_1948, ~yield_1948, ~prod_1948,
+      "fao-crops-1949/p54/crops@1/r1", "Spain", "10",       "5.0",       "5"
+    ),
+    file.path(td, "p54_crops.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                        ~text,
+      "fao-crops-1949/p54/head@1/r1", "TABLE 20. - DRY BEANS (concluded) | TABLEAU 20. - HARICOTS SECS (fin)",
+      "fao-crops-1949/p54/head@1/r2", "( . . . 1 000 hectares . . . ) | ( . . 100 kg/hectare . . ) | ( . . 1 000 metric tons . . )"
+    ),
+    file.path(td, "p54_head.csv")
+  )
+  res_bi <- whep::read_diga_crop_export(
+    file.path(td, "p54_crops.csv"),
+    resolve_polity = FALSE
+  )
+  testthat::expect_true(all(res_bi$item == "dry beans"))
+  testthat::expect_equal(
+    unique(res_bi$unit[res_bi$variable == "production"]),
+    "1 000 metric tons"
+  )
+
+  # 2. Alphanumeric single-table ID (TABLE 41A.)
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~label,   ~prod_1948,
+      "fao-crops-1949/p85/crops@1/r1", "Brazil", "100"
+    ),
+    file.path(td, "p85_crops.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                        ~text,
+      "fao-crops-1949/p85/head@1/r1", "TABLE 41A. - COFFEE: Production",
+      "fao-crops-1949/p85/head@1/r2", "( . . . 1 000 metric tons . . . )"
+    ),
+    file.path(td, "p85_head.csv")
+  )
+  res_alpha <- whep::read_diga_crop_export(
+    file.path(td, "p85_crops.csv"),
+    resolve_polity = FALSE
+  )
+  testthat::expect_equal(res_alpha$item, "coffee: production")
+  testthat::expect_equal(res_alpha$unit, "1 000 metric tons")
+
+  # 3. Multi-table page matched by p<n>_t<id>.csv and multi-line unit headers
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                       ~label,  ~area_1948, ~yield_1948, ~prod_1948,
+      "fao-crops-1949/p100/t49@1/r1", "India", "50",       "10.0",      "50"
+    ),
+    file.path(td, "p100_t49.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                        ~label,        ~area_1948, ~prod_1948,
+      "fao-crops-1949/p100/t50@1/r1", "Philippines", "20",       "15"
+    ),
+    file.path(td, "p100_t50.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~text,
+      "fao-crops-1949/p100/head@1/r1", "TABLE 49. - JUTE",
+      "fao-crops-1949/p100/head@1/r2", "( . . . 1 000 hectares . . . )",
+      "fao-crops-1949/p100/head@1/r3", "( . . 100 kg/hectare . . )",
+      "fao-crops-1949/p100/head@1/r4", "( . . . 1 000 metric tons . . . )",
+      "fao-crops-1949/p100/head@1/r5", "TABLE 50. - ABACA (MANILA FIBER)",
+      "fao-crops-1949/p100/head@1/r6", "( . . . 1 000 hectares . . . )",
+      "fao-crops-1949/p100/head@1/r7", "( . . . 1 000 metric tons . . . )"
+    ),
+    file.path(td, "p100_head.csv")
+  )
+  res_t49 <- whep::read_diga_crop_export(
+    file.path(td, "p100_t49.csv"),
+    resolve_polity = FALSE
+  )
+  res_t50 <- whep::read_diga_crop_export(
+    file.path(td, "p100_t50.csv"),
+    resolve_polity = FALSE
+  )
+  testthat::expect_true(all(res_t49$item == "jute"))
+  testthat::expect_equal(
+    res_t49$unit,
+    c("1 000 hectares", "100 kg/hectare", "1 000 metric tons")
+  )
+  testthat::expect_true(all(res_t50$item == "abaca (manila fiber)"))
+  testthat::expect_equal(
+    res_t50$unit,
+    c("1 000 hectares", "1 000 metric tons")
+  )
+
+  # 4. Multi-table page where sibling t<id> leaves one unclaimed table (p90)
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~label,  ~prod_1948,
+      "fao-crops-1949/p90/crops@1/r1", "India", "250"
+    ),
+    file.path(td, "p90_crops.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                        ~label,  ~area_1948,
+      "fao-crops-1949/p90/t43b@1/r1", "India", "310"
+    ),
+    file.path(td, "p90_t43b.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                        ~text,
+      "fao-crops-1949/p90/head@1/r1", "TABLE 43A. - TEA: Production",
+      "fao-crops-1949/p90/head@1/r2", "( . . . 1 000 metric tons . . . )",
+      "fao-crops-1949/p90/head@1/r3", "TABLE 43B. - TEA: Area in selected countries",
+      "fao-crops-1949/p90/head@1/r4", "( . . . 1 000 hectares . . . )"
+    ),
+    file.path(td, "p90_head.csv")
+  )
+  res_p90a <- whep::read_diga_crop_export(
+    file.path(td, "p90_crops.csv"),
+    resolve_polity = FALSE
+  )
+  res_p90b <- whep::read_diga_crop_export(
+    file.path(td, "p90_t43b.csv"),
+    resolve_polity = FALSE
+  )
+  testthat::expect_equal(res_p90a$item, "tea: production")
+  testthat::expect_equal(res_p90a$unit, "1 000 metric tons")
+  testthat::expect_equal(res_p90b$item, "tea: area in selected countries")
+  testthat::expect_equal(res_p90b$unit, "1 000 hectares")
+
+  # 5. Genuinely ambiguous multi-table page without t<id> refuses to guess
+  td_amb <- withr::local_tempdir()
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                          ~label,  ~area_1948,
+      "fao-crops-1949/p101/crops@1/r1", "Kenya", "5"
+    ),
+    file.path(td_amb, "p101_crops.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~text,
+      "fao-crops-1949/p101/head@1/r1", "TABLE 51. - SISAL",
+      "fao-crops-1949/p101/head@1/r2", "TABLE 52. - HENEQUEN"
+    ),
+    file.path(td_amb, "p101_head.csv")
+  )
+  res_amb <- whep::read_diga_crop_export(
+    file.path(td_amb, "p101_crops.csv"),
+    resolve_polity = FALSE
+  )
+  testthat::expect_true(all(is.na(res_amb$item)))
+  testthat::expect_true(all(is.na(res_amb$unit)))
+
+  # 6. Single shared unit banner (non-area/yield columns) & spanning area banner
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~label,  ~olives_1948, ~crushed_1948, ~oil_1948,
+      "fao-crops-1949/p73/crops@1/r1", "Spain", "100",        "90",          "20"
+    ),
+    file.path(td, "p73_crops.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                        ~text,
+      "fao-crops-1949/p73/head@1/r1", "TABLE 33. - OLIVES AND OLIVE OIL",
+      "fao-crops-1949/p73/head@1/r2", "( . . . . 1 000 metric tons . . . . )"
+    ),
+    file.path(td, "p73_head.csv")
+  )
+  res_p73 <- whep::read_diga_crop_export(
+    file.path(td, "p73_crops.csv"),
+    resolve_polity = FALSE
+  )
+  testthat::expect_true(all(res_p73$item == "olives and olive oil"))
+  testthat::expect_true(all(res_p73$unit == "1 000 metric tons"))
+
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~label, ~planted_1948, ~harvested_1948, ~prod_1948,
+      "fao-crops-1949/p40/crops@1/r1", "Cuba", "100",         "95",            "4000"
+    ),
+    file.path(td, "p40_crops.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                        ~text,
+      "fao-crops-1949/p40/head@1/r1", "TABLE 14. - SUGAR CANE",
+      "fao-crops-1949/p40/head@1/r2", "( . . . 1 000 hectares . . . ) | ( . . 1 000 metric tons . . )"
+    ),
+    file.path(td, "p40_head.csv")
+  )
+  res_p40 <- whep::read_diga_crop_export(
+    file.path(td, "p40_crops.csv"),
+    resolve_polity = FALSE
+  )
+  testthat::expect_true(all(res_p40$item == "sugar cane"))
+  testthat::expect_equal(
+    res_p40$unit,
+    c("1 000 hectares", "1 000 hectares", "1 000 metric tons")
+  )
+
+  # Single unit banner must NOT be broadcast across mixed area/production cols
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~label,  ~area_1948, ~prod_1948,
+      "fao-crops-1949/p99/crops@1/r1", "Italy", "10",       "20"
+    ),
+    file.path(td, "p99_crops.csv")
+  )
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                        ~text,
+      "fao-crops-1949/p99/head@1/r1", "TABLE 48. - HEMP FIBER (Cannabis sativa)",
+      "fao-crops-1949/p99/head@1/r2", "( . . . 1 000 hectares . . . )"
+    ),
+    file.path(td, "p99_head.csv")
+  )
+  res_mixed <- whep::read_diga_crop_export(
+    file.path(td, "p99_crops.csv"),
+    resolve_polity = FALSE
+  )
+  testthat::expect_true(all(is.na(res_mixed$unit)))
+})
+
 # -- Directory reader tests ----------------------------------------------------
 
 testthat::test_that("read_diga_exports_dir binds multiple crop files and skips dig-a sidecars", {
