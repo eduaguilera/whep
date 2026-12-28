@@ -1866,3 +1866,291 @@ testthat::test_that("reused_iso3 diag guards 0-row, bad cols, and cycles", {
   testthat::expect_identical(ser_e2e$recovered_iso3, "KOS")
   testthat::expect_equal(ser_e2e$pop_diff, 1800000)
 })
+
+# ==============================================================================
+# 5. Mechanical regression guards across all 4 diagnostic modules
+# ==============================================================================
+
+testthat::test_that("humified summary filters non-finite tgc and empty years", {
+  fix <- .dmi_chw_fixture()
+  base_row <- whep::diagnose_humified_weighting(
+    fix$c_inputs,
+    fix$march
+  )$cells[1L, ]
+
+  make_cells <- function(years, tgcs) {
+    out <- base_row[rep(1L, length(years)), ]
+    out$year <- as.integer(years)
+    out$humified_c_diff_tgc_yr <- as.numeric(tgcs)
+    out
+  }
+
+  # Mixed finite + Inf / -Inf / NaN in the same year must stay finite and match
+  # .chw_safe_sum() totals rather than propagating Inf/NaN.
+  c_inf <- make_cells(
+    c(1989L, 1989L, 1989L, 1989L, 1989L),
+    c(0.5, -0.2, Inf, -Inf, NaN)
+  )
+  s_inf <- whep:::.chw_summarise_groups(c_inf, n_total_cells = 1L)
+  testthat::expect_true(is.finite(s_inf$mean_annual_net_hc_tgc_yr))
+  testthat::expect_true(is.finite(s_inf$mean_annual_abs_hc_tgc_yr))
+  testthat::expect_equal(s_inf$net_hc_diff_tgc_yr, 0.3, tolerance = 1e-14)
+  testthat::expect_equal(s_inf$abs_hc_diff_tgc_yr, 0.7, tolerance = 1e-14)
+  testthat::expect_equal(
+    s_inf$mean_annual_net_hc_tgc_yr,
+    0.3,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    s_inf$mean_annual_abs_hc_tgc_yr,
+    0.7,
+    tolerance = 1e-14
+  )
+
+  # All-NA and all-non-finite years must not be coerced to 0 and dilute annual
+  # means across years that actually carry finite observations.
+  c_dilute <- make_cells(
+    c(1989L, 1989L, 1990L, 1990L, 1991L, 1991L),
+    c(2.0, -0.5, NA_real_, NA_real_, Inf, NaN)
+  )
+  s_dilute <- whep:::.chw_summarise_groups(c_dilute, n_total_cells = 1L)
+  testthat::expect_equal(s_dilute$net_hc_diff_tgc_yr, 1.5, tolerance = 1e-14)
+  testthat::expect_equal(s_dilute$abs_hc_diff_tgc_yr, 2.5, tolerance = 1e-14)
+  testthat::expect_equal(
+    s_dilute$mean_annual_net_hc_tgc_yr,
+    1.5,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    s_dilute$mean_annual_abs_hc_tgc_yr,
+    2.5,
+    tolerance = 1e-14
+  )
+
+  # Two finite years + one all-NA year average over the 2 finite years only.
+  c_two <- make_cells(
+    c(1989L, 1990L, 1990L, 1991L),
+    c(1.0, 4.0, -1.0, NA_real_)
+  )
+  s_two <- whep:::.chw_summarise_groups(c_two, n_total_cells = 1L)
+  testthat::expect_equal(
+    s_two$mean_annual_net_hc_tgc_yr,
+    2.0,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    s_two$mean_annual_abs_hc_tgc_yr,
+    3.0,
+    tolerance = 1e-14
+  )
+
+  # All non-finite tgc values still yield NA_real_ annual means.
+  c_all_na <- make_cells(c(1989L, 1990L), c(NA_real_, Inf))
+  s_all_na <- whep:::.chw_summarise_groups(c_all_na, n_total_cells = 1L)
+  testthat::expect_true(is.na(s_all_na$mean_annual_net_hc_tgc_yr))
+  testthat::expect_true(is.na(s_all_na$mean_annual_abs_hc_tgc_yr))
+})
+
+testthat::test_that("bilateral IPF seed-drop join never matches NA to NA", {
+  fra <- "FRA-1919-2025"
+  deu <- "DEU-1990-2025"
+  btd_na <- tibble::tribble(
+    ~year, ~polity_code, ~partner_polity_code, ~element, ~item_cbs_code,
+    ~unit,         ~value,
+    2016L, fra,          deu,                  "export", 1053L, "heads", 1000,
+    2016L, deu,          fra,                  "import", 1053L, NA_character_,
+    50
+  )
+  cbs_min <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code, ~unit,   ~export, ~import,
+    2016L, 1053L,          fra,          "heads", 1000,    0,
+    2016L, 1053L,          deu,          "heads", 0,       1000
+  )
+  m_leg <- matrix(
+    c(0, 0, 1000, 0),
+    nrow = 2L,
+    dimnames = list(c(fra, deu), c(fra, deu))
+  )
+  bt_leg <- tibble::tibble(
+    year = 2016L,
+    item_cbs_code = 1053L,
+    unit = "heads",
+    seed_unit = "heads",
+    bilateral_trade = list(m_leg)
+  )
+  bt_empty <- bt_leg[0L, ]
+  call_idx <- 0L
+  testthat::local_mocked_bindings(
+    .bud_balance_trade = function(...) {
+      call_idx <<- call_idx + 1L
+      if (call_idx == 1L) bt_leg else bt_empty
+    },
+    .package = "whep"
+  )
+
+  d <- whep::diagnose_bilateral_unit_dedup(btd_na, cbs_min)
+  testthat::expect_identical(nrow(d$ipf_shifts), 1L)
+  testthat::expect_true(d$ipf_shifts$has_matrix_legacy)
+  testthat::expect_false(d$ipf_shifts$has_matrix_by_unit)
+  testthat::expect_true(is.na(d$ipf_shifts$seed_unit_by_unit))
+  testthat::expect_identical(d$ipf_shifts$n_seed_rows_dropped, 0L)
+})
+
+testthat::test_that("reused_iso3 checks crosswalk, trims ;, staggers WPP", {
+  # 1. Malformed crosswalk must abort even when 0 reused-ISO3 partitions exist.
+  clean_pol <- tibble::tribble(
+    ~polity_code,    ~polity_name, ~iso3_code, ~start_year, ~end_year,
+    ~successor,
+    "AAA-1900-2000", "A old",      "AAA",      1900L, 2000L, "AAA-2000-2025",
+    "AAA-2000-2025", "A new",      "AAA",      2000L, 2025L, NA_character_
+  )
+  valid_cw <- tibble::tribble(
+    ~polity_code,    ~polity_name, ~iso3_code, ~map_year_start, ~map_year_end,
+    "AAA-1900-2000", "A old",      "AAA",      1900L,           2000L
+  )
+  for (pol_zero in list(clean_pol, clean_pol[0L, ])) {
+    testthat::expect_error(
+      whep::diagnose_reused_iso3_partitions(
+        polities = pol_zero,
+        crosswalk = tibble::tibble(wrong_col = 1L)
+      ),
+      class = "rlang_error"
+    )
+    for (col in names(valid_cw)) {
+      testthat::expect_error(
+        whep::diagnose_reused_iso3_partitions(
+          polities = pol_zero,
+          crosswalk = dplyr::select(valid_cw, -dplyr::all_of(col))
+        ),
+        class = "rlang_error"
+      )
+    }
+  }
+
+  # 2. Whitespace before and around ";" in successor must not drop partitions.
+  pol_ws <- tibble::tribble(
+    ~polity_code,    ~polity_name,  ~iso3_code, ~start_year, ~end_year,
+    ~successor,
+    "SUD-1956-2011", "Sudan",       "SDN", 1956L, 2011L,
+    "SDN-2011-2025 ; SSD-2011-2025",
+    "SDN-2011-2025", "Sudan new",   "SDN", 2011L, 2025L, NA_character_,
+    "SSD-2011-2025", "South Sudan", "SSD", 2011L, 2025L, NA_character_,
+    "SRB-2006-2008", "Serbia+Kos",  "SRB", 2006L, 2008L,
+    "  SRB-2008-2025 ;  KOS-2008-2025  ",
+    "SRB-2008-2025", "Serbia",      "SRB", 2008L, 2025L, NA_character_,
+    "KOS-2008-2025", "Kosovo",      "KOS", 2008L, 2025L, NA_character_
+  )
+  d_ws <- whep::diagnose_reused_iso3_partitions(
+    polities = pol_ws,
+    crosswalk = NULL
+  )
+  testthat::expect_identical(
+    d_ws$polity_code,
+    c("SRB-2006-2008", "SUD-1956-2011")
+  )
+  testthat::expect_identical(
+    d_ws$direct_successors,
+    c("SRB-2008-2025; KOS-2008-2025", "SDN-2011-2025; SSD-2011-2025")
+  )
+  testthat::expect_identical(d_ws$recovered_iso3, c("KOS", "SSD"))
+
+  # 3. Staggered WPP panel: pop_year uses years present for THAT partition's
+  # countries rather than panel-global max(wpp_years) inside [start, end).
+  fix <- .dmi_ri3_fixture()
+  wpp_stag_other <- tibble::tribble(
+    ~year, ~iso3c, ~population,
+    1980L, "AAA",  5000000,
+    1980L, "BBB",  2000000,
+    1999L, "CCC",  9000000,
+    2007L, "CCC",  9500000
+  )
+  d_stag1 <- whep::diagnose_reused_iso3_partitions(
+    iso3_codes = c("AAA", "BBB", "SRB", "KOS"),
+    wpp_population = wpp_stag_other,
+    polities = fix$polities,
+    crosswalk = NULL
+  )
+  par1 <- dplyr::filter(d_stag1, .data$polity_code == "PAR-1950-2000")
+  testthat::expect_identical(par1$pop_year, 1980L)
+  testthat::expect_equal(par1$pop_stop, 5000000)
+  testthat::expect_equal(par1$pop_descend, 7000000)
+  testthat::expect_equal(par1$pop_diff, 2000000)
+  # SER-2006-2008 has no WPP rows for SRB/KOS in 2007 (only unrelated CCC)
+  ser1 <- dplyr::filter(d_stag1, .data$polity_code == "SER-2006-2008")
+  testthat::expect_true(is.na(ser1$pop_year))
+  testthat::expect_true(is.na(ser1$pop_stop))
+  testthat::expect_true(is.na(ser1$pop_descend))
+
+  # Staggered within a partition: AAA reported in 1980 and 1995, BBB only 1980
+  wpp_stag_within <- tibble::tribble(
+    ~year, ~iso3c, ~population,
+    1980L, "AAA",  5000000,
+    1980L, "BBB",  2000000,
+    1995L, "AAA",  5800000
+  )
+  d_stag2 <- whep::diagnose_reused_iso3_partitions(
+    wpp_population = wpp_stag_within,
+    polities = fix$polities,
+    crosswalk = NULL
+  )
+  par2 <- dplyr::filter(d_stag2, .data$polity_code == "PAR-1950-2000")
+  testthat::expect_identical(par2$pop_year, 1980L)
+  testthat::expect_equal(par2$pop_stop, 5000000)
+  testthat::expect_equal(par2$pop_descend, 7000000)
+  testthat::expect_equal(par2$pop_diff, 2000000)
+})
+
+testthat::test_that("j4 corr rejects whitespace names & mixed record types", {
+  # Whitespace-only source names must abort with whep_source_correlation_error
+  for (ws in c(" ", "   ", "\t", "\n ")) {
+    testthat::expect_error(
+      whep:::.cj4_parse_source_corr(
+        tibble::tibble(source_a = ws, source_b = "B", rho = 0.5)
+      ),
+      class = "whep_source_correlation_error"
+    )
+    testthat::expect_error(
+      whep:::.cj4_parse_source_corr(
+        tibble::tibble(source_a = "A", source_b = ws, rho = 0.5)
+      ),
+      class = "whep_source_correlation_error"
+    )
+    testthat::expect_error(
+      whep:::.cj4_parse_source_corr(
+        list(list(source_a = ws, source_b = "B", rho = 0.5))
+      ),
+      class = "whep_source_correlation_error"
+    )
+  }
+
+  # Mixed-type record-list entries must abort cleanly with
+  # whep_source_correlation_error rather than raw vctrs_error_incompatible_type.
+  mixed_specs <- list(
+    mixed_rho = list(
+      list(source_a = "A", source_b = "B", rho = 0.5),
+      list(source_a = "B", source_b = "C", rho = "0.5")
+    ),
+    mixed_src_a = list(
+      list(source_a = "A", source_b = "B", rho = 0.5),
+      list(source_a = 1L, source_b = "C", rho = 0.5)
+    ),
+    mixed_src_b = list(
+      list(source_a = "A", source_b = "B", rho = 0.5),
+      list(source_a = "B", source_b = TRUE, rho = 0.5)
+    )
+  )
+  for (spec in mixed_specs) {
+    testthat::expect_error(
+      whep:::.cj4_parse_source_corr(spec),
+      class = "whep_source_correlation_error"
+    )
+  }
+
+  # Compatible integer + double rho entries in a record list still succeed.
+  ok_mixed_num <- list(
+    list(source_a = "A", source_b = "B", rho = 0L),
+    list(source_a = "B", source_b = "C", rho = 0.5)
+  )
+  parsed <- whep:::.cj4_parse_source_corr(ok_mixed_num)
+  testthat::expect_equal(parsed$pairs$rho, c(0, 0.5))
+})

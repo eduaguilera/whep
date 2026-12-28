@@ -351,7 +351,19 @@ diagnose_precision_pooling <- function(
       rho = item$rho
     )
   })
-  dplyr::bind_rows(rows)
+  tryCatch(
+    dplyr::bind_rows(rows),
+    error = function(cnd) {
+      cli::cli_abort(
+        paste0(
+          "{.arg source_correlation} record entries must have compatible ",
+          "column types across elements."
+        ),
+        class = "whep_source_correlation_error",
+        parent = cnd
+      )
+    }
+  )
 }
 
 .cj4_validate_corr_tbl <- function(tbl) {
@@ -363,7 +375,14 @@ diagnose_precision_pooling <- function(
       class = "whep_source_correlation_error"
     )
   }
-  if (any(is.na(src_a) | !nzchar(src_a) | is.na(src_b) | !nzchar(src_b))) {
+  if (
+    any(
+      is.na(src_a) |
+        !nzchar(stringr::str_trim(src_a)) |
+        is.na(src_b) |
+        !nzchar(stringr::str_trim(src_b))
+    )
+  ) {
     cli::cli_abort(
       "{.field source_a} and {.field source_b} must be non-missing, non-empty strings.",
       class = "whep_source_correlation_error"
