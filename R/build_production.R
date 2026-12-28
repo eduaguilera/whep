@@ -4379,6 +4379,18 @@ build_primary_production <- function(
       .copy = FALSE
     )
     out <- comp[!is.na(comp[["share"]]), cols, with = FALSE]
+    if (nrow(out) > 0L) {
+      grp_cols <- c("year", "polity_code", "Item_Code")
+      tot <- out[, list(tot_val = sum(share)), by = grp_cols]
+      hit <- .bc_typed_match(out, tot, grp_cols)
+      ts <- tot[["tot_val"]][hit]
+      rescale <- is.finite(ts) & ts > 0 & abs(ts - 1) > 1e-12
+      if (any(rescale)) {
+        sh_v <- out[["share"]]
+        sh_v[rescale] <- sh_v[rescale] / ts[rescale]
+        data.table::set(out, j = "share", value = sh_v)
+      }
+    }
   }
   data.table::setDF(out)
   attr(out, ".internal.selfref") <- NULL
@@ -7180,9 +7192,91 @@ build_primary_production <- function(
   .warn_stale_hist_land(land, back_cast)
   if ("area_code" %in% names(land)) {
     land$polity_code <- .prod_resolve_polity_vec(land[["area_code"]], land$year)
+  } else if ("polity_code" %in% names(land)) {
+    land$polity_code <- .reanchor_hist_land_polity(
+      land[["polity_code"]],
+      land[["year"]]
+    )
   }
   land |>
     dplyr::select("year", "polity_code", "Cropland", "Pasture", "agriland")
+}
+
+.hist_land_prefix_area_map <- local({
+  cache <- NULL
+
+  function() {
+    if (is.null(cache)) {
+      cw <- whep::polity_area_crosswalk
+      ok <- !is.na(cw[["polity_code"]]) & !is.na(cw[["area_code"]])
+      sub <- cw[
+        ok,
+        c("polity_code", "area_code", "polity_start_year", "polity_end_year"),
+        drop = FALSE
+      ]
+      pref <- sub(
+        "-[0-9]{4}-[0-9]{4}$",
+        "",
+        as.character(sub[["polity_code"]])
+      )
+      pstart <- as.integer(sub[["polity_start_year"]])
+      pend <- as.integer(sub[["polity_end_year"]])
+      cov_1961 <- !is.na(pstart) &
+        !is.na(pend) &
+        pstart <= 1961L &
+        pend > 1961L
+      ord <- order(pref, -as.integer(cov_1961), pstart, na.last = TRUE)
+      pref <- pref[ord]
+      areas <- as.integer(sub[["area_code"]])[ord]
+      keep <- !duplicated(pref)
+      cache <<- stats::setNames(areas[keep], pref[keep])
+    }
+    cache
+  }
+})
+
+# Re-anchor native historical polity codes from `historical-land-areas` onto
+# the 1961 back-cast anchor polity when the pin carries `polity_code` without
+# `area_code` (whep#748, whep#651). Direct crosswalk matches take precedence so
+# a prefix-reanchored period (e.g. `PAK-1949-1971`) never collides with an
+# already-present direct crosswalk row (e.g. `PAK-WP-1949-1971`) in the same
+# year.
+.reanchor_hist_land_polity <- function(polity_codes, years) {
+  orig <- as.character(polity_codes)
+  if (length(orig) == 0L) {
+    return(character(0L))
+  }
+  cw_direct <- .prod_polity_legacy_map()
+  cw_pref <- .hist_land_prefix_area_map()
+  a_direct <- unname(cw_direct[orig])
+  is_direct <- !is.na(a_direct)
+  pref <- sub("-[0-9]{4}-[0-9]{4}$", "", orig)
+  a_pref <- unname(cw_pref[pref])
+  area_v <- ifelse(is_direct, a_direct, a_pref)
+
+  has_a <- !is.na(area_v)
+  if (!any(has_a)) {
+    return(orig)
+  }
+  out <- orig
+  res <- .prod_resolve_polity_vec(area_v[has_a], years[has_a])
+  ok <- !is.na(res)
+  if (!any(ok)) {
+    return(out)
+  }
+  idx <- which(has_a)[ok]
+  out[idx] <- res[ok]
+
+  if (any(is_direct) && any(!is_direct)) {
+    direct_keys <- paste(years[is_direct], out[is_direct], sep = "\r")
+    cand_keys <- paste(years[!is_direct], out[!is_direct], sep = "\r")
+    clash <- !is_direct
+    clash[!is_direct] <- cand_keys %in% direct_keys
+    if (any(clash)) {
+      out[clash] <- orig[clash]
+    }
+  }
+  out
 }
 
 .add_federation_land_wide <- function(
@@ -8542,17 +8636,19 @@ build_primary_production <- function(
   u_chr <- ifelse(u_na, "", u_str)
   u_rank <- rep(13L, length(u_chr))
   u_rank[!u_na & u_chr == "Estimated"] <- 12L
-  u_rank[!u_na & u_chr == "LUH2_grassland"] <- 11L
+  u_rank[!u_na & u_chr %in% c("LUH2_grassland", "LUH2_grassland_held")] <- 11L
   u_rank[
     !u_na &
-      (u_chr == "LUH2_agriland" |
+      (u_chr %in%
+        c("LUH2_agriland", "LUH2_polity_agriland") |
         startsWith(u_chr, "LUH2_SSM_agriland") |
         startsWith(u_chr, "LUH2_polity_SSM_agriland") |
         startsWith(u_chr, "SSM_"))
   ] <- 10L
   u_rank[
     !u_na &
-      (u_chr == "LUH2_cropland" |
+      (u_chr %in%
+        c("LUH2_cropland", "LUH2_polity_cropland") |
         startsWith(u_chr, "LUH2_SSM_cropland") |
         startsWith(u_chr, "LUH2_polity_SSM_cropland"))
   ] <- 9L

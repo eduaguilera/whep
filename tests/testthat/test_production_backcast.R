@@ -2507,3 +2507,18 @@ testthat::test_that("production_backcast regression guards: theil_sen ordering, 
     testthat::expect_s3_class(obj, "whep_restricted_tbl")
   }
 })
+
+testthat::test_that(".finalise_prod_uncertainty marks LUH2_grassland_held as imputed (#2256)", {
+  fin_in <- tibble::tribble(
+    ~year, ~polity_code,    ~unit,    ~value, ~source,                ~fao_flag,     ~.backcast_sd_log,
+    2022L, "ESP-1800-2025", "ha",     100,    "LUH2_grassland",       NA_character_, NA_real_,
+    2023L, "ESP-1800-2025", "ha",     100,    "LUH2_grassland_held",  NA_character_, NA_real_,
+    1900L, "ESP-1800-2025", "tonnes", 50,     "LUH2_polity_cropland", NA_character_, NA_real_,
+    1900L, "ESP-1800-2025", "tonnes", 25,     "LUH2_polity_agriland", NA_character_, NA_real_
+  )
+  fin_out <- whep:::.finalise_prod_uncertainty(fin_in)
+  testthat::expect_identical(
+    fin_out$imputation_status,
+    c("derived", "imputed", "imputed", "imputed")
+  )
+})

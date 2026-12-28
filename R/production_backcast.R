@@ -2125,6 +2125,7 @@ diagnose_meat_nes_backcast <- function(
       startsWith(u_chr, "LUH2_agriland") |
       startsWith(u_chr, "LUH2_polity_") |
       startsWith(u_chr, "LUH2_SSM_") |
+      u_chr == "LUH2_grassland_held" |
       startsWith(u_chr, "SSM_") |
       startsWith(u_chr, "historical_LUH2_") |
       startsWith(u_chr, "historical_SSM_") |

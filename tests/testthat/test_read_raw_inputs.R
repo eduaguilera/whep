@@ -2267,3 +2267,24 @@ testthat::test_that(".read_input falls back to CSV when no parquet file is prese
     .package = "whep"
   )
 })
+
+testthat::test_that(".paddy_rice_sources includes LUH2_polity_* legacy sources (#2256)", {
+  pol_srcs <- c("LUH2_polity_cropland", "LUH2_polity_agriland")
+  testthat::expect_true(all(pol_srcs %in% whep:::.paddy_rice_sources()))
+  testthat::expect_true(all(whep:::.rice_source_is_paddy(pol_srcs)))
+  testthat::expect_true(all(whep:::.rice_source_is_paddy(
+    paste0(pol_srcs, ":yield_spike_replaced")
+  )))
+  testthat::expect_false(whep:::.rice_source_is_paddy("LUH2_grassland_held"))
+
+  df <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~item_cbs,           ~source,                ~value,
+    1900L, 203L,       2807L,          "Rice and products", "LUH2_polity_cropland", 100,
+    1901L, 203L,       2807L,          "Rice and products", "LUH2_polity_agriland", 100
+  )
+  res <- whep:::.fix_item_codes(df, paddy_by_source = TRUE)
+  testthat::expect_equal(
+    res$value,
+    rep(100 * whep:::.rice_milled_extraction_rate(), 2L)
+  )
+})
