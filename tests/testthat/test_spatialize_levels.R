@@ -9672,3 +9672,73 @@ testthat::test_that("year-aware straddle, border Inf guard, and NA cut/fold work
   testthat::expect_identical(cut_na_end$start_year, c(1900L, 1950L))
   testthat::expect_identical(cut_na_end$end_year, c(1950L, NA_integer_))
 })
+
+testthat::test_that(".compare_spatialize_outputs handles tolerance = 0 and rejects invalid tolerances", {
+  t1 <- tibble::tibble(lon = 0.25, lat = 0.25, year = 2000L, rainfed_ha = 100)
+  t2 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    rainfed_ha = 999999
+  )
+  t_tiny <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 2000L,
+    rainfed_ha = 100 + 1e-12
+  )
+
+  cmp_diff <- testthat::expect_no_warning(
+    whep:::.compare_spatialize_outputs(
+      t1,
+      t2,
+      key_cols = c("lon", "lat", "year"),
+      value_cols = "rainfed_ha",
+      tolerance = 0
+    )
+  )
+  testthat::expect_false(cmp_diff$identical)
+  testthat::expect_equal(cmp_diff$max_abs_diff, 999899, tolerance = 1e-12)
+
+  cmp_tiny <- testthat::expect_no_warning(
+    whep:::.compare_spatialize_outputs(
+      t1,
+      t_tiny,
+      key_cols = c("lon", "lat", "year"),
+      value_cols = "rainfed_ha",
+      tolerance = 0
+    )
+  )
+  testthat::expect_false(cmp_tiny$identical)
+  testthat::expect_gt(cmp_tiny$max_abs_diff, 0)
+  testthat::expect_equal(
+    cmp_tiny$max_abs_diff,
+    abs(t_tiny$rainfed_ha - t1$rainfed_ha),
+    tolerance = 1e-15
+  )
+
+  cmp_same <- testthat::expect_no_warning(
+    whep:::.compare_spatialize_outputs(
+      t1,
+      t1,
+      key_cols = c("lon", "lat", "year"),
+      value_cols = "rainfed_ha",
+      tolerance = 0
+    )
+  )
+  testthat::expect_true(cmp_same$identical)
+  testthat::expect_equal(cmp_same$max_abs_diff, 0)
+
+  for (bad_tol in list(-1e-9, NA_real_, NaN, Inf, "0", c(0, 1e-9))) {
+    testthat::expect_error(
+      whep:::.compare_spatialize_outputs(
+        t1,
+        t2,
+        key_cols = c("lon", "lat", "year"),
+        value_cols = "rainfed_ha",
+        tolerance = bad_tol
+      ),
+      "tolerance"
+    )
+  }
+})

@@ -1482,3 +1482,37 @@ testthat::test_that("sparse-LU core path with P/C/S blocks matches dense l_inv a
   tbl_dn <- dplyr::arrange(tbl_dn, dplyr::across(dplyr::all_of(ord_keys)))
   testthat::expect_equal(tbl_sp$value, tbl_dn$value, tolerance = 1e-13)
 })
+
+testthat::test_that("compute_footprint infers target labels when labels$polity_code contains NA", {
+  labels <- tibble::tibble(
+    polity_code = rep(
+      c("ESP-1800-2025", "FRA-1800-2025", NA_character_),
+      each = 2L
+    ),
+    item_cbs_code = rep(c(2511L, 2513L), 3L)
+  )
+  fp <- suppressMessages(whep::compute_footprint(
+    l_inv = diag(6L),
+    x_vec = rep(10, 6L),
+    y_mat = matrix(1, 6L, 3L),
+    extensions = rep(1, 6L),
+    labels = labels,
+    fd_labels = NULL
+  ))
+
+  testthat::expect_s3_class(fp, "tbl_df")
+  testthat::expect_equal(nrow(fp), 18L)
+  testthat::expect_setequal(
+    unique(fp$target_polity_code),
+    c("ESP-1800-2025", "FRA-1800-2025", NA_character_)
+  )
+  testthat::expect_equal(sum(fp$value), 1.8, tolerance = 1e-12)
+
+  # Degenerate 0-row labels must not crash on n_cols %% 0L.
+  inferred_empty <- whep:::.infer_target_labels(
+    matrix(0, nrow = 0L, ncol = 2L),
+    labels[0L, ]
+  )
+  testthat::expect_identical(nrow(inferred_empty), 2L)
+  testthat::expect_true(all(is.na(inferred_empty$polity_code)))
+})

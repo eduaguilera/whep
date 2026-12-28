@@ -2450,3 +2450,155 @@ testthat::test_that("malformed prices schema aborts with whep_error_schema_viola
     )
   }
 })
+
+testthat::test_that("build_io_model isolates .build_cache when caller supplies custom cbs", {
+  whep::whep_clear_cache()
+  withr::defer(whep::whep_clear_cache())
+
+  pols <- c("AFG-1919-2025", "ARM-1991-2025")
+  su <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2000L, "AFG-1919-2025", "crop_production", 10L,            10L,            "supply", 100,
+    2000L, "AFG-1919-2025", "crop_production", 10L,            10L,            "use",    5,
+    2000L, "ARM-1991-2025", "crop_production", 10L,            10L,            "supply", 80,
+    2000L, "ARM-1991-2025", "crop_production", 10L,            10L,            "use",    3
+  )
+  make_cbs <- function(exp_a) {
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~food,       ~other_uses, ~stock_withdrawal, ~stock_addition,
+      2000L, "AFG-1919-2025", 10L,            100,         0,       exp_a,   100 - exp_a, 0,           0,                 0,
+      2000L, "ARM-1991-2025", 10L,            80,          exp_a,   0,       80 + exp_a,  0,           0,                 0
+    )
+  }
+  calls <- new.env(parent = emptyenv())
+  calls$trade <- 0L
+  calls$prices <- 0L
+  calls$su <- 0L
+  fake_trade <- function(cbs = NULL, ...) {
+    calls$trade <- calls$trade + 1L
+    ex <- cbs$export[cbs$polity_code == "AFG-1919-2025"]
+    tibble::tibble(
+      year = 2000L,
+      item_cbs_code = 10L,
+      bilateral_trade = list(matrix(
+        c(0, ex, 0, 0),
+        nrow = 2L,
+        dimnames = list(pols, pols)
+      ))
+    )
+  }
+  fake_prices <- function(cbs = NULL, ...) {
+    calls$prices <- calls$prices + 1L
+    ex <- cbs$export[cbs$polity_code == "AFG-1919-2025"]
+    tibble::tibble(
+      year = 2000L,
+      element = "export",
+      item_cbs_code = 10L,
+      price = ex / 10
+    )
+  }
+
+  testthat::local_mocked_bindings(
+    get_bilateral_trade = fake_trade,
+    build_cbs_prices = fake_prices,
+    .package = "whep"
+  )
+
+  # Two consecutive custom-cbs calls must recompute trade and prices without
+  # reading from or writing to .build_cache.
+  io_a <- suppressMessages(whep::build_io_model(
+    years = 2000L,
+    cbs = make_cbs(10),
+    supply_use = su,
+    bilateral_trade = NULL,
+    method = "value",
+    prices = NULL
+  ))
+  io_b <- suppressMessages(whep::build_io_model(
+    years = 2000L,
+    cbs = make_cbs(50),
+    supply_use = su,
+    bilateral_trade = NULL,
+    method = "value",
+    prices = NULL
+  ))
+  whep::whep_clear_cache()
+  io_b_fresh <- suppressMessages(whep::build_io_model(
+    years = 2000L,
+    cbs = make_cbs(50),
+    supply_use = su,
+    bilateral_trade = NULL,
+    method = "value",
+    prices = NULL
+  ))
+
+  testthat::expect_identical(calls$trade, 3L)
+  testthat::expect_identical(calls$prices, 3L)
+  testthat::expect_equal(
+    as.matrix(io_b$Y[[1L]]),
+    as.matrix(io_b_fresh$Y[[1L]]),
+    tolerance = 1e-12
+  )
+  testthat::expect_gt(
+    max(abs(as.matrix(io_a$Y[[1L]]) - as.matrix(io_b$Y[[1L]]))),
+    1
+  )
+
+  # Custom-cbs calls must not leave bilateral_trade or cbs_prices slots behind.
+  cache_env <- whep:::.build_cache
+  testthat::expect_length(
+    ls(cache_env, pattern = "^(bilateral_trade|cbs_prices|supply_use)__"),
+    0L
+  )
+
+  # Pre-populated default cache slots must neither leak into custom-cbs runs
+  # nor be overwritten by them (including when supply_use = NULL).
+  btd_key <- "bilateral_trade__byproduct_residual__2000__2000"
+  pr_key <- "cbs_prices__byproduct_residual__2000__2000"
+  su_key <- "supply_use__byproduct_residual__2000__2000"
+  assign(btd_key, "default_btd_sentinel", envir = cache_env)
+  assign(pr_key, "default_pr_sentinel", envir = cache_env)
+  assign(su_key, "default_su_sentinel", envir = cache_env)
+
+  testthat::local_mocked_bindings(
+    .cached_cbs_built = function(...) tibble::tibble(year = 2000L),
+    .cached_cbs_primary_prod = function(...) tibble::tibble(year = 2000L),
+    .build_proc_coefs_years = function(...) tibble::tibble(year = 2000L),
+    get_primary_residues = function(...) tibble::tibble(year = 2000L),
+    .build_redistribute_intake = function(...) tibble::tibble(year = 2000L),
+    .build_supply_use_from_inputs = function(cbs, ...) {
+      calls$su <- calls$su + 1L
+      su
+    },
+    .package = "whep"
+  )
+
+  io_custom_su <- suppressMessages(whep::build_io_model(
+    years = 2000L,
+    cbs = make_cbs(50),
+    supply_use = NULL,
+    bilateral_trade = NULL,
+    method = "value",
+    prices = NULL
+  ))
+  testthat::expect_identical(calls$su, 1L)
+  testthat::expect_identical(calls$trade, 4L)
+  testthat::expect_identical(calls$prices, 4L)
+  testthat::expect_equal(
+    as.matrix(io_custom_su$Y[[1L]]),
+    as.matrix(io_b_fresh$Y[[1L]]),
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    get0(btd_key, envir = cache_env, inherits = FALSE),
+    "default_btd_sentinel"
+  )
+  testthat::expect_identical(
+    get0(pr_key, envir = cache_env, inherits = FALSE),
+    "default_pr_sentinel"
+  )
+  testthat::expect_identical(
+    get0(su_key, envir = cache_env, inherits = FALSE),
+    "default_su_sentinel"
+  )
+})

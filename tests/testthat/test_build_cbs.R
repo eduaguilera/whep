@@ -7519,6 +7519,71 @@ test_that("processing and uncertainty hot paths keep DT inputs immutable and car
   expect_equal(nrow(fin_empty), 0L)
 })
 
+test_that(".cbs_match_unc_rows tolerates NA polity rows and matches polity_code <-> reporting_polity_code", {
+  long_na <- tibble::tibble(
+    year = c(2010L, 2010L),
+    polity_code = c("ESP-1800-2025", NA_character_),
+    item_cbs_code = c(2511L, 2511L),
+    element = c("production", "production"),
+    value = c(100, 50),
+    source = c("FAOSTAT_Production", "FAOSTAT_Production")
+  )
+  unc_lk <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    element = "production",
+    value_sd_log = 0.05,
+    imputation_status = "observed",
+    conflict_flag = TRUE
+  )
+
+  # Case A: 1 NA polity row must not wipe uncertainty lookup for resolved rows.
+  out_a <- whep:::.finalise_cbs_uncertainty(long_na, unc_lookup = unc_lk)
+  expect_equal(out_a$value_sd_log, c(0.05, 0.15), tolerance = 1e-12)
+  expect_true("conflict_flag" %in% names(out_a))
+  expect_identical(out_a$conflict_flag, c(TRUE, FALSE))
+
+  con_a <- whep:::.cbs_attach_consolidation(long_na, unc_lookup = unc_lk)
+  expect_identical(con_a$conflict_flag, c(TRUE, FALSE))
+
+  # Case B: long$polity_code matches unc_lookup$reporting_polity_code.
+  unc_rep <- dplyr::rename(unc_lk, reporting_polity_code = "polity_code")
+  out_b <- whep:::.finalise_cbs_uncertainty(long_na[1L, ], unc_lookup = unc_rep)
+  expect_equal(out_b$value_sd_log, 0.05, tolerance = 1e-12)
+  expect_true("conflict_flag" %in% names(out_b))
+  expect_identical(out_b$conflict_flag, TRUE)
+
+  # Case C: NA polity rows must never match NA polity rows in unc_lookup.
+  unc_with_na <- dplyr::bind_rows(
+    unc_lk,
+    tibble::tibble(
+      year = 2010L,
+      polity_code = NA_character_,
+      item_cbs_code = 2511L,
+      element = "production",
+      value_sd_log = 0.01,
+      imputation_status = "imputed",
+      conflict_flag = TRUE
+    )
+  )
+  out_c <- whep:::.finalise_cbs_uncertainty(long_na, unc_lookup = unc_with_na)
+  expect_equal(out_c$value_sd_log, c(0.05, 0.15), tolerance = 1e-12)
+  expect_identical(out_c$conflict_flag, c(TRUE, FALSE))
+
+  # Case D: all-NA reporting_polity_code falls through to populated polity_code.
+  long_all_na_rep <- dplyr::mutate(
+    long_na,
+    reporting_polity_code = NA_character_
+  )
+  out_d <- whep:::.finalise_cbs_uncertainty(
+    long_all_na_rep,
+    unc_lookup = unc_lk
+  )
+  expect_equal(out_d$value_sd_log, c(0.05, 0.15), tolerance = 1e-12)
+  expect_identical(out_d$conflict_flag, c(TRUE, FALSE))
+})
+
 test_that("the shared CBS runs were never mutated", {
   expect_memo_fixtures_untouched("cbs_")
 })

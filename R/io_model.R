@@ -171,11 +171,13 @@ build_io_model <- function(
     .build_years(years)
   }
   cbs_method <- .cbs_cache_method(trade_recovery)
+  cbs_is_default <- is.null(cbs)
 
   # Build shared pipeline once when using defaults. The chain and its cache keys
   # are shared with get_wide_cbs()/get_processing_coefs() (see R/build_cache.R)
   # so the two paths cannot drift. Results are session-cached
-  # (see ?whep_clear_cache).
+  # (see ?whep_clear_cache). Derived tables are only cached when `cbs` is built
+  # from defaults so custom caller `cbs` inputs never read or poison the cache.
   if (is.null(cbs) || is.null(supply_use)) {
     cbs_built <- .cached_cbs_built(build_years, trade_recovery)
     primary_prod <- .cached_cbs_primary_prod()
@@ -195,7 +197,8 @@ build_io_model <- function(
         .build_proc_coefs_years(cbs_built, build_years)
       })
 
-      supply_use <- .cache_get(
+      supply_use <- .io_maybe_cache(
+        cbs_is_default,
         .cache_key("supply_use", build_years, cbs_method),
         {
           cli::cli_h1("Building supply-use tables")
@@ -229,7 +232,8 @@ build_io_model <- function(
   }
 
   if (is.null(bilateral_trade)) {
-    bilateral_trade <- .cache_get(
+    bilateral_trade <- .io_maybe_cache(
+      cbs_is_default,
       .cache_key("bilateral_trade", build_years, cbs_method),
       {
         cli::cli_h1("Building bilateral trade matrices")
@@ -258,7 +262,8 @@ build_io_model <- function(
     .validate_years(years, common_years)
   }
   if (method == "value" && is.null(prices) && length(years) > 0L) {
-    prices <- .cache_get(
+    prices <- .io_maybe_cache(
+      cbs_is_default,
       .cache_key("cbs_prices", build_years, cbs_method),
       {
         cli::cli_h1("Building CBS prices for value allocation")
@@ -367,6 +372,13 @@ build_io_model <- function(
     whep_carry_access(supply_use, bilateral_trade, cbs, prices)
   attr(out, "unknown_stock_accounts") <- stock_missing
   out
+}
+
+.io_maybe_cache <- function(use_cache, key, expr) {
+  if (isTRUE(use_cache)) {
+    return(.cache_get(key, expr))
+  }
+  expr
 }
 
 .io_should_build_sparse_years <- function(years, supply_use, cbs) {

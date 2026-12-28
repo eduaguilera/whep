@@ -1017,3 +1017,141 @@ testthat::test_that("fast path and fallback tie-break equal limiting amino acid 
   ))
   testthat::expect_identical(out_rev$limiting_amino_acid, "lysine")
 })
+
+testthat::test_that("build_protein_score keeps NA and literal 'NA' polities distinct without collision", {
+  dig <- tibble::tibble(item_cbs_code = 1L, digestibility = 0.85)
+  aa <- tibble::tibble(
+    item_cbs_code = 1L,
+    amino_acid = c("lysine", "saa"),
+    mg_per_g_protein = c(25, 35)
+  )
+  pat <- tibble::tibble(
+    amino_acid = c("lysine", "saa"),
+    mg_per_g_protein = c(45, 22)
+  )
+  supply_na <- tibble::tribble(
+    ~year, ~polity_code,  ~item_cbs_code, ~protein_t,
+    2010L, NA_character_, 99L,            5,
+    2010L, NA_character_, 1L,             10,
+    2010L, "NA",          1L,             20
+  )
+
+  out <- whep::build_protein_score(
+    data = list(
+      protein_supply = supply_na,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = pat
+    )
+  )
+  testthat::expect_identical(nrow(out), 2L)
+  testthat::expect_identical(out$polity_code, c(NA_character_, "NA"))
+  testthat::expect_equal(
+    out$protein_scored_share,
+    c(10 / 15, 1),
+    tolerance = 1e-12
+  )
+
+  # Exact parity between fast path and fallback pipeline on NA vs "NA".
+  fast <- whep:::.ps_score_combined(supply_na, dig, aa, pat)
+  dig_tbl <- whep:::.ps_digestible(supply_na, dig)
+  fallback <- dig_tbl |>
+    whep:::.ps_profile(aa) |>
+    whep:::.ps_score(pat) |>
+    dplyr::inner_join(
+      whep:::.ps_digestibility(dig_tbl),
+      by = c("year", "polity_code")
+    ) |>
+    dplyr::mutate(
+      quality = pmin(1, .data$amino_acid_score) * .data$digestibility,
+      method_quality = "amino_acid_score"
+    )
+  testthat::expect_identical(fast$polity_code, fallback$polity_code)
+  testthat::expect_equal(
+    fast$protein_scored_share,
+    fallback$protein_scored_share,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("zero-protein polity emits NA score/quality and NA limiting amino acid on both paths", {
+  dig <- tibble::tibble(
+    item_cbs_code = c(1L, 2L),
+    digestibility = c(0.85, 0.80)
+  )
+  aa <- tibble::tibble(
+    item_cbs_code = c(1L, 1L, 2L, 2L),
+    amino_acid = c("lysine", "saa", "lysine", "saa"),
+    mg_per_g_protein = c(25, 35, 70, 25)
+  )
+  pat <- tibble::tibble(
+    amino_acid = c("lysine", "saa"),
+    mg_per_g_protein = c(45, 22)
+  )
+  supply0 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "ESP-1800-2025", 1L,             0,
+    2010L, "FRA-1919-2025", 1L,             10
+  )
+
+  out_fast <- whep::build_protein_score(
+    data = list(
+      protein_supply = supply0,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = pat
+    )
+  )
+  esp_fast <- out_fast[out_fast$polity_code == "ESP-1800-2025", ]
+  fra_fast <- out_fast[out_fast$polity_code == "FRA-1919-2025", ]
+  testthat::expect_true(is.na(esp_fast$amino_acid_score))
+  testthat::expect_false(is.nan(esp_fast$amino_acid_score))
+  testthat::expect_true(is.na(esp_fast$limiting_amino_acid))
+  testthat::expect_true(is.na(esp_fast$digestibility))
+  testthat::expect_true(is.na(esp_fast$protein_scored_share))
+  testthat::expect_true(is.na(esp_fast$quality))
+  testthat::expect_false(is.nan(esp_fast$quality))
+  testthat::expect_identical(fra_fast$limiting_amino_acid, "lysine")
+  testthat::expect_equal(fra_fast$amino_acid_score, 25 / 45, tolerance = 1e-12)
+
+  # Fallback path (partial AA coverage) agrees identically.
+  aa_partial <- aa[!(aa$item_cbs_code == 2L & aa$amino_acid == "saa"), ]
+  testthat::expect_null(
+    whep:::.ps_score_combined(
+      dplyr::bind_rows(
+        supply0,
+        tibble::tibble(
+          year = 2010L,
+          polity_code = "DEU-1990-2025",
+          item_cbs_code = 2L,
+          protein_t = 0
+        )
+      ),
+      dig,
+      aa_partial,
+      pat
+    )
+  )
+  out_fb <- whep::build_protein_score(
+    data = list(
+      protein_supply = dplyr::bind_rows(
+        supply0,
+        tibble::tibble(
+          year = 2010L,
+          polity_code = "DEU-1990-2025",
+          item_cbs_code = 2L,
+          protein_t = 0
+        )
+      ),
+      digestibility = dig,
+      amino_acids = aa_partial,
+      pattern = pat
+    )
+  )
+  esp_fb <- out_fb[out_fb$polity_code == "ESP-1800-2025", ]
+  testthat::expect_true(is.na(esp_fb$amino_acid_score))
+  testthat::expect_false(is.nan(esp_fb$amino_acid_score))
+  testthat::expect_true(is.na(esp_fb$limiting_amino_acid))
+  testthat::expect_true(is.na(esp_fb$quality))
+  testthat::expect_false(is.nan(esp_fb$quality))
+})

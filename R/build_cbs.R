@@ -1851,21 +1851,21 @@ build_commodity_balances <- function(
   rec_tr
 }
 
+.cbs_has_non_na_col <- function(df, col) {
+  col %in% names(df) && !all(is.na(df[[col]]))
+}
+
 .cbs_match_unc_rows <- function(long, unc_lookup) {
   if (is.null(unc_lookup) || nrow(unc_lookup) == 0L || nrow(long) == 0L) {
     return(NULL)
   }
   ul_nms <- names(unc_lookup)
   l_nms <- names(long)
-  l_geo <- if (
-    "reporting_polity_code" %in%
-      l_nms &&
-      !anyNA(long[["reporting_polity_code"]])
-  ) {
+  l_geo <- if (.cbs_has_non_na_col(long, "reporting_polity_code")) {
     "reporting_polity_code"
-  } else if ("polity_code" %in% l_nms && !anyNA(long[["polity_code"]])) {
+  } else if (.cbs_has_non_na_col(long, "polity_code")) {
     "polity_code"
-  } else if ("area_code" %in% l_nms) {
+  } else if (.cbs_has_non_na_col(long, "area_code")) {
     "area_code"
   } else {
     NULL
@@ -1873,11 +1873,22 @@ build_commodity_balances <- function(
   if (is.null(l_geo)) {
     return(NULL)
   }
-  u_geo <- if (l_geo %in% ul_nms) {
+  u_geo <- if (.cbs_has_non_na_col(unc_lookup, l_geo)) {
     l_geo
-  } else if (l_geo == "reporting_polity_code" && "polity_code" %in% ul_nms) {
+  } else if (
+    l_geo == "reporting_polity_code" &&
+      .cbs_has_non_na_col(unc_lookup, "polity_code")
+  ) {
     "polity_code"
-  } else if ("area_code" %in% ul_nms && "area_code" %in% l_nms) {
+  } else if (
+    l_geo == "polity_code" &&
+      .cbs_has_non_na_col(unc_lookup, "reporting_polity_code")
+  ) {
+    "reporting_polity_code"
+  } else if (
+    .cbs_has_non_na_col(unc_lookup, "area_code") &&
+      .cbs_has_non_na_col(long, "area_code")
+  ) {
     l_geo <- "area_code"
     "area_code"
   } else {
@@ -1899,6 +1910,10 @@ build_commodity_balances <- function(
   ))
   l_keys <- data.table::setDT(as.list(long)[join_k])
   hit <- .cbs_match_key_rows(u_keys, l_keys, join_k)
+  na_geo <- is.na(long[[l_geo]])
+  if (any(na_geo)) {
+    hit[na_geo] <- NA_integer_
+  }
   list(ul = unc_lookup, hit = hit)
 }
 
