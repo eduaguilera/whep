@@ -662,3 +662,51 @@ testthat::test_that("blocked builds match one pass under init = 'supplied' and '
     testthat::expect_setequal(one$value$method_soc_init, init_opt)
   }
 })
+
+testthat::test_that("shared data$land_use/climate/c_inputs runs all 6 models with zero reader calls (#353)", {
+  d <- .cbb_data()
+  d$climate <- dplyr::mutate(
+    d$climate,
+    theta = 0.18 + 0.1 * (1 + sin(.data$month / 12 * 2 * pi)) / 2,
+    t_field = 0.29,
+    t_wilt = 0.14,
+    porosity = 0.43,
+    precip_mm = 60 + 10 * (.data$month %% 4L),
+    pet_mm = 30 + 15 * sin(.data$month / 12 * pi),
+    water_balance_mm = 120,
+    temp_soil_c = .data$temp_c
+  )
+  # Ensure none of the default readers are invoked when shared data is injected.
+  abort_reader <- function(...) {
+    cli::cli_abort("Unexpected reader invocation under shared data (#353).")
+  }
+  testthat::local_mocked_bindings(
+    .cb_read_land_use = abort_reader,
+    .cb_read_climate = abort_reader,
+    .cb_read_c_inputs = abort_reader,
+    .cb_read_clay = abort_reader,
+    .package = "whep"
+  )
+  models <- c("hsoc", "rothc", "icbm", "amg", "century", "lpjml")
+  for (m in models) {
+    one <- suppressWarnings(suppressMessages(
+      whep::build_carbon_balance(
+        model = m,
+        data = d,
+        method_grazing = "lpjml",
+        block_years = Inf
+      )
+    ))
+    blk <- suppressWarnings(suppressMessages(
+      whep::build_carbon_balance(
+        model = m,
+        data = d,
+        method_grazing = "lpjml",
+        block_years = 2L
+      )
+    ))
+    testthat::expect_identical(blk, one, info = m)
+    testthat::expect_setequal(one$method_soc, m)
+    testthat::expect_gt(nrow(one), 0L)
+  }
+})

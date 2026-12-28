@@ -280,7 +280,9 @@ read_cru_climate <- function(
   lat <- as.numeric(lat)
   year <- as.integer(year)
   month <- as.integer(month)
-  if (length(lon) == 0L || length(lat) == 0L) {
+  n_lon <- length(lon)
+  n_lat <- length(lat)
+  if (n_lon == 0L || n_lat == 0L) {
     return(data.table::data.table(
       lon = double(),
       lat = double(),
@@ -293,14 +295,27 @@ read_cru_climate <- function(
     nc,
     var,
     start = c(1L, 1L, time_index),
-    count = c(length(lon), length(lat), 1L)
+    count = c(n_lon, n_lat, 1L)
   )
-  dt <- data.table::data.table(
-    lon = rep(lon, times = length(lat)),
-    lat = rep(lat, each = length(lon)),
-    year = year,
-    month = month,
-    value = as.double(as.vector(slab))
-  )
-  dt[is.finite(value)]
+  v <- as.double(as.vector(slab))
+  keep <- which(is.finite(v))
+  n_keep <- length(keep)
+  if (n_keep == 0L) {
+    return(data.table::data.table(
+      lon = double(),
+      lat = double(),
+      year = integer(),
+      month = integer(),
+      value = double()
+    ))
+  }
+  lon_i <- ((keep - 1L) %% n_lon) + 1L
+  lat_i <- ((keep - 1L) %/% n_lon) + 1L
+  data.table::setDT(list(
+    lon = lon[lon_i],
+    lat = lat[lat_i],
+    year = rep.int(year, n_keep),
+    month = rep.int(month, n_keep),
+    value = v[keep]
+  ))
 }

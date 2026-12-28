@@ -461,3 +461,71 @@ test_that(".clear_cbs_cache removes CBS slots while preserving primary_prod", {
   expect_false(exists(built_key, envir = whep:::.build_cache))
   expect_false(exists(wide_key, envir = whep:::.build_cache))
 })
+
+test_that(".build_years and .cache_key guard year-scoping isolation (#367, #243)", {
+  # NULL is a strict no-op, keeping bare full-range cache slot names unchanged.
+  expect_null(whep:::.build_years(NULL))
+  expect_identical(whep:::.cache_key("primary_prod", NULL), "primary_prod")
+
+  # Contiguous span expansion from unsorted, gapped, or NA-bearing requests.
+  expect_identical(whep:::.build_years(2010L), 2010L)
+  expect_identical(whep:::.build_years(c(2012L, 2008L)), 2008L:2012L)
+  expect_identical(
+    whep:::.build_years(c(2005L, NA_integer_, 2007L)),
+    2005L:2007L
+  )
+
+  # Windowed keys never collide with bare full-range keys or different windows.
+  k_full <- whep:::.cache_key("primary_prod", NULL)
+  k_2010 <- whep:::.cache_key("primary_prod", 2010L)
+  k_span <- whep:::.cache_key("primary_prod", c(2015L, 2005L))
+  expect_identical(k_2010, "primary_prod__2010__2010")
+  expect_identical(k_span, "primary_prod__2005__2015")
+  expect_false(identical(k_full, k_2010))
+  expect_false(identical(k_2010, k_span))
+})
+
+test_that("full production + CBS lifecycle leaves zero .cb_extracts and evicts covered slots (#777)", {
+  local_isolated_build_cache()
+
+  local_mocked_bindings(
+    build_primary_production = function(
+      start_year = 1850,
+      end_year = 2023,
+      ...
+    ) {
+      out <- tibble::tibble(year = seq.int(start_year, end_year), value = 1)
+      if (isTRUE(whep:::.prod_build_opts$extracts)) {
+        attr(out, ".cb_extracts") <- list(heavy = seq_len(100L))
+      }
+      out
+    },
+    build_commodity_balances = function(primary_all, options = cbs_options()) {
+      testthat::expect_false(is.null(attr(primary_all, ".cb_extracts")))
+      tibble::tibble(year = 2005L:2015L, value = 2)
+    },
+    .package = "whep"
+  )
+
+  # Step 1: Scoped build skips .cb_extracts and caches under its own slot.
+  pp_in <- suppressMessages(whep::get_primary_production(years = 2005L:2015L))
+  pp_out <- suppressMessages(whep::get_primary_production(years = 2024L:2025L))
+  expect_null(attr(pp_in, ".cb_extracts"))
+  expect_null(attr(pp_out, ".cb_extracts"))
+  expect_true(exists("primary_prod__2005__2015", envir = whep:::.build_cache))
+  expect_true(exists("primary_prod__2024__2025", envir = whep:::.build_cache))
+
+  # Step 2: CBS build triggers full primary_prod, evicts covered scoped slot,
+  # and strips .cb_extracts from cached primary_prod before returning.
+  cbs_sub <- suppressMessages(whep:::.cached_cbs_built(2010L))
+  expect_identical(cbs_sub$year, 2010L)
+  expect_false(exists("primary_prod__2005__2015", envir = whep:::.build_cache))
+  expect_true(exists("primary_prod__2024__2025", envir = whep:::.build_cache))
+  expect_true(exists("primary_prod", envir = whep:::.build_cache))
+
+  # Zero slots anywhere in .build_cache retain .cb_extracts.
+  for (nm in ls(whep:::.build_cache)) {
+    obj <- get0(nm, envir = whep:::.build_cache, inherits = FALSE)
+    expect_null(attr(obj, ".cb_extracts"), info = nm)
+  }
+})
