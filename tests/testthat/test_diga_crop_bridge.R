@@ -767,3 +767,67 @@ testthat::test_that("map_diga_crops_to_items aborts cleanly on invalid inputs an
     class = "whep_diga_bridge_unknown_code"
   )
 })
+
+testthat::test_that("map_diga_crops_to_items rejects NaN and integer-overflow double codes cleanly", {
+  obs <- tibble::tibble(
+    polity_code = "ALB-1913-2025",
+    item = "maize",
+    year = 1938L,
+    variable = "area",
+    value = 93
+  )
+  bad_doubles <- list(
+    NaN,
+    3e9,
+    -3e9,
+    as.double(.Machine$integer.max) + 1,
+    -(as.double(.Machine$integer.max) + 1),
+    Inf,
+    -Inf
+  )
+
+  purrr::walk(bad_doubles, \(bad) {
+    br_prod <- tibble::tibble(
+      diga_crop = "maize",
+      item_prod_code = bad,
+      item_cbs_code = NA_integer_,
+      mapping_type = "unmapped",
+      basis_note = ""
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::map_diga_crops_to_items(obs, bridge = br_prod),
+        class = "whep_diga_bridge_invalid_code"
+      )
+    )
+
+    br_cbs <- tibble::tibble(
+      diga_crop = "maize",
+      item_prod_code = NA_integer_,
+      item_cbs_code = bad,
+      mapping_type = "unmapped",
+      basis_note = ""
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::map_diga_crops_to_items(obs, bridge = br_cbs),
+        class = "whep_diga_bridge_invalid_code"
+      )
+    )
+  })
+
+  # Valid whole doubles (including NA_real_ and INT_MAX boundary) coerce cleanly
+  testthat::expect_identical(
+    whep:::.dcb_parse_int_col(
+      c(15, NA_real_, as.double(.Machine$integer.max)),
+      "item_prod_code"
+    ),
+    c(15L, NA_integer_, .Machine$integer.max)
+  )
+
+  # Character integer overflow also aborts with whep_diga_bridge_invalid_code
+  testthat::expect_error(
+    whep:::.dcb_parse_int_col("3000000000", "item_prod_code"),
+    class = "whep_diga_bridge_invalid_code"
+  )
+})

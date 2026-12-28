@@ -435,7 +435,9 @@ map_diga_crops_to_items <- function(
     return(x)
   }
   if (is.numeric(x)) {
-    bad_num <- !is.na(x) & (!is.finite(x) | x != trunc(x))
+    bad_num <- is.nan(x) |
+      (!is.na(x) &
+        (!is.finite(x) | x != trunc(x) | abs(x) > .Machine$integer.max))
     if (any(bad_num)) {
       bad_vals <- unique(x[bad_num])
       cli::cli_abort(
