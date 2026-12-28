@@ -953,16 +953,9 @@ build_grass_natural_carbon_inputs <- function(
   # its own humification fraction, matching the crop path (.sci_humified_fraction).
   hf_plant <- .gn_humified(d$residue_humification, "weed")
   hf_excreta <- .gn_humified(d$residue_humification, "excreta")
-  net <- .gn_net_c_class(d$net_c, "grassland") |>
-    .gn_attach_polity(d$country_grid) |>
-    .gn_extend_to_luh2(
-      d$land_use,
-      d$excreta,
-      basis,
-      method_grazing = method_grazing,
-      country_grid = d$country_grid
-    )
-  out <- net |>
+  stands <- .gn_net_c_class(d$net_c, "grassland") |>
+    .gn_attach_polity(d$country_grid)
+  out <- stands |>
     .gn_grazing_terms(d, method_grazing, basis, grazed_basis) |>
     dplyr::mutate(
       c_input_mgc_ha_yr = .data$plant_c + .data$excreta_c,
@@ -1002,9 +995,21 @@ build_grass_natural_carbon_inputs <- function(
 
 # The two grazing methods, as the plant and excreta carbon densities each
 # leaves on the grassland. They differ in whose herd eats and whose herd
-# defecates, and in nothing else: both start from the same LPJmL layer and
-# both return one `plant_c` plus one `excreta_c` per cell-year.
-.gn_grazing_terms <- function(net, d, method_grazing, basis, grazed_basis) {
+# defecates, and in nothing else: both start from the same LPJmL stand layer
+# and both return one `plant_c` plus one `excreta_c` per cell-year. When
+# `excreta_area_basis = "luh2_all_grassland"` appends uncovered LUH2 grassland
+# cells (zero NPP), grazing removal stays decoupled on the LPJmL stand cells
+# so `grazed_area_basis = "charged_grassland"` conserves grazed carbon without
+# flooring removal on uncovered zero-NPP cells (whep#2176).
+.gn_grazing_terms <- function(stands, d, method_grazing, basis, grazed_basis) {
+  net <- .gn_extend_to_luh2(
+    stands,
+    d$land_use,
+    d$excreta,
+    basis,
+    method_grazing = method_grazing,
+    country_grid = d$country_grid
+  )
   # A layer with no grassland has nothing to charge, so it must not demand
   # the grazing inputs either -- the natural-land tests build exactly that.
   if (nrow(net) == 0) {
@@ -1019,14 +1024,27 @@ build_grass_natural_carbon_inputs <- function(
     ))
   }
   .gn_check_whep_grazing(d, net$year)
-  areas <- .gn_grass_area(d$land_use, d$country_grid, net, return_both = TRUE)
+  # `.gn_extend_to_luh2()` prepends uncovered LUH2 grassland rows ahead of
+  # `stands`; grazing stays on `stands` while excreta spans `net`.
+  n_extra <- nrow(net) - nrow(stands)
+  grazed_areas <- .gn_grass_area(
+    d$land_use,
+    d$country_grid,
+    stands,
+    return_both = TRUE
+  )
+  excreta_areas <- if (n_extra > 0L) {
+    .gn_grass_area(d$land_use, d$country_grid, net, return_both = TRUE)
+  } else {
+    grazed_areas
+  }
   grazed <- .gn_grazed_density(
     d$livestock_intake,
     d$land_use,
     d$country_grid,
-    net,
+    stands,
     grazed_basis,
-    areas = areas
+    areas = grazed_areas
   )
   excreta <- .gn_excreta_density(
     d$excreta,
@@ -1034,12 +1052,13 @@ build_grass_natural_carbon_inputs <- function(
     d$country_grid,
     net,
     basis,
-    areas = areas
+    areas = excreta_areas
   )
   key <- c("polity_code", "year")
   net_tbl <- .gn_as_tibble(net)
   net_cols <- names(net_tbl)
   n_dt <- data.table::setDT(as.list(net_tbl))
+  is_extra <- c(rep(TRUE, n_extra), rep(FALSE, nrow(stands)))
   g_dt <- .gn_drop_na_keys(data.table::setDT(as.list(grazed)), key)
   e_dt <- .gn_drop_na_keys(data.table::setDT(as.list(excreta)), key)
   out <- g_dt[n_dt, on = key]
@@ -1050,7 +1069,11 @@ build_grass_natural_carbon_inputs <- function(
   )
   out <- out[, out_cols, with = FALSE]
   gc_val <- out[["grazed_c_mgc_ha_yr"]]
-  gc_val <- data.table::fifelse(is.na(gc_val), 0, as.numeric(gc_val))
+  gc_val <- data.table::fifelse(
+    is_extra | is.na(gc_val),
+    0,
+    as.numeric(gc_val)
+  )
   ec_val <- out[["excreta_c_mgc_ha_yr"]]
   ec_val <- data.table::fifelse(is.na(ec_val), 0, as.numeric(ec_val))
   data.table::set(out, j = "grazed_c", value = gc_val)
@@ -1068,6 +1091,10 @@ build_grass_natural_carbon_inputs <- function(
     d$excreta,
     d$livestock_intake
   )
+  if (n_extra > 0L) {
+    .gn_warn_grazing_over_prod(res[!is_extra, , drop = FALSE], d$land_use)
+    return(res)
+  }
   .gn_warn_grazing_over_prod(res, d$land_use)
 }
 
@@ -1688,7 +1715,8 @@ build_grass_natural_carbon_inputs <- function(
 # density divided by the whole LUH2 grassland area is charged to all of it.
 # Only for `excreta_area_basis = "luh2_all_grassland"`, and only when excreta is
 # actually supplied under `method_grazing = "whep"`: without it these rows would
-# add nothing but zeroes or phantom NAs.
+# add nothing but zeroes or phantom NAs. Uncovered rows are prepended ahead of
+# `net`; `.gn_grazing_terms()` relies on that order to keep grazing on stands.
 .gn_extend_to_luh2 <- function(
   net,
   land_use,

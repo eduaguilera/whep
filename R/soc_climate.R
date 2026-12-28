@@ -391,7 +391,24 @@ soc_rate_modifier_lpjml <- function(temp_soil_c, theta) {
   )
 }
 
+.check_icbm_t_wilt <- function(t_wilt) {
+  if (!is.numeric(t_wilt)) {
+    cli::cli_abort(
+      "{.arg t_wilt} must be numeric.",
+      class = "whep_soc_climate_input"
+    )
+  }
+  present <- t_wilt[!is.na(t_wilt) | is.nan(t_wilt)]
+  if (any(!is.finite(present) | present <= 0)) {
+    cli::cli_abort(
+      "{.arg t_wilt} must be finite and strictly positive.",
+      class = "whep_soc_climate_input"
+    )
+  }
+}
+
 .icbm_moisture_factor <- function(theta, t_field, t_wilt, porosity) {
+  .check_icbm_t_wilt(t_wilt)
   args <- .soc_recycle_inputs(
     theta = theta,
     t_field = t_field,

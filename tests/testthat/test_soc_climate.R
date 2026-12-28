@@ -585,3 +585,68 @@ test_that(".century_temperature_factor() evaluates cleanly to 0 at -Inf", {
     0
   )
 })
+
+test_that(".icbm_moisture_factor() rejects non-positive or non-finite t_wilt (whep#2233)", {
+  bad_tw <- list(
+    0,
+    -0.05,
+    -Inf,
+    Inf,
+    NaN,
+    "0.10",
+    c(0.10, 0),
+    c(0.10, -0.02),
+    c(0.10, Inf),
+    c(0.10, NaN)
+  )
+  purrr::walk(bad_tw, function(tw) {
+    testthat::expect_error(
+      whep:::.icbm_moisture_factor(
+        c(0.05, 0.25),
+        t_field = 0.30,
+        t_wilt = tw,
+        porosity = 0.45
+      ),
+      class = "whep_soc_climate_input"
+    )
+    testthat::expect_error(
+      whep::soc_rate_modifier_icbm(
+        c(15, 20),
+        c(0.05, 0.25),
+        t_field = 0.30,
+        t_wilt = tw,
+        porosity = 0.45
+      ),
+      class = "whep_soc_climate_input"
+    )
+  })
+
+  # Invalid t_wilt still aborts even when theta is empty.
+  testthat::expect_error(
+    whep:::.icbm_moisture_factor(numeric(0), 0.30, 0, 0.45),
+    class = "whep_soc_climate_input"
+  )
+
+  # Missing NA_real_ entries are tolerated (matching .check_max_tsmd()).
+  res_na <- whep:::.icbm_moisture_factor(
+    c(0.25, 0.25),
+    t_field = 0.30,
+    t_wilt = c(0.10, NA_real_),
+    porosity = 0.45
+  )
+  exp_valid <- whep:::.icbm_moisture_factor(0.25, 0.30, 0.10, 0.45)
+  testthat::expect_equal(res_na[1L], exp_valid, tolerance = 1e-12)
+
+  # All 12 mineral USDA soil classes remain valid and produce finite [0, 1] values.
+  hyd <- whep::soil_hydraulic_by_texture
+  testthat::expect_true(all(hyd$wilting_point >= 0.03))
+  re_mineral <- whep:::.icbm_moisture_factor(
+    theta = hyd$field_capacity,
+    t_field = hyd$field_capacity,
+    t_wilt = hyd$wilting_point,
+    porosity = hyd$porosity
+  )
+  testthat::expect_true(all(
+    is.finite(re_mineral) & re_mineral >= 0 & re_mineral <= 1
+  ))
+})
