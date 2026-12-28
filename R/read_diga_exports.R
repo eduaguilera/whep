@@ -824,9 +824,12 @@ read_diga_exports_dir <- function(
   # 2. Range with hyphen: "1928-1932", "1934-38", "1933-34"
   is_range <- !is.na(norm) &
     !is_single &
-    stringr::str_detect(norm, "^[0-9]{4}-[0-9]{2,4}$")
+    stringr::str_detect(norm, "^[0-9]{4}-(?:[0-9]{2}|[0-9]{4})$")
   if (any(is_range)) {
-    m <- stringr::str_match(norm[is_range], "^([0-9]{4})-([0-9]{2,4})$")
+    m <- stringr::str_match(
+      norm[is_range],
+      "^([0-9]{4})-([0-9]{2}|[0-9]{4})$"
+    )
     ys <- as.integer(m[, 2L])
     ye <- .diga_expand_end_year(ys, m[, 3L])
     year_start[is_range] <- ys
@@ -839,18 +842,20 @@ read_diga_exports_dir <- function(
   }
 
   # 3. Multi-season average with slash: "1928-29/1932-33"
+  slash_rx <- paste0(
+    "^[0-9]{4}(?:-(?:[0-9]{2}|[0-9]{4}))?/",
+    "[0-9]{4}(?:-(?:[0-9]{2}|[0-9]{4}))?$"
+  )
+  slash_match_rx <- paste0(
+    "^([0-9]{4})(?:-(?:[0-9]{2}|[0-9]{4}))?/",
+    "([0-9]{4})(?:-([0-9]{2}|[0-9]{4}))?$"
+  )
   is_slash <- !is.na(norm) &
     !is_single &
     !is_range &
-    stringr::str_detect(
-      norm,
-      "^[0-9]{4}(?:-[0-9]{2,4})?/[0-9]{4}(?:-[0-9]{2,4})?$"
-    )
+    stringr::str_detect(norm, slash_rx)
   if (any(is_slash)) {
-    m <- stringr::str_match(
-      norm[is_slash],
-      "^([0-9]{4})(?:-[0-9]{2,4})?/([0-9]{4})(?:-([0-9]{2,4}))?$"
-    )
+    m <- stringr::str_match(norm[is_slash], slash_match_rx)
     ys <- as.integer(m[, 2L])
     y2_base <- as.integer(m[, 3L])
     has_sub <- !is.na(m[, 4L]) & nzchar(m[, 4L])
@@ -874,12 +879,18 @@ read_diga_exports_dir <- function(
 }
 
 .diga_expand_end_year <- function(start_yr, end_tok) {
-  is_4 <- nchar(end_tok) == 4L
+  is_4 <- !is.na(end_tok) & stringr::str_detect(end_tok, "^[0-9]{4}$")
+  is_2 <- !is.na(end_tok) & stringr::str_detect(end_tok, "^[0-9]{2}$")
   end_num <- suppressWarnings(as.integer(end_tok))
-  century <- (start_yr %/% 100L) * 100L
+  start_int <- as.integer(start_yr)
+  century <- (start_int %/% 100L) * 100L
   cand <- century + end_num
-  cand <- dplyr::if_else(cand < start_yr, cand + 100L, cand)
-  dplyr::if_else(is_4, end_num, cand)
+  cand <- dplyr::if_else(cand < start_int, cand + 100L, cand)
+  dplyr::case_when(
+    is_4 ~ end_num,
+    is_2 ~ cand,
+    .default = NA_integer_
+  )
 }
 
 .diga_parse_values <- function(x) {
@@ -1073,7 +1084,9 @@ read_diga_exports_dir <- function(
   uniq <- dplyr::distinct(keys)
   uniq_pol <- rep(NA_character_, nrow(uniq))
 
-  can_try <- !is.na(uniq[["territory"]]) & nzchar(uniq[["territory"]])
+  can_try <- !is.na(uniq[["territory"]]) &
+    nzchar(uniq[["territory"]]) &
+    !is.na(uniq[["year"]])
   if (any(can_try)) {
     uniq_pol[can_try] <- resolve_polity_label(
       label = uniq[["territory"]][can_try],

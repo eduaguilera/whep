@@ -129,12 +129,13 @@ testthat::test_that("read_diga_crop_export parses long IIA CSV and preserves pro
     c("1000 ha", "1000 quintals")
   )
 
-  # Year-aware polity resolution keeps unmatched rows with NA
+  # Year-aware polity resolution keeps unmatched and yearless rows with NA
   testthat::expect_equal(res$polity_code[[1L]], "ALB-1913-2025")
   testthat::expect_equal(res$polity_code[[3L]], "DEU-1938-1945")
   testthat::expect_true(is.na(res$polity_code[[4L]]))
   testthat::expect_true(is.na(res$polity_code[[11L]]))
   testthat::expect_true(is.na(res$polity_code[[12L]]))
+  testthat::expect_true(all(is.na(res$polity_code[is.na(res$year)])))
 
   # Value vs status invariant across every row
   has_num_status <- res$value_status %in%
@@ -292,6 +293,139 @@ testthat::test_that("read_diga_crop_export parses wide FAO CSV, head metadata, a
   za_1948 <- res_fao |>
     dplyr::filter(.data$territory == "U. of S. Africa", .data$year == 1948L)
   testthat::expect_true(all(za_1948$polity_code == "ZAF-1910-2025"))
+
+  # Documented contract: rows without a single calendar year keep NA polity_code
+  testthat::expect_true(all(is.na(res$polity_code[is.na(res$year)])))
+  testthat::expect_true(all(is.na(res_fao$polity_code[is.na(res_fao$year)])))
+})
+
+testthat::test_that("read_diga_crop_export and read_diga_exports_dir keep polity_code NA on year = NA rows", {
+  td <- withr::local_tempdir()
+
+  # Albania has a unique single polity (ALB-1913-2025), so yearless
+  # resolve_polity_label() would resolve it if year = NA rows were not guarded.
+  long_fp <- file.path(td, "iia-1938-39_wheat.csv")
+  .diga_write_csv(
+    tibble::tribble(
+      ~territory, ~period,           ~crop,   ~variable,    ~value, ~unit, ~ref,
+      "Albania",  "1938",            "wheat", "production", "45",   "t",   "iia-1938-39/p1/r1/c1",
+      "Albania",  "1934-38",         "wheat", "production", "40",   "t",   "iia-1938-39/p1/r1/c2",
+      "Albania",  "1933-34",         "wheat", "production", "42",   "t",   "iia-1938-39/p1/r1/c3",
+      "Albania",  "1928-29/1932-33", "wheat", "production", "38",   "t",   "iia-1938-39/p1/r1/c4",
+      "Albania",  "not-a-period",    "wheat", "production", "39",   "t",   "iia-1938-39/p1/r1/c5"
+    ),
+    long_fp
+  )
+
+  res_long <- whep::read_diga_crop_export(long_fp)
+  testthat::expect_identical(
+    res_long$polity_code,
+    c(
+      "ALB-1913-2025",
+      NA_character_,
+      NA_character_,
+      NA_character_,
+      NA_character_
+    )
+  )
+  testthat::expect_true(all(is.na(res_long$polity_code[is.na(res_long$year)])))
+
+  wide_fp <- file.path(td, "p10_crops.csv")
+  .diga_write_csv(
+    tibble::tribble(
+      ~`_ref`,                         ~label,      ~area_1934_38, ~area_1948,
+      "fao-crops-1949/p10/crops@1/r1", "Albania",   "40",          "45",
+      "fao-crops-1949/p10/crops@1/r2", "Australia", "50",          "60"
+    ),
+    wide_fp
+  )
+
+  res_wide <- whep::read_diga_crop_export(wide_fp)
+  testthat::expect_true(all(is.na(res_wide$polity_code[is.na(res_wide$year)])))
+  single_wide <- dplyr::filter(res_wide, !is.na(.data$year))
+  testthat::expect_identical(
+    single_wide$polity_code,
+    c("ALB-1913-2025", "AUS-1901-2025")
+  )
+
+  res_dir <- whep::read_diga_exports_dir(td)
+  testthat::expect_true(all(is.na(res_dir$polity_code[is.na(res_dir$year)])))
+  testthat::expect_setequal(
+    unique(res_dir$polity_code[!is.na(res_dir$year)]),
+    c("ALB-1913-2025", "AUS-1901-2025")
+  )
+})
+
+testthat::test_that(".diga_parse_period and .diga_expand_end_year reject 3-digit end-year typos", {
+  bad_periods <- c(
+    "1934-938",
+    "1928-929/1932-33",
+    "1928-29/1932-933",
+    "1934-038",
+    "1934-1"
+  )
+  parsed_bad <- whep:::.diga_parse_period(bad_periods)
+  testthat::expect_identical(parsed_bad$period, bad_periods)
+  testthat::expect_true(all(is.na(parsed_bad$year)))
+  testthat::expect_true(all(is.na(parsed_bad$year_start)))
+  testthat::expect_true(all(is.na(parsed_bad$year_end)))
+  testthat::expect_true(all(is.na(parsed_bad$period_type)))
+
+  # Valid 2-digit and 4-digit range/slash periods continue parsing identically
+  good_periods <- c(
+    "1934-38",
+    "1928-1932",
+    "1933-34",
+    "1899-00",
+    "1928-29/1932-33",
+    "1928/1932"
+  )
+  parsed_good <- whep:::.diga_parse_period(good_periods)
+  testthat::expect_identical(
+    parsed_good$year_start,
+    c(1934L, 1928L, 1933L, 1899L, 1928L, 1928L)
+  )
+  testthat::expect_identical(
+    parsed_good$year_end,
+    c(1938L, 1932L, 1934L, 1900L, 1933L, 1932L)
+  )
+  testthat::expect_identical(
+    parsed_good$period_type,
+    c(
+      "multi_year",
+      "multi_year",
+      "split_year",
+      "split_year",
+      "multi_year",
+      "multi_year"
+    )
+  )
+
+  # Direct helper guard against non-2/4-digit end tokens
+  testthat::expect_identical(
+    whep:::.diga_expand_end_year(
+      c(1934L, 1934L, 1928L, 1899L, 1934L, 1934L),
+      c("938", "38", "1932", "00", "", "1")
+    ),
+    c(NA_integer_, 1938L, 1932L, 1900L, NA_integer_, NA_integer_)
+  )
+
+  # End-to-end via read_diga_crop_export()
+  td <- withr::local_tempdir()
+  fp <- file.path(td, "typo_period.csv")
+  .diga_write_csv(
+    tibble::tribble(
+      ~territory, ~period,    ~crop,   ~variable,    ~value, ~unit,
+      "Albania",  "1934-938", "wheat", "production", "40",   "t"
+    ),
+    fp
+  )
+  res <- whep::read_diga_crop_export(fp)
+  testthat::expect_true(is.na(res$year))
+  testthat::expect_true(is.na(res$year_start))
+  testthat::expect_true(is.na(res$year_end))
+  testthat::expect_true(is.na(res$period_type))
+  testthat::expect_true(is.na(res$polity_code))
 })
 
 testthat::test_that("wide parser handles braced cells, unit suffixes, inline crop, and multi-table heads", {
