@@ -3426,19 +3426,30 @@ build_soil_carbon_inputs <- function(
   if (nrow(wide_chunk) == 0L || nrow(raw_weights) == 0L) {
     return(whep_carry_access(.scip_empty_fallback(), raw_weights))
   }
-  c_dt <- data.table::setDT(list(
-    polity_code = as.character(wide_chunk$polity_code),
-    item_prod_code = as.character(wide_chunk$item_prod_code)
-  ))
+  chunk_pol <- as.character(wide_chunk$polity_code)
+  chunk_keys <- tibble::new_tibble(
+    list(
+      polity_code = chunk_pol,
+      item_prod_code = as.character(wide_chunk$item_prod_code)
+    ),
+    nrow = length(chunk_pol)
+  )
   unplaced <- if (nrow(present_keys) == 0L) {
-    c_dt
+    rep(TRUE, length(chunk_pol))
   } else {
-    c_dt[!present_keys, on = c("polity_code", "item_prod_code")]
+    pres_tbl <- tibble::new_tibble(
+      list(
+        polity_code = present_keys$polity_code,
+        item_prod_code = present_keys$item_prod_code
+      ),
+      nrow = nrow(present_keys)
+    )
+    !vctrs::vec_in(chunk_keys, pres_tbl)
   }
-  if (nrow(unplaced) == 0L) {
+  if (!any(unplaced)) {
     return(whep_carry_access(.scip_empty_fallback(), raw_weights))
   }
-  lost_pols <- unique(unplaced$polity_code)
+  lost_pols <- unique(chunk_pol[unplaced])
   keep <- raw_weights$polity_code %in% lost_pols
   if (!any(keep)) {
     return(whep_carry_access(.scip_empty_fallback(), raw_weights))
